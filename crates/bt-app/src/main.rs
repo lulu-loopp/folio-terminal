@@ -12240,12 +12240,13 @@ struct WindowRuntime<B: Backend = Native> {
     /// put-away was asked on, written by `Runtime::put_the_window_away` and read only beside
     /// [`Self::put_away`], into the place's [`notify::WindowPlace::icon_stands_while_hidden`].
     put_away_beside_its_icon: bool,
-    /// **A put-away waits for this window to leave full screen** (0.4.11 plan row 15, part (a);
-    /// R10): set by `Runtime::leave_full_screen_before_the_put_away` when the close found the
-    /// window in full screen and asked the exit, spent by
-    /// `Runtime::the_full_screen_put_away_goes_on` on the turn the frame reads it out, when
-    /// `FolioApp::settle_close_waits` re-runs the close.
-    put_away_after_full_screen: bool,
+    /// **A put-away waits for this window's full-screen transition to end** (0.4.11 plan row 15,
+    /// part (a); R10; the review's S1), and which one: set by
+    /// `Runtime::leave_full_screen_before_the_put_away` when the close found the window in full
+    /// screen (and asked the exit) or on its way in or out, spent by
+    /// `Runtime::the_full_screen_put_away_goes_on` on the turn the frame reads that transition
+    /// ended — when `FolioApp::settle_close_waits` re-runs the close, or the close is dropped.
+    put_away_after_full_screen: Option<runtime::FullScreenWait>,
     /// **How this window's close was asked for** (0.4.10 plan row 103): what the close witness
     /// saw of the request and where the pointer was, taken when the request arrived
     /// ([`Runtime::note_close_arrival`]). Kept through the close's re-runs — the gate's answer,
@@ -12701,6 +12702,9 @@ impl<B: Backend> WindowRuntime<B> {
             exposed: self.window_exposed,
             taskbar_is_auto_hidden: self.taskbar_reading.auto_hidden,
             icon_stands_while_hidden: self.put_away && self.put_away_beside_its_icon,
+            // The application's fact, read at the turn's sample with the rest; nothing between
+            // that sample and this read makes it another application's turn.
+            application_is_active: self.observed_place.application_is_active,
         }
     }
 }
@@ -35423,6 +35427,7 @@ fn new_window_runtime<B: Backend>(parts: NewWindowParts<B>) -> WindowRuntime<B> 
             exposed: true,
             taskbar_is_auto_hidden: false,
             icon_stands_while_hidden: false,
+            application_is_active: false,
         },
         ime_outbound: ime_outbound::State::default(),
         ime_system_caret,
@@ -35554,7 +35559,7 @@ fn new_window_runtime<B: Backend>(parts: NewWindowParts<B>) -> WindowRuntime<B> 
         // A window is born on its way to the glass, not put away.
         put_away: false,
         put_away_beside_its_icon: false,
-        put_away_after_full_screen: false,
+        put_away_after_full_screen: None,
         close_asked: None,
         close_rerun: false,
         preview_menu: profiles::PreviewMenu::default(),
@@ -50599,9 +50604,12 @@ impl<B: Backend> FolioApp<B> {
             if runtime.window.leaving.is_some() {
                 continue;
             }
-            // **A put-away that waited for full screen's end** (0.4.11 plan row 15, part (a)): the
-            // close it held is re-run from the top once the window is out, keeping its arrival,
-            // and asks the close's rules again as any re-run does.
+            // **A put-away that waited for a full-screen transition** (0.4.11 plan row 15, part
+            // (a)): the close it held is re-run from the top once the transition has ended,
+            // keeping its arrival, and asks the close's rules again as any re-run does. **Always
+            // the window's own `CloseRequested` road**, whichever road held it: a close that came
+            // through `FolioApp::close` (a gate's re-requested close, `put_the_run_away`) is
+            // re-run as the window's event too, so gate ③ is asked again if the fate changed.
             if runtime.the_full_screen_put_away_goes_on() {
                 runtime.mark_close_rerun(true);
                 self.on_window_event(event_loop, id, WindowEvent::CloseRequested);

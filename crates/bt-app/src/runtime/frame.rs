@@ -3572,6 +3572,7 @@ pub(crate) fn sample_window_place(
             .unwrap_or(previous.exposed),
         taskbar_is_auto_hidden: taskbar.auto_hidden,
         icon_stands_while_hidden: icon_stands,
+        application_is_active: window.application_is_active(),
     };
     (place, taskbar)
 }

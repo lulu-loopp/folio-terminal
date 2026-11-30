@@ -1033,6 +1033,7 @@ pub(crate) fn on_a_screen(focused: bool) -> notify::WindowPlace {
         exposed: false,
         taskbar_is_auto_hidden: false,
         icon_stands_while_hidden: false,
+        application_is_active: false,
     }
 }
 

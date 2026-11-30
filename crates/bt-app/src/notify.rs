@@ -143,6 +143,14 @@ pub struct WindowPlace {
     /// page's Mac row: *"Bounces the Dock icon when an agent finishes a turn in a window out of
     /// sight. Minimised windows get a desktop message."* `false` for every other window.
     pub icon_stands_while_hidden: bool,
+    /// **This application is the active one** (0.4.11 plan row 15, part (c), the review's M1) —
+    /// [`bt_platform::application_is_active`], `-[NSApplication isActive]` on a Mac, read at the
+    /// same sample as the rest. The icon's bounce is a no-op while it is, and a window put away
+    /// by the red button, `Cmd+W` or Close Window leaves Folio active until the person clicks
+    /// into another application; so a put-away window whose icon stands is called to through the
+    /// icon only while this is `false`, and through the desktop while it is `true`. Read for no
+    /// other window: a window on a screen answers from its own focus and exposure.
+    pub application_is_active: bool,
 }
 
 /// **Whether the application's icon stands for a put-away window** (0.4.11 plan row 15, part
@@ -178,7 +186,8 @@ pub const fn the_icon_stands_for_a_put_away_window(platform: bt_platform::HostPl
 /// lanes.
 ///
 /// ```text
-/// if place.hidden && icon stands   { Flash, or Toast on a bar that hides itself }  // put away on a Mac
+/// if place.hidden && icon stands   { Flash, or Toast on a bar that hides itself    // put away on a Mac
+///                                    or while Folio is the active application }
 /// else if place.hidden             { Toast }    // out of reach; the desktop is what is left
 /// else if place.focused && active  { Nothing }  // you are looking at it
 /// else if place.exposed            { Marks }    // in plain sight; the dot on the tab is enough
@@ -198,7 +207,11 @@ pub const fn the_icon_stands_for_a_put_away_window(platform: bt_platform::HostPl
 /// (c)): a window put away on a Mac is on no screen, and the Dock tile still stands for it, so it
 /// takes the covered window's pair of rows — the bounce where the Dock is on the screen, and the
 /// desktop where the Dock hides itself, for the taskbar row's reason. The focus and exposure bits
-/// are not read for it, for the hidden bit's own reason above.
+/// are not read for it, for the hidden bit's own reason above. **And the bounce only while Folio
+/// is not the active application** (the review's M1): `requestUserAttention:` does nothing while
+/// it is, and a put-away by the red button or `Cmd+W` leaves it active until the person clicks
+/// into another application — so in that state the turn goes to the desktop, which shows the
+/// message as a banner while Folio is in front, as 0.4.10 did.
 ///
 /// # The exposure row (user ruling 2026-09-01)
 ///
@@ -263,7 +276,10 @@ pub const fn the_icon_stands_for_a_put_away_window(platform: bt_platform::HostPl
 pub fn desktop_reach(tab_is_active: bool, place: WindowPlace) -> crate::attention::Reach {
     use crate::attention::Reach;
     if place.hidden {
-        if place.icon_stands_while_hidden && !place.taskbar_is_auto_hidden {
+        if place.icon_stands_while_hidden
+            && !place.taskbar_is_auto_hidden
+            && !place.application_is_active
+        {
             Reach::Flash
         } else {
             Reach::Toast
@@ -434,6 +450,7 @@ mod tests {
         exposed: false,
         taskbar_is_auto_hidden: false,
         icon_stands_while_hidden: false,
+        application_is_active: false,
     };
 
     /// The same window with nothing on top of it: the reader can see it from where they sit.
@@ -499,9 +516,9 @@ mod tests {
     /// sixteen with it hidden are one sentence and are asserted as one — a window that is on no
     /// screen answers `Toast` whatever else is true of it — and the set of visited combinations is
     /// counted at the end so that "one sentence" cannot quietly become "fifteen rows and a gap".
-    /// All thirty-two with no icon standing for a hidden window; the sixteen hidden positions of a
-    /// window whose icon stands (0.4.11 plan row 15, part (c)) are
-    /// [`a_put_away_window_whose_icon_stands_is_called_through_the_icon`]'s.
+    /// All thirty-two with no icon standing for a hidden window and Folio not the active
+    /// application; the hidden positions of a window whose icon stands (0.4.11 plan row 15, part
+    /// (c)) are [`a_put_away_window_whose_icon_stands_is_called_through_the_icon`]'s.
     ///
     /// The rows nobody can reach are here for the reason a total function has them at all. A
     /// minimised window does not hold the keyboard, so the hidden-and-focused rows describe no
@@ -551,6 +568,7 @@ mod tests {
                 exposed,
                 taskbar_is_auto_hidden,
                 icon_stands_while_hidden: false,
+                application_is_active: false,
             };
             visited.insert((focused, active, false, exposed, taskbar_is_auto_hidden));
             assert_eq!(
@@ -570,6 +588,7 @@ mod tests {
                             exposed,
                             taskbar_is_auto_hidden,
                             icon_stands_while_hidden: false,
+                            application_is_active: false,
                         };
                         visited.insert((focused, active, true, exposed, taskbar_is_auto_hidden));
                         assert_eq!(
@@ -592,12 +611,16 @@ mod tests {
     /// RED (0.4.11 plan row 15, part (c)) — **a put-away window whose icon stands is called to
     /// through the icon**: the Agents page's Mac row, *"Bounces the Dock icon when an agent
     /// finishes a turn in a window out of sight. Minimised windows get a desktop message."* The
-    /// sixteen hidden positions with the icon standing answer the covered window's pair — `Flash`
-    /// (the bounce) where the Dock is on the screen, `Toast` where it hides itself — whatever the
-    /// focus and exposure bits say, for the hidden bit's reason; and the icon is a Mac's alone.
+    /// thirty-two hidden positions with the icon standing answer the covered window's pair —
+    /// `Flash` (the bounce) where the Dock is on the screen, `Toast` where it hides itself —
+    /// whatever the focus and exposure bits say, for the hidden bit's reason; **and `Toast` while
+    /// Folio is the active application** (the review's M1), where the bounce is a no-op. The icon
+    /// is a Mac's alone.
     ///
     /// PLANT k15-P3: drop the icon arm from `desktop_reach` (a hidden window answers `Toast`
     /// again) - the put-away Mac window gets a desktop message instead of the bounce.
+    /// PLANT k15-P6: drop `!place.application_is_active` from the icon arm - a put-away window's
+    /// turn end bounces a Dock that does nothing while Folio is active, and reaches nobody.
     #[test]
     fn a_put_away_window_whose_icon_stands_is_called_through_the_icon() {
         use std::collections::HashSet;
@@ -607,29 +630,38 @@ mod tests {
             for active in [false, true] {
                 for exposed in [false, true] {
                     for taskbar_is_auto_hidden in [false, true] {
-                        let place = WindowPlace {
-                            focused,
-                            hidden: true,
-                            exposed,
-                            taskbar_is_auto_hidden,
-                            icon_stands_while_hidden: true,
-                        };
-                        visited.insert((focused, active, exposed, taskbar_is_auto_hidden));
-                        let expected = if taskbar_is_auto_hidden {
-                            Reach::Toast
-                        } else {
-                            Reach::Flash
-                        };
-                        assert_eq!(
-                            desktop_reach(active, place),
-                            expected,
-                            "a put-away window whose icon stands: {place:?} active={active}"
-                        );
+                        for application_is_active in [false, true] {
+                            let place = WindowPlace {
+                                focused,
+                                hidden: true,
+                                exposed,
+                                taskbar_is_auto_hidden,
+                                icon_stands_while_hidden: true,
+                                application_is_active,
+                            };
+                            visited.insert((
+                                focused,
+                                active,
+                                exposed,
+                                taskbar_is_auto_hidden,
+                                application_is_active,
+                            ));
+                            let expected = if taskbar_is_auto_hidden || application_is_active {
+                                Reach::Toast
+                            } else {
+                                Reach::Flash
+                            };
+                            assert_eq!(
+                                desktop_reach(active, place),
+                                expected,
+                                "a put-away window whose icon stands: {place:?} active={active}"
+                            );
+                        }
                     }
                 }
             }
         }
-        assert_eq!(visited.len(), 16);
+        assert_eq!(visited.len(), 32);
         assert_eq!(
             interruption(Reach::Flash, false),
             Interruption::FlashTheTaskbarButton,

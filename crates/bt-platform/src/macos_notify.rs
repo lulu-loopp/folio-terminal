@@ -702,6 +702,27 @@ pub fn flash_window(window: NativeWindow) {
     ATTENTION_REQUEST.store(request, Ordering::Relaxed);
 }
 
+/// **Whether Folio is the active application** (0.4.11 plan row 15, part (c), the review's M1) —
+/// `-[NSApplication isActive]`.
+///
+/// The fact [`flash_window`]'s no-op is about: the bounce does nothing while Folio is active, and
+/// a window put away by the red button, `Cmd+W` or Close Window leaves Folio active — its menu bar
+/// stays up — until the person clicks into another application. So
+/// `bt_app::notify::desktop_reach` answers the bounce for a put-away window only while this is
+/// `false`, and the desktop message while it is `true` (`willPresentNotification` shows it as a
+/// banner while Folio is in front).
+///
+/// **`true` off the main thread**, where AppKit may not be asked: of the two wrong answers, the
+/// desktop message reaches the person either way and the bounce would reach nobody while Folio is
+/// in front. Every caller is the window's own thread.
+#[must_use]
+pub fn application_is_active() -> bool {
+    let Some(mtm) = MainThreadMarker::new() else {
+        return true;
+    };
+    NSApplication::sharedApplication(mtm).isActive()
+}
+
 /// The number of the last bounce [`flash_window`] asked for; `0` when none is
 /// held. Main thread only in practice — both doors check the marker first.
 static ATTENTION_REQUEST: AtomicIsize = AtomicIsize::new(0);

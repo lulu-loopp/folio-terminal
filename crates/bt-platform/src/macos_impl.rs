@@ -109,7 +109,8 @@ use objc2_app_kit::{
     NSScreen, NSView, NSWindow, NSWindowButton, NSWindowDelegate, NSWindowDidBecomeKeyNotification,
     NSWindowDidEnterFullScreenNotification, NSWindowDidExitFullScreenNotification,
     NSWindowDidResignKeyNotification, NSWindowDidResizeNotification, NSWindowDidUpdateNotification,
-    NSWindowOcclusionState, NSWindowStyleMask, NSWindowTitleVisibility, NSWorkspace,
+    NSWindowOcclusionState, NSWindowStyleMask, NSWindowTitleVisibility,
+    NSWindowWillEnterFullScreenNotification, NSWindowWillExitFullScreenNotification, NSWorkspace,
     NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification, NSWorkspaceDidMountNotification,
     NSWorkspaceDidUnmountNotification,
 };
@@ -2034,43 +2035,79 @@ impl WindowButtonsObserver {
 ///
 /// A window ordered out of its full-screen Space leaves the Space standing, black and empty, until
 /// it comes back, so a put-away first leaves full screen and puts the window away once it is out.
-/// Leaving is AppKit's animation (`toggleFullScreen:` returns at its start), and its end is
-/// `NSWindowDidExitFullScreenNotification`: this watch is what hears it, records it and asks the
-/// loop for a turn, so the caller waits on the notification and on no clock.
+/// Going in and coming out are AppKit's animations (`toggleFullScreen:` returns at their start),
+/// and each one's end is a notification: this watch is what hears them, records them and asks the
+/// loop for a turn, so the caller waits on the notifications and on no clock.
 ///
-/// The reading starts from the style mask at the install (`NSWindowStyleMaskFullScreen`) and is
-/// kept by the two notifications after it, scoped to this window (`object:`); the leave sets
-/// [`crate::FullScreen::Leaving`] until the exit is heard, so a second ask while AppKit animates
-/// is not a second toggle (which would take the window back into full screen).
+/// **Every transition, and both of its ends** (the review's S1). The reading starts from the style
+/// mask at the install (`NSWindowStyleMaskFullScreen`) and is kept, scoped to this window
+/// (`object:`), by the four AppKit notifications — `WillEnter` gives
+/// [`crate::FullScreen::Entering`], `DidEnter` [`crate::FullScreen::On`], `WillExit`
+/// [`crate::FullScreen::Leaving`], `DidExit` [`crate::FullScreen::Off`] — and by the two failure
+/// notices the vendored winit's delegate posts (`windowDidFailToEnterFullScreen:` gives `Off`,
+/// `windowDidFailToExitFullScreen:` gives `On`; AppKit tells a failure to the delegate alone, and
+/// the delegate is winit's). Without the failure notices a reading could stay in a transition for
+/// good: measured on macOS 26 on 2026-11-30 (a probe outside Folio), a toggle asked during the
+/// exit animation is heard as `DidExit`, `WillEnter` and then the delegate's
+/// `windowDidFailToEnterFullScreen:` — no `DidEnter` ever follows.
+///
+/// **A second subscription to `DidEnter` and `DidExit` beside [`WindowButtonsWatch`]'s**, on
+/// purpose: that one re-measures the title bar's buttons and this one keeps the full-screen
+/// reading, and each owns its own observer for its own frame's life. Each notification therefore
+/// wakes the loop twice; both wakes are the same `AppEvent::WindowChromeChanged`, and the second
+/// finds nothing new to measure.
 pub struct FullScreenWatch {
     observer: Retained<FullScreenObserver>,
 }
 
 impl FullScreenWatch {
-    /// Subscribe for `window`'s two full-screen notifications; `wake` asks the loop for a turn.
+    /// Subscribe for `window`'s full-screen notifications — AppKit's four and the vendored winit
+    /// delegate's two failure notices; `wake` asks the loop for a turn.
     pub(crate) fn install(window: NativeWindow, wake: Rc<dyn Fn()>) -> Result<Self, String> {
         let (_mtm, ns_window) = window_for(window, "watching a window's full screen")?;
-        let on = ns_window
+        let state = if ns_window
             .styleMask()
-            .contains(NSWindowStyleMask::FullScreen);
+            .contains(NSWindowStyleMask::FullScreen)
+        {
+            crate::FullScreen::On
+        } else {
+            crate::FullScreen::Off
+        };
         let observer = FullScreenObserver::new(FullScreenReading {
             window: ns_window.retain(),
-            on: Cell::new(on),
-            leaving: Cell::new(false),
+            state: Cell::new(state),
             wake,
         });
         let centre = NSNotificationCenter::defaultCenter();
         // SAFETY: AppKit's own notification names, constants of the framework this process is
-        // linked against (the buttons watch above reads the same two).
+        // linked against (the buttons watch above reads two of them); the last two are the names
+        // the vendored winit's window delegate posts under (`window_delegate.rs`,
+        // `FOLIO_DID_FAIL_TO_ENTER_FULL_SCREEN` and `FOLIO_DID_FAIL_TO_EXIT_FULL_SCREEN`).
         let names = unsafe {
             [
+                (
+                    NSWindowWillEnterFullScreenNotification,
+                    sel!(folioWindowWillEnterFullScreen:),
+                ),
                 (
                     NSWindowDidEnterFullScreenNotification,
                     sel!(folioWindowEnteredFullScreen:),
                 ),
                 (
+                    ns_string!("FolioWindowDidFailToEnterFullScreenNotification"),
+                    sel!(folioWindowFailedToEnterFullScreen:),
+                ),
+                (
+                    NSWindowWillExitFullScreenNotification,
+                    sel!(folioWindowWillLeaveFullScreen:),
+                ),
+                (
                     NSWindowDidExitFullScreenNotification,
                     sel!(folioWindowLeftFullScreen:),
+                ),
+                (
+                    ns_string!("FolioWindowDidFailToExitFullScreenNotification"),
+                    sel!(folioWindowFailedToLeaveFullScreen:),
                 ),
             ]
         };
@@ -2089,29 +2126,33 @@ impl FullScreenWatch {
         Ok(Self { observer })
     }
 
-    /// The window's full screen as the notifications last left it, and `Leaving` from a
-    /// [`Self::leave`] to the exit's notification.
+    /// The window's full screen as the notifications last left it.
     #[must_use]
     pub fn state(&self) -> crate::FullScreen {
-        let reading = self.observer.ivars();
-        if reading.leaving.get() {
-            crate::FullScreen::Leaving
-        } else if reading.on.get() {
-            crate::FullScreen::On
-        } else {
-            crate::FullScreen::Off
-        }
+        self.observer.ivars().state.get()
     }
 
-    /// **Ask the window to leave full screen** — `toggleFullScreen:`, only while it is in full
-    /// screen and not already leaving.
-    pub fn leave(&self) {
+    /// **Ask the window to leave full screen** — `toggleFullScreen:`, only while it stands in full
+    /// screen ([`crate::FullScreen::On`]); a window on its way in or out, or out of it, is left as
+    /// it is and answers `Ok`, so a toggle never lands mid-transition (where it would take the
+    /// window back the way it came).
+    ///
+    /// **`Err` when AppKit did not start the exit.** `NSWindowWillExitFullScreenNotification` is
+    /// posted inside the call — measured on macOS 26 on 2026-11-30, a probe outside Folio:
+    /// `WillEnter` and `WillExit` both arrive before `toggleFullScreen:` returns — so a reading
+    /// still `On` when the call returns is a toggle AppKit dropped (the same probe found one asked
+    /// during the enter animation dropped without any notification at all). The caller then puts
+    /// the window away as it stands, the ordinary road.
+    pub fn leave(&self) -> Result<(), String> {
         let reading = self.observer.ivars();
-        if !reading.on.get() || reading.leaving.get() {
-            return;
+        if reading.state.get() != crate::FullScreen::On {
+            return Ok(());
         }
-        reading.leaving.set(true);
         reading.window.toggleFullScreen(None);
+        if reading.state.get() == crate::FullScreen::On {
+            return Err("AppKit did not start the window's exit from full screen".to_owned());
+        }
+        Ok(())
     }
 }
 
@@ -2129,11 +2170,9 @@ impl Drop for FullScreenWatch {
 /// the window's own thread.
 struct FullScreenReading {
     window: Retained<NSWindow>,
-    /// In full screen, as the last of the two notifications said (the style mask at the install
-    /// before either).
-    on: Cell<bool>,
-    /// Asked to leave and not yet out.
-    leaving: Cell<bool>,
+    /// Where the window stands, as the last notification said (the style mask at the install
+    /// before any).
+    state: Cell<crate::FullScreen>,
     /// How this observer asks the event loop for a turn — all an AppKit callback may do (X-4).
     wake: Rc<dyn Fn()>,
 }
@@ -2148,22 +2187,45 @@ define_class!(
     struct FullScreenObserver;
 
     impl FullScreenObserver {
-        /// The window has gone into full screen.
+        /// AppKit has begun taking the window into full screen.
+        #[unsafe(method(folioWindowWillEnterFullScreen:))]
+        fn will_enter(&self, _notification: Option<&NSNotification>) {
+            self.heard(crate::FullScreen::Entering);
+        }
+
+        /// The window has gone into full screen: a put-away that waited for the entry asks the
+        /// exit on the loop's next turn.
         #[unsafe(method(folioWindowEnteredFullScreen:))]
         fn entered(&self, _notification: Option<&NSNotification>) {
-            let reading = self.ivars();
-            reading.on.set(true);
-            (reading.wake)();
+            self.heard(crate::FullScreen::On);
+        }
+
+        /// The entry failed (the delegate's `windowDidFailToEnterFullScreen:`, passed on by the
+        /// vendored winit): the window stays on the desktop.
+        #[unsafe(method(folioWindowFailedToEnterFullScreen:))]
+        fn failed_to_enter(&self, _notification: Option<&NSNotification>) {
+            self.heard(crate::FullScreen::Off);
+        }
+
+        /// AppKit has begun taking the window out of full screen, whoever asked.
+        #[unsafe(method(folioWindowWillLeaveFullScreen:))]
+        fn will_leave(&self, _notification: Option<&NSNotification>) {
+            self.heard(crate::FullScreen::Leaving);
         }
 
         /// The window is out of full screen: AppKit's transition has ended, and a put-away that
         /// waited for it may go ahead on the loop's next turn.
         #[unsafe(method(folioWindowLeftFullScreen:))]
         fn left(&self, _notification: Option<&NSNotification>) {
-            let reading = self.ivars();
-            reading.on.set(false);
-            reading.leaving.set(false);
-            (reading.wake)();
+            self.heard(crate::FullScreen::Off);
+        }
+
+        /// The exit failed (the delegate's `windowDidFailToExitFullScreen:`, passed on by the
+        /// vendored winit): the window stays in full screen, and a put-away that waited for the
+        /// exit is dropped on the loop's next turn.
+        #[unsafe(method(folioWindowFailedToLeaveFullScreen:))]
+        fn failed_to_leave(&self, _notification: Option<&NSNotification>) {
+            self.heard(crate::FullScreen::On);
         }
     }
 
@@ -2176,6 +2238,13 @@ impl FullScreenObserver {
         // SAFETY: `NSObject`'s designated initializer, called on a fresh allocation whose ivars
         // are set.
         unsafe { msg_send![super(this), init] }
+    }
+
+    /// One notification heard: where the window now stands, and a turn asked for.
+    fn heard(&self, state: crate::FullScreen) {
+        let reading = self.ivars();
+        reading.state.set(state);
+        (reading.wake)();
     }
 }
 

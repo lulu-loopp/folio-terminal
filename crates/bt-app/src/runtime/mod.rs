@@ -34,7 +34,7 @@ pub(crate) mod search;
 mod settings;
 mod storage;
 pub(crate) mod tabs;
-pub(crate) use windows::AfterTheWait;
+pub(crate) use windows::{AfterTheWait, FullScreenWait};
 // The contrast theme's two readers outside this module: the boot's first reading and the
 // preference notice's (T-HIGH-CONTRAST).
 pub(crate) use diagnostics::{read_high_contrast, theme_in_force};

@@ -439,23 +439,27 @@ impl PlatformChrome {
     };
 }
 
-/// **Whether a window stands in the platform's full screen, and whether it is on its way out**
+/// **Whether a window stands in the platform's full screen, or is on its way in or out**
 /// (0.4.11 plan row 15, part (a); R10 of 2026-11-12, answered by the 87c hand check 10 of
-/// 2026-11-25) — [`CustomWindowFrame::full_screen`].
+/// 2026-11-25; the review's S1) — [`CustomWindowFrame::full_screen`].
 ///
 /// On macOS a window in full screen has a Space of its own, and a window ordered out of it leaves
 /// that Space standing, black and empty, until the window comes back: so a put-away first leaves
 /// full screen ([`CustomWindowFrame::leave_full_screen`]) and puts the window away once it is out.
-/// Leaving is AppKit's animation, and it ends with `NSWindowDidExitFullScreenNotification`; the
-/// state between the ask and that notification is [`Self::Leaving`], which is what a caller waits
-/// out. Windows has no full screen of this kind, and its windows answer [`Self::Off`].
+/// Going in and coming out are AppKit's animations, each begun by a "will" notification and ended
+/// by a "did" one — or by the delegate's failure call, which the vendored winit's delegate passes
+/// on (`vendor/winit/CHANGES-FOLIO.md`); the two states between are [`Self::Entering`] and
+/// [`Self::Leaving`], which is what a caller waits out. Windows has no full screen of this kind,
+/// and its windows answer [`Self::Off`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FullScreen {
     /// On the desktop: every window on Windows, and a Mac window in no full-screen Space.
     Off,
+    /// On its way into a full-screen Space: AppKit's transition is under way.
+    Entering,
     /// In a full-screen Space of its own.
     On,
-    /// Asked to leave full screen, and not out yet: AppKit's transition is under way.
+    /// On its way out of full screen, however that was asked: AppKit's transition is under way.
     Leaving,
 }
 
@@ -15967,6 +15971,32 @@ mod windows_impl {
         let _ = unsafe { FlashWindowEx(std::ptr::from_mut(&mut flash)) };
     }
 
+    /// **Whether this application is the one in front** (0.4.11 plan row 15, part (c), the
+    /// review's M1): the foreground window is one of this process's.
+    ///
+    /// The fact [`flash_window`]'s no-op is about, asked of the application rather than of one
+    /// window, as the Mac's twin asks it. `bt_app::notify::desktop_reach` reads it only for a
+    /// window whose icon stands while it is put away, which no window on Windows is (its taskbar
+    /// button goes with the hidden window); it is answered here so that the place's facts mean the
+    /// same thing on every platform.
+    #[must_use]
+    pub fn application_is_active() -> bool {
+        use windows::Win32::System::Threading::GetCurrentProcessId;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetForegroundWindow, GetWindowThreadProcessId,
+        };
+
+        // SAFETY: takes no arguments; a null answer (no foreground window, or one being
+        // activated) is a handle naming no window, which the next call answers with 0.
+        let foreground = unsafe { GetForegroundWindow() };
+        let mut process = 0_u32;
+        // SAFETY: the handle is not dereferenced (an invalid one is answered with 0), and the out
+        // parameter is a live local.
+        let thread = unsafe { GetWindowThreadProcessId(foreground, Some(&mut process)) };
+        // SAFETY: takes no arguments and answers for the calling process.
+        thread != 0 && process == unsafe { GetCurrentProcessId() }
+    }
+
     /// **Whether the shell's taskbar hides itself** (user ruling 2026-08-28).
     ///
     /// The one fact that decides whether the middle tier of `attention`'s three
@@ -21060,9 +21090,9 @@ pub use windows_impl::{
     Compositor, CustomWindowFrame, DirChange, DirWatch, DirWatchSet, FilePickKind, FolderPicker,
     ImagePicker, ImeSystemCaret, MathContextMenu, Notifier, SaveFilePicker, SeenBox,
     SystemSettingsWatch, Taskbar, a_box_would_be_seen, active_keyboard_layout,
-    adopt_parent_console, announce_explorer_menu_change, apartments_left, cancel_composition,
-    cjk_font_families, client_area_animation_enabled, clipboard_text, cloaked_from_attribute,
-    contacts_seen, current_thread_priority, current_user_registry_string,
+    adopt_parent_console, announce_explorer_menu_change, apartments_left, application_is_active,
+    cancel_composition, cjk_font_families, client_area_animation_enabled, clipboard_text,
+    cloaked_from_attribute, contacts_seen, current_thread_priority, current_user_registry_string,
     current_user_registry_subkeys, detach_console, directory_folds_case, documents_directory,
     dpi_at, exposed_from_probe, exposure_probe_points, file_product_version, flash_window,
     get_dpi_for_window, get_window_rect, get_work_area, hide_every_window_of_this_process,
@@ -21793,14 +21823,16 @@ mod macos_notify;
 
 #[cfg(target_os = "macos")]
 pub use macos_notify::{
-    Notifier, Taskbar, flash_window, stop_flashing_window, taskbar_is_auto_hidden,
+    Notifier, Taskbar, application_is_active, flash_window, stop_flashing_window,
+    taskbar_is_auto_hidden,
 };
 
 /// **The same four, on a platform with neither a notification centre nor a
 /// Dock** (M1-1, M4-6).
 #[cfg(all(not(windows), not(target_os = "macos")))]
 pub use portable_impl::{
-    Notifier, Taskbar, flash_window, stop_flashing_window, taskbar_is_auto_hidden,
+    Notifier, Taskbar, application_is_active, flash_window, stop_flashing_window,
+    taskbar_is_auto_hidden,
 };
 
 /// **The application's own lifecycle**, on every platform (M3-1).
@@ -23768,9 +23800,11 @@ mod macos_notification_backend_tests {
     /// The gate every door in the portable arm now stands behind.
     const NEITHER: &str = "#[cfg(not(any(windows, target_os = \"macos\")))]";
 
-    /// **The free functions M4-6 moved**, and the flash's undo ticket 62 added
-    /// beside them, in the order the re-export lists spell them.
-    const DOORS: [&str; 3] = [
+    /// **The free functions M4-6 moved**, the flash's undo ticket 62 added
+    /// beside them, and the active application the flash is a no-op for (0.4.11
+    /// plan row 15, part (c)), in the order the re-export lists spell them.
+    const DOORS: [&str; 4] = [
+        "application_is_active",
         "flash_window",
         "stop_flashing_window",
         "taskbar_is_auto_hidden",
@@ -23999,6 +24033,13 @@ mod macos_notification_backend_tests {
             )
             .contains("MainThreadMarker::new()"),
             "the flash answers nothing, so it checks the marker and returns",
+        );
+        assert!(
+            source_test::body(
+                &ItemQuery::function("application_is_active").in_module("crate::macos_notify")
+            )
+            .contains("MainThreadMarker::new()"),
+            "the active application is AppKit's to answer, on the main thread",
         );
     }
 }
@@ -30411,3 +30452,66 @@ pub use exchange::{
 #[cfg(any(test, feature = "trust-harness"))]
 #[doc(hidden)]
 pub mod loopback_server;
+
+/// **A failed full-screen transition reaches the watch under the name it observes** (0.4.11 plan
+/// row 15, part (a), the review's S1).
+///
+/// AppKit tells a failed transition to the window's delegate alone; the delegate is the vendored
+/// winit's, and it passes each failure on as a notification of Folio's own naming
+/// (`vendor/winit/CHANGES-FOLIO.md`), which `macos_impl::FullScreenWatch` observes. The two sides
+/// are two crates and neither compiles against the other's spelling, so this holds the spellings
+/// to each other from the text, on every host.
+#[cfg(test)]
+mod full_screen_failure_notice_tests {
+    use std::path::Path;
+
+    /// The two names, as both sides spell them.
+    const NAMES: [&str; 2] = [
+        "FolioWindowDidFailToEnterFullScreenNotification",
+        "FolioWindowDidFailToExitFullScreenNotification",
+    ];
+
+    fn text(relative: &str) -> String {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(relative);
+        std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+    }
+
+    /// RED — **each failure call posts its notice, under the name the watch observes.**
+    ///
+    /// MUTATION: respell either name on either side, or drop the delegate's
+    /// `windowDidFailToExitFullScreen:` or its post, and this names which.
+    #[test]
+    fn the_delegate_posts_each_failure_under_the_name_the_watch_observes() {
+        let delegate = text("../../vendor/winit/src/platform_impl/macos/window_delegate.rs");
+        let watch = text("src/macos_impl.rs");
+        for name in NAMES {
+            assert!(
+                delegate.contains(&format!("\"{name}\"")),
+                "the vendored delegate does not post `{name}`"
+            );
+            assert!(
+                watch.contains(&format!("ns_string!(\"{name}\")")),
+                "the full-screen watch does not observe `{name}`"
+            );
+        }
+        for selector in [
+            "#[method(windowDidFailToEnterFullScreen:)]",
+            "#[method(windowDidFailToExitFullScreen:)]",
+        ] {
+            assert!(
+                delegate.contains(selector),
+                "the vendored delegate does not answer {selector}"
+            );
+        }
+        for post in [
+            "self.post_full_screen_failure(FOLIO_DID_FAIL_TO_ENTER_FULL_SCREEN);",
+            "self.post_full_screen_failure(FOLIO_DID_FAIL_TO_EXIT_FULL_SCREEN);",
+        ] {
+            assert_eq!(
+                delegate.matches(post).count(),
+                1,
+                "the failure call does not post its notice: {post}"
+            );
+        }
+    }
+}

@@ -339,10 +339,9 @@ impl CustomWindowFrame {
         })
     }
 
-    /// **Whether this window is in full screen, or on its way out of it** (0.4.11 plan row 15,
-    /// part (a); [`crate::FullScreen`]). On macOS the watch's reading — set by AppKit's
-    /// `NSWindowDidEnterFullScreenNotification` and `NSWindowDidExitFullScreenNotification`, and
-    /// [`crate::FullScreen::Leaving`] from [`Self::leave_full_screen`] to the second of them;
+    /// **Whether this window is in full screen, or on its way in or out** (0.4.11 plan row 15,
+    /// part (a); [`crate::FullScreen`]). On macOS the watch's reading — set by AppKit's four
+    /// full-screen notifications and the vendored winit delegate's two failure notices;
     /// elsewhere [`crate::FullScreen::Off`], a window with no full-screen Space to stand in.
     #[must_use]
     pub fn full_screen(&self) -> crate::FullScreen {
@@ -354,13 +353,14 @@ impl CustomWindowFrame {
     }
 
     /// **Leave full screen** (0.4.11 plan row 15, part (a)): on macOS `-[NSWindow
-    /// toggleFullScreen:]`, asked once — a window already leaving, or not in full screen, is left
-    /// as it is — and the watch wakes the loop when AppKit says the window is out. Nothing to leave
-    /// elsewhere.
+    /// toggleFullScreen:]`, asked only of a window standing in full screen — one on its way in or
+    /// out, or not in full screen, is left as it is — and the watch wakes the loop when AppKit says
+    /// the window is out. `Err` when AppKit did not start the exit (the watch's `leave`). Nothing
+    /// to leave elsewhere.
     pub fn leave_full_screen(&self) -> Result<(), String> {
         #[cfg(target_os = "macos")]
         if let Some(watch) = &self.full_screen {
-            watch.leave();
+            return watch.leave();
         }
         Ok(())
     }
@@ -1408,6 +1408,18 @@ pub fn install_window_class_background(
 #[cfg(not(any(windows, target_os = "macos")))]
 pub fn flash_window(window: NativeWindow) {
     let _ = window;
+}
+
+/// Whether this application is the one in front. `-[NSApplication isActive]`; 0.4.11 plan row 15,
+/// part (c).
+///
+/// **Off on macOS**, where the arm in `macos_notify` asks AppKit. Here `false`: no window's icon
+/// stands while it is put away (a put-away window has no way back here, part 87c), and that is the
+/// one place `bt_app::notify::desktop_reach` reads it.
+#[cfg(not(any(windows, target_os = "macos")))]
+#[must_use]
+pub fn application_is_active() -> bool {
+    false
 }
 
 /// Take back a flash. `NSApp.cancelUserAttentionRequest:`; ticket 62.

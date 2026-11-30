@@ -54,6 +54,21 @@ pub(crate) enum AfterTheWait {
     EndTheRunWith(WindowId),
 }
 
+/// **Which of AppKit's full-screen transitions a held put-away waits on** (0.4.11 plan row 15,
+/// part (a); the review's S1): [`Runtime::leave_full_screen_before_the_put_away`] holds the close
+/// with one, and [`Runtime::the_full_screen_put_away_goes_on`] lets the close go, or drops it,
+/// when that transition has ended.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum FullScreenWait {
+    /// The window was on its way into full screen when the close came: once it is in, the re-run
+    /// asks the exit; if the entry failed, the re-run puts it away from the desktop.
+    TheEntry,
+    /// The window was on its way out of full screen — the close's own exit, or one the person
+    /// started — when the close came: once it is out, the re-run puts it away; if it is still in
+    /// full screen when the exit ends, the close is dropped.
+    TheExit,
+}
+
 impl<B: Backend> Runtime<'_, B> {
     pub(crate) fn give_foreground_with_retry(&self) -> Result<()> {
         take_owned_keyboard_focus(&self.window.window)
@@ -954,49 +969,87 @@ impl<B: Backend> Runtime<'_, B> {
     }
 
     /// **A put-away of a window in full screen waits for the window to leave it** (0.4.11 plan row
-    /// 15, part (a); R10 of 2026-11-12, answered by the 87c hand check 10 of 2026-11-25): a Mac
-    /// window ordered out of its full-screen Space leaves the Space standing, black and empty, so
-    /// the put-away asks the frame to leave full screen and waits — `true`, nothing put away yet,
-    /// the close's arrival kept for the re-run — until the frame says the window is out
-    /// ([`Self::the_full_screen_put_away_goes_on`]). The exit is AppKit's animation, and its end is
-    /// a notification that wakes the loop: the wait is on that, and on no clock.
+    /// 15, part (a); R10 of 2026-11-12, answered by the 87c hand check 10 of 2026-11-25; the
+    /// review's S1): a Mac window ordered out of its full-screen Space leaves the Space standing,
+    /// black and empty, so the put-away waits — `true`, nothing put away yet, the close's arrival
+    /// kept for the re-run — for AppKit's transition to end, as the frame reads it
+    /// ([`bt_platform::FullScreen`]); [`Self::the_full_screen_put_away_goes_on`] lets the close go
+    /// or drops it then. The transitions are AppKit's animations, and their ends are notifications
+    /// that wake the loop: the wait is on them, and on no clock.
     ///
-    /// Asked once: a close that arrives while the window is still leaving waits with the first. A
-    /// refused leave is said, and the window is put away as it stands (`false`). A window not in
-    /// full screen — every window on Windows — answers `false` and is put away at once.
+    /// * **In full screen:** the exit is asked and the close waits for it. **An exit AppKit did
+    ///   not start** (`CustomWindowFrame::leave_full_screen`'s `Err`: no `WillExit` inside the
+    ///   toggle, which is how AppKit answers a toggle it drops) is said, and the window is put away
+    ///   as it stands (`false`), the ordinary road — no wait is left for a later turn to spend.
+    /// * **On its way out** — the close's own exit, or one the person started: the close waits
+    ///   with it, and no second exit is asked, which mid-transition would take the window back in.
+    /// * **On its way in:** the close waits for the entry; the re-run then asks the exit, since a
+    ///   window ordered out mid-entry leaves its new Space behind as one in full screen does.
+    /// * **On the desktop** — every window on Windows — `false`, put away at once.
     fn leave_full_screen_before_the_put_away(&mut self) -> bool {
         let frame = &self.window.custom_window_frame;
-        match frame.full_screen() {
+        let wait = match frame.full_screen() {
             bt_platform::FullScreen::Off => return false,
             bt_platform::FullScreen::On => {
                 if let Err(error) = frame.leave_full_screen() {
-                    self.window
-                        .window
-                        .note(&format!("BT_PUT_AWAY the full screen: {error}"));
+                    self.window.window.note(&format!(
+                        "BT_PUT_AWAY the full screen: {error}; the window is put away as it stands"
+                    ));
                     return false;
                 }
                 self.window
                     .window
                     .note("BT_PUT_AWAY the window leaves full screen first; it is put away when it is out");
+                FullScreenWait::TheExit
             }
-            bt_platform::FullScreen::Leaving => {}
-        }
-        self.window.put_away_after_full_screen = true;
+            bt_platform::FullScreen::Leaving => FullScreenWait::TheExit,
+            bt_platform::FullScreen::Entering => {
+                if self.window.put_away_after_full_screen.is_none() {
+                    self.window.window.note(
+                        "BT_PUT_AWAY the window is entering full screen; it leaves it once it is \
+                         in, and is put away when it is out",
+                    );
+                }
+                FullScreenWait::TheEntry
+            }
+        };
+        self.window.put_away_after_full_screen = Some(wait);
         true
     }
 
-    /// **Whether a put-away that waited for full screen's end may go on now** (0.4.11 plan row 15,
-    /// part (a)): `true` once, on the first turn the frame reads the window out of full screen;
-    /// the caller re-runs the close it held (`FolioApp::settle_close_waits`). `false` while the
-    /// exit is under way and for a window no put-away waits on.
+    /// **Whether a put-away that waited for a full-screen transition may go on now** (0.4.11
+    /// plan row 15, part (a); the review's S1): `true` once, on the first turn the frame reads the
+    /// transition it waited on ended — out of full screen after an exit, in it or back on the
+    /// desktop after an entry. The caller re-runs the close it held
+    /// (`FolioApp::settle_close_waits`), which asks the exit of a window now in full screen.
+    /// `false` while the transition runs, and for a window no put-away waits on.
+    ///
+    /// **An exit that ends in full screen drops the close** (`false`, the hold and the close's
+    /// arrival gone, and said): AppKit failed the exit (`windowDidFailToExitFullScreen:`, which
+    /// the vendored winit's delegate passes on), or the window went back into full screen — a
+    /// different gesture, which the old close does not outlive. Kept, the close would put the
+    /// window away whenever the person next left full screen, minutes later perhaps. The person's
+    /// next close is asked afresh.
     pub(crate) fn the_full_screen_put_away_goes_on(&mut self) -> bool {
-        if !self.window.put_away_after_full_screen
-            || self.window.custom_window_frame.full_screen() != bt_platform::FullScreen::Off
-        {
+        use bt_platform::FullScreen;
+        let Some(wait) = self.window.put_away_after_full_screen else {
             return false;
+        };
+        let goes_on = match (wait, self.window.custom_window_frame.full_screen()) {
+            (FullScreenWait::TheEntry, FullScreen::Entering | FullScreen::Leaving)
+            | (FullScreenWait::TheExit, FullScreen::Leaving) => return false,
+            (FullScreenWait::TheEntry, FullScreen::On | FullScreen::Off)
+            | (FullScreenWait::TheExit, FullScreen::Off) => true,
+            (FullScreenWait::TheExit, FullScreen::On | FullScreen::Entering) => false,
+        };
+        self.window.put_away_after_full_screen = None;
+        if !goes_on {
+            let _ = self.take_close_asked();
+            self.window
+                .window
+                .note("BT_PUT_AWAY the window stayed in full screen; the close it held is dropped");
         }
-        self.window.put_away_after_full_screen = false;
-        true
+        goes_on
     }
 
     /// **Store the reader's answer about `Keep running when closed`** (0.4.10 plan row 87, part

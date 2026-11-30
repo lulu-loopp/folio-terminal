@@ -965,8 +965,23 @@ mod tests {
     ///
     /// PLANT k10-P1: say `refused_line`'s reason alone (drop the parenthesis) — the log line no
     /// longer names the card a person saw.
+    ///
+    /// And both of the module's refusers say the line `refused_line` makes, with the stop they
+    /// answer (the review's N8): `statement_refused` for a statement's own refusal and
+    /// `refused_with` for a file refused before it is read.
     #[test]
     fn a_statement_refusal_line_names_the_card_it_is_reported_as() {
+        use crate::test_support::{free_fn_body, squeezed};
+        assert!(
+            squeezed(free_fn_body("statement_refused"))
+                .contains("note(&refused_line(&refusal.to_string(),stop));"),
+            "a statement's refusal is said through `refused_line`"
+        );
+        assert!(
+            squeezed(free_fn_body("refused_with"))
+                .contains("note(&refused_line(why,Stop::StatementRefused));"),
+            "a file refused before it is read is said through `refused_line`"
+        );
         let differs = StatementError::AssetDiffers("the image is 3 bytes".to_owned());
         assert_eq!(
             refused_line(&differs.to_string(), Stop::Sums),
