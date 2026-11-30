@@ -23435,8 +23435,9 @@ fn attention_delivery(
 // name in front of `tabs` that no caller reads back.
 ///
 /// **Answers whether a pane's agent record changed** (row 195), which the caller owes the layout a
-/// write for: a turn-end message that names its session is heard by the pane it came from
-/// ([`agent_resume::AgentAccount::hear`]).
+/// write for: a turn-end or session-start message that names its session is heard by the pane it
+/// came from ([`agent_resume::AgentAccount::hear`]), and a session end the person chose clears it
+/// ([`agent_resume::AgentAccount::ended`], 0.4.11 plan row 19).
 #[allow(clippy::too_many_arguments)]
 fn deliver_attention(
     tabs: &mut [TabState],
@@ -23496,18 +23497,36 @@ fn deliver_attention(
                     &message.event,
                 )],
             );
-            // **Any hook from the pane says its resumed agent ran** (row 195, review N3) — a
-            // submitted prompt as much as a finished turn — so its end is no failed resume.
-            leaf.agent.spoke();
-            // What the pane's program makes it, asked once for the two accounts below.
+            // **Any hook from the pane says its resumed agent ran** (row 195, review N3) — the
+            // session's own start first of all (0.4.11 plan row 19), a submitted prompt as much as
+            // a finished turn — so its end is no failed resume. All but a session end nobody is
+            // known to have chosen, which a resume the vendor refused sends too.
+            if !matches!(asks.session, Some(attention_map::SessionStep::EndedUnsaid)) {
+                leaf.agent.spoke();
+            }
+            // What the pane's program makes it, asked once for the accounts below.
             let child = leaf
                 .agent
                 .child(leaf.launch.program.as_deref(), leaf.session.command_marks());
-            // **The session the turn ended in, heard by the pane it ended in** (row 195).
+            // **The session the agent is in, heard by the pane it is in**: at its start (row 19),
+            // which stays open until its end is heard, and at the end of each of its turns (row
+            // 195).
             if let Some(heard) = &message.resume
                 && let Some(vendor) = agent_resume::vendor(&message.family)
             {
-                recorded |= leaf.agent.hear(vendor, heard, child);
+                recorded |= if asks.session == Some(attention_map::SessionStep::Started) {
+                    leaf.agent.started(vendor, heard, child)
+                } else {
+                    leaf.agent.hear(vendor, heard, child)
+                };
+            }
+            // **And the person ending it** (row 19): a `/clear` or `/resume` closes its start, and
+            // a `/exit` its record too.
+            if let Some(attention_map::SessionStep::Ended(how)) = asks.session
+                && let Some(ended) = &message.ended
+                && let Some(vendor) = agent_resume::vendor(&message.family)
+            {
+                recorded |= leaf.agent.ended(vendor, how, &ended.id, child);
             }
             // **And the turn itself, which is what an agent pane's blue dot is read from**
             // (row 75): ended, begun, or reported in from inside one.

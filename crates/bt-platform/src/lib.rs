@@ -10113,6 +10113,11 @@ pub mod trust;
 #[doc(hidden)]
 pub mod trust_harness;
 
+/// **How a test that cannot run where it is says so** (0.4.11 plan row 8): one
+/// `SKIPPED <test>: <reason>` line on the test's own output. Tests only.
+#[cfg(test)]
+mod probe_skip;
+
 /// **The effects of an update transaction** — durable writes and moves, the
 /// registry flush and the two locks on the installation home (ticket U-11;
 /// `docs/plans/design/self-update-2026-09-16.md` revision (b), §(b).2, F-6,

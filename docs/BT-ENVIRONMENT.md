@@ -235,8 +235,9 @@ set on the copy of their own test binary whose standard error is that same file:
 only those tests' child halves read them, and they write one line or two into
 that file. `BT_TRUST_RELEASE_TAG` names the release (`v0.4.5-preview`)
 `bt-platform`'s ignored `trust::tests::the_released_windows_assets_carry_an_identity_oid`
-downloads to read real signatures from (E-6); unset or empty, it asks GitHub for the
-latest release. It downloads into the temporary folder and writes nothing else.
+downloads to hold to its release statement and read real signatures from (E-6); unset or
+empty, it asks GitHub for the latest release. It downloads into the temporary folder and
+writes nothing else.
 `BT_ELEVATED_HOST_TEST_LINE` and `BT_ELEVATED_HOST_TEST_ANSWER` carry the host line
 (the words the launch would hand `ShellExecuteExW`) and an answer file that `bt-platform`'s
 `elevated_pipe::tests::an_honest_host_and_parent_authenticate_by_kernel_pid_and_capability`
@@ -246,7 +247,8 @@ half reads them, and it writes one line into that file. `BT_ELEVATED_PIPE_VM_ROW
 `observe`), the guest folder its `row.txt` (and for `observe`, `line.txt`) is written to,
 and the `folio.exe` the `launch` row starts, for `bt-platform`'s ignored
 `elevated_pipe::tests::vm_row`, which only the clean-VM harness runs: it performs a real
-`runas` launch. `BT_MATH_STACK_CHILD` carries `<shape index>:<stack bytes>` to the copy of
+`runas` launch, and without `BT_ELEVATED_PIPE_VM_ROW` it prints a `SKIPPED` line naming the
+variable and does nothing. `BT_MATH_STACK_CHILD` carries `<shape index>:<stack bytes>` to the copy of
 `bt-math`'s own test binary that `tests::every_recursive_shape_renders_at_the_limit_on_a_quarter_of_the_worker_stack`
 and its whole-stack twin start once per shape (plan row 74), and `BT_BACKTRACE_REPORT_TEST_CHILD`
 marks the copy of `bt-app`'s test binary that `tests::a_contained_panics_report_names_this_crates_frame_by_file_and_line`

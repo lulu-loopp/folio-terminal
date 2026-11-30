@@ -212,9 +212,11 @@ impl<B: Backend> Runtime<'_, B> {
                 if let Some(fallback) = successor.session.life.take_spawn_fallback() {
                     exit_diagnostics::say_spawn_fallback(seat.0, &fallback, diagnostics::note);
                 }
-                self.window.tabs[tab_index]
-                    .sessions
-                    .insert(seat, *successor);
+                crate::runtime::terminal::take_the_seat(
+                    &mut self.window.tabs[tab_index].sessions,
+                    seat,
+                    *successor,
+                );
                 Ok(())
             }
         }
@@ -329,7 +331,11 @@ impl<B: Backend> Runtime<'_, B> {
                 if tab_index == self.window.active_tab {
                     self.replace_restarted_shell(seat, born)?;
                 } else {
-                    self.window.tabs[tab_index].sessions.insert(seat, born);
+                    crate::runtime::terminal::take_the_seat(
+                        &mut self.window.tabs[tab_index].sessions,
+                        seat,
+                        born,
+                    );
                 }
             }
         }
