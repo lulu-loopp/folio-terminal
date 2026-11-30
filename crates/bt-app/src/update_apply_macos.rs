@@ -2296,9 +2296,10 @@ pub(crate) fn verify_restored_here(bundle: &Path) -> Result<(), String> {
 /// child this process lets go of (`detached_command`: none of its standard
 /// streams): `open` returns once LaunchServices has the launch, and is not
 /// waited on. Uncontained on purpose ([`OPEN`]): the build it relaunches
-/// outlives this process.
-pub(crate) fn open_bundle(bundle: &Path, args: &[OsString]) -> io::Result<()> {
-    let mut open = bt_platform::detached_command(OPEN);
+/// outlives this process. `open`'s own failure text goes to `log`, the road's
+/// log, when one is named ([`open_command`]).
+pub(crate) fn open_bundle(bundle: &Path, args: &[OsString], log: Option<&Path>) -> io::Result<()> {
+    let mut open = open_command(Path::new(OPEN), log);
     open.arg("-n").arg("-a").arg(bundle);
     if !args.is_empty() {
         open.arg("--args").args(args);
@@ -2311,17 +2312,48 @@ pub(crate) fn open_bundle(bundle: &Path, args: &[OsString]) -> io::Result<()> {
 /// held ([`Launch`]) — `open -W` returns when
 /// the application it opened ends. Uncontained on purpose ([`OPEN`]): the
 /// trial must outlive the applier, so the helper is ended only by its own
-/// handle when the watch lets it go.
+/// handle when the watch lets it go. `open`'s own failure text goes to `log`,
+/// the road's log, when one is named ([`open_command`]).
 ///
 /// # Errors
 /// `open` could not be started.
-pub(crate) fn open_trial(bundle: &Path, args: &[OsString]) -> io::Result<Launch> {
-    let mut open = bt_platform::detached_command(OPEN);
+pub(crate) fn open_trial(
+    bundle: &Path,
+    args: &[OsString],
+    log: Option<&Path>,
+) -> io::Result<Launch> {
+    open_trial_by(Path::new(OPEN), bundle, args, log)
+}
+
+/// [`open_trial`] with `open` the program at `open` — [`OPEN`] in the product,
+/// a stand-in in a test.
+pub(crate) fn open_trial_by(
+    open: &Path,
+    bundle: &Path,
+    args: &[OsString],
+    log: Option<&Path>,
+) -> io::Result<Launch> {
+    let mut open = open_command(open, log);
     open.arg("-n").arg("-W").arg("-a").arg(bundle);
     if !args.is_empty() {
         open.arg("--args").args(args);
     }
     open.spawn().map(Launch::of)
+}
+
+/// **The command `open` is started with** (0.4.11 plan row 13): the door for
+/// a child this process lets go of, with `open`'s standard error appended to
+/// `log` when the road has one (`bt_platform::detached_command_saying_into`).
+/// `open` writes nothing but its refusal (`LSOpen… failed with error -10810`,
+/// "Unable to find application …"), and LaunchServices hands none of `open`'s
+/// streams to the application it opens, so the launch is the same either way;
+/// only the reason for a failed one is kept. With no log named yet, standard
+/// error is the null device, as for every other child let go of.
+fn open_command(open: &Path, log: Option<&Path>) -> std::process::Command {
+    match log {
+        Some(log) => bt_platform::detached_command_saying_into(open, log),
+        None => bt_platform::detached_command(open),
+    }
 }
 
 /// This process's own world.
@@ -2333,9 +2365,11 @@ struct Machine {
 
 impl Hands for Machine {
     /// **One writer per line** (0.4.7 ticket U-42d; 0.4.6's D-11): the log
-    /// once one is named, standard error only before — the applier's standard
-    /// error is the `diagnostics.log` of the Folio that started it, so both
-    /// wrote every line twice.
+    /// once one is named, standard error only before. Until 2026-11-25 the
+    /// applier's standard error was the `diagnostics.log` of the Folio that
+    /// started it, so both wrote every line twice; since
+    /// `bt_platform::detached_command` it is the null device, and the log is the
+    /// only place a line reaches.
     fn say(&mut self, line: &str) {
         match &self.log {
             Some((log, _)) => {
@@ -2356,7 +2390,11 @@ impl Hands for Machine {
     }
 
     fn launch_trial(&mut self, bundle: &Path, args: &[OsString]) -> io::Result<Launch> {
-        open_trial(bundle, args)
+        open_trial(
+            bundle,
+            args,
+            self.log.as_ref().map(|(log, _)| log.as_path()),
+        )
     }
 
     fn acknowledged(&mut self, worker: Option<&WorkerCtx>, data: &Path) -> bool {
@@ -2370,7 +2408,11 @@ impl Hands for Machine {
 
 impl World for Machine {
     fn relaunch(&mut self, bundle: &Path, args: &[OsString]) -> io::Result<()> {
-        open_bundle(bundle, args)
+        open_bundle(
+            bundle,
+            args,
+            self.log.as_ref().map(|(log, _)| log.as_path()),
+        )
     }
 }
 

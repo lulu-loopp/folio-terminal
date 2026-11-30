@@ -18,6 +18,10 @@ All notable changes to Folio are recorded here. The format follows
 - When an update stops before it is ready, `diagnostics.log` now says why in one line, naming the check that stopped it, such as the new build's code signature; before, for most reasons only the card said that the update had stopped. <!-- zh: 更新在准备就绪前停止时，`diagnostics.log` 现在会用一行说明原因，指出让它停止的检查，例如新版本的代码签名；以前，多数情况下只有卡片显示更新已停止。 -->
 - On Windows, `uninstall.cmd` run by another program that holds what it starts and does not let it go (PowerShell's `Start-Process -Wait`, for one) now removes Folio's program files too; before, it removed the agent hooks, the PowerShell profile line and the sign-in entry, then stopped with the files left. Where that program would also end the remover when it closes, the uninstaller now changes nothing and says to run `uninstall.cmd` from File Explorer or a console window of its own. <!-- zh: 在 Windows 上，由另一个程序启动、且该程序会把它启动的进程留在身边不放（例如 PowerShell 的 `Start-Process -Wait`）时，`uninstall.cmd` 现在也会移除 Folio 的程序文件；以前，它移除了代理钩子、PowerShell 配置文件中的那一行和登录启动项后就停下，程序文件留在原处。如果该程序关闭时还会结束移除程序，卸载程序现在不做任何更改，并提示从文件资源管理器或单独的控制台窗口运行 `uninstall.cmd`。 -->
 
+### Internal
+
+- On macOS, when an update's `open` of the new or the old Folio fails, its reason (such as `LSOpenURLsWithRole() failed with error -10810`) is written to `diagnostics.log` again; since 0.4.10 it was lost. <!-- zh: 在 macOS 上，更新用 `open` 打开新版或旧版 Folio 失败时，失败原因（例如 `LSOpenURLsWithRole() failed with error -10810`）重新写入 `diagnostics.log`；自 0.4.10 起它会丢失。 -->
+
 ## 0.4.10-preview — 2026-11-25
 
 This version carries the work of 0.4.9, which was not published. <!-- zh: 本版本同时包含为 0.4.9 所做的改动；0.4.9 没有公开发布。 -->

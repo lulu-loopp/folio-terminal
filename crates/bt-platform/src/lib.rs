@@ -3491,9 +3491,11 @@ pub fn quiet_command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Comm
 /// input slot. With nothing at that value the start fails with `ERROR_INVALID_HANDLE` (6); with
 /// an ETW registration there, which cannot be duplicated, with `ERROR_NOT_SUPPORTED` (50); any
 /// other object is handed to the child as its input. Both refusals stopped an update's restart
-/// on the clean machine. A child this process lets go of reads no input and writes its lines into
-/// its log by name, so it is given nothing of this process's: the null device, opened afresh for
-/// each stream.
+/// on the clean machine. Folio's own image and its applier, let go of, read no input and write
+/// their lines into their log by name, so they are given nothing of this process's: the null
+/// device, opened afresh for each stream. A system tool whose failure text is its only word —
+/// macOS's `open` — is started through [`detached_command_saying_into`], which gives its standard
+/// error a file this process opens by name for it.
 ///
 /// **No other creation flag.** `CREATE_NO_WINDOW` stays, [`quiet_command`]'s rule: a console
 /// program started here gets a console of its own with no window, never this process's.
@@ -3514,6 +3516,84 @@ pub fn detached_command(program: impl AsRef<std::ffi::OsStr>) -> std::process::C
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
     command
+}
+
+/// **[`detached_command`] for a child whose failure text must be kept**: standard input and
+/// output are the null device, and standard error is the file at `log`, opened here by name for
+/// appending (and made when it is not there) — macOS's `open`, whose refusal (`LSOpen… failed
+/// with error -10810`, "Unable to find application …") is its only word, and whose road's lines
+/// are in that log (0.4.11 plan row 13). Before the door, `open` inherited the applier's standard
+/// error, which was the starting Folio's `diagnostics.log`; since it, that text went to the null
+/// device.
+///
+/// It does not reopen the hole [`detached_command`] closed. That hole is `std`'s
+/// `Stdio::inherit`, which reads this process's standard slots and duplicates whatever handle
+/// value it finds there, a closed or reused one included. Here no slot is read: the child is
+/// handed a duplicate of a file this process has just opened and still holds, the same as any
+/// redirection to a named file. A log that cannot be opened leaves standard error the null
+/// device: the start never waits on, or fails for, its own diagnostics.
+#[must_use]
+pub fn detached_command_saying_into(
+    program: impl AsRef<std::ffi::OsStr>,
+    log: &std::path::Path,
+) -> std::process::Command {
+    let mut command = detached_command(program);
+    if let Ok(file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log)
+    {
+        command.stderr(file);
+    }
+    command
+}
+
+#[cfg(test)]
+mod detached_command_saying_into_tests {
+    use super::*;
+
+    /// Set in the helper: write the marker line to standard error, then end with exit 1.
+    const SAYS: &str = "BT_DETACHED_SAYING_INTO_HELPER";
+
+    /// RED (0.4.11 plan row 13) — **a child started through the door that keeps its failure text
+    /// leaves that text in the log, after what was there**: a copy of this test binary that
+    /// writes one line to standard error and exits 1, as a failed `open` does, started with the
+    /// log named. The log's earlier line stays first (an append, not a truncation), and the
+    /// child's standard input and output are still not this process's.
+    ///
+    /// MUTATION: `detached_command_saying_into` returns `detached_command(program)` unchanged;
+    /// the child's line is not in the log.
+    #[test]
+    fn a_detached_child_saying_into_a_log_appends_its_failure_text() {
+        if let Some(line) = std::env::var_os(SAYS) {
+            use std::io::Write as _;
+            let mut error = std::io::stderr();
+            let _ = writeln!(error, "{}", line.to_string_lossy());
+            let _ = error.flush();
+            std::process::exit(1);
+        }
+        let root = bt_testpath::temp_path("folio-detached-saying-into");
+        std::fs::create_dir_all(&root).unwrap();
+        let log = root.join("diagnostics.log");
+        std::fs::write(&log, "an earlier line\n").unwrap();
+        let status = detached_command_saying_into(std::env::current_exe().unwrap(), &log)
+            .args([
+                "--exact",
+                "detached_command_saying_into_tests::a_detached_child_saying_into_a_log_appends_its_failure_text",
+                "--nocapture",
+            ])
+            .env(SAYS, "LSOpenURLsWithRole() failed with error -10810 (a stand-in)")
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(1));
+        let text = std::fs::read_to_string(&log).unwrap();
+        assert!(text.starts_with("an earlier line\n"), "{text}");
+        assert!(
+            text.contains("LSOpenURLsWithRole() failed with error -10810 (a stand-in)"),
+            "{text}"
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }
 
 #[cfg(all(test, windows))]
@@ -8980,11 +9060,14 @@ pub fn start_conditions() -> StartConditions {
 
 /// **Whether this process's standard error is the file at `path`** — the
 /// same file, by identity: volume serial and file index on Windows, device
-/// and inode on Unix (0.4.7 ticket U-42d). A process a resident Folio started
-/// inherits that Folio's streams, which are its `diagnostics.log`; a line it
-/// both writes to standard error and appends to that log by name is there
-/// twice. `false` when standard error is a console, a pipe, nothing, or a
-/// file that is not `path`, and when either cannot be asked.
+/// and inode on Unix (0.4.7 ticket U-42d). A resident Folio's standard error is
+/// its own `diagnostics.log`, so a line it both writes to standard error and
+/// appends to that log by name is there twice. A process Folio starts on the
+/// update road no longer shares that file: since [`detached_command`]
+/// (2026-11-25) its standard error is the null device. This guards a run whose
+/// standard error was pointed at the log by redirection, by its own resident
+/// redirect or by hand. `false` when standard error is a console, a pipe,
+/// nothing, or a file that is not `path`, and when either cannot be asked.
 #[must_use]
 pub fn standard_error_is(path: &std::path::Path) -> bool {
     #[cfg(windows)]

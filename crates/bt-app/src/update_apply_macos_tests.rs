@@ -1980,6 +1980,46 @@ fn the_trial_is_launched_through_launch_services_and_found_by_its_image() {
     assert_eq!(ended, Ended::Committed, "{:?}", world.said);
 }
 
+/// RED (0.4.11 plan row 13; the review of RELEASE-0410-FIX-HANDOFF-STDIO, §2.2) — **`open`'s own
+/// failure text reaches the road's log**: a stand-in `open` that writes a LaunchServices refusal
+/// to its standard error and exits 1, launched as the trial is (`open_trial_by`) with the road's
+/// log named. The log keeps its earlier line and gains the refusal; launched with no log named,
+/// the refusal goes nowhere and the log is as it was. Since `detached_command` (2026-11-25) the
+/// refusal went to the null device on every road; before it, to the applier's inherited standard
+/// error.
+///
+/// MUTATION: `open_command` ignores `log` (`detached_command` alone); the refusal is not in the
+/// log.
+#[cfg(target_os = "macos")]
+#[test]
+fn opens_own_failure_text_reaches_the_roads_log() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    const REFUSAL: &str = "LSOpenURLsWithRole() failed with error -10810 (a stand-in open)";
+    let scratch = Scratch::new("open-says");
+    let open = scratch.root.join("open");
+    std::fs::write(&open, format!("#!/bin/sh\necho '{REFUSAL}' >&2\nexit 1\n")).unwrap();
+    std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let log = scratch.root.join("diagnostics.log");
+    let bundle = scratch.root.join("Folio.app");
+    let launched_and_over = |log: Option<&Path>| {
+        let mut launch = open_trial_by(&open, &bundle, &[OsString::from("--update-trial")], log)
+            .expect("the stand-in open starts");
+        assert!(
+            crate::lane::within_patience(|| launch.over()),
+            "the stand-in open ends"
+        );
+    };
+    std::fs::write(&log, "an earlier line\n").unwrap();
+    launched_and_over(None);
+    assert_eq!(std::fs::read_to_string(&log).unwrap(), "an earlier line\n");
+    launched_and_over(Some(&log));
+    assert_eq!(
+        std::fs::read_to_string(&log).unwrap(),
+        format!("an earlier line\n{REFUSAL}\n")
+    );
+}
+
 /// RED (U-28, U-27's finding 3) — **an ordinary start that retires a
 /// finished macOS transaction removes its LaunchAgent**: the plist the
 /// applier armed is gone after the retirement's `RemoveEntrance`, a second
