@@ -46,6 +46,14 @@ On Windows, winget has it too:
 winget install --id WeiyiShi.Folio --exact
 ```
 
+Or with Scoop, which adds a bucket only with git (on a Scoop without it,
+`scoop install git` first):
+
+```powershell
+scoop bucket add folio https://github.com/lulu-loopp/scoop-folio
+scoop install folio
+```
+
 [`docs/install.md`](docs/install.md) has the rest: what is in the archive, what
 the first run asks, and what to do if the system puts a panel in front of you.
 

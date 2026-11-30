@@ -248,8 +248,12 @@ cases are about the other question the door answers — which file the package i
 naming the archive, one naming the package, one naming a zip that is neither,
 and the three the default takes when no `-Msix` is given at all (a package
 beside the executable, the archive in the package directory, and neither, where
-the refusal has to name both places). Run it after changing how `smoke.ps1`
-reads its arguments.
+the refusal has to name both places). Three more are check 6's reading of the
+shell's answer about the tray icon (`tray-place.ps1`): S_OK is an icon shown,
+S_FALSE an icon in the overflow (what Windows 10's default notification area
+answers), and anything else no icon, while the run is put away and after it
+exits. CI runs it in `release-script-tests`; run it after changing how
+`smoke.ps1` reads its arguments or the shell's answers.
 
 Everything below is about the one step that is not in that workflow, because it
 needs a person: signing.

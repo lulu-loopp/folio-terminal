@@ -463,6 +463,65 @@ Test-Case 'an archive whose executable carries no manifest is refused, naming th
     }
 }
 
+# ── check 6: what the shell's answer about the tray icon means (0.4.11 row 6) ─
+#
+# The one part of check 6 that is not a running Folio: the reading of the
+# shell's answer to `Shell_NotifyIconGetRect`. Windows 10's default
+# notification area answers S_FALSE for an icon it holds in its overflow, and a
+# check that took only S_OK for "the icon stood" failed every Windows 10 guest
+# whose icon was there (0.4.10 gate G1, note G1-a). A real absence is still an
+# absence, while the run is put away and after it has exited.
+
+Write-Host ''
+Write-Host 'smoke.ps1, on the shell''s answer about its tray icon:'
+
+. (Join-Path $here 'tray-place.ps1')
+
+Test-Case 'S_OK is an icon shown, and S_FALSE an icon in the overflow' {
+    foreach ($case in @(@(0, 'shown', '0x00000000'), @(1, 'overflow', '0x00000001'))) {
+        $read = Get-TrayIconPlace $case[0]
+        if ($read.Place -ne $case[1]) { throw "answer $($case[0]) read as $($read.Place), not $($case[1])" }
+        if ($read.Answer -ne $case[2]) { throw "answer $($case[0]) reported as $($read.Answer), not $($case[2])" }
+    }
+}
+
+Test-Case 'a failure, or a success code the call does not document, is no icon' {
+    # E_FAIL is what the shell answered for the icon after the run had exited
+    # (G1 on win10); E_INVALIDARG is a failure of another kind; 2 is a success
+    # code with no meaning for this call.
+    foreach ($case in @(@([int] -2147467259, '0x80004005'), @([int] -2147024809, '0x80070057'), @(2, '0x00000002'))) {
+        $read = Get-TrayIconPlace $case[0]
+        if ($read.Place -ne 'absent') { throw "answer $($case[1]) read as $($read.Place), not absent" }
+        if ($read.Answer -ne $case[1]) { throw "answer $($case[0]) reported as $($read.Answer), not $($case[1])" }
+    }
+}
+
+# MUTATION: put back `Shell_NotifyIconGetRect(...) -eq 0` (or `-ne 0` after the
+# exit) in `smoke.ps1`: the answer is read without this reading, and the case fails.
+Test-Case 'smoke.ps1 reads both of the shell''s answers about the icon this way' {
+    $tokens = $null
+    $errors = $null
+    $ast = [System.Management.Automation.Language.Parser]::ParseFile($smoke, [ref] $tokens, [ref] $errors)
+    if ($errors -and $errors.Count -gt 0) { throw "smoke.ps1 does not parse: $($errors[0].Message)" }
+    $asks = @($ast.FindAll({
+                param($node)
+                $node -is [System.Management.Automation.Language.InvokeMemberExpressionAst] -and
+                $node.Member -is [System.Management.Automation.Language.StringConstantExpressionAst] -and
+                $node.Member.Value -eq 'Shell_NotifyIconGetRect'
+            }, $true))
+    if ($asks.Count -ne 2) { throw "smoke.ps1 asks the shell about the icon $($asks.Count) time(s), not 2" }
+    foreach ($ask in $asks) {
+        $reader = $ask.Parent
+        while ($null -ne $reader -and -not ($reader -is [System.Management.Automation.Language.CommandAst] -and
+                $reader.GetCommandName() -eq 'Get-TrayIconPlace')) {
+            $reader = $reader.Parent
+        }
+        if ($null -eq $reader) {
+            throw "smoke.ps1 line $($ask.Extent.StartLineNumber) reads the shell's answer without Get-TrayIconPlace"
+        }
+    }
+}
+
 Remove-Item -LiteralPath $scratch -Recurse -Force -ErrorAction SilentlyContinue
 
 Write-Host ''

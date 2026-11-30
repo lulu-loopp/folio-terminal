@@ -30,6 +30,15 @@ everything except the web preview works, and the preview says what is missing.
 winget has it too: `winget install --id WeiyiShi.Folio --exact` unpacks the same
 zip under winget's packages folder and puts `folio` on your PATH.
 
+Or, with [Scoop](https://scoop.sh). Scoop adds a bucket only with git, so on a
+Scoop without it run `scoop install git` first; the first line otherwise answers
+"Git is required for buckets".
+
+```powershell
+scoop bucket add folio https://github.com/lulu-loopp/scoop-folio
+scoop install folio
+```
+
 ## macOS
 
 Take `Folio-<version>-macos-arm64.dmg` from the same

@@ -2761,6 +2761,7 @@ crates/bt-app/src/marks.rs	bt-app crate::marks::view_box_extent	Ambiguous	map	1
 crates/bt-app/src/marks.rs	bt-app crate::marks::view_box_extent	Ambiguous	next	2	
 crates/bt-app/src/marks.rs	bt-app crate::marks::view_box_extent	Ambiguous	parse	1	
 crates/bt-app/src/marks.rs	bt-app crate::marks::view_box_extent	Ambiguous	skip	1	
+crates/bt-app/src/menubar.rs	bt-app crate::menubar::HIDE_OTHERS_KEY	Ambiguous	union	1	
 crates/bt-app/src/menubar.rs	bt-app crate::menubar::entry	Ambiguous	text	1	
 crates/bt-app/src/menubar.rs	bt-app crate::menubar::verb_entry	Ambiguous	and_then	1	
 crates/bt-app/src/mouse_trace.rs	bt-app crate::mouse_trace::GATE	Ambiguous	as_deref	1	2026-10-20: T-DIAGNOSTIC-DOORS-AT-THE-ENTRY; a standard-library method (Option, Iterator, OsStr, Path) on a receiver the grammar does not type, which reaches no door
@@ -5705,7 +5706,7 @@ crates/bt-app/src/settings.rs	bt-app crate::settings::build	Ambiguous	to_owned	2
 crates/bt-app/src/settings.rs	bt-app crate::settings::build	Ambiguous	unwrap_or_default	1	
 crates/bt-app/src/settings.rs	bt-app crate::settings::build	Dynamic	alpha	11	
 crates/bt-app/src/settings.rs	bt-app crate::settings::build	Dynamic	measure	3	
-crates/bt-app/src/settings.rs	bt-app crate::settings::build	Dynamic	px	45	
+crates/bt-app/src/settings.rs	bt-app crate::settings::build	Dynamic	px	46	
 crates/bt-app/src/settings.rs	bt-app crate::settings::cjk_family_files	Ambiguous	unwrap_or_default	1	
 crates/bt-app/src/settings.rs	bt-app crate::settings::cjk_family_index	Ambiguous	unwrap_or	1	
 crates/bt-app/src/settings.rs	bt-app crate::settings::cjk_language_note	Ambiguous	in_lang	1	
