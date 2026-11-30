@@ -12,9 +12,10 @@ rem chcp is given nothing to read (<nul): it shares this script's input, and
 rem reads what a file handed to the script holds, which would take the answer
 rem before the question is asked.
 rem The uninstaller answers 2 while a Folio runs, and 3 when whatever started
-rem this script ends everything it started as it closes (a job that lets no
-rem child leave), so nothing could remove the program files after it; neither
-rem changes anything.
+rem this script holds what it starts so that nothing could remove the program
+rem files after it (a job that lets no child leave and ends its processes as
+rem it closes, counts them, or is waited for from outside); neither changes
+rem anything.
 for /f "tokens=*" %%a in ('chcp ^<nul') do for %%b in (%%a) do set "codepage=%%b"
 set "codepage=%codepage:.=%"
 chcp 65001 >nul <nul
@@ -32,8 +33,8 @@ if "%door%"=="2" (
     echo Folio 正在运行。退出 Folio 后重新运行 uninstall.cmd。
 )
 if "%door%"=="3" (
-    echo Run uninstall.cmd from File Explorer, or in a console window of its own.
-    echo 请从文件资源管理器运行 uninstall.cmd，或在单独的控制台窗口中运行。
+    echo Run uninstall.cmd from File Explorer, or from a console window opened from the Start menu.
+    echo 请从文件资源管理器运行 uninstall.cmd，或从开始菜单打开的控制台窗口中运行。
 )
 if "%door%"=="0" (
     echo Removal continues after this window closes.

@@ -12,7 +12,7 @@ use crate::{
 use bt_platform::HostPlatform;
 use bt_platform::admission::WorkerCtx;
 use bt_platform::deferred_removal::{
-    FailureWords, FileIdentity, Item, Removal, RemoverStart, Room, WaitFor,
+    FailureWords, FileIdentity, Item, NoRoom, Removal, RemoverStart, Room, WaitFor,
 };
 use bt_platform::install_flip::Running;
 use std::{
@@ -1953,7 +1953,11 @@ fn run_within(worker: &WorkerCtx, door: crate::cli::UninstallDoor) -> i32 {
                         &scope,
                         asker,
                         AFTER_PID_WITHIN,
-                        bt_platform::deferred_removal::room_here(),
+                        || {
+                            bt_platform::deferred_removal::room_here(&the_processes_to_outlive(
+                                asker,
+                            ))
+                        },
                         |scope, program| {
                             execute(
                                 scope,
@@ -2069,21 +2073,24 @@ fn waited_for(worker: &WorkerCtx, clock: &dyn WaitClock, asker: Running, within:
 /// clock it is handed.
 ///
 /// **Where the remover can run is decided before anything is touched**
-/// (0.4.11 plan row 12): `room` is the room this process's job leaves a
-/// remover (`deferred_removal::room_here`), and the program's step is handed
-/// the start it allows. Where no remover can outlive the door — a job that
-/// lets no child leave and ends its processes at its close — the door answers
-/// [`NO_ROOM_FOR_THE_REMOVER`] and touches nothing, rather than removing the
-/// cleanup's rows and then keeping the program it cannot remove (the 0.4.10
-/// rehearsal's G4, C7: `uninstall.cmd` under `Start-Process -Wait`, whose
-/// start out of the job was refused after the hooks and the sign-in entry had
-/// gone). A room that cannot be read is said the same way, with Windows' words.
+/// (0.4.11 plan row 12): `room` reads, after the asker's end, the room this
+/// process's job leaves a remover that waits for the processes it will wait
+/// for (`deferred_removal::room_here` over [`the_processes_to_outlive`]), and
+/// the program's step is handed the start it allows. Where no remover can
+/// outlive the door — a job that lets no child leave and ends its processes at
+/// its close, counts them, or is waited for by a process the remover would
+/// wait for — the door answers [`NO_ROOM_FOR_THE_REMOVER`] and touches
+/// nothing, rather than removing the cleanup's rows and then keeping the
+/// program it cannot remove (the 0.4.10 rehearsal's G4, C7: `uninstall.cmd`
+/// under `Start-Process -Wait`, whose start out of the job was refused after
+/// the hooks and the sign-in entry had gone). A room that cannot be read is a
+/// refusal with Windows' words, and nothing is changed either.
 fn uninstall(
     worker: &WorkerCtx,
     scope: &Scope,
     asker: Option<Running>,
     within: Duration,
-    room: io::Result<Room>,
+    room: impl FnOnce() -> io::Result<Room>,
     cleanup: impl FnOnce(&Scope, ProgramStep<'_>) -> Report,
     program: impl FnOnce(&Scope, RemoverStart) -> Vec<Entry>,
 ) -> Report {
@@ -2109,7 +2116,7 @@ fn uninstall_on(
     scope: &Scope,
     asker: Option<Running>,
     within: Duration,
-    room: io::Result<Room>,
+    room: impl FnOnce() -> io::Result<Room>,
     cleanup: impl FnOnce(&Scope, ProgramStep<'_>) -> Report,
     program: impl FnOnce(&Scope, RemoverStart) -> Vec<Entry>,
 ) -> Report {
@@ -2138,7 +2145,7 @@ fn uninstall_waiting(
     asker: Option<Running>,
     within: Duration,
     wait: impl FnOnce(&WorkerCtx, Running, Duration) -> bool,
-    room: io::Result<Room>,
+    room: impl FnOnce() -> io::Result<Room>,
     cleanup: impl FnOnce(&Scope, ProgramStep<'_>) -> Report,
     program: impl FnOnce(&Scope, RemoverStart) -> Vec<Entry>,
 ) -> Report {
@@ -2147,15 +2154,15 @@ fn uninstall_waiting(
     {
         return Report::blocked(Why::Said(Text::CleanupRunning)).in_lang(scope.lang);
     }
-    let start = match room {
+    let start = match room() {
         Ok(Room::OutOfTheJob) => RemoverStart::OutOfTheJob,
         Ok(Room::InsideTheJob) => RemoverStart::InsideTheJob,
-        Ok(Room::Nowhere) => {
-            return Report::outlived(Why::Said(Text::UninstallNoRoomForTheRemover))
-                .in_lang(scope.lang);
+        Ok(Room::Nowhere(why)) => {
+            return Report::outlived(Why::Said(no_room_said(why))).in_lang(scope.lang);
         }
         Err(error) => {
             return Report::new(vec![Entry::new("Folio", Fate::Refused(Why::of(&error)))])
+                .noticing(vec![Text::UninstallRoomUnread])
                 .in_lang(scope.lang);
         }
     };
@@ -2173,6 +2180,15 @@ fn uninstall_waiting(
         ));
     }
     report
+}
+
+/// **The door's sentence for a job that leaves its remover no room**, one per reason.
+const fn no_room_said(why: NoRoom) -> Text {
+    match why {
+        NoRoom::EndsItsProcessesAtItsClose => Text::UninstallNoRoomForTheRemover,
+        NoRoom::CountsItsProcesses => Text::UninstallNoRoomCountedProcesses,
+        NoRoom::WaitedForFromOutside => Text::UninstallNoRoomWaitedFromOutside,
+    }
 }
 
 /// The program row's label: `Program files (per-copy)`.

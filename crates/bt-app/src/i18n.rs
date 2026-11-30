@@ -442,6 +442,15 @@ text_entries! {
     /// `--uninstall` started where no remover could outlive it: a job that lets no child leave
     /// and ends its processes at its close (0.4.11 plan row 12).
     UninstallNoRoomForTheRemover,
+    /// The same, in a job that lets no child leave and counts its processes (the row's review,
+    /// S1).
+    UninstallNoRoomCountedProcesses,
+    /// The same, in a job that lets no child leave and is waited for by a process the remover
+    /// would wait for (the row's review, M1).
+    UninstallNoRoomWaitedFromOutside,
+    /// The notice before the refusal when the job holding the door cannot be read (the row's
+    /// review, N3): exit 1 here means nothing was changed.
+    UninstallRoomUnread,
     UninstallStillRunning,
     UninstallFilesLeft,
     UninstallResultAt,
@@ -5735,8 +5744,9 @@ impl Text {
             #[cfg(test)]
             Self::UninstallScriptNoRoom => pick(
                 lang,
-                "Run uninstall.cmd from File Explorer, or in a console window of its own.",
-                "请从文件资源管理器运行 uninstall.cmd，或在单独的控制台窗口中运行。",
+                "Run uninstall.cmd from File Explorer, or from a console window opened from the \
+                 Start menu.",
+                "请从文件资源管理器运行 uninstall.cmd，或从开始菜单打开的控制台窗口中运行。",
             ),
             Self::CleanupMarkProfiles => pick(lang, "PowerShell profiles", "PowerShell 配置文件"),
             Self::CleanupMarkPsReadLine => pick(lang, "PSReadLine module", "PSReadLine 模块"),
@@ -5826,6 +5836,25 @@ impl Text {
                 "The program that started the uninstaller ends everything it started when it \
                  closes, so the program files cannot be removed after it; nothing was changed.",
                 "启动卸载程序的程序关闭时会结束它启动的所有进程，程序文件无法在其后移除；未做任何更改。",
+            ),
+            Self::UninstallNoRoomCountedProcesses => pick(
+                lang,
+                "The program that started the uninstaller limits how many programs may run under \
+                 it, so the program files cannot be removed after it; nothing was changed.",
+                "启动卸载程序的程序限制了在其下可运行的程序数量，程序文件无法在其后移除；未做任何更改。",
+            ),
+            Self::UninstallNoRoomWaitedFromOutside => pick(
+                lang,
+                "The program that started the uninstaller waits for everything it started, and \
+                 the program files could only be removed after it stops waiting; nothing was \
+                 changed.",
+                "启动卸载程序的程序会等待它启动的所有进程结束，而程序文件只能在它停止等待后移除；未做任何更改。",
+            ),
+            Self::UninstallRoomUnread => pick(
+                lang,
+                "The uninstaller could not tell where the program files could be removed from; \
+                 nothing was changed.",
+                "卸载程序无法确定可以从何处移除程序文件；未做任何更改。",
             ),
             Self::UninstallStillRunning => pick(lang, "Still running:", "仍在运行："),
             Self::UninstallFilesLeft => pick(lang, "Folio could not remove:", "Folio 未能移除："),

@@ -2694,7 +2694,7 @@ fn the_uninstall_keeps_settings_and_data_and_hands_the_program_to_the_remover() 
                 &scope,
                 None,
                 AFTER_PID_WITHIN,
-                Ok(Room::OutOfTheJob),
+                || Ok(Room::OutOfTheJob),
                 |scope, program| execute_then(scope, false, system_absent, Some(program)),
                 |scope, _| {
                     remove_the_program(
@@ -2767,7 +2767,7 @@ fn the_uninstall_with_remove_data_removes_the_data_roots_and_the_program() {
                 &scope,
                 None,
                 AFTER_PID_WITHIN,
-                Ok(Room::OutOfTheJob),
+                || Ok(Room::OutOfTheJob),
                 |scope, program| execute_then(scope, true, system_absent, Some(program)),
                 |scope, _| {
                     remove_the_program(
@@ -2826,7 +2826,7 @@ fn a_refusal_before_the_purge_keeps_the_data_and_the_purge_comes_last() {
                     &scope,
                     None,
                     AFTER_PID_WITHIN,
-                    Ok(Room::OutOfTheJob),
+                    || Ok(Room::OutOfTheJob),
                     |scope, program| {
                         if row_refuses {
                             execute_then(scope, true, refusing, Some(program))
@@ -2909,7 +2909,7 @@ fn a_link_among_the_programs_files_refuses_the_removal() {
                 &scope,
                 None,
                 AFTER_PID_WITHIN,
-                Ok(Room::OutOfTheJob),
+                || Ok(Room::OutOfTheJob),
                 |scope, program| execute_then(scope, false, system_absent, Some(program)),
                 |scope, _| {
                     remove_the_program(
@@ -3219,7 +3219,7 @@ fn a_cleanup_that_did_not_complete_keeps_the_program() {
                 &scope,
                 None,
                 AFTER_PID_WITHIN,
-                Ok(Room::OutOfTheJob),
+                || Ok(Room::OutOfTheJob),
                 |_, _| {
                     Report::new(vec![Entry::new(
                         "Claude Code hooks (per-copy)",
@@ -3262,7 +3262,7 @@ fn a_running_folio_is_exit_two_and_nothing_is_removed() {
                 &scope,
                 None,
                 AFTER_PID_WITHIN,
-                Ok(Room::OutOfTheJob),
+                || Ok(Room::OutOfTheJob),
                 |scope, program| {
                     super::execute_with_claim(
                         scope,
@@ -3323,7 +3323,7 @@ fn the_door_waits_for_the_folio_that_asked_before_it_touches_anything() {
                         release_rx.recv().unwrap();
                         true
                     },
-                    Ok(Room::OutOfTheJob),
+                    || Ok(Room::OutOfTheJob),
                     |scope, _| {
                         touched.store(true, std::sync::atomic::Ordering::SeqCst);
                         Report::new(Vec::new()).in_lang(scope.lang)
@@ -3354,7 +3354,7 @@ fn the_door_waits_for_the_folio_that_asked_before_it_touches_anything() {
                     assert_eq!(process, asker);
                     false
                 },
-                Ok(Room::OutOfTheJob),
+                || Ok(Room::OutOfTheJob),
                 |_, _| panic!("nothing is touched when the identity-safe wait reaches its bound"),
                 |_, _| panic!("nothing is touched when the identity-safe wait reaches its bound"),
             )
@@ -3365,14 +3365,15 @@ fn the_door_waits_for_the_folio_that_asked_before_it_touches_anything() {
     fs::remove_dir_all(root).unwrap();
 }
 
-/// RED (0.4.11 plan row 12; the 0.4.10 rehearsal's G4, C7) — **where no remover could outlive the
-/// door, the door touches nothing and says why**: a job that lets no child leave and ends its
-/// processes at its close (`Room::Nowhere`) is answered before the cleanup runs, with exit
-/// `NO_ROOM_FOR_THE_REMOVER` and the door's sentence; a room that cannot be read is answered the
-/// same way with the system's words, as a refusal (exit 1). Neither runs a row or the program's
-/// step. In 0.4.10 the door ran every row and only then started the remover, whose start out of
-/// `Start-Process -Wait`'s job was refused: the hooks and the sign-in entry were gone, the
-/// program files stayed, exit 1.
+/// RED (0.4.11 plan row 12; the 0.4.10 rehearsal's G4, C7; the row's review, M1, S1 and N3) —
+/// **where no remover could outlive the door, the door touches nothing and says why**: a job that
+/// lets no child leave and ends its processes at its close, counts them, or is waited for from
+/// outside (`Room::Nowhere`) is answered before the cleanup runs, with exit
+/// `NO_ROOM_FOR_THE_REMOVER` and the sentence for its reason; a room that cannot be read is a
+/// refusal with the system's words (exit 1), said after a notice that nothing was changed.
+/// Neither runs a row or the program's step. In 0.4.10 the door ran every row and only then
+/// started the remover, whose start out of `Start-Process -Wait`'s job was refused: the hooks and
+/// the sign-in entry were gone, the program files stayed, exit 1.
 ///
 /// MUTATION (`plant-k12-P1.py`): `uninstall_waiting` starts the remover out of the job whatever
 /// the room (the 0.4.10 door) — the cleanup runs, and its panic is the red.
@@ -3380,33 +3381,49 @@ fn the_door_waits_for_the_folio_that_asked_before_it_touches_anything() {
 fn the_door_touches_nothing_where_no_remover_could_outlive_it() {
     let (root, scope) = sandbox("uninstall-no-room");
     let scope = std::sync::Arc::new(scope);
-    let (code, stdout) = on_a_worker({
-        let scope = scope.clone();
-        move |worker| {
-            let report = uninstall_waiting(
-                worker,
-                &scope,
-                None,
-                AFTER_PID_WITHIN,
-                |_, _, _| panic!("no asker was named"),
-                Ok(Room::Nowhere),
-                |_, _| panic!("nothing is touched where no remover could outlive the door"),
-                |_, _| panic!("nothing is touched where no remover could outlive the door"),
-            );
-            (report.code, report.stdout())
-        }
-    });
-    assert_eq!(code, NO_ROOM_FOR_THE_REMOVER);
-    assert_eq!(
-        stdout,
-        Report::outlived(Why::Said(Text::UninstallNoRoomForTheRemover))
-            .in_lang(scope.lang)
-            .stdout()
-    );
-    assert!(
-        stdout.contains(Text::UninstallNoRoomForTheRemover.in_lang(scope.lang)),
-        "{stdout}"
-    );
+    for (why, said) in [
+        (
+            NoRoom::EndsItsProcessesAtItsClose,
+            Text::UninstallNoRoomForTheRemover,
+        ),
+        (
+            NoRoom::CountsItsProcesses,
+            Text::UninstallNoRoomCountedProcesses,
+        ),
+        (
+            NoRoom::WaitedForFromOutside,
+            Text::UninstallNoRoomWaitedFromOutside,
+        ),
+    ] {
+        let (code, stdout) = on_a_worker({
+            let scope = scope.clone();
+            move |worker| {
+                let report = uninstall_waiting(
+                    worker,
+                    &scope,
+                    None,
+                    AFTER_PID_WITHIN,
+                    |_, _, _| panic!("no asker was named"),
+                    move || Ok(Room::Nowhere(why)),
+                    |_, _| panic!("nothing is touched where no remover could outlive the door"),
+                    |_, _| panic!("nothing is touched where no remover could outlive the door"),
+                );
+                (report.code, report.stdout())
+            }
+        });
+        assert_eq!(code, NO_ROOM_FOR_THE_REMOVER, "{why:?}");
+        assert_eq!(
+            stdout,
+            Report::outlived(Why::Said(said))
+                .in_lang(scope.lang)
+                .stdout(),
+            "{why:?}"
+        );
+        assert!(
+            stdout.contains(said.in_lang(scope.lang)),
+            "{why:?}: {stdout}"
+        );
+    }
 
     let (code, stdout) = on_a_worker({
         let scope = scope.clone();
@@ -3417,7 +3434,7 @@ fn the_door_touches_nothing_where_no_remover_could_outlive_it() {
                 None,
                 AFTER_PID_WITHIN,
                 |_, _, _| panic!("no asker was named"),
-                Err(io::Error::other("the job would not say")),
+                || Err(io::Error::other("the job would not say")),
                 |_, _| panic!("nothing is touched where the room cannot be read"),
                 |_, _| panic!("nothing is touched where the room cannot be read"),
             );
@@ -3425,8 +3442,76 @@ fn the_door_touches_nothing_where_no_remover_could_outlive_it() {
         }
     });
     assert_eq!(code, 1);
+    assert!(
+        stdout.starts_with(Text::UninstallRoomUnread.in_lang(scope.lang)),
+        "{stdout}"
+    );
     assert!(stdout.contains("the job would not say"), "{stdout}");
     fs::remove_dir_all(root).unwrap();
+}
+
+/// RED (0.4.11 plan row 12; the row's review, M1 and S3) — **the door that runs reads the job it
+/// was started in, after its asker and before anything is touched**: the whole `--uninstall`
+/// door (`run_within`, over a sandbox through `BT_UNINSTALL_ROOT`) in a copy of this test binary
+/// that this test puts in a job and waits for from outside it, as `Start-Process -Wait` waits
+/// for the door it starts. In a job with no limit the door's parent — this test — is the job's
+/// waiter, outside it; in a job that ends its processes at its close no remover could finish.
+/// Both answer `NO_ROOM_FOR_THE_REMOVER` with their own sentence, and the sandbox's settings are
+/// as they were.
+///
+/// MUTATION (`plant-k12-P5.py`): `run_within` hands the door a room it did not read
+/// (`|| Ok(Room::OutOfTheJob)`): the door runs its rows, its start out of the job is refused, and
+/// it answers 1.
+#[cfg(windows)]
+#[test]
+fn the_door_reads_the_job_it_was_started_in_before_it_touches_anything() {
+    const ROOM_CHILD: &str = "BT_UNINSTALL_ROOM_CHILD";
+    const NAME: &str =
+        "uninstall::tests::the_door_reads_the_job_it_was_started_in_before_it_touches_anything";
+    if std::env::var_os(ROOM_CHILD).is_some() {
+        let mut go = String::new();
+        std::io::stdin().read_line(&mut go).unwrap();
+        assert_eq!(go.trim_end(), "go");
+        let code = on_a_worker(|worker| {
+            run_within(
+                worker,
+                crate::cli::UninstallDoor::Uninstall {
+                    remove_data: false,
+                    after: None,
+                },
+            )
+        });
+        println!("ANSWER {code}");
+        return;
+    }
+    use bt_platform::deferred_removal::JobLimits;
+    for (limits, said) in [
+        (JobLimits::default(), Text::UninstallNoRoomWaitedFromOutside),
+        (
+            JobLimits {
+                kill_on_close: true,
+                ..JobLimits::default()
+            },
+            Text::UninstallNoRoomForTheRemover,
+        ),
+    ] {
+        let (root, scope) = sandbox("uninstall-room-door");
+        settings_speaking(&scope, bt_persist::LanguageV1::English);
+        let settings = scope.data[0].join(crate::persist::SETTINGS_FILE_NAME);
+        let before = fs::read(&settings).unwrap();
+        let mut door = bt_platform::quiet_command(std::env::current_exe().unwrap());
+        door.args(["--exact", NAME, "--nocapture"])
+            .env(ROOM_CHILD, "1")
+            .env("BT_UNINSTALL_ROOT", &root);
+        let output = bt_platform::deferred_removal::run_in_a_job(&mut door, limits, 0);
+        let said_out = String::from_utf8_lossy(&output.stdout);
+        let case = format!("a job with {limits:?}: {said_out}");
+        assert!(output.status.success(), "{case}");
+        assert!(said_out.contains("ANSWER 3"), "{case}");
+        assert!(said_out.contains(said.in_lang(Lang::English)), "{case}");
+        assert_eq!(fs::read(&settings).unwrap(), before, "{case}");
+        fs::remove_dir_all(root).unwrap();
+    }
 }
 
 /// RED (0.4.11 plan row 12) — **the program's step is handed the start its room allows**: out of
@@ -3455,7 +3540,7 @@ fn the_program_step_is_handed_the_start_its_room_allows() {
                     None,
                     AFTER_PID_WITHIN,
                     |_, _, _| panic!("no asker was named"),
-                    Ok(room),
+                    move || Ok(room),
                     |scope, step| {
                         rows.set(true);
                         Report::new(step(scope)).in_lang(scope.lang)
@@ -3557,7 +3642,7 @@ fn the_door_answers_a_running_folio_when_its_asker_outlives_the_budget() {
                 &scope,
                 Some(asker),
                 AFTER_PID_WITHIN,
-                Ok(Room::OutOfTheJob),
+                || Ok(Room::OutOfTheJob),
                 |_, _| panic!("nothing is touched while the asker runs"),
                 |_, _| panic!("nothing is touched while the asker runs"),
             );
@@ -3632,7 +3717,7 @@ fn the_door_goes_on_in_the_pause_its_asker_ends() {
                 &scope,
                 Some(asker),
                 AFTER_PID_WITHIN,
-                Ok(Room::OutOfTheJob),
+                || Ok(Room::OutOfTheJob),
                 |scope, program| super::execute(scope, false, system_absent, Some(program)),
                 |_, _| {
                     reached.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -3716,7 +3801,7 @@ fn the_door_waits_until_the_asker_has_let_go_of_its_claim() {
                     &scope,
                     Some(asker),
                     within,
-                    Ok(Room::OutOfTheJob),
+                    || Ok(Room::OutOfTheJob),
                     |scope, program| super::execute(scope, false, system_absent, Some(program)),
                     |_, _| {
                         reached.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -4132,7 +4217,7 @@ fn the_door_holds_nothing_of_its_askers_so_remove_data_removes_its_log() {
                 &scope,
                 Some(asker),
                 AFTER_PID_WITHIN,
-                Ok(Room::OutOfTheJob),
+                || Ok(Room::OutOfTheJob),
                 |scope, program| execute_then(scope, remove, system_absent, Some(program)),
                 |_, _| Vec::new(),
             );
@@ -4304,7 +4389,7 @@ fn a_remove_data_run_purges_around_the_remover_it_started() {
                 &scope,
                 None,
                 AFTER_PID_WITHIN,
-                Ok(Room::OutOfTheJob),
+                || Ok(Room::OutOfTheJob),
                 |scope, program| execute_then(scope, true, system_absent, Some(program)),
                 |scope, _| {
                     remove_the_program(
