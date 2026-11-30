@@ -29,6 +29,20 @@
     removes it; if the script stops before then, `folio --uninstall-cleanup` or
     `Remove-ItemProperty` removes it.
 
+    **It is planted after the started Folio's sweep, never before the start.**
+    From 0.4.10 every start's carry pass removes an entrance of exactly the
+    door's shape whose rescue program is gone (plan row 68b,
+    `update_orphans.rs`) and says so in `diagnostics.log`
+    (`BT_UPDATE_ORPHANS <name> removed`, or `BT_UPDATE_ORPHANS none`). Planted
+    before the start, the entrance is gone before step 2, and steps 2 and 3
+    read its absence as the hooks' failure although the product did what it
+    should (0.4.10 gate G5, 2 of 10 checks red). So on a 0.4.10 or newer
+    archive the script waits for that line from this start, and plants after
+    it. Nothing later in the check asks that run's pass again (the update in
+    step 3 runs with Folio closed, and no Folio is started after it), so the
+    entrance then stands until the door removes it. An older archive has no
+    sweep, and the entrance is planted once Folio is up.
+
     The script starts one Folio and ends it by the process id it recorded. It
     changes `%APPDATA%\Folio` as any Folio run does — from 0.4.10 that includes
     bringing an older Folio's line in this account's PowerShell profiles to the
@@ -131,26 +145,41 @@ try {
     $versionFolder = Join-Path $appRoot $version
     Check (Test-Marker $versionFolder) "install: post_install wrote the marker into $versionFolder"
 
-    New-ItemProperty -LiteralPath $runKey -Name $planted -PropertyType String `
-        -Value '"C:\folio-u2-check-absent\folio.exe" --update-recover' -Force | Out-Null
-
     $before = if (Test-Path -LiteralPath $diagnostics) { (Get-Item -LiteralPath $diagnostics).Length } else { 0 }
-    $folio = Start-Process -FilePath (Join-Path $appRoot 'current\folio.exe') -PassThru
-    Write-Host "started Folio, pid $($folio.Id)"
-    $line = $null
-    $deadline = (Get-Date).AddSeconds(60)
-    while (-not $line -and (Get-Date) -lt $deadline) {
-        Start-Sleep -Milliseconds 500
-        if (Test-Path -LiteralPath $diagnostics) {
+    # The first line of this start's `diagnostics.log` that is `$like`, within a minute, or $null.
+    function Wait-StartLine([string] $like) {
+        $deadline = (Get-Date).AddSeconds(60)
+        while ((Get-Date) -lt $deadline) {
+            Start-Sleep -Milliseconds 500
+            if (-not (Test-Path -LiteralPath $diagnostics)) { continue }
             $stream = [IO.File]::Open($diagnostics, 'Open', 'Read', 'ReadWrite')
             try {
                 $null = $stream.Seek([Math]::Min($before, $stream.Length), 'Begin')
                 $text = [IO.StreamReader]::new($stream).ReadToEnd()
             }
             finally { $stream.Dispose() }
-            $line = ($text -split "`r?`n") | Where-Object { $_ -like '*install channel*' } | Select-Object -First 1
+            $found = ($text -split "`r?`n") | Where-Object { $_ -like $like } | Select-Object -First 1
+            if ($found) { return $found }
         }
+        return $null
     }
+    $folio = Start-Process -FilePath (Join-Path $appRoot 'current\folio.exe') -PassThru
+    Write-Host "started Folio, pid $($folio.Id)"
+    $line = Wait-StartLine '*install channel*'
+
+    # The entrance goes in only after this start's sweep (see the description): planted
+    # before it, a 0.4.10 or newer Folio removes it as nobody's, as it should.
+    if ([Version] $version -ge [Version] '0.4.10') {
+        $swept = Wait-StartLine 'BT_UPDATE_ORPHANS *'
+        if (-not $swept) {
+            throw "the started Folio wrote no BT_UPDATE_ORPHANS line in a minute: its sweep has not run, and an entrance planted now could be swept"
+        }
+        Write-Host "the start's sweep said: $swept"
+    }
+    New-ItemProperty -LiteralPath $runKey -Name $planted -PropertyType String `
+        -Value '"C:\folio-u2-check-absent\folio.exe" --update-recover' -Force | Out-Null
+    Write-Host "planted $planted after the start"
+
     if ([Version] $version -lt [Version] '0.4.6') {
         # the install-channel line is 0.4.6 work (U-1); an older archive cannot write it
         Write-Host "skip install: diagnostics.log's install-channel line needs a 0.4.6 build (this archive is $version)"
