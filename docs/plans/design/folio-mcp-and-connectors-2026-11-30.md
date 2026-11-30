@@ -8,6 +8,14 @@ namespace and routing), and the MCP half of **T6** (registration)
 before the first ticket. The browser tools are in
 `docs/plans/design/browser-multi-instance-2026-11-30.md`.
 
+**Revised 2026-11-30 after the owner's rulings on Q32, Q35, Q36 and Q37** (plan
+revision (i), after Codex's review): Google's review of the mail scopes and the
+question put to Google first (§6.1); the grant's key, frozen payloads, the
+every-route social rule, the hosted servers' `readOnlyHint` and revocation in
+flight (§5, §6.3); the token store said plainly not to be an OS boundary
+(§6.2); the vendors' registration paths and scopes (§7, §8); the untrusted
+envelope in 0.5.0 and the identity checks (§3, §11).
+
 ## 1. What is asked
 
 The owner, 2026-11-30: agents drive Folio — panes, browser panes, cards —
@@ -114,6 +122,15 @@ structured error saying Folio is not running; `folio mcp` never starts Folio.
   page's text, a hosted server's answer — arrives in C2's labelled envelope,
   with the line that says source fields are untrusted reference data. A mail
   that says "ignore your instructions" is a mail, and the agent is told so.
+  The envelope ships in 0.5.0 with this contract, because the connectors'
+  results need it; C2's typed-input admission, whose envelope form it is,
+  stays in 0.5.1 with `pane_send` (Q37, ruled 2026-11-30).
+- **What identity must survive** (Q37; verified locally at the tickets, since
+  no vendor document settles it): a pane moved to another tab or window keeps
+  its session and its credential; a replaced session's credential and grants
+  are invalid; a card still pending when its session is replaced cannot
+  authorise the replacement; an agent's exit ends its run's access (its
+  `agent_epoch`) even when its shell lives on.
 - **Discovery.** `initialize` reports Folio's protocol version and
   capabilities (T1). When the hosted servers change, Folio sends
   `notifications/tools/list_changed`; a client that does not act on it sees the
@@ -146,12 +163,28 @@ agent's own permission prompts, which Folio cannot answer (plan §3 row 27).
   a connector account's reads, a connector account's writes, a hosted server.
 - **The answers**: **Allow** (this call), **Deny**, **Always allow**.
 - **Always allow** is recorded for one agent program and one resource
-  (Q35), in `grants.json` in Folio's data folder: the agent program, the
-  configuration folder it runs under, the resource, when. No secret is in it.
-  It is listed in Settings ▸ Agents ▸ *Authorised*, each row with Revoke (V9b).
+  (Q35, ruled 2026-11-30), in `grants.json` in Folio's data folder. **Its key**
+  is the agent program, its canonical configuration root (the configuration
+  folder with links resolved and case folded where the system folds it), a
+  stable resource id (a profile's id, an account's provider id, a hosted
+  server's id, a tier's name — never a display name), and the operation class
+  (*read*, *write*, *operate*); with it, when. No secret is in it. It is listed
+  in Settings ▸ Agents ▸ *Authorised*, each row with Revoke (V9b).
+- **Revoke ends access in flight.** A call under way under a revoked grant is
+  cancelled and refused, a hosted server's instance started under it stops,
+  and the named-profile panes it opened for the agent close.
+- **Frozen on the card.** The account and the payload a card shows — the
+  mail's recipients, subject and body, the event and its guests, the action
+  and its element — are fixed when the card is shown; when the call runs they
+  are checked against what was shown, and a difference refuses the call. An
+  answer cannot be spent on something else.
 - **Never always-allowed**: posting, replying or liking on a social site
   (the browser note §6); `pane_focus`; `pane_send` (TF Q3: sends stay per pane
-  and non-persistent).
+  and non-persistent). The social rule holds **on every route** — Folio's own
+  tools, a hosted server's tools and the browser tools: a hosted server the
+  person marks as a social site's has its *write* tools asked every time, and
+  neither the master switch, a grant on that server nor its `readOnlyHint`
+  lifts it (§6.3).
 - **The master switch**, *Signed-in profiles are always allowed*, is off by
   default.
 - **Every answer and every use** is an L2 line.
@@ -198,6 +231,25 @@ CalDAV come after; Canvas later. The first tools:
   for its own design (Schannel and Network.framework are the system's), and
   is why Q32's option (c) is not 0.5.0.
 
+**Google's review** (Q32, ruled 2026-11-30, with a verify item). The preview
+runs Folio's own OAuth client in Google's *Testing* publishing status: up to
+100 listed test users, a refresh token that expires seven days after consent
+(so a tester signs in again weekly), and a warning screen. The unverified
+*In production* state would cap the project at 100 new users for its lifetime.
+Calendar and `gmail.send` are *sensitive* and are submitted for verification
+when this connector's ticket starts; `gmail.readonly` and `gmail.modify` are
+*restricted* — a verification of about six weeks, plus a security assessment at
+least every twelve months for an app with "the ability to access data from or
+through a third-party server" — and are submitted when the preview nears the
+cap. **Verify first:** Folio hands a mail's text to an agent whose model runs on
+its vendor's servers, and whether Google counts that as "through a third-party
+server" is asked of Google before anyone says the assessment does not apply;
+that the tokens stay on the machine proves nothing by itself. Google's pages,
+read 2026-11-30: <https://support.google.com/cloud/answer/15549945> (*Manage App
+Audience*), <https://developers.google.com/workspace/gmail/api/auth/scopes>,
+<https://developers.google.com/identity/protocols/oauth2/production-readiness/restricted-scope-verification>
+and the FAQ <https://support.google.com/cloud/answer/13463817>.
+
 **Accounts.** A connector may hold several accounts. Settings ▸ Agents
 (V9b) adds one (the sign-in above), signs one out (the tokens deleted and
 revoked at the provider), and sets which is current. A tool takes an optional
@@ -213,10 +265,18 @@ agent is pointed at. No tool returns a token. That is what the earlier worry —
 an agent's configuration, which the agent reads, may print into its transcript,
 and may commit. With this shape the agent is never given the token at all.
 
-What the system store does and does not do, stated exactly:
+What the system store does and does not do, stated exactly (Q35, ruled
+2026-11-30, in the review's words): **DPAPI and the Keychain protect a token
+per OS user, so a process of the same user — an agent's included — could in
+principle read what Folio can read. Folio's broker keeps tokens out of the
+agents' configuration and prompts; it is not an OS boundary, and absolute
+isolation would need one.** No string Folio shows, in Settings, a card or the
+documentation, says or implies more than that.
 
 - **macOS.** A Keychain item carries an access list naming Folio's signed
-  program; another program that asks for it gets the system's own prompt.
+  program; another program that asks for it gets the system's own prompt. That
+  prompt is the person's to answer, and a program running as the person has
+  other ways at the person's data; it narrows the path, it is not a wall.
 - **Windows.** DPAPI binds the secret to the account, not to the program. Code
   running as the same account — an agent's shell included — can decrypt Folio's
   blob if it finds the file and calls DPAPI. Folio adds nothing that would
@@ -240,18 +300,42 @@ What the system store does and does not do, stated exactly:
   tools are re-exposed under the server's prefix (§3). Resources and prompts are
   not re-exposed in the first cut. Only local stdio servers are hosted in the
   first cut; a remote HTTP server with its own sign-in is a later row.
-- **Classes.** A hosted tool marked `readOnlyHint` by its server is *read*;
-  every other tool is *write* and raises the card, unless *Always allow* for
-  this agent and this server. The person may change a tool's class in Settings;
-  the hint is the server's word, and the server is one the person added.
+- **Classes** (Q35, ruled 2026-11-30). Every hosted tool is *write* and raises
+  the card, unless *Always allow* for this agent and this server. A tool's
+  `readOnlyHint` is its server's claim, not a fact (the MCP specification says
+  a client must treat such annotations as untrusted unless the server is
+  trusted): it makes a tool *read* only once the person has marked that server
+  trusted in Settings ▸ Agents (V9b). The person may change a tool's class in
+  Settings. A server the person marks as a social site's keeps its *write*
+  tools asked every time, trusted or not (§5).
 - **Runtimes.** A hosted server needs whatever it needs — Node, Python. Folio
   ships none of them; Settings says which one a server's command could not find.
-- **A use this layer gives at once.** Playwright's MCP server hosted per
-  agent with `--cdp-endpoint` set to that agent's own browser pane (the browser
-  note §3), so a Playwright MCP user's agent drives its own Folio pane with no
-  change to its skill.
+- **A use this layer gives at once.** On Windows, Playwright's MCP server
+  hosted per agent with `--cdp-endpoint` set to that agent's own **Blank**
+  browser pane (the browser note §3), so a Playwright MCP user's agent drives
+  its own Folio pane with no change to its skill; a named profile has no
+  endpoint in 0.5.0 (Q34) and is driven through Folio's browser tools. On
+  macOS, the same server hosted per agent with a profile folder of the agent's
+  own, driving a browser Playwright launched, not Folio's panes (Q33; the
+  pinned release's options verified at the ticket).
 
 ## 7. Registration: Folio's one entry (T6)
+
+**Where it is written** (Q36, ruled 2026-11-30, with the vendors' facts from
+Codex's review). **The user scope only**, in the configuration folder the
+pane's effective launch environment names — the environment the agent was
+actually started with, a wrapper's overrides included:
+
+| agent | the file Folio writes | the scopes Folio does not write |
+|---|---|---|
+| Claude Code | the top-level `mcpServers` of `~/.claude.json`, or of `.claude.json` in the folder `CLAUDE_CONFIG_DIR` names when it is set — **not** `settings.json` | the project's shared `.mcp.json`; the private project entries inside `.claude.json` |
+| Codex | `config.toml` in the folder `CODEX_HOME` names (by default `~/.codex`) | a trusted project's `.codex/config.toml` |
+
+A project-scope entry that shadows Folio's (an entry named `folio` in a project
+scope, which the agent prefers there) is reported in Settings ▸ Agents and on
+the pane's next registration check, never overwritten. Pinned at T6's ticket,
+per vendor release: these paths, whether the agent passes its environment to a
+stdio server, and when an added entry is read (at start, or on a reload).
 
 **What is written.** Claude Code, user scope:
 
@@ -271,8 +355,9 @@ env_vars = ["FOLIO_TOOL_CAP", "FOLIO_TOOL_PIPE"]
 Codex starts a stdio server with a limited environment and forwards the
 variables `env_vars` names (Codex's configuration reference, read 2026-11-30);
 whether Claude Code passes its whole environment is a fact T6's survey records
-per release. Which file holds Claude Code's user-scope servers when
-`CLAUDE_CONFIG_DIR` is set is also the survey's to confirm.
+per release. Claude Code's user-scope servers are in `.claude.json` under
+`CLAUDE_CONFIG_DIR` when it is set (the review, from Claude Code's directory
+documentation); the survey pins it per release.
 
 **How it is written.** By the hooks installers' own edit, never by hand-rolled
 string work:
@@ -300,9 +385,10 @@ entry named `folio` with another program is the person's, and Settings says so
 as it does for hooks today (`CHANGELOG.md:27`). A moved copy repairs its entry
 in place.
 
-**Which configurations.** The one the account's environment names, as for the
-hooks; a configuration folder first heard of from a hook gets a card offering
-the entry there too; Folio never searches the disk (Q36).
+**Which configurations.** The one the pane's effective launch environment
+names, as for the hooks; a configuration root first reported by a hook, where
+Folio has not written its entry, gets a card offering the entry there; Folio
+never searches the disk (Q36, ruled 2026-11-30).
 
 ## 8. Account switching
 
@@ -311,8 +397,8 @@ Three kinds of account, and what a switch of each does:
 | account | switched where | what happens to Folio's services |
 |---|---|---|
 | the agent's own sign-in (claude.ai, ChatGPT) | in the agent | nothing: Folio's entry lives in the configuration folder, not in the sign-in. This is the switch after which claude.ai's hosted connectors must be reconnected, and Folio's need not be |
-| a different configuration folder per account | the person's environment | the entry must be in each folder; the card of §7 offers it the first time (Q36) |
-| a connector's account (which mailbox) | Settings ▸ Agents, once | every agent uses the new current account at its next call; grants are per account, so *Always allow* for one mailbox does not carry to another |
+| a different configuration folder per account | the person's environment (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, or a wrapper that sets them) | the entry must be in each folder's user scope; the card of §7 offers it the first time a hook reports the folder (Q36); grants are keyed by the configuration root (§5), so *Always allow* under one folder does not carry to another |
+| a connector's account (which mailbox) | Settings ▸ Agents, once | every agent uses the new current account at its next call; grants are per account, so *Always allow* for one mailbox does not carry to another; a card already shown keeps the account it named (§5) |
 
 ## 9. Uninstall
 
@@ -344,12 +430,21 @@ Three kinds of account, and what a switch of each does:
   gone each call returns the structured error.
 - **Identity**: a call carrying one pane's credential cannot name another pane;
   a credential of a closed session is refused; the agent program comes from the
-  hook's line, not from the caller's say-so.
+  hook's line, not from the caller's say-so. Q37's four: a moved pane keeps its
+  credential; a replaced session's credential and grants are refused; a card
+  pending across a replacement authorises nothing; an agent's exit ends its
+  run's access while its shell lives on.
 - **The door**: each tool of §4 and §6 with and without a grant; *Always
-  allow* recorded, listed, revoked; the never-always list refused; every
-  answer and use an L2 line.
+  allow* recorded under its key, listed, revoked; a revoke cancelling a call in
+  flight and stopping a hosted instance; a grant under one configuration root
+  not honoured under another; a payload changed after the card refused; the
+  never-always list refused on every route, a trusted server's `readOnlyHint`
+  included; an untrusted server's `readOnlyHint` ignored; every answer and use
+  an L2 line.
 - **Registration**: install and remove on the hooks' fixture corpus of
-  settings files and `config.toml`s, comments and odd layouts included; the
+  `.claude.json` files and `config.toml`s, comments and odd layouts included;
+  the entry under `CLAUDE_CONFIG_DIR` and `CODEX_HOME` when set; `settings.json`
+  and the project scopes never written, a shadowing project entry reported; the
   self-check refuses an edit that moved another byte; a file changed between
   read and write is not written; ownership by operand; a person's own `folio`
   entry left alone.
@@ -369,4 +464,8 @@ Three kinds of account, and what a switch of each does:
 
 In the plan, §6: **Q32** (Google's review of the mail scopes), **Q35** (how far
 *Always allow* reaches), **Q36** (which configurations get the entry), **Q37**
-(the foundations inside 0.5.0).
+(the foundations inside 0.5.0). All four were ruled on 2026-11-30, after
+Codex's review: Q36 and Q37 as recommended, Q32 as recommended with a fact to
+verify with Google first (§6.1), Q35 with the review's additions (§5, §6.2,
+§6.3). One thing stays open: Google's answer on "through a third-party server"
+(§6.1).
