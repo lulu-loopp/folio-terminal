@@ -1,3 +1,11 @@
+// MODIFIED BY THE FOLIO CONTRIBUTORS — not the upstream
+// winit 0.30.13 file of the same name.
+// Change: the window delegate also answers `windowDidFailToExitFullScreen:`, and
+// both full-screen failure calls post a notification naming the window, so a
+// watcher of the window's full screen hears a transition that did not happen.
+// Index: vendor/winit/CHANGES-FOLIO.md
+// Notice given under section 4(b) of the Apache License, Version 2.0.
+
 #![allow(clippy::unnecessary_cast)]
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
@@ -20,9 +28,9 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{
     ns_string, CGFloat, MainThreadMarker, NSArray, NSCopying, NSDictionary, NSKeyValueChangeKey,
-    NSKeyValueChangeNewKey, NSKeyValueChangeOldKey, NSKeyValueObservingOptions, NSObject,
-    NSObjectNSDelayedPerforming, NSObjectNSKeyValueObserverRegistration, NSObjectProtocol, NSPoint,
-    NSRect, NSSize, NSString,
+    NSKeyValueChangeNewKey, NSKeyValueChangeOldKey, NSKeyValueObservingOptions,
+    NSNotificationCenter, NSObject, NSObjectNSDelayedPerforming,
+    NSObjectNSKeyValueObserverRegistration, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString,
 };
 use tracing::{trace, warn};
 
@@ -342,6 +350,28 @@ declare_class!(
             } else {
                 self.restore_state_from_fullscreen();
             }
+            // Folio: AppKit tells the failure to the delegate alone; say it to whoever watches
+            // this window's full screen (see `post_full_screen_failure`).
+            self.post_full_screen_failure(FOLIO_DID_FAIL_TO_ENTER_FULL_SCREEN);
+        }
+
+        /// Invoked when fail to exit fullscreen (Folio's addition, see
+        /// `vendor/winit/CHANGES-FOLIO.md`).
+        ///
+        /// From Apple doc:
+        /// In some cases, the transition to exit full-screen mode can fail,
+        /// due to being in the midst of handling some other animation or user gesture.
+        /// This method indicates that there was an error, and you should clean up any
+        /// work you may have done to prepare to exit full-screen mode.
+        ///
+        /// The window stays in full screen, so winit's own reading of it is left as it
+        /// is; the transition is over, as in the enter twin above.
+        #[method(windowDidFailToExitFullScreen:)]
+        fn window_did_fail_to_exit_fullscreen(&self, _: Option<&AnyObject>) {
+            trace_scope!("windowDidFailToExitFullScreen:");
+            self.ivars().in_fullscreen_transition.set(false);
+            self.ivars().target_fullscreen.replace(None);
+            self.post_full_screen_failure(FOLIO_DID_FAIL_TO_EXIT_FULL_SCREEN);
         }
 
         // Invoked when the occlusion state of the window changes
@@ -672,7 +702,26 @@ fn new_window(
     })
 }
 
+/// Folio: the notification `windowDidFailToEnterFullScreen:` posts, its object the window
+/// (`bt_platform`'s full-screen watch observes it by this name).
+const FOLIO_DID_FAIL_TO_ENTER_FULL_SCREEN: &str = "FolioWindowDidFailToEnterFullScreenNotification";
+/// Folio: the notification `windowDidFailToExitFullScreen:` posts, its object the window.
+const FOLIO_DID_FAIL_TO_EXIT_FULL_SCREEN: &str = "FolioWindowDidFailToExitFullScreenNotification";
+
 impl WindowDelegate {
+    /// Folio: post one of the two failure notices above. A full-screen transition's start and
+    /// its success are notifications AppKit posts itself; its failure is a delegate call only,
+    /// and the delegate is this class, so a watcher of the window's full screen hears it here.
+    fn post_full_screen_failure(&self, name: &str) {
+        let window: &AnyObject = self.window();
+        // SAFETY: a notification name and the window it is about, posted from a delegate
+        // callback, which AppKit makes on the main thread.
+        unsafe {
+            NSNotificationCenter::defaultCenter()
+                .postNotificationName_object(&NSString::from_str(name), Some(window));
+        }
+    }
+
     pub(super) fn new(
         app_delegate: &ApplicationDelegate,
         attrs: WindowAttributes,

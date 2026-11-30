@@ -166,6 +166,8 @@ pub(crate) enum WindowEffect {
     FrameTitle(String),
     /// A press on the title bar handed to the platform.
     TitleBarPressed,
+    /// The frame asked to leave full screen (0.4.11 plan row 15, part (a)).
+    FullScreenLeft,
     /// The band the frame wears, in logical pixels.
     WindowBand(f32),
     /// The title bar's own boxes, each with its role.
@@ -475,6 +477,8 @@ pub(crate) struct PlatformAnswers {
     pub(crate) present_facts: bt_platform::NativePresentFacts,
     /// `WindowHost::high_contrast`: `None`, no contrast theme on.
     pub(crate) high_contrast: Option<bt_render::SystemContrast>,
+    /// `WindowHost::application_is_active`: `false`, another application in front.
+    pub(crate) application_is_active: bool,
 }
 
 impl Default for PlatformAnswers {
@@ -496,6 +500,7 @@ impl Default for PlatformAnswers {
             takes_the_foreground: true,
             present_facts: bt_platform::NativePresentFacts::default(),
             high_contrast: None,
+            application_is_active: false,
         }
     }
 }
@@ -705,6 +710,9 @@ impl WindowHost for HeadlessWindow {
     }
     fn high_contrast(&self) -> Option<bt_render::SystemContrast> {
         self.answers.get().high_contrast
+    }
+    fn application_is_active(&self) -> bool {
+        self.answers.get().application_is_active
     }
     fn set_backdrop(&self, acrylic: bool) -> Result<(), String> {
         self.ledger.record(WindowEffect::Backdrop(acrylic));
@@ -1687,6 +1695,15 @@ impl CompositorDoor for HeadlessCompositor {
 /// **A frame Folio draws whole**, as the Windows frame is.
 pub(crate) struct HeadlessFrame {
     ledger: Ledger,
+    /// The window's full screen as the test scripts it (0.4.11 plan row 15, part (a)): `Off`
+    /// unless a test puts the window in full screen or on its way in. A leave asked of `On` reads
+    /// `Leaving` when it returns, as AppKit's `WillExit` inside the toggle leaves the Mac's frame;
+    /// every later transition — the exit's end, a failure, an entry's end — is the test's to play,
+    /// as AppKit's notifications are on a Mac.
+    pub(crate) full_screen: Cell<bt_platform::FullScreen>,
+    /// **AppKit drops the next exit** (the review's S1): a leave asked of `On` leaves it `On` and
+    /// answers `Err`, as the Mac's frame does when no `WillExit` came inside the toggle.
+    pub(crate) drops_the_exit: Cell<bool>,
 }
 
 impl FrameDoor for HeadlessFrame {
@@ -1708,6 +1725,20 @@ impl FrameDoor for HeadlessFrame {
     }
     fn press_title_bar(&self) -> Result<(), String> {
         self.ledger.record(WindowEffect::TitleBarPressed);
+        Ok(())
+    }
+    fn full_screen(&self) -> bt_platform::FullScreen {
+        self.full_screen.get()
+    }
+    fn leave_full_screen(&self) -> Result<(), String> {
+        self.ledger.record(WindowEffect::FullScreenLeft);
+        if self.full_screen.get() != bt_platform::FullScreen::On {
+            return Ok(());
+        }
+        if self.drops_the_exit.get() {
+            return Err("AppKit did not start the window's exit from full screen".to_owned());
+        }
+        self.full_screen.set(bt_platform::FullScreen::Leaving);
         Ok(())
     }
     fn set_title_bar_boxes(&self, boxes: &[bt_platform::TitleBarBox]) {
@@ -1965,6 +1996,8 @@ impl HeadlessParts {
             },
             frame: HeadlessFrame {
                 ledger: ledger.clone(),
+                full_screen: Cell::new(bt_platform::FullScreen::Off),
+                drops_the_exit: Cell::new(false),
             },
             math_menu: HeadlessPicker::new(ledger.clone()),
             folder_picker: HeadlessPicker::new(ledger.clone()),

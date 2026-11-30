@@ -1134,8 +1134,11 @@ impl<B: Backend> Runtime<'_, B> {
         let drain_parent = hang_watch::enter(hang_watch::Station::DrainOutcomes);
         // **A shell that spoke is a stir for the web engine's warm-up** (ticket 54): the
         // warm-up waits for a stretch in which no window drained anything.
+        // **And it is the put-away activity's news that work is writing** (0.4.11 plan row 15,
+        // part (b)): the activity is held only while a pane wrote within `put_away_activity::QUIET`.
         if outcomes.iter().any(|outcome| outcome.bytes > 0) {
             self.app.web_warmup.stir(now);
+            self.app.put_away_activity.heard_output(now);
         }
         for (index, tab) in self.window.tabs.iter_mut().enumerate() {
             let outcome = &mut outcomes[index];

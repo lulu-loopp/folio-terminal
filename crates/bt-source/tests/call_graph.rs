@@ -1179,7 +1179,7 @@ fn a_static_or_const_initializer_is_walked_from_its_use() {
 /// is to be written where the tree can read it, or the list widened in a change that says why),
 /// and a row whose block is gone is refused as stale. Their methods are reachable only as
 /// `Ambiguous` candidates, never through a typed call.
-const UNPLACED_IMPLS: [&str; 34] = [
+const UNPLACED_IMPLS: [&str; 35] = [
     "alacritty_terminal crate::term TermMode",
     "alacritty_terminal crate::term TermMode",
     "bt-app crate::i18n Text",
@@ -1192,6 +1192,7 @@ const UNPLACED_IMPLS: [&str; 34] = [
     "bt-platform crate::http Transport",
     "bt-platform crate::http Transport",
     "bt-platform crate::macos_dialogs DeferredFormulaMenu",
+    "bt-platform crate::macos_impl FullScreenObserver",
     "bt-platform crate::macos_impl SystemSettingsObserver",
     "bt-platform crate::macos_impl WindowButtonsObserver",
     "bt-platform crate::macos_menu MenuTarget",
@@ -1246,7 +1247,7 @@ fn real_tree() -> Vec<(String, Arc<Index>)> {
 }
 
 /// RED (round 3) — **the `impl` blocks of types the module tree does not hold are exactly the
-/// named list** ([`UNPLACED_IMPLS`]): a 35th is refused, and so is a row whose block is gone.
+/// named list** ([`UNPLACED_IMPLS`]): a 36th is refused, and so is a row whose block is gone.
 ///
 /// MUTATION: remove one row of the list — the block it named is refused as unlisted.
 #[test]

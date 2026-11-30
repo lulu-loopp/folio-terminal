@@ -1036,6 +1036,36 @@ impl<B: Backend> Runtime<'_, B> {
         &mut self,
         route: notify::NotificationRoute,
     ) -> Result<()> {
+        self.open_the_route(route, "toast")
+    }
+
+    /// **The way back lands on the pane the bounce was about** (0.4.11 plan row 15, part (c)): a
+    /// put-away window on a Mac is called to by a bounce of the Dock icon
+    /// ([`notify::the_icon_stands_for_a_put_away_window`]), and the click on that icon is the
+    /// window's way back (`FolioApp::bring_the_window_back`). The flash's record holds the
+    /// deliveries it stood for ([`TaskbarFlash`]); the newest is opened as a click on its
+    /// notification would open it ([`Self::open_from_notification`]'s walk, `by=dock` on its
+    /// `open` line), and the record is spent — the bounce is answered. Nothing happens when no
+    /// flash is held.
+    pub(crate) fn open_the_flashed_pane(&mut self) -> Result<()> {
+        let Some(delivery) = self
+            .window
+            .taskbar_flash
+            .take()
+            .and_then(|mut flash| flash.deliveries.pop())
+        else {
+            return Ok(());
+        };
+        let route = notify::NotificationRoute {
+            window: u64::from(self.window.window.id()),
+            tab: delivery.tab.0,
+            seat: delivery.seat.0,
+        };
+        self.open_the_route(route, "dock")
+    }
+
+    /// The walk of [`Self::open_from_notification`], its `open` line saying `by` which door.
+    fn open_the_route(&mut self, route: notify::NotificationRoute, by: &str) -> Result<()> {
         let launch = route.launch();
         let Some(index) = self
             .window
@@ -1063,7 +1093,7 @@ impl<B: Backend> Runtime<'_, B> {
         if !self.window.tabs[index].sessions.contains_key(&seat) {
             attention_trace::line(|| {
                 format!(
-                    "open tab={index} seat={seat:?} id={} by=toast restored={} leave=no-seat",
+                    "open tab={index} seat={seat:?} id={} by={by} restored={} leave=no-seat",
                     route.tab,
                     u8::from(restored)
                 )
@@ -1077,7 +1107,7 @@ impl<B: Backend> Runtime<'_, B> {
         // `toast` line that raised it.
         attention_trace::line(|| {
             format!(
-                "open tab={index} seat={seat:?} id={} by=toast restored={}",
+                "open tab={index} seat={seat:?} id={} by={by} restored={}",
                 route.tab,
                 u8::from(restored)
             )

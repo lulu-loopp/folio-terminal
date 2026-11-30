@@ -355,6 +355,10 @@ pub(crate) trait WindowHost {
     /// machine rather than of this window, asked through the window that heard the notice
     /// announcing it, as the window's other questions to the system are.
     fn high_contrast(&self) -> Option<bt_render::SystemContrast>;
+    /// **Whether this application is the active one** (0.4.11 plan row 15, part (c), the review's
+    /// M1) — `bt_platform::application_is_active`. A fact of the application rather than of this
+    /// window, asked through it as [`Self::high_contrast`] is, so a test can script it.
+    fn application_is_active(&self) -> bool;
     /// The system's own blur behind the window's ground — `bt_platform::set_system_backdrop`.
     fn set_backdrop(&self, acrylic: bool) -> Result<(), String>;
     /// Whether the window stays above other windows — `bt_platform::set_window_topmost`.
@@ -597,6 +601,9 @@ impl WindowHost for Arc<Window> {
     }
     fn high_contrast(&self) -> Option<bt_render::SystemContrast> {
         crate::runtime::read_high_contrast()
+    }
+    fn application_is_active(&self) -> bool {
+        bt_platform::application_is_active()
     }
     fn set_backdrop(&self, acrylic: bool) -> Result<(), String> {
         bt_platform::set_system_backdrop(native_or_say(self)?, acrylic)
@@ -1450,6 +1457,11 @@ pub(crate) trait FrameDoor {
     fn set_window_band(&self, band_logical_px: f32) -> Result<(), String>;
     fn set_title(&self, title: &str) -> bool;
     fn press_title_bar(&self) -> Result<(), String>;
+    /// Whether the window stands in the platform's full screen, or is on its way out of it
+    /// (0.4.11 plan row 15, part (a)).
+    fn full_screen(&self) -> bt_platform::FullScreen;
+    /// Ask the window to leave full screen; the frame wakes the loop when it is out.
+    fn leave_full_screen(&self) -> Result<(), String>;
     fn set_title_bar_boxes(&self, boxes: &[bt_platform::TitleBarBox]);
     fn set_min_client_size(&self, logical: Option<(u32, u32)>) -> Result<(), String>;
 }
@@ -1469,6 +1481,12 @@ impl FrameDoor for bt_platform::CustomWindowFrame {
     }
     fn press_title_bar(&self) -> Result<(), String> {
         bt_platform::CustomWindowFrame::press_title_bar(self)
+    }
+    fn full_screen(&self) -> bt_platform::FullScreen {
+        bt_platform::CustomWindowFrame::full_screen(self)
+    }
+    fn leave_full_screen(&self) -> Result<(), String> {
+        bt_platform::CustomWindowFrame::leave_full_screen(self)
     }
     fn set_title_bar_boxes(&self, boxes: &[bt_platform::TitleBarBox]) {
         bt_platform::CustomWindowFrame::set_title_bar_boxes(self, boxes);

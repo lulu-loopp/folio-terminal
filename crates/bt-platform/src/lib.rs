@@ -439,6 +439,30 @@ impl PlatformChrome {
     };
 }
 
+/// **Whether a window stands in the platform's full screen, or is on its way in or out**
+/// (0.4.11 plan row 15, part (a); R10 of 2026-11-12, answered by the 87c hand check 10 of
+/// 2026-11-25; the review's S1) — [`CustomWindowFrame::full_screen`].
+///
+/// On macOS a window in full screen has a Space of its own, and a window ordered out of it leaves
+/// that Space standing, black and empty, until the window comes back: so a put-away first leaves
+/// full screen ([`CustomWindowFrame::leave_full_screen`]) and puts the window away once it is out.
+/// Going in and coming out are AppKit's animations, each begun by a "will" notification and ended
+/// by a "did" one — or by the delegate's failure call, which the vendored winit's delegate passes
+/// on (`vendor/winit/CHANGES-FOLIO.md`); the two states between are [`Self::Entering`] and
+/// [`Self::Leaving`], which is what a caller waits out. Windows has no full screen of this kind,
+/// and its windows answer [`Self::Off`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FullScreen {
+    /// On the desktop: every window on Windows, and a Mac window in no full-screen Space.
+    Off,
+    /// On its way into a full-screen Space: AppKit's transition is under way.
+    Entering,
+    /// In a full-screen Space of its own.
+    On,
+    /// On its way out of full screen, however that was asked: AppKit's transition is under way.
+    Leaving,
+}
+
 /// **One box the application draws in the title bar, and what it is to the
 /// window** (T-SNAP-LAYOUTS-MAXBUTTON, `docs/DESIGN.md` §13.11 ⑥).
 ///
@@ -3491,9 +3515,11 @@ pub fn quiet_command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Comm
 /// input slot. With nothing at that value the start fails with `ERROR_INVALID_HANDLE` (6); with
 /// an ETW registration there, which cannot be duplicated, with `ERROR_NOT_SUPPORTED` (50); any
 /// other object is handed to the child as its input. Both refusals stopped an update's restart
-/// on the clean machine. A child this process lets go of reads no input and writes its lines into
-/// its log by name, so it is given nothing of this process's: the null device, opened afresh for
-/// each stream.
+/// on the clean machine. Folio's own image and its applier, let go of, read no input and write
+/// their lines into their log by name, so they are given nothing of this process's: the null
+/// device, opened afresh for each stream. A system tool whose failure text is its only word —
+/// macOS's `open` — is started through [`detached_command_saying_into`], which gives its standard
+/// error a file this process opens by name for it.
 ///
 /// **No other creation flag.** `CREATE_NO_WINDOW` stays, [`quiet_command`]'s rule: a console
 /// program started here gets a console of its own with no window, never this process's.
@@ -3514,6 +3540,84 @@ pub fn detached_command(program: impl AsRef<std::ffi::OsStr>) -> std::process::C
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
     command
+}
+
+/// **[`detached_command`] for a child whose failure text must be kept**: standard input and
+/// output are the null device, and standard error is the file at `log`, opened here by name for
+/// appending (and made when it is not there) — macOS's `open`, whose refusal (`LSOpen… failed
+/// with error -10810`, "Unable to find application …") is its only word, and whose road's lines
+/// are in that log (0.4.11 plan row 13). Before the door, `open` inherited the applier's standard
+/// error, which was the starting Folio's `diagnostics.log`; since it, that text went to the null
+/// device.
+///
+/// It does not reopen the hole [`detached_command`] closed. That hole is `std`'s
+/// `Stdio::inherit`, which reads this process's standard slots and duplicates whatever handle
+/// value it finds there, a closed or reused one included. Here no slot is read: the child is
+/// handed a duplicate of a file this process has just opened and still holds, the same as any
+/// redirection to a named file. A log that cannot be opened leaves standard error the null
+/// device: the start never waits on, or fails for, its own diagnostics.
+#[must_use]
+pub fn detached_command_saying_into(
+    program: impl AsRef<std::ffi::OsStr>,
+    log: &std::path::Path,
+) -> std::process::Command {
+    let mut command = detached_command(program);
+    if let Ok(file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log)
+    {
+        command.stderr(file);
+    }
+    command
+}
+
+#[cfg(test)]
+mod detached_command_saying_into_tests {
+    use super::*;
+
+    /// Set in the helper: write the marker line to standard error, then end with exit 1.
+    const SAYS: &str = "BT_DETACHED_SAYING_INTO_HELPER";
+
+    /// RED (0.4.11 plan row 13) — **a child started through the door that keeps its failure text
+    /// leaves that text in the log, after what was there**: a copy of this test binary that
+    /// writes one line to standard error and exits 1, as a failed `open` does, started with the
+    /// log named. The log's earlier line stays first (an append, not a truncation), and the
+    /// child's standard input and output are still not this process's.
+    ///
+    /// MUTATION: `detached_command_saying_into` returns `detached_command(program)` unchanged;
+    /// the child's line is not in the log.
+    #[test]
+    fn a_detached_child_saying_into_a_log_appends_its_failure_text() {
+        if let Some(line) = std::env::var_os(SAYS) {
+            use std::io::Write as _;
+            let mut error = std::io::stderr();
+            let _ = writeln!(error, "{}", line.to_string_lossy());
+            let _ = error.flush();
+            std::process::exit(1);
+        }
+        let root = bt_testpath::temp_path("folio-detached-saying-into");
+        std::fs::create_dir_all(&root).unwrap();
+        let log = root.join("diagnostics.log");
+        std::fs::write(&log, "an earlier line\n").unwrap();
+        let status = detached_command_saying_into(std::env::current_exe().unwrap(), &log)
+            .args([
+                "--exact",
+                "detached_command_saying_into_tests::a_detached_child_saying_into_a_log_appends_its_failure_text",
+                "--nocapture",
+            ])
+            .env(SAYS, "LSOpenURLsWithRole() failed with error -10810 (a stand-in)")
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(1));
+        let text = std::fs::read_to_string(&log).unwrap();
+        assert!(text.starts_with("an earlier line\n"), "{text}");
+        assert!(
+            text.contains("LSOpenURLsWithRole() failed with error -10810 (a stand-in)"),
+            "{text}"
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }
 
 #[cfg(all(test, windows))]
@@ -8980,11 +9084,14 @@ pub fn start_conditions() -> StartConditions {
 
 /// **Whether this process's standard error is the file at `path`** — the
 /// same file, by identity: volume serial and file index on Windows, device
-/// and inode on Unix (0.4.7 ticket U-42d). A process a resident Folio started
-/// inherits that Folio's streams, which are its `diagnostics.log`; a line it
-/// both writes to standard error and appends to that log by name is there
-/// twice. `false` when standard error is a console, a pipe, nothing, or a
-/// file that is not `path`, and when either cannot be asked.
+/// and inode on Unix (0.4.7 ticket U-42d). A resident Folio's standard error is
+/// its own `diagnostics.log`, so a line it both writes to standard error and
+/// appends to that log by name is there twice. A process Folio starts on the
+/// update road no longer shares that file: since [`detached_command`]
+/// (2026-11-25) its standard error is the null device. This guards a run whose
+/// standard error was pointed at the log by redirection, by its own resident
+/// redirect or by hand. `false` when standard error is a console, a pipe,
+/// nothing, or a file that is not `path`, and when either cannot be asked.
 #[must_use]
 pub fn standard_error_is(path: &std::path::Path) -> bool {
     #[cfg(windows)]
@@ -11892,6 +11999,18 @@ mod windows_impl {
         #[must_use]
         pub fn platform_chrome(&self) -> PlatformChrome {
             PlatformChrome::FOLIO_DRAWS_THE_WHOLE_BAR
+        }
+
+        /// **Whether this window is in full screen** (0.4.11 plan row 15): never — a Windows
+        /// window has no full-screen Space to stand in (see [`crate::FullScreen`]).
+        #[must_use]
+        pub fn full_screen(&self) -> crate::FullScreen {
+            crate::FullScreen::Off
+        }
+
+        /// **Leave full screen**: nothing to leave on this platform (see [`crate::FullScreen`]).
+        pub fn leave_full_screen(&self) -> Result<(), String> {
+            Ok(())
         }
 
         /// **This window wears a different band now — put the platform's own
@@ -15933,6 +16052,32 @@ mod windows_impl {
         // filled in full; `FLASHW_STOP` only asks the shell to stop drawing
         // attention to the button.
         let _ = unsafe { FlashWindowEx(std::ptr::from_mut(&mut flash)) };
+    }
+
+    /// **Whether this application is the one in front** (0.4.11 plan row 15, part (c), the
+    /// review's M1): the foreground window is one of this process's.
+    ///
+    /// The fact [`flash_window`]'s no-op is about, asked of the application rather than of one
+    /// window, as the Mac's twin asks it. `bt_app::notify::desktop_reach` reads it only for a
+    /// window whose icon stands while it is put away, which no window on Windows is (its taskbar
+    /// button goes with the hidden window); it is answered here so that the place's facts mean the
+    /// same thing on every platform.
+    #[must_use]
+    pub fn application_is_active() -> bool {
+        use windows::Win32::System::Threading::GetCurrentProcessId;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetForegroundWindow, GetWindowThreadProcessId,
+        };
+
+        // SAFETY: takes no arguments; a null answer (no foreground window, or one being
+        // activated) is a handle naming no window, which the next call answers with 0.
+        let foreground = unsafe { GetForegroundWindow() };
+        let mut process = 0_u32;
+        // SAFETY: the handle is not dereferenced (an invalid one is answered with 0), and the out
+        // parameter is a live local.
+        let thread = unsafe { GetWindowThreadProcessId(foreground, Some(&mut process)) };
+        // SAFETY: takes no arguments and answers for the calling process.
+        thread != 0 && process == unsafe { GetCurrentProcessId() }
     }
 
     /// **Whether the shell's taskbar hides itself** (user ruling 2026-08-28).
@@ -21028,9 +21173,9 @@ pub use windows_impl::{
     Compositor, CustomWindowFrame, DirChange, DirWatch, DirWatchSet, FilePickKind, FolderPicker,
     ImagePicker, ImeSystemCaret, MathContextMenu, Notifier, SaveFilePicker, SeenBox,
     SystemSettingsWatch, Taskbar, a_box_would_be_seen, active_keyboard_layout,
-    adopt_parent_console, announce_explorer_menu_change, apartments_left, cancel_composition,
-    cjk_font_families, client_area_animation_enabled, clipboard_text, cloaked_from_attribute,
-    contacts_seen, current_thread_priority, current_user_registry_string,
+    adopt_parent_console, announce_explorer_menu_change, apartments_left, application_is_active,
+    cancel_composition, cjk_font_families, client_area_animation_enabled, clipboard_text,
+    cloaked_from_attribute, contacts_seen, current_thread_priority, current_user_registry_string,
     current_user_registry_subkeys, detach_console, directory_folds_case, documents_directory,
     dpi_at, exposed_from_probe, exposure_probe_points, file_product_version, flash_window,
     get_dpi_for_window, get_window_rect, get_work_area, hide_every_window_of_this_process,
@@ -21761,14 +21906,16 @@ mod macos_notify;
 
 #[cfg(target_os = "macos")]
 pub use macos_notify::{
-    Notifier, Taskbar, flash_window, stop_flashing_window, taskbar_is_auto_hidden,
+    Notifier, Taskbar, application_is_active, flash_window, stop_flashing_window,
+    taskbar_is_auto_hidden,
 };
 
 /// **The same four, on a platform with neither a notification centre nor a
 /// Dock** (M1-1, M4-6).
 #[cfg(all(not(windows), not(target_os = "macos")))]
 pub use portable_impl::{
-    Notifier, Taskbar, flash_window, stop_flashing_window, taskbar_is_auto_hidden,
+    Notifier, Taskbar, application_is_active, flash_window, stop_flashing_window,
+    taskbar_is_auto_hidden,
 };
 
 /// **The application's own lifecycle**, on every platform (M3-1).
@@ -23736,9 +23883,11 @@ mod macos_notification_backend_tests {
     /// The gate every door in the portable arm now stands behind.
     const NEITHER: &str = "#[cfg(not(any(windows, target_os = \"macos\")))]";
 
-    /// **The free functions M4-6 moved**, and the flash's undo ticket 62 added
-    /// beside them, in the order the re-export lists spell them.
-    const DOORS: [&str; 3] = [
+    /// **The free functions M4-6 moved**, the flash's undo ticket 62 added
+    /// beside them, and the active application the flash is a no-op for (0.4.11
+    /// plan row 15, part (c)), in the order the re-export lists spell them.
+    const DOORS: [&str; 4] = [
+        "application_is_active",
         "flash_window",
         "stop_flashing_window",
         "taskbar_is_auto_hidden",
@@ -23967,6 +24116,13 @@ mod macos_notification_backend_tests {
             )
             .contains("MainThreadMarker::new()"),
             "the flash answers nothing, so it checks the marker and returns",
+        );
+        assert!(
+            source_test::body(
+                &ItemQuery::function("application_is_active").in_module("crate::macos_notify")
+            )
+            .contains("MainThreadMarker::new()"),
+            "the active application is AppKit's to answer, on the main thread",
         );
     }
 }
@@ -30379,3 +30535,66 @@ pub use exchange::{
 #[cfg(any(test, feature = "trust-harness"))]
 #[doc(hidden)]
 pub mod loopback_server;
+
+/// **A failed full-screen transition reaches the watch under the name it observes** (0.4.11 plan
+/// row 15, part (a), the review's S1).
+///
+/// AppKit tells a failed transition to the window's delegate alone; the delegate is the vendored
+/// winit's, and it passes each failure on as a notification of Folio's own naming
+/// (`vendor/winit/CHANGES-FOLIO.md`), which `macos_impl::FullScreenWatch` observes. The two sides
+/// are two crates and neither compiles against the other's spelling, so this holds the spellings
+/// to each other from the text, on every host.
+#[cfg(test)]
+mod full_screen_failure_notice_tests {
+    use std::path::Path;
+
+    /// The two names, as both sides spell them.
+    const NAMES: [&str; 2] = [
+        "FolioWindowDidFailToEnterFullScreenNotification",
+        "FolioWindowDidFailToExitFullScreenNotification",
+    ];
+
+    fn text(relative: &str) -> String {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(relative);
+        std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+    }
+
+    /// RED — **each failure call posts its notice, under the name the watch observes.**
+    ///
+    /// MUTATION: respell either name on either side, or drop the delegate's
+    /// `windowDidFailToExitFullScreen:` or its post, and this names which.
+    #[test]
+    fn the_delegate_posts_each_failure_under_the_name_the_watch_observes() {
+        let delegate = text("../../vendor/winit/src/platform_impl/macos/window_delegate.rs");
+        let watch = text("src/macos_impl.rs");
+        for name in NAMES {
+            assert!(
+                delegate.contains(&format!("\"{name}\"")),
+                "the vendored delegate does not post `{name}`"
+            );
+            assert!(
+                watch.contains(&format!("ns_string!(\"{name}\")")),
+                "the full-screen watch does not observe `{name}`"
+            );
+        }
+        for selector in [
+            "#[method(windowDidFailToEnterFullScreen:)]",
+            "#[method(windowDidFailToExitFullScreen:)]",
+        ] {
+            assert!(
+                delegate.contains(selector),
+                "the vendored delegate does not answer {selector}"
+            );
+        }
+        for post in [
+            "self.post_full_screen_failure(FOLIO_DID_FAIL_TO_ENTER_FULL_SCREEN);",
+            "self.post_full_screen_failure(FOLIO_DID_FAIL_TO_EXIT_FULL_SCREEN);",
+        ] {
+            assert_eq!(
+                delegate.matches(post).count(),
+                1,
+                "the failure call does not post its notice: {post}"
+            );
+        }
+    }
+}

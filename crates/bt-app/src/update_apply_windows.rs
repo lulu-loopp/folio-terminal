@@ -2330,10 +2330,12 @@ pub(crate) struct Machine {
 
 impl World for Machine {
     /// **One writer per line** (0.4.7 ticket U-42d; 0.4.6's D-11): the log
-    /// once one is named, standard error only before. The applier's standard
-    /// error is the one it inherited from the Folio that started it, whose
-    /// streams are that Folio's `diagnostics.log` — the same file `log`
-    /// names — so writing both put every line in the file twice.
+    /// once one is named, standard error only before. Until 2026-11-25 the
+    /// applier inherited the standard error of the Folio that started it, that
+    /// Folio's `diagnostics.log` — the same file `log` names — so writing both
+    /// put every line in the file twice. Since `bt_platform::detached_command`
+    /// its standard error is the null device: the log is the only place a line
+    /// reaches, and a line said before the log is named reaches nobody.
     fn say(&mut self, line: &str) {
         match &self.log {
             Some(log) => {

@@ -157,9 +157,305 @@ pub struct Removal {
 /// or its read error.
 type ReadyAnswer = io::Result<String>;
 
-/// Create the native remover under `private_root`, start it with breakaway
-/// semantics, and return only after it has parsed its inherited environment
-/// and acknowledged readiness. This is a hand-off protocol, not authentication
+/// **Where a remover this process starts can outlive the processes it waits for** (0.4.11 plan
+/// row 12). On Windows a process can be held in a job object, and its children are born in the
+/// same job. A remover born there is ended with the job when the job ends its processes, and a
+/// remover that asks to leave it (`CREATE_BREAKAWAY_FROM_JOB`) is refused its start when the job
+/// lets no child leave (`ERROR_ACCESS_DENIED`). Windows PowerShell's `Start-Process -Wait` holds
+/// what it starts in such a job, with no limit set, so that it can wait for the whole tree: the
+/// 0.4.10 rehearsal ran `uninstall.cmd` that way (G4, C7), and the remover's start was refused
+/// after the cleanup had removed the hooks and the sign-in entry.
+///
+/// What is read is this process's immediate job: a child that may leave it leaves it and every
+/// job above it that lets it go (Windows' nested jobs), which is as far as any start can take it.
+/// Off Windows there are no jobs: the remover is started in a process group of its own.
+///
+/// A remover kept inside the job must also be able to outlive what it waits for: `Start-Process
+/// -Wait` puts only the process it starts in its job and waits, from outside it, until the job is
+/// empty. Started that way, the door's parent is that waiting PowerShell; a remover inside the job
+/// would wait for the PowerShell while the PowerShell waits for the remover (the review of 0.4.11
+/// plan row 12, M1). So every process the remover waits for that is still running must be a
+/// member of the job ([`Job::holds_every_waited_process`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Room {
+    /// No job holds this process, or its job lets a child leave: the remover is started out of
+    /// it ([`RemoverStart::OutOfTheJob`]).
+    OutOfTheJob,
+    /// The job lets no child leave, does not end its processes when it closes, sets no limit on
+    /// how many it holds, and every process the remover waits for is in it: the remover is
+    /// started inside it ([`RemoverStart::InsideTheJob`]) and outlives its starters there as it
+    /// would outside it. `uninstall.cmd` under `Start-Process -Wait` is one: its `cmd.exe` is in
+    /// the job, and the waiter outside waits for the remover too.
+    InsideTheJob,
+    /// The job lets no child leave, and no remover started in it can promise to finish: none is
+    /// started.
+    Nowhere(NoRoom),
+}
+
+/// **Why a job that lets no child leave leaves a remover no room** ([`Room::Nowhere`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoRoom {
+    /// `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`: every process in the job ends when its last handle
+    /// closes, which its owner does on its own schedule.
+    EndsItsProcessesAtItsClose,
+    /// `JOB_OBJECT_LIMIT_ACTIVE_PROCESS`: the job holds at most so many processes, and the
+    /// remover's start can be refused by the limit after the cleanup has run.
+    CountsItsProcesses,
+    /// A process the remover waits for runs outside the job, and may be the job's own waiter:
+    /// the remover would wait for it while it waits for the job to empty.
+    WaitedForFromOutside,
+}
+
+/// **The limits of a job that decide [`Room`]**, read from the job's extended limit information.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct JobLimits {
+    /// `JOB_OBJECT_LIMIT_BREAKAWAY_OK`: a child started with `CREATE_BREAKAWAY_FROM_JOB` leaves.
+    pub breakaway: bool,
+    /// `JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK`: every child leaves, asked or not.
+    pub silent_breakaway: bool,
+    /// `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`: the job's processes end when its last handle closes.
+    pub kill_on_close: bool,
+    /// `JOB_OBJECT_LIMIT_ACTIVE_PROCESS`: the job holds at most so many processes at once; a
+    /// child that leaves the job is not counted.
+    pub active_processes: bool,
+}
+
+/// **The job that holds a remover's starter**: its limits, and whether every process the remover
+/// will wait for that is still running is one of its members.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Job {
+    pub limits: JobLimits,
+    pub holds_every_waited_process: bool,
+}
+
+/// **The room a job leaves a remover** — `None` when no job holds the starter.
+#[must_use]
+pub const fn room_for(job: Option<Job>) -> Room {
+    match job {
+        None => Room::OutOfTheJob,
+        Some(job) if job.limits.breakaway || job.limits.silent_breakaway => Room::OutOfTheJob,
+        Some(job) if job.limits.kill_on_close => Room::Nowhere(NoRoom::EndsItsProcessesAtItsClose),
+        Some(job) if job.limits.active_processes => Room::Nowhere(NoRoom::CountsItsProcesses),
+        Some(job) if !job.holds_every_waited_process => Room::Nowhere(NoRoom::WaitedForFromOutside),
+        Some(_) => Room::InsideTheJob,
+    }
+}
+
+/// **How the remover is started**, as [`Room`] decided.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RemoverStart {
+    /// `quiet_breakaway_command`: out of the starter's job.
+    OutOfTheJob,
+    /// `quiet_command`: in the starter's job, which keeps its processes past its close.
+    InsideTheJob,
+}
+
+/// **The room this process's job leaves a remover that will wait for `waited`** ([`room_for`]
+/// over the job this process is in): its limits, and whether each process of `waited` that is
+/// still running (this process aside) is one of the job's members.
+///
+/// # Errors
+/// Windows would not say whether a job holds this process, what its limits are, or which
+/// processes it holds.
+pub fn room_here(waited: &[Running]) -> io::Result<Room> {
+    #[cfg(windows)]
+    {
+        use windows::Win32::System::JobObjects::{
+            IsProcessInJob, JOB_OBJECT_LIMIT_ACTIVE_PROCESS, JOB_OBJECT_LIMIT_BREAKAWAY_OK,
+            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK,
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+            QueryInformationJobObject,
+        };
+        use windows::Win32::System::Threading::GetCurrentProcess;
+        use windows::core::BOOL;
+
+        let mut inside = BOOL(0);
+        // SAFETY: the pseudo-handle of this process and no job (`None`: any job); the call only
+        // writes the answer into `inside`.
+        unsafe { IsProcessInJob(GetCurrentProcess(), None, &raw mut inside) }?;
+        if !inside.as_bool() {
+            return Ok(room_for(None));
+        }
+        let mut information = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        // SAFETY: no handle names the job this process is in (its immediate job); the buffer is
+        // the information class's own structure and its size is what the call is told.
+        unsafe {
+            QueryInformationJobObject(
+                None,
+                JobObjectExtendedLimitInformation,
+                std::ptr::from_mut(&mut information).cast(),
+                u32::try_from(std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>())
+                    .expect("job information size fits u32"),
+                None,
+            )
+        }?;
+        let flags = information.BasicLimitInformation.LimitFlags;
+        let members = members_of_this_job()?;
+        let me = std::process::id();
+        // A member is read before a liveness: a waited process that ends between the two reads
+        // has ended either way, and one outside the job that is still running is caught.
+        let holds_every_waited_process = waited.iter().all(|process| {
+            process.pid == me
+                || members.contains(&process.pid)
+                || !crate::install_flip::still_running(*process)
+        });
+        Ok(room_for(Some(Job {
+            limits: JobLimits {
+                breakaway: flags.contains(JOB_OBJECT_LIMIT_BREAKAWAY_OK),
+                silent_breakaway: flags.contains(JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK),
+                kill_on_close: flags.contains(JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE),
+                active_processes: flags.contains(JOB_OBJECT_LIMIT_ACTIVE_PROCESS),
+            },
+            holds_every_waited_process,
+        })))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = waited;
+        Ok(room_for(None))
+    }
+}
+
+/// **The process ids this process's immediate job holds** (`JobObjectBasicProcessIdList`, asked
+/// with no handle), the list grown until every member fits.
+#[cfg(windows)]
+fn members_of_this_job() -> io::Result<Vec<u32>> {
+    use windows::Win32::Foundation::ERROR_MORE_DATA;
+    use windows::Win32::System::JobObjects::{
+        JOBOBJECT_BASIC_PROCESS_ID_LIST, JobObjectBasicProcessIdList, QueryInformationJobObject,
+    };
+
+    const WORD: usize = std::mem::size_of::<usize>();
+    // The two counts before the list; the list is `usize`-aligned, so this is whole words.
+    let header = std::mem::offset_of!(JOBOBJECT_BASIC_PROCESS_ID_LIST, ProcessIdList) / WORD;
+    let mut room = 64_usize;
+    loop {
+        let mut buffer = vec![0_usize; header + room];
+        // SAFETY: no handle names this process's immediate job; the buffer is `usize`-aligned,
+        // as the list's structure is, and its size in bytes is what the call is told.
+        let asked = unsafe {
+            QueryInformationJobObject(
+                None,
+                JobObjectBasicProcessIdList,
+                buffer.as_mut_ptr().cast(),
+                u32::try_from(buffer.len() * WORD).expect("the member list's size fits u32"),
+                None,
+            )
+        };
+        // SAFETY: the buffer holds the structure's two counts at its start, whatever the answer.
+        let counts =
+            unsafe { std::ptr::read(buffer.as_ptr().cast::<JOBOBJECT_BASIC_PROCESS_ID_LIST>()) };
+        let assigned = counts.NumberOfAssignedProcesses as usize;
+        let listed = counts.NumberOfProcessIdsInList as usize;
+        match asked {
+            Ok(()) if listed >= assigned => {
+                // A process id is a 32-bit value carried in a pointer-sized slot.
+                return Ok(buffer[header..header + listed]
+                    .iter()
+                    .filter_map(|&id| u32::try_from(id).ok())
+                    .collect());
+            }
+            Ok(()) => room = assigned + 16,
+            Err(error) if error.code() == ERROR_MORE_DATA.to_hresult() => {
+                room = assigned.max(room * 2) + 16;
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
+}
+
+/// **Run `command` in a job of its own with `limits`, and its output** — test support for a
+/// dependent's tests of what a process reads of its job (0.4.11 plan row 12). The child is
+/// started with its standard input piped and is put in a fresh, unnamed job with `limits` (with
+/// `active_processes` set, it holds at most that many processes) before the line `go` is written
+/// to it: a child waits for that line before it reads its job. The job is closed only after the
+/// child has ended.
+///
+/// # Panics
+/// The child cannot be started, the job cannot be made or limited, or the child cannot be put in
+/// it.
+#[cfg(all(windows, any(test, feature = "trust-harness")))]
+#[must_use]
+pub fn run_in_a_job(
+    command: &mut std::process::Command,
+    limits: JobLimits,
+    active_processes: u32,
+) -> std::process::Output {
+    use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _, OwnedHandle};
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT,
+        JOB_OBJECT_LIMIT_ACTIVE_PROCESS, JOB_OBJECT_LIMIT_BREAKAWAY_OK,
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+        SetInformationJobObject,
+    };
+
+    let flags = [
+        (limits.breakaway, JOB_OBJECT_LIMIT_BREAKAWAY_OK),
+        (
+            limits.silent_breakaway,
+            JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK,
+        ),
+        (limits.kill_on_close, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE),
+        (limits.active_processes, JOB_OBJECT_LIMIT_ACTIVE_PROCESS),
+    ]
+    .into_iter()
+    .filter(|(set, _)| *set)
+    .fold(JOB_OBJECT_LIMIT(0), |flags, (_, flag)| flags | flag);
+
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("start the child to put in a job");
+    // SAFETY: an unnamed job owned here; the handle moves to `OwnedHandle` at once, the
+    // information class matches `information`, and the child's handle is live until it is reaped
+    // below. The job is closed only after the child has ended.
+    let job = unsafe {
+        let job = CreateJobObjectW(None, None).expect("create the child's job");
+        let job = OwnedHandle::from_raw_handle(job.0);
+        let mut information = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        information.BasicLimitInformation.LimitFlags = flags;
+        information.BasicLimitInformation.ActiveProcessLimit = active_processes;
+        SetInformationJobObject(
+            HANDLE(job.as_raw_handle()),
+            JobObjectExtendedLimitInformation,
+            std::ptr::from_ref(&information).cast(),
+            u32::try_from(std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>())
+                .expect("job information size fits u32"),
+        )
+        .expect("limit the child's job");
+        AssignProcessToJobObject(HANDLE(job.as_raw_handle()), HANDLE(child.as_raw_handle()))
+            .expect("put the child in its job");
+        job
+    };
+    child
+        .stdin
+        .take()
+        .expect("the child's stdin")
+        .write_all(b"go\n")
+        .expect("let the child go");
+    let output = child.wait_with_output().expect("the child ends");
+    drop(job);
+    output
+}
+
+/// **The remover's command, started as `start` says**: the door for a child that leaves this
+/// process's job, or the plain quiet door for one that stays in it. The remover names all three
+/// of its streams itself ([`schedule_by`]).
+fn remover_command(copy: &Path, start: RemoverStart) -> std::process::Command {
+    match start {
+        RemoverStart::OutOfTheJob => crate::quiet_breakaway_command(copy),
+        RemoverStart::InsideTheJob => crate::quiet_command(copy),
+    }
+}
+
+/// Create the native remover under `private_root`, start it as `start` says
+/// (out of this process's job, or inside a job that keeps its processes past
+/// its close: [`Room`]), and return only after it has parsed its inherited
+/// environment and acknowledged readiness. This is a hand-off protocol, not authentication
 /// against another process running as the same account.
 ///
 /// **How long the acknowledgement may take is the caller's** (0.4.10 plan row
@@ -180,8 +476,16 @@ pub fn schedule(
     removal: &Removal,
     private_root: &Path,
     ready_within: Duration,
+    start: RemoverStart,
 ) -> io::Result<()> {
-    schedule_by(worker, removal, private_root, ready_within, &RealClock)
+    schedule_by(
+        worker,
+        removal,
+        private_root,
+        ready_within,
+        start,
+        &RealClock,
+    )
 }
 
 /// [`schedule`], with its one wait — for the reader's answer, up to `ready_within` — made on
@@ -194,6 +498,7 @@ fn schedule_by(
     removal: &Removal,
     private_root: &Path,
     ready_within: Duration,
+    start: RemoverStart,
     clock: &dyn LaunchClock,
 ) -> io::Result<()> {
     validate(removal, private_root)?;
@@ -233,13 +538,16 @@ fn schedule_by(
             return Err(error);
         }
     };
-    #[cfg(not(test))]
-    let mut command = crate::quiet_breakaway_command(&copy);
     // libtest on Windows is commonly placed in a job which deliberately
-    // forbids breakaway. The product arm above treats that refusal as a failed
-    // schedule; this harness arm keeps the native-copy exercise runnable.
+    // forbids breakaway, and a test's start chooses none: this harness arm
+    // starts the copy inside the test's job, so the native-copy exercise runs
+    // under every runner. The product starts it as its door decided.
     #[cfg(test)]
-    let mut command = crate::quiet_command(&copy);
+    let start = {
+        let _ = start;
+        RemoverStart::InsideTheJob
+    };
+    let mut command = remover_command(&copy, start);
     command
         // The copied process removes `private` and, when empty, its Folio
         // parent before it exits. Its current directory must therefore live
@@ -1296,6 +1604,7 @@ mod tests {
                 &removal,
                 &private_root,
                 crate::door_skipped::PATIENCE,
+                RemoverStart::InsideTheJob,
                 &clock,
             );
             (answer, clock)
@@ -1605,8 +1914,16 @@ mod tests {
             Some(install.clone()),
         );
         let private_after = private.clone();
-        on_worker(move |worker| schedule(worker, &plan, &private, crate::door_skipped::PATIENCE))
-            .unwrap();
+        on_worker(move |worker| {
+            schedule(
+                worker,
+                &plan,
+                &private,
+                crate::door_skipped::PATIENCE,
+                RemoverStart::InsideTheJob,
+            )
+        })
+        .unwrap();
         let until = Instant::now() + Duration::from_secs(30);
         while (install.exists() || private_after.exists()) && Instant::now() < until {
             std::thread::yield_now();
@@ -1661,7 +1978,14 @@ mod tests {
         let private_after = private_root.clone();
         let (answer, clock) = on_worker(move |worker| {
             let clock = CountedClock::new(|_, _| Turn::Spend);
-            let answer = schedule_by(worker, &plan, &private_root, BOUND, &clock);
+            let answer = schedule_by(
+                worker,
+                &plan,
+                &private_root,
+                BOUND,
+                RemoverStart::InsideTheJob,
+                &clock,
+            );
             (answer, clock)
         });
         assert_eq!(
@@ -1693,5 +2017,250 @@ mod tests {
             "a stopped remover's private folder is discarded"
         );
         let _ = fs::remove_dir_all(root);
+    }
+
+    /// RED (0.4.11 plan row 12; its review's M1 and S1) — **the room a job leaves a remover is
+    /// read from four of its limits and from who it holds**: no job, or a job that lets a child
+    /// leave (asked or silently), is left; a job that lets none leave keeps the remover inside it
+    /// only when it does not end its processes at its close, sets no limit on how many it holds,
+    /// and holds every process the remover waits for. `uninstall.cmd` under `Start-Process
+    /// -Wait` is that case; the door started directly under it, whose parent is the waiter
+    /// outside the job, is not.
+    ///
+    /// MUTATIONS: `room_for` answers a job that lets no child leave as left
+    /// (`plant-k12-P2.py`: the 0.4.10 start, refused `ERROR_ACCESS_DENIED` after the cleanup
+    /// ran); a job that ends its processes at its close as one the remover may stay in
+    /// (`plant-k12-P3.py`); a job whose waiter is outside it as one the remover may stay in
+    /// (`plant-k12-P4.py`: the hang the review measured).
+    #[test]
+    fn the_room_a_job_leaves_a_remover_is_read_from_its_limits() {
+        let job = |breakaway, silent_breakaway, kill_on_close, active_processes, holds| {
+            Some(Job {
+                limits: JobLimits {
+                    breakaway,
+                    silent_breakaway,
+                    kill_on_close,
+                    active_processes,
+                },
+                holds_every_waited_process: holds,
+            })
+        };
+        assert_eq!(room_for(None), Room::OutOfTheJob);
+        // Let go: whatever else the job says, the remover leaves it.
+        for (kill, active, holds) in [
+            (false, false, true),
+            (true, false, true),
+            (false, true, false),
+            (true, true, false),
+        ] {
+            assert_eq!(
+                room_for(job(true, false, kill, active, holds)),
+                Room::OutOfTheJob
+            );
+            assert_eq!(
+                room_for(job(false, true, kill, active, holds)),
+                Room::OutOfTheJob
+            );
+        }
+        // Kept: inside only when nothing else stands in the way.
+        assert_eq!(
+            room_for(job(false, false, false, false, true)),
+            Room::InsideTheJob
+        );
+        assert_eq!(
+            room_for(job(false, false, true, false, true)),
+            Room::Nowhere(NoRoom::EndsItsProcessesAtItsClose)
+        );
+        assert_eq!(
+            room_for(job(false, false, false, true, true)),
+            Room::Nowhere(NoRoom::CountsItsProcesses)
+        );
+        assert_eq!(
+            room_for(job(false, false, false, false, false)),
+            Room::Nowhere(NoRoom::WaitedForFromOutside)
+        );
+    }
+
+    /// The helper both job tests below run: a copy of this test binary that waits for the word
+    /// `go` on its standard input — said once its parent has put it in a job — then answers on
+    /// standard output.
+    #[cfg(windows)]
+    const JOB_HELPER: &str = "BT_DEFERRED_REMOVAL_JOB_HELPER";
+
+    /// **A copy of this test binary running `test` as a [`JOB_HELPER`] in a fresh job with
+    /// `limits`**; its answer line (`ANSWER …`).
+    #[cfg(windows)]
+    fn answer_from_a_helper_in_a_job(
+        test: &str,
+        limits: JobLimits,
+        active_processes: u32,
+    ) -> String {
+        let mut helper = crate::quiet_command(std::env::current_exe().expect("test executable"));
+        helper
+            .args(["--exact", test, "--nocapture"])
+            .env(JOB_HELPER, "1");
+        let output = run_in_a_job(&mut helper, limits, active_processes);
+        let said = String::from_utf8_lossy(&output.stdout);
+        let answer = said
+            .lines()
+            .find_map(|line| line.strip_prefix("ANSWER "))
+            .unwrap_or_default()
+            .to_owned();
+        assert!(
+            output.status.success(),
+            "the helper failed ({}): {said}\n{}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        );
+        answer
+    }
+
+    /// A copy of this test binary a [`JOB_HELPER`] starts as a member of its job: it waits for its
+    /// standard input to end, and asserts nothing.
+    #[cfg(windows)]
+    const JOB_MEMBER: &str = "BT_DEFERRED_REMOVAL_JOB_MEMBER";
+
+    /// **A [`JOB_HELPER`] waits for its parent's `go`**, written once the parent has put it in
+    /// its job.
+    #[cfg(windows)]
+    fn the_parents_go() {
+        let mut go = String::new();
+        io::stdin().read_line(&mut go).expect("the parent's go");
+        assert_eq!(go.trim_end(), "go");
+    }
+
+    /// RED (0.4.11 plan row 12; its review's M1 and S1) — **a process reads the room its own job
+    /// leaves a remover, and who that job holds**: a helper put in a job with no limit (the job
+    /// `Start-Process -Wait` holds what it starts in), in one that ends its processes at its
+    /// close, in one that counts its processes, and in one that lets a child leave, reads the room
+    /// of the job it is in. In the job with no limit it reads three rooms for three waits: none
+    /// (inside), a child it started itself, a member of the job (inside), and its own parent —
+    /// this test, outside the job and waiting for it, as `Start-Process -Wait` waits — (none).
+    ///
+    /// MUTATION: `room_here` reads no job (answers `room_for(None)` whatever holds it); the
+    /// first answers are `OutOfTheJob`. Or it reads no member (`holds_every_waited_process`
+    /// always true); the parent's wait reads `InsideTheJob`.
+    #[cfg(windows)]
+    #[test]
+    fn a_process_reads_the_room_its_own_job_leaves_a_remover() {
+        const TEST: &str =
+            "deferred_removal::tests::a_process_reads_the_room_its_own_job_leaves_a_remover";
+        let identity = |pid: u32| Running {
+            pid,
+            started: crate::install_flip::started_of(pid).expect("a running process's start"),
+        };
+        if std::env::var_os(JOB_MEMBER).is_some() {
+            let mut end = String::new();
+            let _ = io::stdin().read_line(&mut end);
+            return;
+        }
+        if std::env::var_os(JOB_HELPER).is_some() {
+            the_parents_go();
+            // A member of this job that is still running while the room is read: a copy of this
+            // test binary that waits for its standard input to end.
+            let mut member =
+                crate::quiet_command(std::env::current_exe().expect("test executable"))
+                    .args(["--exact", TEST, "--nocapture"])
+                    .env_remove(JOB_HELPER)
+                    .env(JOB_MEMBER, "1")
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+                    .expect("start a member of this job");
+            let parent =
+                crate::install_flip::parent_of_this_process().expect("this helper's parent");
+            let rooms = [
+                room_here(&[]),
+                room_here(&[identity(member.id())]),
+                room_here(&[identity(std::process::id()), parent]),
+            ]
+            .map(|room| format!("{:?}", room.expect("read this process's job")));
+            drop(member.stdin.take());
+            member.wait().expect("the member ends");
+            println!("ANSWER {}", rooms.join(", "));
+            return;
+        }
+        let kill_on_close = JobLimits {
+            kill_on_close: true,
+            ..JobLimits::default()
+        };
+        for (limits, active, rooms) in [
+            (
+                JobLimits::default(),
+                0,
+                "InsideTheJob, InsideTheJob, Nowhere(WaitedForFromOutside)",
+            ),
+            (
+                kill_on_close,
+                0,
+                "Nowhere(EndsItsProcessesAtItsClose), Nowhere(EndsItsProcessesAtItsClose), \
+                 Nowhere(EndsItsProcessesAtItsClose)",
+            ),
+            (
+                JobLimits {
+                    active_processes: true,
+                    ..JobLimits::default()
+                },
+                8,
+                "Nowhere(CountsItsProcesses), Nowhere(CountsItsProcesses), \
+                 Nowhere(CountsItsProcesses)",
+            ),
+            (
+                JobLimits {
+                    breakaway: true,
+                    ..kill_on_close
+                },
+                0,
+                "OutOfTheJob, OutOfTheJob, OutOfTheJob",
+            ),
+        ] {
+            assert_eq!(
+                answer_from_a_helper_in_a_job(TEST, limits, active),
+                rooms,
+                "the rooms of a job with {limits:?}"
+            );
+        }
+    }
+
+    /// RED (0.4.11 plan row 12; the 0.4.10 rehearsal's G4, C7) — **in a job that lets no child
+    /// leave, the start out of it is refused and the start inside it is not**: the two commands
+    /// `remover_command` builds, each started from a helper held in a job with no limit — the job
+    /// `Start-Process -Wait` holds what it starts in. The start out of the job is the one the
+    /// 0.4.10 door made whatever held it, refused `ERROR_ACCESS_DENIED` after the cleanup ran.
+    ///
+    /// MUTATION: `remover_command` starts `InsideTheJob` through `quiet_breakaway_command`; the
+    /// inside start is refused too.
+    #[cfg(windows)]
+    #[test]
+    fn a_job_that_lets_no_child_leave_refuses_the_start_out_of_it_only() {
+        const TEST: &str = "deferred_removal::tests::a_job_that_lets_no_child_leave_refuses_the_start_out_of_it_only";
+        if std::env::var_os(JOB_HELPER).is_some() {
+            the_parents_go();
+            let exe = std::env::current_exe().expect("test executable");
+            let started = |start| {
+                remover_command(&exe, start)
+                    // A filter that names no test: the child runs nothing and ends.
+                    .args(["--exact", "deferred_removal::tests::no_test_is_named_this"])
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status()
+                    .map_or_else(
+                        |error| format!("refused {}", error.raw_os_error().unwrap_or(-1)),
+                        |status| format!("started {}", status.success()),
+                    )
+            };
+            println!(
+                "ANSWER out: {}; inside: {}",
+                started(RemoverStart::OutOfTheJob),
+                started(RemoverStart::InsideTheJob)
+            );
+            return;
+        }
+        assert_eq!(
+            answer_from_a_helper_in_a_job(TEST, JobLimits::default(), 0),
+            "out: refused 5; inside: started true"
+        );
     }
 }

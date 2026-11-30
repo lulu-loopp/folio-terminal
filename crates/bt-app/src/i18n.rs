@@ -356,6 +356,10 @@ text_entries! {
     UninstallScriptQuestion,
     #[cfg(test)]
     UninstallScriptRunning,
+    /// The script's line when the door answers that no remover could outlive it (0.4.11 plan
+    /// row 12).
+    #[cfg(test)]
+    UninstallScriptNoRoom,
 
     CleanupRecovery,
     CleanupRuntime,
@@ -435,6 +439,18 @@ text_entries! {
     UninstallProgramKept,
     UninstallProgramManaged,
     UninstallNotStarted,
+    /// `--uninstall` started where no remover could outlive it: a job that lets no child leave
+    /// and ends its processes at its close (0.4.11 plan row 12).
+    UninstallNoRoomForTheRemover,
+    /// The same, in a job that lets no child leave and counts its processes (the row's review,
+    /// S1).
+    UninstallNoRoomCountedProcesses,
+    /// The same, in a job that lets no child leave and is waited for by a process the remover
+    /// would wait for (the row's review, M1).
+    UninstallNoRoomWaitedFromOutside,
+    /// The notice before the refusal when the job holding the door cannot be read (the row's
+    /// review, N3): exit 1 here means nothing was changed.
+    UninstallRoomUnread,
     UninstallStillRunning,
     UninstallFilesLeft,
     UninstallResultAt,
@@ -5725,6 +5741,13 @@ impl Text {
                 "Folio is running. Quit Folio, then run uninstall.cmd again.",
                 "Folio 正在运行。退出 Folio 后重新运行 uninstall.cmd。",
             ),
+            #[cfg(test)]
+            Self::UninstallScriptNoRoom => pick(
+                lang,
+                "Run uninstall.cmd from File Explorer, or from a console window opened from the \
+                 Start menu.",
+                "请从文件资源管理器运行 uninstall.cmd，或从开始菜单打开的控制台窗口中运行。",
+            ),
             Self::CleanupMarkProfiles => pick(lang, "PowerShell profiles", "PowerShell 配置文件"),
             Self::CleanupMarkPsReadLine => pick(lang, "PSReadLine module", "PSReadLine 模块"),
             Self::CleanupMarkClaude => pick(lang, "Claude Code hooks", "Claude Code 钩子"),
@@ -5807,6 +5830,31 @@ impl Text {
                 lang,
                 "The uninstaller did not start, and nothing was removed.",
                 "卸载程序未启动，未移除任何内容。",
+            ),
+            Self::UninstallNoRoomForTheRemover => pick(
+                lang,
+                "The program that started the uninstaller ends everything it started when it \
+                 closes, so the program files cannot be removed after it; nothing was changed.",
+                "启动卸载程序的程序关闭时会结束它启动的所有进程，程序文件无法在其后移除；未做任何更改。",
+            ),
+            Self::UninstallNoRoomCountedProcesses => pick(
+                lang,
+                "The program that started the uninstaller limits how many programs may run under \
+                 it, so the program files cannot be removed after it; nothing was changed.",
+                "启动卸载程序的程序限制了在其下可运行的程序数量，程序文件无法在其后移除；未做任何更改。",
+            ),
+            Self::UninstallNoRoomWaitedFromOutside => pick(
+                lang,
+                "The program that started the uninstaller waits for everything it started, and \
+                 the program files could only be removed after it stops waiting; nothing was \
+                 changed.",
+                "启动卸载程序的程序会等待它启动的所有进程结束，而程序文件只能在它停止等待后移除；未做任何更改。",
+            ),
+            Self::UninstallRoomUnread => pick(
+                lang,
+                "The uninstaller could not tell where the program files could be removed from; \
+                 nothing was changed.",
+                "卸载程序无法确定可以从何处移除程序文件；未做任何更改。",
             ),
             Self::UninstallStillRunning => pick(lang, "Still running:", "仍在运行："),
             Self::UninstallFilesLeft => pick(lang, "Folio could not remove:", "Folio 未能移除："),
@@ -7195,6 +7243,10 @@ impl Text {
         //   by `update_prepare_windows::staged_signature_note`: macOS's Prepare and resume hand
         //   `SignatureNote::Nothing` always, so no Mac card says it (row 102 part 3)
         Self::UpdateCardMayWarn,
+        // — the line `uninstall.cmd` says when the door answers that no remover could outlive
+        //   it: the script is the Windows archive's alone (a Mac uninstalls through the app or
+        //   Homebrew), and the entry is its copy for the archive pin (0.4.11 plan row 12)
+        Self::UninstallScriptNoRoom,
     ];
 
     /// The entries whose Chinese is owed, by column: the English stands in both until the

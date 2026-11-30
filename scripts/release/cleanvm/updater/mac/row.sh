@@ -5,6 +5,7 @@
 #   row.sh <row> [--cut all|named] [--no-clean]
 #   row.sh --capture-dry-run <app name>
 #   row.sh --capture-window <png> <app name> <pid>...
+#   row.sh --card-text <png>
 #
 # rows: happy M1 M2 M3 M4 M5 M6 M7 M8 rollback M9cut stuck-a stuck-b
 #       M11-rolledback M11-abandoned M11-committed R-W15 R-D5 D14
@@ -17,6 +18,10 @@
 # name among all processes, prints what it found or the refusal (exit 1), and never captures.
 # `--capture-window <png> <app name> <pid>...` captures as a row does: exit 1 when refused or when
 # screencapture wrote no image, and then no file is left behind.
+# `--card-text <png>` prints the text Vision reads in a captured window (card_text), which the
+# stuck-b row polls to catch its launch card between the retrial and the commit. The poll matches
+# the card's English words, so the rehearsal copy's cards must be in English (Folio's Settings >
+# Language, or a Mac whose first language is English).
 #
 # Each run: precondition (no Folio outside the folder; exit 3) -> Accessibility no-op (exit 4 when
 # refused; nothing is started then) -> app/ re-placed from a-pristine (a fresh ditto of A's image
@@ -97,7 +102,46 @@ capture_folio_window() { # capture_folio_window <png> <pid>...: that window only
     return 1
   fi
 }
+# card_text <png>: the text Vision reads in one captured window, a line per piece. Empty when
+# nothing is read. **The accurate recognition level**, not the fast one: on G9's own captures of
+# the launch card (2026-11-30, macOS 26) the fast level read *Updated.* as "Updaied", and the
+# accurate level read it right, at about 0.3 s a read against 0.1 s - the poll is bounded by the
+# clock, so the slower read costs passes, not a wrong answer. (The fast level also reads only six
+# Latin-script languages and no Chinese.)
+card_text() {
+  osascript -l JavaScript -e '
+ObjC.import("Vision");
+function run(argv) {
+  var handler = $.VNImageRequestHandler.alloc.initWithURLOptions($.NSURL.fileURLWithPath(argv[0]), $.NSDictionary.dictionary);
+  var request = $.VNRecognizeTextRequest.alloc.init;
+  request.recognitionLevel = 0;
+  if (!handler.performRequestsError($.NSArray.arrayWithObject(request), null)) return "";
+  var results = request.results, lines = [], i, top;
+  for (i = 0; i < results.count; i++) {
+    top = results.objectAtIndex(i).topCandidates(1);
+    if (top.count > 0) lines.push(top.objectAtIndex(0).string.js);
+  }
+  return lines.join("\n");
+}' "$1" 2>> "$LOG"
+}
+# poll_shot <png>: capture_folio_window for a poll, which says nothing: the frontmost window of this
+# folder's processes (the same rule, never the screen), or exit 1 with no file when there is none.
+poll_shot() {
+  local found n id
+  # shellcheck disable=SC2046 # one argument per pid
+  found=$(folio_window "$CAPTURE_APP" $(ours_now) 2>> "$LOG")
+  read -r n id <<< "$found"
+  [ -n "${id:-}" ] || return 1
+  screencapture -x -o -l "$id" "$1" 2>> "$LOG" && [ -s "$1" ] && return 0
+  rm -f "$1"
+  return 1
+}
 case "${1:-}" in
+  --card-text)
+    [ $# -eq 2 ] || { echo "row.sh --card-text <png>"; exit 2; }
+    LOG=/dev/stderr
+    card_text "$2"
+    exit $? ;;
   --capture-dry-run)
     [ $# -eq 2 ] || { echo "row.sh --capture-dry-run <app name>"; exit 2; }
     CAPTURE_APP=$2
@@ -955,13 +999,44 @@ if [ "$RESULT" = "done" ]; then
         wait_phase "Stuck" 240; wait_doors_gone 240; sleep 15
         shot stuck-window; collect at-stuck ;;
       retrial)
-        for n in $(seq 1 1200); do
+        # Both waits below are bounded by the clock, not by a count of passes: a pass's own work
+        # (a python read of the journal; a capture and a Vision read) has no fixed length.
+        t0=$SECONDS
+        while [ $((SECONDS - t0)) -lt 240 ]; do
           [ "$(jget '"yes" if d["body"]["phase"].get("retrial") else "no"')" = yes ] && break
           case "$(phase)" in Committed | Retired | absent) break ;; esac
           sleep 0.2
         done
         say "retrial: journal $(phase) $(jget 'd["body"]["phase"].get("attempts", "")') attempts, retrial $(jget 'd["body"]["phase"].get("retrial", "")')"
-        sleep 8; shot retrial-at-launch
+        # **The launch card is read, not waited for** (0.4.11 plan row 10; G9 §3 item 3): the
+        # retrial's commit came 2.5 s after it began, inside the fixed 8 s this step slept, and
+        # both shots read Updated. Now the window is captured every pass and read (card_text)
+        # until it says "The update did not finish." or the journal is past the commit, for at
+        # most 120 s (the commit came 2.5 s after the retrial began in G9). That is the retrial's
+        # card: the session is the update's trial over a Stuck transaction (Failure::TrialIncomplete,
+        # 0.4.8 E4), not "Update incomplete.", which G9's table expected and the first run of this
+        # poll (2026-11-30) showed it never says.
+        read_at=""
+        n=0
+        t0=$SECONDS
+        while [ $((SECONDS - t0)) -lt 120 ]; do
+          n=$((n + 1))
+          if poll_shot "$EV/shots/retrial-poll.png"; then
+            case "$(card_text "$EV/shots/retrial-poll.png")" in
+              *"The update did not finish."*) read_at="$n, $((SECONDS - t0)) s"; break ;;
+            esac
+          fi
+          case "$(phase)" in Committed | Retired | absent) break ;; esac
+          sleep 0.1
+        done
+        if [ -f "$EV/shots/retrial-poll.png" ]; then
+          mv "$EV/shots/retrial-poll.png" "$EV/shots/retrial-at-launch.png"
+        fi
+        if [ -n "$read_at" ]; then
+          say "launch card read: The update did not finish. (retrial-at-launch.png, pass $read_at)"
+        else
+          say "launch card NOT read before the journal reached $(phase); retrial-at-launch.png is the last pass's shot, if any"
+        fi
         wait_phase "Committed|Retired|absent" 240
         sleep 6; shot retrial-after-commit; collect after-retrial ;;
       stage-back) octal_back "$EV/stage-mode.txt" ;;

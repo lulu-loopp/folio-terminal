@@ -259,8 +259,18 @@ fn statement_file_bytes(path: &Path, most: u64) -> Result<Vec<u8>, Stop> {
 
 /// [`Stop::StatementRefused`], and its line.
 fn refused_with(why: &str) -> Stop {
-    note(&format!("the release statement is refused: {why}"));
+    note(&refused_line(why, Stop::StatementRefused));
     Stop::StatementRefused
+}
+
+/// **A statement refusal's one line**: the statement's own reason, as precise as the check that
+/// refused it (`asset-differs: …`), and in parentheses the words the card says for the stop it is
+/// reported as (`update_card::stopped_reason`, in English as every log line is) — so a reader of
+/// `diagnostics.log` can match the line to the card a person saw (0.4.11 plan row 10; the 0.4.10
+/// gate G9's img-1byte row: the line said `asset-differs`, the card *Checksum mismatch.*).
+fn refused_line(why: &str, stop: Stop) -> String {
+    let card = crate::update_card::stopped_reason(stop).in_lang(crate::i18n::Lang::English);
+    format!("the release statement is refused: {why} (the card: {card})")
 }
 
 /// **The stop a statement's refusal is reported as, and its one line**: a
@@ -270,13 +280,14 @@ fn refused_with(why: &str) -> Stop {
 /// refusal — the signature, the key, a retired key, the tag, the version, no
 /// file for this platform — [`Stop::StatementRefused`].
 pub(crate) fn statement_refused(refusal: &StatementError) -> Stop {
-    note(&format!("the release statement is refused: {refusal}"));
-    match refusal {
+    let stop = match refusal {
         StatementError::TooOld { .. } => Stop::TooOld,
         StatementError::AssetDiffers(_) => Stop::Sums,
         StatementError::MembersDiffer(_) => Stop::Identity,
         _ => Stop::StatementRefused,
-    }
+    };
+    note(&refused_line(&refusal.to_string(), stop));
+    stop
 }
 
 /// **Where a staged transaction keeps the statement it was prepared from**:
@@ -945,6 +956,55 @@ pub(crate) mod test_statements {
 mod tests {
     use super::*;
     use crate::update_txn::{Adapter, Body, Inventories, Layout, Phase, beyond_inputs};
+
+    /// RED (0.4.11 plan row 10; the 0.4.10 gate G9's img-1byte row) — **a statement refusal's
+    /// line keeps the check's own reason and names the card's words beside it**: an image whose
+    /// hash differs is `asset-differs: …` in the log and *Checksum mismatch.* on the card, and the
+    /// one line now says both; a bad signature names *The update is not vouched for.*, and a member
+    /// set that is not the statement's *The update is not verified.*
+    ///
+    /// PLANT k10-P1: say `refused_line`'s reason alone (drop the parenthesis) — the log line no
+    /// longer names the card a person saw.
+    ///
+    /// And both of the module's refusers say the line `refused_line` makes, with the stop they
+    /// answer (the review's N8): `statement_refused` for a statement's own refusal and
+    /// `refused_with` for a file refused before it is read.
+    #[test]
+    fn a_statement_refusal_line_names_the_card_it_is_reported_as() {
+        use crate::test_support::{free_fn_body, squeezed};
+        assert!(
+            squeezed(free_fn_body("statement_refused"))
+                .contains("note(&refused_line(&refusal.to_string(),stop));"),
+            "a statement's refusal is said through `refused_line`"
+        );
+        assert!(
+            squeezed(free_fn_body("refused_with"))
+                .contains("note(&refused_line(why,Stop::StatementRefused));"),
+            "a file refused before it is read is said through `refused_line`"
+        );
+        let differs = StatementError::AssetDiffers("the image is 3 bytes".to_owned());
+        assert_eq!(
+            refused_line(&differs.to_string(), Stop::Sums),
+            "the release statement is refused: asset-differs: the image is 3 bytes \
+             (the card: Checksum mismatch.)"
+        );
+        let members = StatementError::MembersDiffer("one more".to_owned());
+        assert_eq!(
+            refused_line(&members.to_string(), Stop::Identity),
+            "the release statement is refused: members-differ: one more \
+             (the card: The update is not verified.)"
+        );
+        assert_eq!(
+            refused_line("its file is more than 8 bytes", Stop::StatementRefused),
+            "the release statement is refused: its file is more than 8 bytes \
+             (the card: The update is not vouched for.)"
+        );
+        assert_eq!(
+            statement_refused(&differs),
+            Stop::Sums,
+            "the stop is the card's"
+        );
+    }
 
     /// RED (E1; role #16, the job owner, site J11 `at_launch`, and the press,
     /// both Prepares' `journal_there`) — **the job owner leaves a journal this
