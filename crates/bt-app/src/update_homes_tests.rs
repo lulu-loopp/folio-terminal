@@ -821,11 +821,11 @@ fn record_update_home_keeps_one_entry_per_home() {
 }
 
 /// PIN (0.4.10 plan row 68e; 68b's S2 shape) — **the macOS Prepare records its home before it
-/// makes it**: `prepare_on` calls `record_update_home(` before
-/// `install_txn::durable_create_dir(home.root())`, outside the match on its answer, so both a
-/// new home and one that was there are recorded; and the product's driver,
-/// `MacPrepare::of_this_copy`, hands it the data folder's record — `record: None` is a test
-/// driver's alone (review N3).
+/// makes it**: `allocate` (the Prepare's steps 1-2, apart from `prepare_on` since 0.4.11 plan
+/// row 11) calls `record_update_home(` before `install_txn::durable_create_dir(home.root())`,
+/// outside the match on its answer, so both a new home and one that was there are recorded; and
+/// the product's driver, `MacPrepare::of_this_copy`, hands it the data folder's record —
+/// `record: None` is a test driver's alone (review N3).
 ///
 /// MUTATION: the entry moved after the home is made
 /// (`plant-68e-prepare-records-after-the-home.py`); the product's driver handed no record
@@ -834,7 +834,7 @@ fn record_update_home_keeps_one_entry_per_home() {
 fn the_macos_prepare_records_its_home_before_making_it() {
     use crate::test_support::{item_body, squeezed};
     let body = squeezed(item_body(
-        &bt_source::ItemQuery::function("prepare_on").in_module("crate::update_prepare_macos"),
+        &bt_source::ItemQuery::function("allocate").in_module("crate::update_prepare_macos"),
     ));
     let recorded = body
         .find("update_homes::record_update_home(record,&home)")
