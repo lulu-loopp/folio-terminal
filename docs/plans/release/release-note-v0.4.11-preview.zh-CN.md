@@ -2,7 +2,7 @@
 
 <!-- PLACEHOLDER for the Chinese writer (0.4.11 run-book P4): replace this whole file with the
      Chinese note, in the shape of release-note-v0.4.10-preview.zh-CN.md, translating
-     release-note-v0.4.11-preview.md line by line. Keep the <!--U--> / <!--S--> markers on the
+     release-note-v0.4.11-preview.md line by line. Keep the U and S variant markers on the
      same blocks as the English file until M1 decides the signing variant. -->
 
 # Folio 0.4.11
