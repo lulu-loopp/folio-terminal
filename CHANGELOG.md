@@ -6,7 +6,10 @@ All notable changes to Folio are recorded here. The format follows
 
 ## Unreleased
 
-Nothing yet.
+### Fixed
+
+- On macOS with Homebrew 7.0.10 or later, `brew uninstall --zap folio` now also removes the hidden `.Folio.app.folio-update` folder an update left beside the app; before, it stayed where the app had been. <!-- zh: 在 macOS 上使用 Homebrew 7.0.10 及以后版本时，`brew uninstall --zap folio` 现在也会移除更新在应用旁留下的隐藏文件夹 `.Folio.app.folio-update`；以前，该文件夹会留在应用原来的位置旁。 -->
+- When an update stops before it is ready, `diagnostics.log` now says why in one line, naming the check that stopped it, such as the new build's code signature; before, for most reasons only the card said that the update had stopped. <!-- zh: 更新在准备就绪前停止时，`diagnostics.log` 现在会用一行说明原因，指出让它停止的检查，例如新版本的代码签名；以前，多数情况下只有卡片显示更新已停止。 -->
 
 ## 0.4.10-preview — 2026-11-25
 
