@@ -624,6 +624,33 @@ const FOCUS_RING_OFFSET_LOGICAL_PX: f32 = 1.0;
 /// rectangle around a rounded box.
 const FOCUS_RING_RADIUS_LOGICAL_PX: f32 = 6.0;
 
+// ── the Version row's inline link (`What's new ↗` / `Details`) ─────────────
+//
+// **There is no mock-up CSS for this link**: the mock-up has no About page. The
+// three numbers below are the owner's picks of 2026-11-30 (0.4.11 row 18,
+// T-SETTINGS-ABOUT-MARK-AND-LINK-RING), each tied to the mock-up rule it reads
+// like. The hover is an underline and not the ring (`a:hover`, not
+// `:focus-visible`), and the ring comes only with the keyboard, which is what
+// `build`'s `focus` already is.
+
+/// `text-underline-offset: 2px` — `.sb-tg[data-t="ww"]`'s (mock-up 2429), the
+/// one underline the mock-up draws, hung below the label's em box the way
+/// `search::word_underline` hangs it. One pixel thick, in the link's own accent.
+const VERSION_LINK_UNDERLINE_OFFSET_LOGICAL_PX: f32 = 2.0;
+/// The box the keyboard's ring is drawn round: the label's own box grown by
+/// this on every side, so the ring stands off the glyphs instead of touching
+/// them. The click box is not grown; it stays the label.
+const VERSION_LINK_RING_PADDING_LOGICAL_PX: f32 = 2.0;
+/// `border-radius: 3px` — the link's own round, and not
+/// [`FOCUS_RING_RADIUS_LOGICAL_PX`]. The global 6 is the round a *control* wears,
+/// and the ring follows it so as to stay concentric with the control's face. A
+/// text link has no face, and its box is one line (14.5 px, 18.5 once padded):
+/// a corner of 6 (7 once grown by the ring's offset) is most of half that
+/// height, and the ring reads as a pill round a word.
+/// 3 is the round the mock-up gives an outline drawn round something that is
+/// not a button (`.slider:focus-visible`, mock-up 3723).
+const VERSION_LINK_RING_RADIUS_LOGICAL_PX: f32 = 3.0;
+
 // ── the category rail (`.settings-nav`, born 2026-08-17) ───────────────────
 //
 // **There is no mock-up CSS for this.** The mock-up carried the rail as a
@@ -14500,17 +14527,19 @@ pub fn build(
             tabular_numerals: false,
             clip: None,
         });
+        // **The gear's mark on `About`, right-aligned inside the pill** (0.4.11
+        // row 18, T-SETTINGS-ABOUT-MARK-AND-LINK-RING; owner's pick 2026-11-30):
+        // held off the pill's right edge by the same inset the word keeps off
+        // its left ([`NAV_ITEM_PADDING_LEFT_LOGICAL_PX`]) and centred on the
+        // pill's height. The word's box has no right padding, and a disc set at
+        // that box's edge sat on the selected pill's rounded corner.
         if values.update_mark && item.category == SettingsCategory::About {
             let dot = (crate::marks::DIRTY_DOT_LOGICAL_PX * scale)
                 .round()
                 .max(1.0);
+            let right = item.band[2] - px(NAV_ITEM_PADDING_LEFT_LOGICAL_PX);
             sprites.push(crate::marks::dirty_dot_sprite(
-                [
-                    item.label[2] - dot,
-                    item.label[1],
-                    item.label[2],
-                    item.label[3],
-                ],
+                [right - dot, item.band[1], right, item.band[3]],
                 palette.accent,
                 scale,
             ));
@@ -14657,10 +14686,20 @@ pub fn build(
                 tabular_numerals: false,
                 clip: None,
             });
-            if focus == Some(target) || hover == Some(target) {
+            // The pointer's answer is an underline and the keyboard's is the
+            // ring: two questions, two marks (owner's pick 2026-11-30).
+            if hover == Some(target) {
+                content_stack.quads.push(version_link_underline(
+                    rect,
+                    desc_font,
+                    scale,
+                    palette.accent,
+                ));
+            }
+            if focus == Some(target) {
                 content_stack
                     .quads
-                    .extend(focus_ring(rect, scale, palette.accent));
+                    .extend(version_link_ring(rect, scale, palette.accent));
             }
         }
         if placed.row.advanced()
@@ -16885,6 +16924,18 @@ fn push_button(
 /// promises to stay — the one primitive here that is a stroke rather than a
 /// falloff, which is what an outline needs and what a shadow must not be.
 fn focus_ring(rect: [f32; 4], scale: f32, accent: [u8; 3]) -> Vec<OverlayQuad> {
+    focus_ring_round(rect, FOCUS_RING_RADIUS_LOGICAL_PX, scale, accent)
+}
+
+/// [`focus_ring`] round a box that wears `radius_logical_px` rather than the
+/// controls' round — the same outline, width and offset, concentric with that
+/// box's own corner.
+fn focus_ring_round(
+    rect: [f32; 4],
+    radius_logical_px: f32,
+    scale: f32,
+    accent: [u8; 3],
+) -> Vec<OverlayQuad> {
     let offset = FOCUS_RING_OFFSET_LOGICAL_PX * scale;
     bt_render::rounded_overlay_halo(
         [
@@ -16893,11 +16944,51 @@ fn focus_ring(rect: [f32; 4], scale: f32, accent: [u8; 3]) -> Vec<OverlayQuad> {
             rect[2] + offset,
             rect[3] + offset,
         ],
-        FOCUS_RING_RADIUS_LOGICAL_PX * scale + offset,
+        radius_logical_px * scale + offset,
         FOCUS_RING_WIDTH_LOGICAL_PX * scale,
         accent,
         1.0,
     )
+}
+
+/// **The Version row's link under the keyboard** (0.4.11 row 18): the ring
+/// round the label's box padded by [`VERSION_LINK_RING_PADDING_LOGICAL_PX`],
+/// at the link's own [`VERSION_LINK_RING_RADIUS_LOGICAL_PX`].
+fn version_link_ring(label: [f32; 4], scale: f32, accent: [u8; 3]) -> Vec<OverlayQuad> {
+    let pad = VERSION_LINK_RING_PADDING_LOGICAL_PX * scale;
+    focus_ring_round(
+        [
+            label[0] - pad,
+            label[1] - pad,
+            label[2] + pad,
+            label[3] + pad,
+        ],
+        VERSION_LINK_RING_RADIUS_LOGICAL_PX,
+        scale,
+        accent,
+    )
+}
+
+/// **The Version row's link under the pointer** (0.4.11 row 18): one pixel of
+/// `ink` across the label, [`VERSION_LINK_UNDERLINE_OFFSET_LOGICAL_PX`] below
+/// the em box of a `font_size_px` line centred in `label` — the label's box is
+/// the label's own width ([`version_link_extent`]), so the rule is exactly as
+/// wide as the words.
+fn version_link_underline(
+    label: [f32; 4],
+    font_size_px: f32,
+    scale: f32,
+    ink: [u8; 3],
+) -> OverlayQuad {
+    let thickness = scale.round().max(1.0);
+    let middle = (label[1] + label[3]) / 2.0;
+    let y =
+        (middle + font_size_px / 2.0 + VERSION_LINK_UNDERLINE_OFFSET_LOGICAL_PX * scale).round();
+    OverlayQuad {
+        rect: [label[0], y, label[2], y + thickness],
+        color: ink,
+        alpha: 1.0,
+    }
 }
 
 /// **A row's answer when the answer is not a choice** (T-SETTINGS-ABOUT).
@@ -35661,6 +35752,195 @@ mod tests {
             !labels.iter().any(|label| label.text == "Details ↗"),
             "Details reopens the in-process failed card"
         );
+    }
+
+    /// The About page with an update offered, so the Version row carries its
+    /// `What's new ↗` link and the rail its mark, at `scale`.
+    fn about_with_an_offer(scale: f32) -> (SettingsLayout, SettingsValues) {
+        let rows = flat_rows();
+        let mut offered = values();
+        offered.update_mark = true;
+        offered.version_update = crate::update_card::VersionRow {
+            value: format!("{} · v0.4.11-preview available", crate::version::banner()),
+            control: crate::update_card::VersionControl::UpdateAndRestart,
+            link: Some(crate::update_card::VersionLink::WhatsNew {
+                tag: "v0.4.11-preview".to_owned(),
+            }),
+        };
+        let placed = layout_for_menu(
+            SURFACE.0 * scale,
+            SURFACE.1 * scale,
+            scale,
+            None,
+            None,
+            SettingsContent {
+                values: &offered,
+                ..content(&rows, &[])
+            },
+            SettingsCategory::About,
+            UNSCROLLED,
+            MENU_UNSCROLLED,
+            &mut measure,
+        )
+        .expect("the About page fits");
+        (placed, offered)
+    }
+
+    /// RED (0.4.11 row 18, T-SETTINGS-ABOUT-MARK-AND-LINK-RING) — **the rail's
+    /// update mark on `About` sits right-aligned inside the pill, 10 px in from
+    /// its right edge, centred on its height**, at 100, 150 and 200 %.
+    ///
+    /// The owner's screenshot of 0.4.9/0.4.10 (2026-11-26): the disc sat on the
+    /// selected pill's rounded corner, because it was placed at the word's box's
+    /// right edge and that box has no right padding. The inset is the one the
+    /// word keeps on the left (`NAV_ITEM_PADDING_LEFT_LOGICAL_PX`, 10).
+    ///
+    /// MUTATION: place the disc at `item.band[2] - dot` again (the plant
+    /// `plant-k18-P1.py`) and the right-edge assertion goes red.
+    #[test]
+    fn the_rails_update_mark_stands_inside_the_about_pill() {
+        for scale in [1.0_f32, 1.5, 2.0] {
+            // The gear's own disc at this scale: its mark carries a radius.
+            let gear_mark = crate::marks::dirty_dot_sprite(
+                [0.0, 0.0, 9.0, 9.0],
+                chrome_palette().accent,
+                scale,
+            );
+            let (placed, offered) = about_with_an_offer(scale);
+            let band = placed
+                .nav_items
+                .iter()
+                .find(|item| item.category == SettingsCategory::About)
+                .expect("the rail holds About")
+                .band;
+            let marks: Vec<ChromeSprite> = sprites_of(&placed, None, &offered)
+                .into_iter()
+                .filter(|sprite| {
+                    sprite.mark == gear_mark.mark
+                        && sprite.color == gear_mark.color
+                        && overlaps(sprite.rect, band)
+                })
+                .collect();
+            assert_eq!(marks.len(), 1, "scale {scale}: About wears one disc");
+            let dot = marks[0].rect;
+            let side = (6.0 * scale).round();
+            assert_eq!(dot[2] - dot[0], side, "scale {scale}: the gear's own size");
+            assert_eq!(dot[3] - dot[1], side, "scale {scale}: a disc, not a bar");
+            let right = band[2] - 10.0 * scale;
+            assert!(
+                (dot[2] - right).abs() <= 0.5,
+                "scale {scale}: 10 px in from the pill's right edge: band {band:?}, dot {dot:?}"
+            );
+            assert!(
+                (dot[0] - (right - side)).abs() <= 0.5,
+                "scale {scale}: the disc ends where the inset begins: dot {dot:?}"
+            );
+            assert!(
+                ((dot[1] + dot[3]) / 2.0 - (band[1] + band[3]) / 2.0).abs() <= 0.5,
+                "scale {scale}: centred on the pill's height: band {band:?}, dot {dot:?}"
+            );
+            let unmarked = SettingsValues {
+                update_mark: false,
+                ..offered
+            };
+            assert!(
+                !sprites_of(&placed, None, &unmarked)
+                    .into_iter()
+                    .any(|sprite| sprite.mark == gear_mark.mark && overlaps(sprite.rect, band)),
+                "scale {scale}: a rail whose gear was not lit wears nothing"
+            );
+        }
+    }
+
+    /// RED (0.4.11 row 18) — **the Version row's link answers the pointer with
+    /// an underline and the keyboard with a ring of its own**: hover draws one
+    /// accent rule under the words and no ring; keyboard focus draws the ring
+    /// round the label padded 2 px, at radius 3 (and not the controls' 6), with
+    /// the global ring's width and offset; the click box stays the label.
+    ///
+    /// The owner's screenshot (2026-11-26): the hover borrowed the focus ring,
+    /// and the global ring round a bare one-line box read as a pill.
+    ///
+    /// MUTATIONS: draw `focus_ring(rect, …)` on hover again — the hover
+    /// assertions go red; draw the ring round the bare label, or at
+    /// `FOCUS_RING_RADIUS_LOGICAL_PX` — the focus assertion goes red.
+    #[test]
+    fn the_version_link_underlines_under_the_pointer_and_rings_under_the_keyboard() {
+        let target = SettingsTarget::MenuAction(SettingsRow::AboutVersion);
+        let accent = chrome_palette().accent;
+        for scale in [1.0_f32, 1.5, 2.0] {
+            let (placed, offered) = about_with_an_offer(scale);
+            let link = placed.version_link.expect("What's new has an inline box");
+            let reach = 8.0 * scale;
+            let near = [
+                link[0] - reach,
+                link[1] - reach,
+                link[2] + reach,
+                link[3] + reach,
+            ];
+            let accent_near = |hover, focus| -> Vec<OverlayQuad> {
+                built_with(&placed, hover, focus, &offered, None)
+                    .into_iter()
+                    .flat_map(|layer| layer.quads)
+                    .filter(|quad| quad.color == accent && within(quad.rect, near))
+                    .collect()
+            };
+            assert!(
+                accent_near(None, None).is_empty(),
+                "scale {scale}: at rest the link is its words alone"
+            );
+
+            let hovered = accent_near(Some(target), None);
+            let y = ((link[1] + link[3]) / 2.0 + 6.0 * scale + 2.0 * scale).round();
+            let thickness = scale.round().max(1.0);
+            assert_eq!(
+                hovered,
+                vec![OverlayQuad {
+                    rect: [link[0], y, link[2], y + thickness],
+                    color: accent,
+                    alpha: 1.0,
+                }],
+                "scale {scale}: hover is one rule under the words, and no ring: link {link:?}"
+            );
+
+            let focused = accent_near(None, Some(target));
+            let grow = (2.0 + 1.0) * scale;
+            let ring = bt_render::rounded_overlay_halo(
+                [
+                    link[0] - grow,
+                    link[1] - grow,
+                    link[2] + grow,
+                    link[3] + grow,
+                ],
+                (3.0 + 1.0) * scale,
+                2.0 * scale,
+                accent,
+                1.0,
+            );
+            assert!(!ring.is_empty());
+            assert_eq!(
+                focused, ring,
+                "scale {scale}: focus is the link's own ring (2 px padding, radius 3), \
+                 and no underline: link {link:?}"
+            );
+            assert_ne!(
+                focused,
+                focus_ring(link, scale, accent),
+                "scale {scale}: not the controls' ring round the bare label"
+            );
+
+            let centre = (
+                f64::from((link[0] + link[2]) / 2.0),
+                f64::from((link[1] + link[3]) / 2.0),
+            );
+            assert_eq!(hit(&placed, &offered, centre.0, centre.1), target);
+            let outside_label = f64::from(link[0] - 1.0 * scale);
+            assert_ne!(
+                hit(&placed, &offered, outside_label, centre.1),
+                target,
+                "scale {scale}: the click box is the label, not the padded ring"
+            );
+        }
     }
 
     /// RED (T-UNINSTALL-UX) — **the uninstall rows stand last on About where this copy may

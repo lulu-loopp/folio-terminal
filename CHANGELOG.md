@@ -9,6 +9,7 @@ All notable changes to Folio are recorded here. The format follows
 ### Fixed
 
 - On macOS, Cmd+H hides Folio and Option+Cmd+H hides the other applications, as the Hide Folio and Hide Others items of the Folio menu now show. <!-- zh: 在 macOS 上，Cmd+H 隐藏 Folio，Option+Cmd+H 隐藏其他应用；Folio 菜单中的「隐藏 Folio」和「隐藏其他」现在标出了这两个快捷键。 -->
+- In Settings, the update mark beside About in the list of pages now sits near the item's right end instead of on the rounded corner of its highlight. Under Settings > About > Version, the What's new link is underlined when the pointer is over it, and the keyboard's focus ring round it is a small box that fits the words. <!-- zh: 设置页面列表中「关于」旁的更新标记现在位于该项右端附近，不再压在高亮底色的圆角上。设置 > 关于 > 版本中的「改了什么」链接在指针悬停时显示下划线；键盘焦点框是贴合文字的小框。 -->
 
 ## 0.4.10-preview — 2026-11-25
 
