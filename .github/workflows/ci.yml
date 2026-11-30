@@ -67,6 +67,13 @@ jobs:
       - name: Distribution manifests, applied and put back against a gh stand-in
         shell: pwsh
         run: ./scripts/release/update-manifests-tests.ps1
+      # The release smoke's own self-test (0.4.11 row 6 brought it here): the
+      # paths `smoke.ps1` is handed, and check 6's reading of the shell's
+      # answer about the tray icon (S_FALSE, Windows 10's overflow, is an icon
+      # that stands). It starts no Folio and needs no network; about 12 s.
+      - name: The release smoke's self-test (paths, the tray icon's answer)
+        shell: pwsh
+        run: ./scripts/release/smoke-tests.ps1
 
   # Homebrew 7 audits casks by token, not by a source-file path. Give the
   # checked-in source a disposable local tap on an ephemeral macOS runner so

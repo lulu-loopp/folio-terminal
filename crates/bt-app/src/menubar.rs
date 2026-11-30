@@ -32,7 +32,8 @@
 //! * **[`Row::Standard`]** — one of AppKit's own selectors, sent with no target,
 //!   so the responder chain answers. This process never hears about them, which
 //!   is the point: a text field in a sheet keeps its own Copy and a window keeps
-//!   its own Minimize.
+//!   its own Minimize. [`Row::StandardKeyed`] is the same row wearing the key
+//!   every application on this platform gives it (`Cmd+H`, `Option+Cmd+H`).
 //!
 //! # Which rows print a key, and why it is not all of them
 //!
@@ -121,6 +122,20 @@ enum Row {
     Own(Text, AppMenuAction),
     /// A row AppKit answers through the responder chain.
     Standard(Text, StandardMenuAction),
+    /// **A row AppKit answers, with the key every application on this platform
+    /// gives it** (0.4.11 row 14, T-MACOS-HIDE-SHORTCUT).
+    ///
+    /// AppKit fills in a key for some of its own selectors by itself: the menu
+    /// handed over as `windowsMenu` comes back with `Cmd+M` on Minimize
+    /// (`docs/DESIGN.md` §13.26 ⑦″). It does nothing of the kind for the
+    /// application menu, which this product builds from a plan rather than from
+    /// a nib, so `Hide Folio` and `Hide Others` stood on the bar with no key and
+    /// `Cmd+H` did nothing. The key is the platform's convention for the
+    /// selector rather than a verb of [`crate::shortcuts::BINDINGS`]: it is not on
+    /// the shortcuts page, it is not rebindable, and the press never reaches
+    /// this process — AppKit answers it before `keyDown:`, which is why
+    /// `no_platform_key_is_a_chord_of_the_table` holds the table clear of it.
+    StandardKeyed(Text, StandardMenuAction, &'static Chord),
     Rule,
     /// The system's Services submenu; Folio's own entry in it is M4-9's.
     Services,
@@ -132,6 +147,18 @@ struct Bar {
     role: MenuRole,
     rows: &'static [Row],
 }
+
+/// `Hide Folio`'s key, `Cmd+H` — see [`Row::StandardKeyed`].
+const HIDE_KEY: Chord = Chord {
+    modifiers: ModifiersState::SUPER,
+    key: ChordKey::Character(std::borrow::Cow::Borrowed("h")),
+};
+
+/// `Hide Others`' key, `Option+Cmd+H` — see [`Row::StandardKeyed`].
+const HIDE_OTHERS_KEY: Chord = Chord {
+    modifiers: ModifiersState::SUPER.union(ModifiersState::ALT),
+    key: ChordKey::Character(std::borrow::Cow::Borrowed("h")),
+};
 
 /// **The bar, left to right.**
 ///
@@ -152,8 +179,13 @@ const BAR: &[Bar] = &[
             Row::Rule,
             Row::Services,
             Row::Rule,
-            Row::Standard(Text::MenuHideFolio, StandardMenuAction::Hide),
-            Row::Standard(Text::MenuHideOthers, StandardMenuAction::HideOthers),
+            Row::StandardKeyed(Text::MenuHideFolio, StandardMenuAction::Hide, &HIDE_KEY),
+            Row::StandardKeyed(
+                Text::MenuHideOthers,
+                StandardMenuAction::HideOthers,
+                &HIDE_OTHERS_KEY,
+            ),
+            // No key: `Show All` has none in any application's menu.
             Row::Standard(Text::MenuShowAll, StandardMenuAction::ShowAll),
             Row::Rule,
             // **This product's quit row and not `terminate:`** (§13.13 ⑤, X-4's
@@ -547,6 +579,12 @@ fn entry(row: Row, shortcuts: &Shortcuts, focus: Option<Focus>) -> MenuEntry {
             title: title.text(),
             action: MenuAction::Standard(what),
             chord: None,
+            enabled: true,
+        }),
+        Row::StandardKeyed(title, what, key) => MenuEntry::Item(MenuItem {
+            title: title.text(),
+            action: MenuAction::Standard(what),
+            chord: menu_chord(key),
             enabled: true,
         }),
         Row::Own(title, what) => MenuEntry::Item(MenuItem {
@@ -943,7 +981,9 @@ mod tests {
     ///
     /// The whole of the ticket's second requirement: the bar is *generated* from
     /// the table, so a chord printed beside a menu row cannot be a second
-    /// opinion about which key that verb has.
+    /// opinion about which key that verb has. The one other key the bar prints
+    /// is the platform's own on an AppKit selector ([`Row::StandardKeyed`]), and
+    /// it is the key that row declares and nothing else.
     ///
     /// MUTATION: give any row in `entry` a chord of its own and this goes red.
     #[test]
@@ -971,6 +1011,12 @@ mod tests {
                         chorded += 1;
                     }
                 }
+                Row::StandardKeyed(_, _, key) => assert_eq!(
+                    item.chord,
+                    menu_chord(key),
+                    "{:?} prints a key other than the platform's own",
+                    item.title
+                ),
                 _ => assert_eq!(
                     item.chord, None,
                     "{:?} prints a chord, and only a row of the table may",
@@ -979,6 +1025,88 @@ mod tests {
             }
         }
         assert!(chorded > 10, "the bar printed almost no chords: {chorded}");
+    }
+
+    /// RED (0.4.11 row 14, T-MACOS-HIDE-SHORTCUT) — **`Hide Folio` is `Cmd+H`,
+    /// `Hide Others` is `Option+Cmd+H`, `Show All` has no key**, with a window
+    /// and without one.
+    ///
+    /// The 87c hand run on the Mac mini (2026-11-28): the application menu had
+    /// both Hide rows and neither key, so `Cmd+H` did nothing in 0.4.10. AppKit
+    /// keys Minimize by itself because that menu is handed over as
+    /// `windowsMenu`; it keys nothing on an application menu built from a plan.
+    /// The rows are AppKit's selectors and in force from every state, so they
+    /// are enabled with the desk empty too.
+    ///
+    /// MUTATION: make `Hide Folio` a plain `Row::Standard` again (the plant
+    /// `plant-k14-P1.py`) and the first assertion goes red.
+    #[test]
+    fn the_hide_rows_wear_the_platforms_keys() {
+        let table = mac_table();
+        for focus in [Some(every_focus()), None] {
+            let plan = plan(&table, focus);
+            let row = |what: StandardMenuAction| {
+                plan.rows()
+                    .find(|item| item.action == MenuAction::Standard(what))
+                    .unwrap_or_else(|| panic!("{what:?} is on the bar"))
+                    .clone()
+            };
+            let command_h = |option: bool| MenuChord {
+                command: true,
+                shift: false,
+                option,
+                control: false,
+                key: MenuKey::Character("h".to_owned()),
+            };
+            let hide = row(StandardMenuAction::Hide);
+            assert_eq!(
+                hide.chord,
+                Some(command_h(false)),
+                "Hide Folio is Cmd+H ({focus:?})"
+            );
+            assert!(hide.enabled, "Hide Folio is in force ({focus:?})");
+            let others = row(StandardMenuAction::HideOthers);
+            assert_eq!(
+                others.chord,
+                Some(command_h(true)),
+                "Hide Others is Option+Cmd+H ({focus:?})"
+            );
+            assert!(others.enabled, "Hide Others is in force ({focus:?})");
+            let show_all = row(StandardMenuAction::ShowAll);
+            assert_eq!(show_all.chord, None, "Show All has no key ({focus:?})");
+            assert!(show_all.enabled, "Show All is in force ({focus:?})");
+        }
+    }
+
+    /// PIN (0.4.11 row 14) — **no row of the table holds a platform key as its
+    /// macOS chord.**
+    ///
+    /// A menu key equivalent is answered before `keyDown:`, so a verb of
+    /// `BINDINGS` given `Cmd+H` on the Mac would never fire: the bar would hide
+    /// the application instead. The platform's keys are therefore spent, and a
+    /// row that grows one goes red here rather than going quietly dead.
+    ///
+    /// MUTATION: give any surfaced row the chord `mac(CMD, character("h"))`.
+    #[test]
+    fn no_platform_key_is_a_chord_of_the_table() {
+        let keys: Vec<&Chord> = BAR
+            .iter()
+            .flat_map(|bar| bar.rows.iter())
+            .filter_map(|row| match row {
+                Row::StandardKeyed(_, _, key) => Some(*key),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(keys.len(), 2, "the two Hide rows wear the platform's keys");
+        for binding in BINDINGS {
+            if let Some(chord) = binding.chord_on(HostPlatform::MacOs) {
+                assert!(
+                    !keys.contains(&chord),
+                    "{} holds {chord:?}, which the menu bar answers first",
+                    binding.id
+                );
+            }
+        }
     }
 
     /// PIN — **a scoped row prints no key, because a key equivalent cannot be
@@ -1417,9 +1545,10 @@ mod tests {
             }
             for row in bar.rows {
                 match row {
-                    Row::Own(text, _) | Row::Standard(text, _) | Row::VerbAlways(_, text) => {
-                        out.push(*text)
-                    }
+                    Row::Own(text, _)
+                    | Row::Standard(text, _)
+                    | Row::StandardKeyed(text, _, _)
+                    | Row::VerbAlways(_, text) => out.push(*text),
                     Row::Verb(_) | Row::Rule | Row::Services => {}
                 }
             }

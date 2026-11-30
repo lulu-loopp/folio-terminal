@@ -2766,6 +2766,7 @@ crates/bt-app/src/marks.rs	bt-app crate::marks::view_box_extent	Ambiguous	map	1
 crates/bt-app/src/marks.rs	bt-app crate::marks::view_box_extent	Ambiguous	next	2	
 crates/bt-app/src/marks.rs	bt-app crate::marks::view_box_extent	Ambiguous	parse	1	
 crates/bt-app/src/marks.rs	bt-app crate::marks::view_box_extent	Ambiguous	skip	1	
+crates/bt-app/src/menubar.rs	bt-app crate::menubar::HIDE_OTHERS_KEY	Ambiguous	union	1	2026-11-30: T-MACOS-HIDE-SHORTCUT (0.4.11 plan row 14); Hide Others' key equivalent, Option+Cmd+H, spelled as the const ModifiersState::SUPER.union(ModifiersState::ALT), the shape shortcuts::CMD_SHIFT and its siblings already have; `union` is bitflags' const fn on a value the compiler evaluates, so no call runs on any road; no wait
 crates/bt-app/src/menubar.rs	bt-app crate::menubar::entry	Ambiguous	text	1	
 crates/bt-app/src/menubar.rs	bt-app crate::menubar::verb_entry	Ambiguous	and_then	1	
 crates/bt-app/src/mouse_trace.rs	bt-app crate::mouse_trace::GATE	Ambiguous	as_deref	1	2026-10-20: T-DIAGNOSTIC-DOORS-AT-THE-ENTRY; a standard-library method (Option, Iterator, OsStr, Path) on a receiver the grammar does not type, which reaches no door
@@ -5710,7 +5711,7 @@ crates/bt-app/src/settings.rs	bt-app crate::settings::build	Ambiguous	to_owned	2
 crates/bt-app/src/settings.rs	bt-app crate::settings::build	Ambiguous	unwrap_or_default	1	
 crates/bt-app/src/settings.rs	bt-app crate::settings::build	Dynamic	alpha	11	
 crates/bt-app/src/settings.rs	bt-app crate::settings::build	Dynamic	measure	3	
-crates/bt-app/src/settings.rs	bt-app crate::settings::build	Dynamic	px	45	
+crates/bt-app/src/settings.rs	bt-app crate::settings::build	Dynamic	px	46	2026-11-30: T-SETTINGS-ABOUT-MARK-AND-LINK-RING (0.4.11 plan row 18); grown 45 -> 46: the rail's update mark on About is held px(NAV_ITEM_PADDING_LEFT_LOGICAL_PX) in from the pill's right edge, one more call of build's own `px` closure (a multiplication by the layout's scale); in-memory arithmetic, no wait
 crates/bt-app/src/settings.rs	bt-app crate::settings::cjk_family_files	Ambiguous	unwrap_or_default	1	
 crates/bt-app/src/settings.rs	bt-app crate::settings::cjk_family_index	Ambiguous	unwrap_or	1	
 crates/bt-app/src/settings.rs	bt-app crate::settings::cjk_language_note	Ambiguous	in_lang	1	
@@ -7186,6 +7187,7 @@ crates/bt-app/src/update_prepare.rs	bt-app crate::update_prepare::fetching	Ambig
 crates/bt-app/src/update_prepare.rs	bt-app crate::update_prepare::fetching	Ambiguous	post	1	
 crates/bt-app/src/update_prepare.rs	bt-app crate::update_prepare::fetching	Ambiguous	saturating_add	1	
 crates/bt-app/src/update_prepare.rs	bt-app crate::update_prepare::fetching	Ambiguous	store	1	
+crates/bt-app/src/update_prepare.rs	bt-app crate::update_prepare::finish	Dynamic	stopped	1	2026-11-30: T-PREPARE-STOP-SAYS-WHY (0.4.11 plan row 11); the driver's Road::stopped on either platform, which each prepare_on also calls by name (followed there): the stop's line said through the road's Tools, the stop handed back; no wait
 crates/bt-app/src/update_prepare.rs	bt-app crate::update_prepare::settle_at_launch	Ambiguous	why	1	
 crates/bt-app/src/update_prepare.rs	bt-app crate::update_prepare::settle_at_launch	Dynamic	resume	1	
 crates/bt-app/src/update_prepare.rs	bt-app crate::update_prepare::settle_at_launch	Dynamic	say	8	
@@ -7202,11 +7204,11 @@ crates/bt-app/src/update_prepare_macos.rs	bt-app crate::update_prepare_macos::<S
 crates/bt-app/src/update_prepare_macos.rs	bt-app crate::update_prepare_macos::MacPrepare::of_this_copy	Ambiguous	and_then	1	
 crates/bt-app/src/update_prepare_macos.rs	bt-app crate::update_prepare_macos::MacPrepare::of_this_copy	Ambiguous	ok	1	
 crates/bt-app/src/update_prepare_macos.rs	bt-app crate::update_prepare_macos::acquire	Ambiguous	map	2	
+crates/bt-app/src/update_prepare_macos.rs	bt-app crate::update_prepare_macos::allocate	Ambiguous	is_ok	1	2026-11-30: T-PREPARE-STOP-SAYS-WHY (0.4.11 plan row 11); the same call moved unchanged from prepare_on with steps 1-2 into allocate, whose error the stop line is said on
+crates/bt-app/src/update_prepare_macos.rs	bt-app crate::update_prepare_macos::allocate	Ambiguous	to_owned	1	2026-11-30: T-PREPARE-STOP-SAYS-WHY (0.4.11 plan row 11); the same call moved unchanged from prepare_on with steps 1-2 into allocate, whose error the stop line is said on
 crates/bt-app/src/update_prepare_macos.rs	bt-app crate::update_prepare_macos::check	Ambiguous	to_string	1	
 crates/bt-app/src/update_prepare_macos.rs	bt-app crate::update_prepare_macos::eligible	Ambiguous	ok_or	1	
 crates/bt-app/src/update_prepare_macos.rs	bt-app crate::update_prepare_macos::identity	Ambiguous	to_string	3	
-crates/bt-app/src/update_prepare_macos.rs	bt-app crate::update_prepare_macos::prepare_on	Ambiguous	is_ok	1	
-crates/bt-app/src/update_prepare_macos.rs	bt-app crate::update_prepare_macos::prepare_on	Ambiguous	to_owned	1	
 crates/bt-app/src/update_prepare_macos.rs	bt-app crate::update_prepare_macos::resumer_of_this_copy	Ambiguous	and_then	1	
 crates/bt-app/src/update_prepare_macos.rs	bt-app crate::update_prepare_macos::resumer_of_this_copy	Ambiguous	ok	1	
 crates/bt-app/src/update_prepare_macos.rs	bt-app crate::update_prepare_macos::spoken	Dynamic	note	1	
@@ -7214,10 +7216,10 @@ crates/bt-app/src/update_prepare_macos.rs	bt-app crate::update_prepare_macos::st
 crates/bt-app/src/update_prepare_windows.rs	bt-app crate::update_prepare_windows::<System as Tools>::copy	Ambiguous	map_err	1	
 crates/bt-app/src/update_prepare_windows.rs	bt-app crate::update_prepare_windows::<System as Tools>::copy	Ambiguous	to_string	2	
 crates/bt-app/src/update_prepare_windows.rs	bt-app crate::update_prepare_windows::<WinPrepare as Driver>::prepare	Ambiguous	map_err	1	
+crates/bt-app/src/update_prepare_windows.rs	bt-app crate::update_prepare_windows::allocate	Ambiguous	is_ok	1	2026-11-30: T-PREPARE-STOP-SAYS-WHY (0.4.11 plan row 11); the same call moved unchanged from prepare_on with steps 1-2 into allocate, whose error the stop line is said on
+crates/bt-app/src/update_prepare_windows.rs	bt-app crate::update_prepare_windows::allocate	Ambiguous	ok_or	1	2026-11-30: T-PREPARE-STOP-SAYS-WHY (0.4.11 plan row 11); the same call moved unchanged from prepare_on with steps 1-2 into allocate, whose error the stop line is said on
+crates/bt-app/src/update_prepare_windows.rs	bt-app crate::update_prepare_windows::allocate	Ambiguous	to_owned	1	2026-11-30: T-PREPARE-STOP-SAYS-WHY (0.4.11 plan row 11); the same call moved unchanged from prepare_on with steps 1-2 into allocate, whose error the stop line is said on
 crates/bt-app/src/update_prepare_windows.rs	bt-app crate::update_prepare_windows::expand_release	Ambiguous	map_err	1	
-crates/bt-app/src/update_prepare_windows.rs	bt-app crate::update_prepare_windows::prepare_on	Ambiguous	is_ok	1	
-crates/bt-app/src/update_prepare_windows.rs	bt-app crate::update_prepare_windows::prepare_on	Ambiguous	ok_or	1	
-crates/bt-app/src/update_prepare_windows.rs	bt-app crate::update_prepare_windows::prepare_on	Ambiguous	to_owned	1	
 crates/bt-app/src/update_prepare_windows.rs	bt-app crate::update_prepare_windows::present	Ambiguous	is_file	1	2026-10-26: Metadata::is_file, an accessor of the value std::fs::symlink_metadata returned: no disk question (that call is the question, typed: an Effect where a door reaches it); the engine reads no foreign function's return type, and a method of a file-system value is no effect (T-UNTYPED-RECEIVER-FS-CALLS-TRIAGE)
 crates/bt-app/src/update_prepare_windows.rs	bt-app crate::update_prepare_windows::running	Ambiguous	extend	1	
 crates/bt-app/src/update_prepare_windows.rs	bt-app crate::update_prepare_windows::running	Ambiguous	into_iter	1	

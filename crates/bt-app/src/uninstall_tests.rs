@@ -4282,6 +4282,46 @@ fn a_purge_takes_a_removers_folder_left_behind() {
     fs::remove_dir_all(home).unwrap();
 }
 
+/// RED (0.4.11 plan row 16, T-CASK-ZAP-RUNS-BEFORE-REMOVAL) — **the cask's zap trashes the
+/// update home beside the app it installed**, as `update_txn::Home::for_bundle` names it.
+///
+/// Since Homebrew 7.0.10 a zap's `script:` runs before the app is removed (`dispatch_directives`
+/// in the uninstall stanza's pass), so the cleanup it runs finds the installed app still in place
+/// and leaves the home an update made beside it, as another existing copy's (`Fate::Left`); the
+/// zap then trashes the data folder and the record of homes with it, and no later Folio finds that
+/// home. `trash:` is one of a zap's `deferred_directives`, run after the app is removed whichever
+/// order the `script:` ran in, so the cask names the home there, under Homebrew's `appdir` (the
+/// folder the app was installed into, from the installed cask's own config).
+///
+/// MUTATION: remove `"#{appdir}/.Folio.app.folio-update"` from `packaging/homebrew/folio.rb`'s
+/// `trash` (plant `plants/plant-k16-P1.py`).
+#[test]
+fn the_zap_trashes_the_update_home_beside_the_app_the_cask_installs() {
+    let cask = include_str!("../../../packaging/homebrew/folio.rb");
+    let app = cask
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("app \""))
+        .and_then(|rest| rest.strip_suffix('"'))
+        .expect("the cask installs one app");
+    let appdir = Path::new("appdir");
+    let home = crate::update_txn::Home::for_bundle(&appdir.join(app))
+        .expect("the cask's app is a bundle with a folder");
+    let name = home
+        .root()
+        .strip_prefix(appdir)
+        .expect("the home is beside the bundle")
+        .to_str()
+        .expect("the home's name is Unicode");
+    let zap = &cask[cask.find("zap script:").expect("a zap script")..];
+    let trash = &zap[zap.find("trash:").expect("a trash list")..];
+    let trash = &trash[..trash.find(']').unwrap()];
+    let spelled = format!("\"#{{appdir}}/{name}\"");
+    assert!(
+        trash.contains(&spelled),
+        "the zap does not trash {spelled}:\n{trash}"
+    );
+}
+
 /// RED (0.4.8 G7, ledger #32; journal role U1, `Role::Uninstall`) — **the uninstall
 /// removes the temporary folder of the update trial its copy's journal names**, and
 /// reads that journal as every reader does: a journal it cannot read whole still

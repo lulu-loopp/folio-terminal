@@ -24,13 +24,23 @@ Folio 是一个开源的 Windows 和 macOS 终端。公式在命令输出中原�
 **macOS**——从[发布页](https://github.com/lulu-loopp/folio-terminal/releases)下载 DMG，将 **Folio** 拖入 Applications。需要 Apple silicon Mac，macOS 14 及以上。也可以用 Homebrew：
 
 ```sh
+brew trust lulu-loopp/folio
 brew install --cask lulu-loopp/folio/folio
 ```
+
+第一行用于 Homebrew 7 及以后的版本：第三方 tap 须先信任才会加载；旧版 Homebrew 没有这条命令，也不需要它。
 
 Windows 上也可以用 winget：
 
 ```sh
 winget install --id WeiyiShi.Folio --exact
+```
+
+也可以用 Scoop。Scoop 添加 bucket 需要 git，没有 git 时先运行 `scoop install git`：
+
+```powershell
+scoop bucket add folio https://github.com/lulu-loopp/scoop-folio
+scoop install folio
 ```
 
 其余内容见 [`docs/install.zh-CN.md`](docs/install.zh-CN.md)：压缩包里有什么、初次启动询问什么，以及系统弹出提示时该怎么办。

@@ -8,7 +8,10 @@
 //! its journal, and leaves the home with `admission`, `lock` and, when the rescue found no data
 //! folder, `recover.log`, ready for the bundle's next update. Once the bundle has moved or is gone,
 //! nothing names that home: the uninstall finds only the running copy's own (`Home::of`), and
-//! Homebrew's zap runs the cleanup from the Caskroom copy, beside which there is none.
+//! Homebrew's zap runs the cleanup from the Caskroom's `Folio.app`, beside which there is none.
+//! (Since Homebrew 7.0.10 that zap runs while the installed app is still in place, so its sweep
+//! leaves the home beside it as a live copy's; the cask's own `trash:` takes that one after the
+//! app is removed: 0.4.11 plan row 16.)
 //!
 //! **So the homes are recorded**, in the data folder's [`HOMES_RECORD`]
 //! (`{"version":1,"homes":[…]}`, [`UpdateHomesRecord`]), under `ProfileFiles`' rule

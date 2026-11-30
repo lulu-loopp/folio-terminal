@@ -13,6 +13,13 @@
 
 也可以用 winget：`winget install --id WeiyiShi.Folio --exact` 将同一压缩包解压到 winget 自己的软件包文件夹，并把 `folio` 加入 PATH。
 
+也可以用 [Scoop](https://scoop.sh)。Scoop 添加 bucket 需要 git，没有 git 时先运行 `scoop install git`，否则第一行会提示"Git is required for buckets"。
+
+```powershell
+scoop bucket add folio https://github.com/lulu-loopp/scoop-folio
+scoop install folio
+```
+
 ## macOS
 
 从同一[发布页](https://github.com/lulu-loopp/folio-terminal/releases)下载 `Folio-<version>-macos-arm64.dmg`，打开后将 **Folio** 拖入 Applications。需要 **Apple silicon Mac，macOS 14 及以上**；当前预览版无 Intel 构建。`SHA256SUMS-macos.txt` 是下载文件的校验和。

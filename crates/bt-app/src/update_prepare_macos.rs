@@ -62,7 +62,9 @@
 //! then every image under `H/<txn>` is detached, `H/<txn>` removed, and the
 //! journal removed last (`update_prepare::clear`, each effect held to
 //! `update_txn`'s rights table for O). The job's card names the reason;
-//! nothing installed moved.
+//! nothing installed moved. **Every stop says why in `diagnostics.log`**, once
+//! and before anything is given up (`update_prepare::stop_line`, 0.4.11 plan
+//! row 11).
 //!
 //! **The updater changes nothing inside or on the copied bundle** (C7): the
 //! stage is the image's bundle as `ditto` carries it — seal, stapled ticket
@@ -100,7 +102,7 @@ use crate::update_job::{
 };
 use crate::update_prepare::{
     Vouching, WORKER, abandon, discard, fetch_vouched_asset, finish, journal_failed, journal_stop,
-    vouched,
+    note, stop_line, vouched,
 };
 use crate::update_txn::{
     Adapter, BundleIdentity, Carried, Cdhash, Event, Home, Journal, Layout, TxnId,
@@ -149,14 +151,18 @@ pub(crate) trait Tools: Send + Sync {
     /// # Errors
     /// Why not, as a sentence.
     fn make_durable(&self, worker: &WorkerCtx, bundle: &Path) -> Result<(), String>;
+
+    /// **One line of the update job's in `diagnostics.log`**: the line a stop
+    /// says before the transaction is given up (`update_prepare::stop_line`).
+    fn say(&self, line: &str);
 }
 
 /// **The system's tools**: `bt_platform::macos_identity` (the running
 /// process's designated requirement, `codesign --verify --strict --deep
 /// --all-architectures -R`, and Gatekeeper's assessment recorded through its
 /// decision, F-9), `macos_update::copy_bundle` (`ditto`),
-/// `macos_update::rescue_clone`, `macos_update::item_replacement_directory` and
-/// `macos_update::make_durable`.
+/// `macos_update::rescue_clone`, `macos_update::item_replacement_directory`,
+/// `macos_update::make_durable`, and `diagnostics.log` (`update_prepare::note`).
 pub(crate) struct System;
 
 impl Tools for System {
@@ -186,6 +192,10 @@ impl Tools for System {
 
     fn make_durable(&self, worker: &WorkerCtx, bundle: &Path) -> Result<(), String> {
         macos_update::make_durable(worker, bundle).map_err(|refusal| refusal.to_string())
+    }
+
+    fn say(&self, line: &str) {
+        note(line);
     }
 }
 
@@ -278,6 +288,7 @@ impl Driver for MacPrepare {
                     worker,
                     &post,
                     prepare_on(worker, &road).map(|staged| (staged, SignatureNote::Nothing)),
+                    &|stop| road.stopped(stop),
                 );
             },
         )
@@ -485,6 +496,13 @@ impl Road<'_> {
             Ok(())
         }
     }
+
+    /// **`stop`, said**: its line (`update_prepare::stop_line`) through the
+    /// road's tools, before anything is given up (0.4.11 plan row 11).
+    fn stopped(&self, stop: Stop) -> Stop {
+        self.tools.say(&stop_line(self.offer.tag(), stop));
+        stop
+    }
 }
 
 // ── step 1: the road ────────────────────────────────────────────────────────
@@ -531,8 +549,93 @@ fn stop_for(why: &NotEligible) -> Stop {
 
 // ── the road, steps 2–6 ─────────────────────────────────────────────────────
 
-/// **The Prepare, on its worker** — the module header's six steps.
+/// **The Prepare, on its worker** — the module header's six steps. Every stop
+/// says its line once ([`Road::stopped`]), and a stop after the journal exists
+/// says it before the transaction is given up (0.4.11 plan row 11).
 fn prepare_on(worker: &WorkerCtx, road: &Road<'_>) -> Result<Staged, Stop> {
+    let Allocation {
+        home,
+        layout,
+        lock,
+        allocated,
+        old,
+        rescue,
+        stage,
+        mount,
+    } = allocate(worker, road).map_err(|stop| road.stopped(stop))?;
+
+    // From here a refusal abandons the transaction and leaves nothing.
+    let places = [rescue.as_path(), stage.as_path(), mount.as_path()];
+    let staged = layout
+        .prepare(
+            worker,
+            road,
+            &home,
+            places,
+            old,
+            allocated.body.marker.as_ref(),
+        )
+        .and_then(|recorded| {
+            // What `Prepared` vouches for is on the medium before it is
+            // written (0.4.8 E6): the staged bundle and the rescue clone, each
+            // file and folder flushed, as the Windows Prepare flushes each
+            // staged file before its name. The resume's revalidation stays the
+            // second line.
+            for (bundle, stop) in [
+                (stage.as_path(), Stop::Copy),
+                (rescue.as_path(), Stop::Clone),
+            ] {
+                road.tools.make_durable(worker, bundle).map_err(|why| {
+                    crate::diagnostics::note(&format!(
+                        "Folio: update job — the staged set was not made durable: {why}"
+                    ));
+                    stop
+                })?;
+            }
+            let prepared = allocated.prepare_with(recorded).map_err(|refusal| {
+                journal_stop(&format!("the journal refuses Prepared: {refusal:?}"))
+            })?;
+            install_txn::durable_write(&home.journal(), &prepared.encode()).map_err(|failure| {
+                journal_failed("the journal at Prepared was not written", &failure)
+            })?;
+            Ok(prepared)
+        });
+    match staged {
+        Ok(journal) => Ok(Staged {
+            home,
+            journal,
+            lock,
+        }),
+        Err(stop) => {
+            // Said while the journal still reads `Allocated`.
+            let stop = road.stopped(stop);
+            let _ = abandon(worker, &home, &allocated, &Event::PrepareFailed);
+            drop(lock);
+            Err(stop)
+        }
+    }
+}
+
+/// **What steps 1 and 2 leave the rest of the Prepare**: the home, the layout
+/// the adapter names, the transaction lock, the journal at `Allocated`, the
+/// running bundle's identity, and the transaction's three places.
+struct Allocation {
+    home: Home,
+    layout: Arc<dyn PreparePoint>,
+    lock: install_txn::Held,
+    allocated: Journal,
+    old: BundleIdentity,
+    rescue: PathBuf,
+    stage: PathBuf,
+    mount: PathBuf,
+}
+
+/// **Steps 1 and 2**: the road, what travels with the copy, the running
+/// bundle's identity, the home, the lock and the journal at `Allocated`.
+///
+/// # Errors
+/// The [`Stop`] the card names; no transaction is left to give up.
+fn allocate(worker: &WorkerCtx, road: &Road<'_>) -> Result<Allocation, Stop> {
     let (home, adapter) = eligible(road.bundle, road.channel).map_err(|why| stop_for(&why))?;
     let layout = road.layouts.named(adapter).map_err(|_| Stop::NotOurs)?;
     road.go_on()?;
@@ -584,55 +687,16 @@ fn prepare_on(worker: &WorkerCtx, road: &Road<'_>) -> Result<Staged, Stop> {
         .carrying(carried);
     install_txn::durable_write(&home.journal(), &allocated.encode())
         .map_err(|failure| journal_failed("the journal at Allocated was not written", &failure))?;
-
-    // From here a refusal abandons the transaction and leaves nothing.
-    let places = [rescue.as_path(), stage.as_path(), mount.as_path()];
-    let staged = layout
-        .prepare(
-            worker,
-            road,
-            &home,
-            places,
-            old,
-            allocated.body.marker.as_ref(),
-        )
-        .and_then(|recorded| {
-            // What `Prepared` vouches for is on the medium before it is
-            // written (0.4.8 E6): the staged bundle and the rescue clone, each
-            // file and folder flushed, as the Windows Prepare flushes each
-            // staged file before its name. The resume's revalidation stays the
-            // second line.
-            for (bundle, stop) in [
-                (stage.as_path(), Stop::Copy),
-                (rescue.as_path(), Stop::Clone),
-            ] {
-                road.tools.make_durable(worker, bundle).map_err(|why| {
-                    crate::diagnostics::note(&format!(
-                        "Folio: update job — the staged set was not made durable: {why}"
-                    ));
-                    stop
-                })?;
-            }
-            let prepared = allocated.prepare_with(recorded).map_err(|refusal| {
-                journal_stop(&format!("the journal refuses Prepared: {refusal:?}"))
-            })?;
-            install_txn::durable_write(&home.journal(), &prepared.encode()).map_err(|failure| {
-                journal_failed("the journal at Prepared was not written", &failure)
-            })?;
-            Ok(prepared)
-        });
-    match staged {
-        Ok(journal) => Ok(Staged {
-            home,
-            journal,
-            lock,
-        }),
-        Err(stop) => {
-            let _ = abandon(worker, &home, &allocated, &Event::PrepareFailed);
-            drop(lock);
-            Err(stop)
-        }
-    }
+    Ok(Allocation {
+        home,
+        layout,
+        lock,
+        allocated,
+        old,
+        rescue,
+        stage,
+        mount,
+    })
 }
 
 /// Steps 2 (the folders) to 5: everything the transaction acquires; the
