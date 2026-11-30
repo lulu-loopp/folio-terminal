@@ -566,7 +566,7 @@ fn an_agent_is_recorded_at_its_sessions_start_and_ended_by_the_persons_exit() {
 
 /// RED (0.4.11 plan row 19) — **a resume is known to have run by its own `SessionStart`, and a
 /// refused one's `SessionEnd` does not say it ran**: Claude Code refusing an id it does not know
-/// fires no `SessionStart` and a `SessionEnd` whose reason is `other` (the row's report §7), and
+/// fires no `SessionStart` and a `SessionEnd` whose reason is `other` (the row's report §3), and
 /// the agent's exit then hands the pane its shell with the could-not-resume line; a resume whose
 /// start was heard hands it back with no line — also after the person's `/exit` already cleared
 /// the record, in the resumed session's folder.
