@@ -344,6 +344,7 @@ msg_send!	bt-platform crate::macos_app::the_quit_events_reason	1
 msg_send!	bt-platform crate::macos_compose	1
 msg_send!	bt-platform crate::macos_compose::Compositor::make_slot	1
 msg_send!	bt-platform crate::macos_dialogs::DeferredFormulaMenu::new	1
+msg_send!	bt-platform crate::macos_impl::FullScreenObserver::new	1
 msg_send!	bt-platform crate::macos_impl::SystemSettingsObserver::new	1
 msg_send!	bt-platform crate::macos_impl::WindowButtonsObserver::new	1
 msg_send!	bt-platform crate::macos_impl::folios_surface_view	1
