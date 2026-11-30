@@ -767,8 +767,10 @@ bug。下载那一面需要网络,放在 Win11 联网的那一轮做。
    `<安装目录>\.folio-update`;`update_txn.rs` `Home::journal`)经过 `Allocated` → `Prepared`;
    按「重启」后 `Handoff` → `Armed` → `Moving` → `Trial` → `Committed` → `Retired`,安装目录里的
    文件换成 B 的。这些阶段就是下表各行的断电点。试运行、应用者、恢复进程都不带这个参数,
-   也不需要:下载在 Prepare 就完成了。**一次 `--update-feed` 运行之后,`update-check.json` 记住了
-   源的答复**:此后 24 小时内的普通启动仍会提示 v<B>,按下去去问 github.com(U-31 D-10)。
+   也不需要:下载在 Prepare 就完成了。**一次 `--update-feed` 运行之后,普通启动不再提示 v<B>**
+   (0.4.10 起;U-31 D-10 那时的「24 小时内仍会提示」已不成立):源的答复在 `update-check.json` 里
+   带着 `local_stamp`、`local_tag: true`,不带 `--update-feed` 的启动不认它,重新去问 github.com,
+   日志 `no newer release is known`(0.4.10 G9 M1 实测,`M1\at-cut\update-check.json`)。
 
    macOS 同理:资产是 `Folio-<B>-macos-arm64.dmg`、声明和它的签名,声明就是
    `make-feed.ps1 -Image` 做出的、同时列出两个包的那一份。三个文件先 `scp` 到 Mac 上演练文件夹的 `in/`;
@@ -841,7 +843,7 @@ pwsh -File scripts/release/cleanvm/updater/run-row.ps1 `
 | --- | --- | --- | --- | --- |
 | ☐ | happy | 更新 → 重启 | 无 | 一条 `wrote [Armed, Moving, Trial, Committed, Retired]`;trial(B)就是那扇窗;`folio.exe` = B;Run 值没了;之后两次普通启动都不出卡,`H\<txn>` 与日志已删(只剩 `admission`、`lock`) |
 | ☐ | W1 | 更新,不等下载完成 | 日志 `Allocated` | 登录:无入口,原样;第一次普通启动 `an unfinished download of an earlier launch is cleared`,`H\<txn>` 和日志删掉;旧版正常启动 |
-| ☐ | W2 | 下载校验完成,不按「重启」 | `Prepared` | 第一次启动 `was prepared at an earlier launch and is verified again` → 重启卡,`deferred_launches 1`;第二次启动 `discarded at its second launch` |
+| ☐ | W2 | 下载校验完成,不按「重启」 | `Prepared` | 断电的那次运行没有正常退出,所以第一次启动不计数(E3):`the run before did not reach its clean exit; the update prepared at an earlier launch is kept and not counted`,`was prepared at an earlier launch and is verified again` → 重启卡(*Ready. Running programs will close.*),`deferred_launches 0`;第二次启动再验一次、再出卡,`deferred_launches 1`;**第三次**启动 `discarded at its second launch`(本行的两次启动到不了这一步;0.4.10 G3 实测,与 0.4.8 G3 相同) |
 | ☐ | W3 | 按「重启」 | `Handoff`,Run 值未写 | 登录:无入口;第一次启动 R 把日志退回 `Prepared`(`Reverted`),打开旧版并出重启卡。**与 (b).2 原文不同**:原文说第一个锁持有者从 W4 开始应用;已发布规则是退回(DESIGN 2026-09-27,U-23) |
 | ☐ | W4 | 同上 | `Handoff`,Run 值已写、`Armed` 未落盘(自旋盯 Run 键) | 登录 R:删 Run 值,退回 `Prepared`,无文件被移动,打开旧版出重启卡 |
 | ☐ | W5 | 同上 | `Armed`,0 次移动 | 登录 R:`Reverted` → `Prepared`,删 Run 值,重启卡。**与 (b).2 原文不同**:不是「admission → Moving」,而是退回 |
@@ -849,17 +851,17 @@ pwsh -File scripts/release/cleanvm/updater/run-row.ps1 `
 | ☐ | W7 | 同上 | `Trial`,无 receipt | 登录 R:`the trial <pid> gave no receipt` → 回滚 → `--update-failed` |
 | ☐ | W8 | 同上 | `Trial`,receipt 已写(自旋盯 receipt) | 登录 R:`Committed, Retired`,`nobody is waiting; nothing was started`(登录时不开窗,U-31 D-12 待裁);普通启动打开 B |
 | ☐ | W9 | 同上,trial 一出现就被结束 | `RollbackIntent` | 登录 R:`RolledBack, Retired`,`--update-failed` |
-| ☐ | W10 | 同上,且新的 `folio.msix` 被不共享地持有 | `Stuck` | 断电后持有消失;登录 R:`RolledBack, Retired`,`--update-failed`。持有仍在时恢复在移回前停止(`Stuck`),原因 `` `folio.msix` in the install could not be read or moved out: held open by another program ``;卡片是 *Update incomplete.* 并指出文件夹 |
+| ☐ | W10 | 同上,且新的 `folio.msix` 被不共享地持有 | `Stuck` | 断电后持有消失;登录 R:`RolledBack, Retired`,`--update-failed`。持有仍在时恢复在移回前停止(`Stuck`),原因 `` the update is incomplete (the old `folio.msix` in the backup could not be read: held open by another program) ``(0.4.10 G3 W10-r2 实测的原文);卡片是 *Update incomplete.* 并指出文件夹 |
 | ☐ | W11 | 同 W9 | `RolledBack` | 登录 R:`Retired`,删 Run 值,`--update-failed` |
 | ☐ | W12 | 同 W3 | `Committed`,receipt 在、Run 值还在 | 登录 R:`Retired`,不开窗(D-12);B 已装;下一次启动删 `H\<txn>` |
 | ☐ | W13 | 更新后 1–2 秒内取消 | `Abandoned` | 无日志、无 `H\<txn>`、无 Run 值;旧版完整。W13 的第一次普通启动不带 `--update-feed`,源的回答不保留,不出更新卡;检查直接问 github.com |
 | ☐ | W14 | 更新 → 重启;Run 值一出现,监视器以 `Read`、共享 `Read`(无 delete、无 write)打开 `H\journal.json` 3 秒 | 不断电 | rename 重试扛过去:`wrote [Armed, Moving, Trial, Committed, Retired]`,trial 是那扇窗 |
-| ☐ | W14long | 同上,持有 120 秒。**前提:A 为 0.4.7 或更高**(A = 0.4.6 时是已知问题:新版以未记录状态运行,直到下次启动或登录完成更新;本行不执行) | 不断电;句柄持有覆盖 applier 的 `TrialBegan` 写入及其回滚声明 | 句柄持有期间:`diagnostics.log` 包含 `the trial <pid> could not be recorded`,然后 `is asked to quit`,然后 `started …\folio.exe`;唯一的 Folio 窗口是以 trial 启动的新版,卡片显示「Update incomplete.」并指出文件夹;日志停留在 `Moving`;Run 值仍存在。释放句柄后,trial 的 watchdog 到期时(该 trial 启动后 102 s、204 s、408 s、816 s;至多四次,前一次恢复仍在运行时不启动下一次)或在下次启动/登录时立即完成:`BT_UPDATE_TRIAL … it is handed back to …\rescue\folio.exe (ready)`(仅 watchdog 路径),然后 `BT_UPDATE_RECOVER the trial <pid> runs and its receipt names it, and the journal does not record it: it is recorded`。句柄仍持有时,人手动启动触发的恢复记录 `BT_UPDATE_RECOVER deferred: …` 且不启动第二个进程 trial 窗口不会被自行结束;唯一可以结束从未变为 ready 的 trial 的是持有事务的恢复进程。日志最终为 `Retired{Committed}`;Run 值 `FolioUpdate-<txn8>` 已删除;安装目录为 B 版;唯一的窗口是句柄持有期间启动的 trial,保留不变,卡片现显示「Updated.」;持有期间在该窗口做的更改(如设置)保留。释放句柄后普通启动 Folio 立即到达相同终态,不再启动 B 的第二个进程 |
+| ☐ | W14long | 同上,持有 120 秒。**前提:A 为 0.4.7 或更高**(A = 0.4.6 时是已知问题:新版以未记录状态运行,直到下次启动或登录完成更新;本行不执行) | 不断电;句柄持有覆盖 applier 的 `TrialBegan` 写入及其回滚声明 | 句柄持有期间:`diagnostics.log` 包含 `the trial <pid> could not be recorded`,然后 `is asked to quit`,然后 `started …\folio.exe`;唯一的 Folio 窗口是以 trial 启动的新版,卡片显示 *The update did not finish.* / *Changes made now may not be kept until Folio confirms the update. Keep Folio open until then.* 并指出文件夹(与 macOS D14 同一张卡,0.4.10 G9 实测;Windows 上 0.4.10 G3 未到达这一段);日志停留在 `Moving`;Run 值仍存在。释放句柄后,trial 的 watchdog 到期时(该 trial 启动后 102 s、204 s、408 s、816 s;至多四次,前一次恢复仍在运行时不启动下一次)或在下次启动/登录时立即完成:`BT_UPDATE_TRIAL … it is handed back to …\rescue\folio.exe (ready)`(仅 watchdog 路径),然后 `BT_UPDATE_RECOVER the trial <pid> runs and its receipt names it, and the journal does not record it: it is recorded`。句柄仍持有时,人手动启动触发的恢复记录 `BT_UPDATE_RECOVER deferred: …` 且不启动第二个进程 trial 窗口不会被自行结束;唯一可以结束从未变为 ready 的 trial 的是持有事务的恢复进程。日志最终为 `Retired{Committed}`;Run 值 `FolioUpdate-<txn8>` 已删除;安装目录为 B 版;唯一的窗口是句柄持有期间启动的 trial,保留不变,卡片现显示「Updated.」;持有期间在该窗口做的更改(如设置)保留。释放句柄后普通启动 Folio 立即到达相同终态,不再启动 B 的第二个进程 |
 | ☐ | W14m | 更新 → 重启;Run 值一出现(暂存集合已验证过),监视器以 `Read`、共享 `Read`(无 delete、无 write)打开 `H\<txn>\set\folio.exe`:(a) 一直持有到 `Moving` 写入之后再过 3 秒(从 `Moving` 起算,持有就不会在移入之前结束);(b) 60 秒 | 不断电;句柄持有覆盖 applier 把 `folio.exe` 移入安装目录的那一步(T-UPDATE-MOVE-HELD-RETRY) | (a) 移动被重试扛过去:`diagnostics.log` 有一行或多行 `` BT_UPDATE_APPLY `folio.exe` held by another program for … s: …; asked again in … ms ``,然后 `wrote [Armed, Moving, Trial, Committed, Retired]`,trial 是那扇窗,安装目录为 B 版。(b) 十秒窗口过后 `` … past the 10 s window: …; the move is given up ``,然后 `` BT_UPDATE_APPLY the move of `folio.exe` failed: another program held it open past the window: … ``,`wrote [Armed, Moving, RollbackIntent, RolledBack, Retired]`;旧版以 `--update-failed <journal> --update-journal-held <错误> --update-held-file folio.exe` 打开,卡片标题是 *Another program held folio.exe open: <Windows 的错误>*(中文界面为 *另一个程序占用了 folio.exe：<Windows 的错误>*),下面是 *Previous version restored.*;Run 值已删,安装目录为 A 版 |
 | ☐ | W15 | 从 `Prepared` 起以 `Read`、共享 `None` 持有 `H\<txn>\rescue\folio.exe` 40 秒,再按「重启」 | 不断电 | `its applier could not be started` → `Abandoned`,无文件被移动;旧 Folio `leaving after an update: started …`,普通方式打开一次。(启动仅迟缓、应答未在 15 秒 `HANDOFF_DEADLINE` 内到达的路径由单元测试 `a_hand_over_with_no_answer_in_time_still_opens_folio_once` 覆盖) |
 | — | W16 / U-35 | **不手工布置;由测试覆盖。** 这一格需要一个持有者:在 B 已在位时离开 `Moving`,它自己的 trial 既没启动也没记录,随后 B 和 rescue 都被操作系统拒绝启动。拒绝 B 的执行权限到不了这一格:P 自己的 trial 先启动失败,P 在退出守卫运行之前就宣布并执行了回滚。发布构建里通往这一格的唯一一条路,是一次 P 写不进去的日志写入(类似 W14),而那时预留自身的写入也会失败。 | — | 改由以下测试钉住:`update_apply::exit_guard_tests::u35_the_last_trial_requires_two_os_launch_refusals`(27 格的 created / refused / unacknowledged 表),以及 Windows 沙箱里的 `update_apply_windows::tests::u35_two_windows_launch_refusals_reserve_exactly_one_last_trial`(第三次创建进程时,日志为带预留 nonce 的 `TrialStarting`)、`u35_a_ready_last_trial_commits_itself_without_any_rescue_process`、`u35_an_unready_last_trial_commits_nothing_and_the_recovery_ends_it` 和 `u35_the_guard_and_a_start_agree_on_the_reserved_trial`。仅 Windows;macOS 没有这一格。 |
 | ☐ | E7 | 从 `Prepared` 起不共享地持有 `THIRD-PARTY-NOTICES.md` 200 秒,按「重启」 | 不断电 | `nothing is moved: held open by another process`,`wrote [Armed, Prepared]`,删 Run 值,旧版重新打开(约 60 秒无窗,D-15);放开后重启卡从暂存集合再按一次 → 提交 |
-| ☐ | rollback | 更新 → 重启;trial 一启动就被结束 | 不断电 | `the trial <pid> ended without a receipt` → `RollbackIntent, RolledBack, Retired`;旧版按摘要复原;`--update-failed` 卡 *The new version did not start. / Previous version restored.* |
+| ☐ | rollback | 更新 → 重启;trial 一启动就被结束 | 不断电 | `the trial <pid> ended without a receipt` → `RollbackIntent, RolledBack, Retired`;旧版按摘要复原;`--update-failed` 卡 *The new version did not start. / Previous version restored.*。trial 在 applier 记下 `Trial` 之前就被结束时(U-38 那条路),日志是 `the trial ended before it could be seen`、`wrote [Armed, Moving, RollbackIntent, RolledBack, Retired]`,卡片是 *The update was interrupted before the new version started. / Previous version restored.*;两种都是通过 |
 | ☐ | console1、console2 | 按键驱动在按下「重启」后退出(启动 Folio 的控制台随之消失) | 不断电 | 交接与提交照常,trial 是那扇窗(与 U-31 D-5 无关的对照) |
 
 每一行结束时都应当有一扇 Folio 窗(D-12 的 W8/W12 登录时除外,之后的普通启动打开)。
@@ -940,7 +942,7 @@ plist 的 `ProgramArguments`,日志写明是哪一种)→ 每一步收集证据 
 | ✓ | 行 | 怎么到 | 切 | 之后 | 预期(已发布规则;U-32 第 4 轮实测) |
 | --- | --- | --- | --- | --- | --- |
 | ☐ | happy | 更新 → 就绪 → 重启 | 无 | 稳定;截 trial;Cmd+Q;普通启动 ×2 | `Armed, Moving, Trial, Committed, Retired`;trial(B)是那扇窗;装的是 B;无 plist;之后不出卡,`H/<txn>` 与日志已删 |
-| ☐ | M1 | 更新 | `Allocated`(O) | 普通启动;Cmd+Q;普通启动 | 清掉:`H/<txn>` 与日志没了,无挂载,仍是 A,又出提示卡 |
+| ☐ | M1 | 更新 | `Allocated`(O) | 普通启动;Cmd+Q;普通启动 | 清掉:`an unfinished download of an earlier launch is cleared`,`H/<txn>` 与日志没了,无挂载,仍是 A。普通启动**不再**出提示卡:源的答复不被普通启动沿用(见前提里 `--update-feed` 那一条),检查去问 github.com,`no newer release is known`(0.4.10 G9 实测) |
 | ☐ | M2 | 更新 → 就绪 → Later → Cmd+Q | 无 | 普通启动;Cmd+Q;普通启动 | 第一次:重启卡,`deferred_launches 1`,无检查行;第二次:`discarded at its second launch` |
 | ☐ | M3 | 更新 → 就绪 → 重启 | `Handoff`(O,以及 P 若已存在) | 同上 | R 退回 `Prepared`,打开 A 并出重启卡 |
 | ☐ | M4 | 同上 | `Armed`(P;plist 已在) | 登录替身;Cmd+Q;普通启动 | 删 plist,`Prepared`,打开 A。**本构建上 Armed → Moving ≤ 24 ms,2 ms 轮询加 SIGSTOP 抓不住(U-32 三次未到达)**;同一恢复分支由 M5 覆盖,Armed 特有的持久结果见 U-32 第 1 轮 M4 |
@@ -948,16 +950,28 @@ plist 的 `ProgramArguments`,日志写明是哪一种)→ 每一步收集证据 
 | ☐ | M6 | 同上 | `Moving`,已是 B(P) | 普通启动;稳定;Cmd+Q;普通启动 | R 以 `--update-trial` 启动 B(`Trial` 由 R 记)→ receipt → `Committed, Retired` |
 | ☐ | M7 | 同上 | `Trial`,无 `health-*`(P、N) | 登录替身;稳定;Cmd+Q;普通启动 | `RollbackIntent` → 换回 → `RolledBack`;A 以 `--update-failed` 打开,*Previous version restored.*;窗口在登录后存活(plist 带 `AbandonProcessGroup`) |
 | ☐ | M8 | 同上 | `Trial`,`health-<nonce>` 已在(P;`--cut all` 时 N 也杀) | 登录替身;稳定;普通启动 | `Committed, Retired`;登录时不开窗(D-12);普通启动打开 B |
-| ☐ | rollback (M9) | 同上;`Trial` 一记下监视器就 `SIGKILL` N | 仅 N | 稳定 | P:`RollbackIntent` → 换回 → `RolledBack`;A 以 `--update-failed` 重开,*The new version did not start. / Previous version restored.* |
+| ☐ | rollback (M9) | 同上;`Trial` 一记下监视器就 `SIGKILL` N | 仅 N | 稳定 | P:`RollbackIntent` → 换回 → `RolledBack`;A 以 `--update-failed` 重开,*The new version did not start. / Previous version restored.*。监视器在 applier 记下 `Trial` 之前就杀了 N 时(U-38 那条路),applier 说 `the trial ended before it could be seen`、`wrote [Armed, Moving, RollbackIntent, RolledBack, Retired]`,卡片是 *The update was interrupted before the new version started. / Previous version restored.*;两种都是通过(0.4.10 G9-r2 rollback 两次各得一种) |
 | ☐ | M9cut | 同 rollback | `RollbackIntent`(P) | 登录替身;稳定 | R 完成回滚;`--update-failed` 窗 |
 | ☐ | stuck-a (M10a) | 同 rollback;N 被杀后 `H/<txn>/stage` 改为只读 | 无 | 等 `Stuck`;复原 `stage`;Cmd+Q;普通启动;稳定 | P:换回被拒 → `Stuck`(attempts 1)→ P 以 B 起一次**记录在案的重试**(`Stuck.retrial`)→ 其 receipt 向前提交 → `Committed, Retired`;窗口是 B,卡片 *Folio <B> / Updated.*。**与旧表不同**(U-32 计划缺陷 8):B 健康时 R 重试 → `RolledBack` 这条路不会发生 |
-| ☐ | stuck-b (M10b) | 同 stuck-a | `Stuck` 且 P 尚未记下自己的重试(`stuck-noretrial`;P) | 普通启动(`stage` 仍只读);盯重试;稳定;复原 `stage` | R 见 `Stuck` 且 B 在位 → 以 B 起记录在案的重试(`RetrialBegan`,attempts 不变)→ receipt → `Committed`;启动时卡片 *Update incomplete.*(`shots/retrial-at-launch.png`),提交后 *Updated.*(`shots/retrial-after-commit.png`)。若 P 的重试已先记下,本行报 `row not reached`,重跑 |
+| ☐ | stuck-b (M10b) | 同 stuck-a | `Stuck` 且 P 尚未记下自己的重试(`stuck-noretrial`;P) | 普通启动(`stage` 仍只读);盯重试;稳定;复原 `stage` | R 见 `Stuck` 且 B 在位 → 先再试一次换回(仍被只读的 `stage` 拒绝,attempts 1→2)→ 以 B 起记录在案的重试(`RetrialBegan`,attempts 不变,仍是 2)→ receipt → `Committed`;启动时卡片 *Update incomplete.*(`shots/retrial-at-launch.png`),提交后 *Updated.*(`shots/retrial-after-commit.png`)。重试开始到提交只有约 2.5 秒(0.4.10 G9),所以 `row.sh` 不再固定睡 8 秒:每一轮截一次窗、用 Vision 读字(`row.sh --card-text`),读到 *Update incomplete.* 就留下那张,日志一行 `launch card read: …`;日志过了提交还没读到,就记 `launch card NOT read …`,这一格按未看到记。若 P 的重试已先记下,本行报 `row not reached`,重跑 |
 | ☐ | M11-rolledback | 同 rollback | `RolledBack`(P) | 普通启动;Cmd+Q;普通启动 | `Retired`;终态落盘后删 plist |
 | ☐ | M11-abandoned | 更新后约 1 秒内取消(下载卡上 Tab 点亮的是 Cancel) | 无 | 稳定;普通启动;Cmd+Q;普通启动 | `Abandoned`,随后退役。若取消落地前下载已完成,Tab 点亮的是就绪卡的 *Later*,日志是 `Prepared`:重跑 |
 | ☐ | M11-committed | 更新 → 就绪 → 重启 | `Committed`(P 与 trial) | 普通启动;Cmd+Q;普通启动 | `Retired`;删 plist;B |
 | ☐ | R-W15 | 就绪后对 `H/<txn>/rescue/Folio.app/Contents/MacOS/folio` `chmod 000`,重启,等 O 离开,复原 | 无 | 稳定 | `its applier could not be started` → `Abandoned`;O 普通启动 A 一次。(macOS 上打开着文件不会挡 exec,所以只用 `chmod 000`) |
 | ☐ | R-D5 | 同 R-W15,另对已安装的 `folio` 也 `chmod 000` | 无 | 复原 | O 启动自己被拒;系统提示框 *Folio / Update incomplete. <文件夹>*;`no start after the update was delivered`。提示框在其进程结束后仍留在屏幕上(U-32 缺陷 4,未关) |
-| ☐ | D14 | 更新 → 就绪 → 重启;`Moving` 读到 B 时停下所有进程、把 H 改为只读(`chmod a-w <H>`),约 20 秒后复原。**前提:A 为 0.4.7 或更高**(A = 0.4.6 时是已知问题:新版以未记录状态运行,直到下次启动或登录完成更新;本行不执行) | 不断电;只读 home 覆盖 applier 的 `TrialBegan` 写入及其回滚声明 | 等路走完;截图;复原 H;普通启动;稳定(trial 窗不必退出:新进程被交给它,不再回滚) | 只读期间:`diagnostics.log` 包含 `the trial <pid> could not be recorded`、`is asked to quit` 和以 trial 打开的新 bundle(「Update incomplete.」并指出文件夹);日志停留在 `Exchanging`;LaunchAgent plist 存在。若该 trial 的 receipt 在只读期间被拒:`receipt … not written …; the watch writes it again`,然后 `receipt … written by the trial's watch`。恢复后,trial 的 watchdog 到期时(该 trial 启动后 102 s、204 s、408 s、816 s;至多四次,前一次恢复仍在运行时不启动下一次)或 `open -n` / 登录时立即完成:`BT_UPDATE_RECOVER the trial <pid> runs and its receipt names it, and the journal does not record it: it is recorded`。home 仍为只读时,`open -n` 触发的恢复记录 `BT_UPDATE_RECOVER deferred: …` 且不启动第二个进程 `Committed` 然后 `Retired`;plist 已删除;旧 bundle 在 `stage/`、rescue 克隆已删除;窗口为 trial,卡片显示「Updated.」;该窗口打开时 `open -n` 不会启动留存的第二个副本,新版不被回滚;trial 窗口不会被自行结束;唯一可以结束从未变为 ready 的 trial 的是持有事务的恢复进程(本行替代排演的缺陷 9) |
+| ☐ | D14 | 更新 → 就绪 → 重启;`Moving` 读到 B 时停下所有进程、把 H 改为只读(`chmod a-w <H>`),约 20 秒后复原。**前提:A 为 0.4.7 或更高**(A = 0.4.6 时是已知问题:新版以未记录状态运行,直到下次启动或登录完成更新;本行不执行) | 不断电;只读 home 覆盖 applier 的 `TrialBegan` 写入及其回滚声明 | 等路走完;截图;复原 H;普通启动;稳定(trial 窗不必退出:新进程被交给它,不再回滚) | 只读期间:`diagnostics.log` 包含 `the trial <pid> could not be recorded`、`is asked to quit` 和以 trial 打开的新 bundle(卡片 *The update did not finish.* / *Changes made now may not be kept until Folio confirms the update. Keep Folio open until then.* / 文件夹;0.4.10 G9、G9-r2 实测,`D14\shots\road-ended.png`);日志停留在 `Exchanging`;LaunchAgent plist 存在。若该 trial 的 receipt 在只读期间被拒:`receipt … not written …; the watch writes it again`,然后 `receipt … written by the trial's watch`。恢复后,trial 的 watchdog 到期时(该 trial 启动后 102 s、204 s、408 s、816 s;至多四次,前一次恢复仍在运行时不启动下一次)或 `open -n` / 登录时立即完成:`BT_UPDATE_RECOVER the trial <pid> runs and its receipt names it, and the journal does not record it: it is recorded`。home 仍为只读时,`open -n` 触发的恢复记录 `BT_UPDATE_RECOVER deferred: …` 且不启动第二个进程 `Committed` 然后 `Retired`;plist 已删除;旧 bundle 在 `stage/`、rescue 克隆已删除;窗口为 trial,卡片显示「Updated.」;该窗口打开时 `open -n` 不会启动留存的第二个副本,新版不被回滚;trial 窗口不会被自行结束;唯一可以结束从未变为 ready 的 trial 的是持有事务的恢复进程(本行替代排演的缺陷 9) |
+
+**声明的三行**(0.4.10 起;run-book 的 pair 2「new」,手工改 `feed/` 或 `H/<txn>/stage` 后跑一次
+happy,不在 `row.sh` 的行表里):
+
+| 行 | 怎么布置 | 预期(0.4.10 G9 实测) |
+| --- | --- | --- |
+| stmt-1byte | `feed/RELEASE-STATEMENT.txt` 改一个字节、大小不变 | `the release statement is refused: bad-signature: key <id>`;`Allocated → Abandoned`,仍是 A;卡片 *The update is not vouched for. / Nothing changed.* |
+| img-1byte | `feed/` 里 B 的镜像翻一个字节、大小不变 | `the release statement is refused: asset-differs: … is <n> bytes with SHA-256 <x>, and the statement lists <n> bytes with <y>`,0.4.11 起行尾加 `(the card: Checksum mismatch.)`;`Abandoned`,仍是 A;卡片 *Checksum mismatch. / Nothing changed.* |
+| codesign-adhoc | 到 `Prepared` 后把 `H/<txn>/stage/Folio.app` 改成 ad hoc 签名;Later → 退出 → 普通启动(或改签后立即 Restart) | `the update prepared at an earlier launch is discarded: the new build is not the offered, signed Folio`;Restart 那一种是 applier 的 `the bundles are not the journal's` → `Reverted`;都仍是 A |
+
+声明拒绝的日志行写的是检查自己的原因(`asset-differs`、`bad-signature` …),括号里是卡片对这次停下说的话
+(0.4.11 plan 行 10:G9 里日志说 `asset-differs`、卡片说 *Checksum mismatch.*,读日志的人对不上)。
 
 M 表的原始定义见 (b).2 的 macOS 表;上表与它的差别只在 M4/M5/M6 的阶段名(日志里是 `Moving`)
 与 M10 的两行。所有者自己的两步——§7.4(E-12:所有者本机、Gatekeeper 开着)与 cask 检查

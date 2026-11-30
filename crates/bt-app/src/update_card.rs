@@ -508,20 +508,11 @@ fn not_kept(detail: String, held: bool) -> String {
 /// macOS Prepare's, U-20 the Windows Prepare's shortfall).
 fn reason(failure: &Failure) -> String {
     let text = match failure {
-        Failure::Unsupported | Failure::Stopped(Stop::NotWritable | Stop::NotOurs) => {
-            Text::UpdateFailedUnsupported
+        Failure::Unsupported => Text::UpdateFailedUnsupported,
+        Failure::Stopped(Stop::Space { short_by }) => {
+            return i18n::update_failed_space(&needed_megabytes(*short_by));
         }
-        Failure::Stopped(Stop::Busy) => Text::UpdateFailedBusy,
-        Failure::Stopped(Stop::Newer) => Text::UpdateFailedNewer,
-        Failure::Stopped(Stop::Journal) => Text::UpdateFailedJournal,
-        Failure::Stopped(Stop::Download | Stop::Cancelled) => Text::UpdateFailedStopped,
-        Failure::Stopped(Stop::Sums) => Text::UpdateFailedSums,
-        Failure::Stopped(Stop::Mount) => Text::UpdateFailedMount,
-        Failure::Stopped(Stop::Identity) => Text::UpdateFailedIdentity,
-        Failure::Stopped(Stop::StatementRefused) => Text::UpdateFailedUnvouched,
-        Failure::Stopped(Stop::Copy) => Text::UpdateFailedCopy,
-        Failure::Stopped(Stop::Clone) => Text::UpdateFailedClone,
-        Failure::Stopped(Stop::TooOld) => Text::UpdateFailedTooOld,
+        Failure::Stopped(stop) => stopped_reason(*stop),
         Failure::RolledBack | Failure::Incomplete { untried: false, .. } => Text::UpdateFailedTrial,
         Failure::Incomplete { untried: true, .. } => Text::UpdateFailedUntried,
         Failure::JournalHeld {
@@ -543,11 +534,30 @@ fn reason(failure: &Failure) -> String {
             version: Some(_), ..
         } => Text::UpdateFailedNewer,
         Failure::Newer { version: None, .. } => Text::UpdateFailedUnreadable,
-        Failure::Stopped(Stop::Space { short_by }) => {
-            return i18n::update_failed_space(&needed_megabytes(*short_by));
-        }
     };
     text.text().to_owned()
+}
+
+/// **The card's reason for a Prepare's stop** — the one map from [`Stop`] to the words the failed
+/// card says, read by [`reason`] and by the Prepare's refusal line
+/// (`update_prepare::statement_refused`, 0.4.11 plan row 10), so the log names the card a person
+/// saw. [`Stop::Space`] is the template here; the card fills its size in ([`reason`]).
+pub(crate) const fn stopped_reason(stop: Stop) -> Text {
+    match stop {
+        Stop::NotWritable | Stop::NotOurs => Text::UpdateFailedUnsupported,
+        Stop::Busy => Text::UpdateFailedBusy,
+        Stop::Newer => Text::UpdateFailedNewer,
+        Stop::Journal => Text::UpdateFailedJournal,
+        Stop::Download | Stop::Cancelled => Text::UpdateFailedStopped,
+        Stop::Sums => Text::UpdateFailedSums,
+        Stop::Mount => Text::UpdateFailedMount,
+        Stop::Identity => Text::UpdateFailedIdentity,
+        Stop::StatementRefused => Text::UpdateFailedUnvouched,
+        Stop::Copy => Text::UpdateFailedCopy,
+        Stop::Clone => Text::UpdateFailedClone,
+        Stop::TooOld => Text::UpdateFailedTooOld,
+        Stop::Space { .. } => Text::UpdateFailedSpace,
+    }
 }
 
 /// **A shortfall in whole megabytes, rounded up** — the decimal unit the

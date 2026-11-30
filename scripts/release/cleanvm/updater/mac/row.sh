@@ -5,6 +5,7 @@
 #   row.sh <row> [--cut all|named] [--no-clean]
 #   row.sh --capture-dry-run <app name>
 #   row.sh --capture-window <png> <app name> <pid>...
+#   row.sh --card-text <png>
 #
 # rows: happy M1 M2 M3 M4 M5 M6 M7 M8 rollback M9cut stuck-a stuck-b
 #       M11-rolledback M11-abandoned M11-committed R-W15 R-D5 D14
@@ -17,6 +18,8 @@
 # name among all processes, prints what it found or the refusal (exit 1), and never captures.
 # `--capture-window <png> <app name> <pid>...` captures as a row does: exit 1 when refused or when
 # screencapture wrote no image, and then no file is left behind.
+# `--card-text <png>` prints the text Vision reads in a captured window (card_text), which the
+# stuck-b row polls to catch its launch card between the retrial and the commit.
 #
 # Each run: precondition (no Folio outside the folder; exit 3) -> Accessibility no-op (exit 4 when
 # refused; nothing is started then) -> app/ re-placed from a-pristine (a fresh ditto of A's image
@@ -97,7 +100,42 @@ capture_folio_window() { # capture_folio_window <png> <pid>...: that window only
     return 1
   fi
 }
+# card_text <png>: the text Vision reads in one captured window, a line per piece (the fast
+# recognition level: the cards' words are large UI text). Empty when nothing is read.
+card_text() {
+  osascript -l JavaScript -e '
+ObjC.import("Vision");
+function run(argv) {
+  var handler = $.VNImageRequestHandler.alloc.initWithURLOptions($.NSURL.fileURLWithPath(argv[0]), $.NSDictionary.dictionary);
+  var request = $.VNRecognizeTextRequest.alloc.init;
+  request.recognitionLevel = 1;
+  if (!handler.performRequestsError($.NSArray.arrayWithObject(request), null)) return "";
+  var results = request.results, lines = [], i, top;
+  for (i = 0; i < results.count; i++) {
+    top = results.objectAtIndex(i).topCandidates(1);
+    if (top.count > 0) lines.push(top.objectAtIndex(0).string.js);
+  }
+  return lines.join("\n");
+}' "$1" 2>> "$LOG"
+}
+# poll_shot <png>: capture_folio_window for a poll, which says nothing: the frontmost window of this
+# folder's processes (the same rule, never the screen), or exit 1 with no file when there is none.
+poll_shot() {
+  local found n id
+  # shellcheck disable=SC2046 # one argument per pid
+  found=$(folio_window "$CAPTURE_APP" $(ours_now) 2>> "$LOG")
+  read -r n id <<< "$found"
+  [ -n "${id:-}" ] || return 1
+  screencapture -x -o -l "$id" "$1" 2>> "$LOG" && [ -s "$1" ] && return 0
+  rm -f "$1"
+  return 1
+}
 case "${1:-}" in
+  --card-text)
+    [ $# -eq 2 ] || { echo "row.sh --card-text <png>"; exit 2; }
+    LOG=/dev/stderr
+    card_text "$2"
+    exit $? ;;
   --capture-dry-run)
     [ $# -eq 2 ] || { echo "row.sh --capture-dry-run <app name>"; exit 2; }
     CAPTURE_APP=$2
@@ -961,7 +999,28 @@ if [ "$RESULT" = "done" ]; then
           sleep 0.2
         done
         say "retrial: journal $(phase) $(jget 'd["body"]["phase"].get("attempts", "")') attempts, retrial $(jget 'd["body"]["phase"].get("retrial", "")')"
-        sleep 8; shot retrial-at-launch
+        # **The launch card is read, not waited for** (0.4.11 plan row 10; G9 §3 item 3): the
+        # retrial's commit came 2.5 s after it began, inside the fixed 8 s this step slept, and
+        # both shots read Updated. Now the window is captured every pass and read (card_text)
+        # until it says "Update incomplete." or the journal is past the commit.
+        read_at=""
+        for n in $(seq 1 1200); do
+          if poll_shot "$EV/shots/retrial-poll.png"; then
+            case "$(card_text "$EV/shots/retrial-poll.png")" in
+              *"Update incomplete."*) read_at=$n; break ;;
+            esac
+          fi
+          case "$(phase)" in Committed | Retired | absent) break ;; esac
+          sleep 0.1
+        done
+        if [ -f "$EV/shots/retrial-poll.png" ]; then
+          mv "$EV/shots/retrial-poll.png" "$EV/shots/retrial-at-launch.png"
+        fi
+        if [ -n "$read_at" ]; then
+          say "launch card read: Update incomplete. (retrial-at-launch.png, pass $read_at)"
+        else
+          say "launch card NOT read before the journal reached $(phase); retrial-at-launch.png is the last pass's shot, if any"
+        fi
         wait_phase "Committed|Retired|absent" 240
         sleep 6; shot retrial-after-commit; collect after-retrial ;;
       stage-back) octal_back "$EV/stage-mode.txt" ;;
