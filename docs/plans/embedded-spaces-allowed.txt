@@ -106,12 +106,12 @@ crates/bt-detect/tests/strand_lines.rs:28 terminal screen fixture: the columns a
 crates/bt-detect/tests/strand_lines.rs:44 terminal screen fixture: the columns are where the terminal draws them
 crates/bt-detect/tests/strand_lines.rs:49 terminal screen fixture: the columns are where the terminal draws them
 crates/bt-detect/tests/strand_lines.rs:54 terminal screen fixture: the columns are where the terminal draws them
-crates/bt-platform/src/lib.rs:23120 code sample: the indentation after an escaped line break is the sample's own
-crates/bt-platform/src/lib.rs:23172 code sample: the indentation after an escaped line break is the sample's own
-crates/bt-platform/src/lib.rs:23575 code sample: the indentation after an escaped line break is the sample's own
-crates/bt-platform/src/lib.rs:23891 code sample: the indentation after an escaped line break is the sample's own
-crates/bt-platform/src/lib.rs:24275 code sample: the indentation after an escaped line break is the sample's own
-crates/bt-platform/src/lib.rs:24481 code sample: the indentation after an escaped line break is the sample's own
+crates/bt-platform/src/lib.rs:23123 code sample: the indentation after an escaped line break is the sample's own
+crates/bt-platform/src/lib.rs:23175 code sample: the indentation after an escaped line break is the sample's own
+crates/bt-platform/src/lib.rs:23578 code sample: the indentation after an escaped line break is the sample's own
+crates/bt-platform/src/lib.rs:23894 code sample: the indentation after an escaped line break is the sample's own
+crates/bt-platform/src/lib.rs:24278 code sample: the indentation after an escaped line break is the sample's own
+crates/bt-platform/src/lib.rs:24484 code sample: the indentation after an escaped line break is the sample's own
 crates/bt-platform/src/macos_update_mount_tests.rs:13 recorded `hdiutil` output: its columns as the tool prints them
 crates/bt-platform/src/macos_update_mount_tests.rs:26 recorded `hdiutil` output: its columns as the tool prints them
 crates/bt-platform/src/macos_update_mount_tests.rs:139 recorded `hdiutil` output: its columns as the tool prints them

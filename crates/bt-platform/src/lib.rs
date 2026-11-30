@@ -10033,8 +10033,11 @@ pub mod trust_harness;
 /// **How a test that cannot run where it is says so** (0.4.11 plan row 8): one
 /// `SKIPPED <test>: <reason>` line on the test's own output. Tests only, and Windows only,
 /// as its callers are: the WebView2 probes, the clean-VM row and E-6. A probe of
-/// another platform that needs it widens this gate with its first call.
-#[cfg(all(test, windows))]
+/// another platform that needs it widens this gate with its first call. Two attributes
+/// rather than `all(test, windows)`: clippy's `allow-print-in-tests` knows a test module by
+/// a plain `cfg(test)`.
+#[cfg(test)]
+#[cfg(windows)]
 mod probe_skip;
 
 /// **The effects of an update transaction** — durable writes and moves, the
