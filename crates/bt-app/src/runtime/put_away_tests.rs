@@ -1051,6 +1051,12 @@ impl PutAwayRun {
             .session
             .feed(b"\x1b]133;A\x07PS> \x1b]133;B\x07cargo build\r\n\x1b]133;C\x07")
             .expect("the bytes parse");
+        // **The bytes fed stand for a drain's** (0.4.11 plan row 15, part (b)): the drain that
+        // takes a pane's bytes tells the put-away activity a pane wrote (`Runtime::drain_pty`),
+        // and the fixture's feed goes round the drain.
+        self.app()
+            .put_away_activity
+            .heard_output(std::time::Instant::now());
     }
 
     /// The command [`Self::a_command_runs`] started ends: the shell says so (`133;D`) and its

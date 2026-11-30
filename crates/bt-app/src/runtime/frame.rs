@@ -1702,10 +1702,11 @@ impl<B: Backend> Runtime<'_, B> {
         let window = &self.window.window;
         let previous = self.window.observed_place;
         let put_away = self.window.put_away;
+        let icon_stands = put_away && self.window.put_away_beside_its_icon;
         let (place, taskbar) = hang_watch::during(hang_watch::Station::Place, || {
             let focused =
                 hang_watch::during(hang_watch::Station::PlaceFocus, || window.has_focus());
-            sample_window_place(window, focused, put_away, previous)
+            sample_window_place(window, focused, put_away, icon_stands, previous)
         });
         let window = &mut *self.window;
         window.observed_place = place;
@@ -3533,6 +3534,7 @@ pub(crate) fn sample_window_place(
     window: &impl WindowHost,
     focused: bool,
     put_away: bool,
+    icon_stands: bool,
     previous: notify::WindowPlace,
 ) -> (notify::WindowPlace, bt_platform::TaskbarReading) {
     // **Each probe under its own station** (ticket 48): two of them go to other processes —
@@ -3546,11 +3548,13 @@ pub(crate) fn sample_window_place(
     })
     .unwrap_or(previous.hidden);
     // **The taskbar is read, not asked** (ticket 62). The shell is asked on its own lane; this
-    // reads the latest answer without waiting, and — while the window is on a screen — asks the
-    // lane for a fresh one when the last request is `REFRESH_INTERVAL` old. The reading travels
-    // out beside the place, so the window can say which answer its deliveries were decided on.
+    // reads the latest answer without waiting, and — while the window is on a screen, or its icon
+    // stands for it while it is put away (0.4.11 plan row 15, part (c): the Dock's own hiding
+    // decides between its bounce and the desktop) — asks the lane for a fresh one when the last
+    // request is `REFRESH_INTERVAL` old. The reading travels out beside the place, so the window
+    // can say which answer its deliveries were decided on.
     let taskbar = hang_watch::during(hang_watch::Station::PlaceTaskbar, || {
-        taskbar_lane::observe(Instant::now(), !hidden)
+        taskbar_lane::observe(Instant::now(), !hidden || icon_stands)
     });
     let place = notify::WindowPlace {
         focused,
@@ -3567,6 +3571,7 @@ pub(crate) fn sample_window_place(
             })
             .unwrap_or(previous.exposed),
         taskbar_is_auto_hidden: taskbar.auto_hidden,
+        icon_stands_while_hidden: icon_stands,
     };
     (place, taskbar)
 }

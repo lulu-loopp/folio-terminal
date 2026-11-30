@@ -91,6 +91,7 @@
 use std::cell::{Cell, OnceCell, RefCell};
 use std::ffi::c_void;
 use std::ptr::NonNull;
+use std::rc::Rc;
 
 use block2::RcBlock;
 
@@ -2023,6 +2024,157 @@ impl WindowButtonsObserver {
         let this = Self::alloc().set_ivars(placement);
         // SAFETY: `NSObject`'s designated initializer, called on a fresh
         // allocation whose ivars are set.
+        unsafe { msg_send![super(this), init] }
+    }
+}
+
+/// **What hears a window go into full screen and come out of it** (0.4.11 plan row 15, part (a);
+/// R10 of 2026-11-12, answered by the 87c hand check 10): the reading behind
+/// `CustomWindowFrame::full_screen`, and the one door that asks a window to leave.
+///
+/// A window ordered out of its full-screen Space leaves the Space standing, black and empty, until
+/// it comes back, so a put-away first leaves full screen and puts the window away once it is out.
+/// Leaving is AppKit's animation (`toggleFullScreen:` returns at its start), and its end is
+/// `NSWindowDidExitFullScreenNotification`: this watch is what hears it, records it and asks the
+/// loop for a turn, so the caller waits on the notification and on no clock.
+///
+/// The reading starts from the style mask at the install (`NSWindowStyleMaskFullScreen`) and is
+/// kept by the two notifications after it, scoped to this window (`object:`); the leave sets
+/// [`crate::FullScreen::Leaving`] until the exit is heard, so a second ask while AppKit animates
+/// is not a second toggle (which would take the window back into full screen).
+pub struct FullScreenWatch {
+    observer: Retained<FullScreenObserver>,
+}
+
+impl FullScreenWatch {
+    /// Subscribe for `window`'s two full-screen notifications; `wake` asks the loop for a turn.
+    pub(crate) fn install(window: NativeWindow, wake: Rc<dyn Fn()>) -> Result<Self, String> {
+        let (_mtm, ns_window) = window_for(window, "watching a window's full screen")?;
+        let on = ns_window
+            .styleMask()
+            .contains(NSWindowStyleMask::FullScreen);
+        let observer = FullScreenObserver::new(FullScreenReading {
+            window: ns_window.retain(),
+            on: Cell::new(on),
+            leaving: Cell::new(false),
+            wake,
+        });
+        let centre = NSNotificationCenter::defaultCenter();
+        // SAFETY: AppKit's own notification names, constants of the framework this process is
+        // linked against (the buttons watch above reads the same two).
+        let names = unsafe {
+            [
+                (
+                    NSWindowDidEnterFullScreenNotification,
+                    sel!(folioWindowEnteredFullScreen:),
+                ),
+                (
+                    NSWindowDidExitFullScreenNotification,
+                    sel!(folioWindowLeftFullScreen:),
+                ),
+            ]
+        };
+        for (name, selector) in names {
+            // SAFETY: the observer outlives every registration — `Drop` below removes it first —
+            // and it answers the selector named here.
+            unsafe {
+                centre.addObserver_selector_name_object(
+                    &observer,
+                    selector,
+                    Some(name),
+                    Some(&ns_window),
+                );
+            }
+        }
+        Ok(Self { observer })
+    }
+
+    /// The window's full screen as the notifications last left it, and `Leaving` from a
+    /// [`Self::leave`] to the exit's notification.
+    #[must_use]
+    pub fn state(&self) -> crate::FullScreen {
+        let reading = self.observer.ivars();
+        if reading.leaving.get() {
+            crate::FullScreen::Leaving
+        } else if reading.on.get() {
+            crate::FullScreen::On
+        } else {
+            crate::FullScreen::Off
+        }
+    }
+
+    /// **Ask the window to leave full screen** — `toggleFullScreen:`, only while it is in full
+    /// screen and not already leaving.
+    pub fn leave(&self) {
+        let reading = self.observer.ivars();
+        if !reading.on.get() || reading.leaving.get() {
+            return;
+        }
+        reading.leaving.set(true);
+        reading.window.toggleFullScreen(None);
+    }
+}
+
+impl Drop for FullScreenWatch {
+    fn drop(&mut self) {
+        // SAFETY: dropped on the thread that installed it (the value is not `Send`); the
+        // registrations are the ones made in `install`.
+        unsafe {
+            NSNotificationCenter::defaultCenter().removeObserver(&self.observer);
+        }
+    }
+}
+
+/// What the full-screen subscriptions carry. `Cell`s and no lock: every reader and writer is on
+/// the window's own thread.
+struct FullScreenReading {
+    window: Retained<NSWindow>,
+    /// In full screen, as the last of the two notifications said (the style mask at the install
+    /// before either).
+    on: Cell<bool>,
+    /// Asked to leave and not yet out.
+    leaving: Cell<bool>,
+    /// How this observer asks the event loop for a turn — all an AppKit callback may do (X-4).
+    wake: Rc<dyn Fn()>,
+}
+
+define_class!(
+    // SAFETY:
+    // - `NSObject` has no subclassing requirements.
+    // - This class does not implement `Drop`; its ivars do, and the macro's generated `dealloc`
+    //   runs them.
+    #[unsafe(super(NSObject))]
+    #[ivars = FullScreenReading]
+    struct FullScreenObserver;
+
+    impl FullScreenObserver {
+        /// The window has gone into full screen.
+        #[unsafe(method(folioWindowEnteredFullScreen:))]
+        fn entered(&self, _notification: Option<&NSNotification>) {
+            let reading = self.ivars();
+            reading.on.set(true);
+            (reading.wake)();
+        }
+
+        /// The window is out of full screen: AppKit's transition has ended, and a put-away that
+        /// waited for it may go ahead on the loop's next turn.
+        #[unsafe(method(folioWindowLeftFullScreen:))]
+        fn left(&self, _notification: Option<&NSNotification>) {
+            let reading = self.ivars();
+            reading.on.set(false);
+            reading.leaving.set(false);
+            (reading.wake)();
+        }
+    }
+
+    unsafe impl NSObjectProtocol for FullScreenObserver {}
+);
+
+impl FullScreenObserver {
+    fn new(reading: FullScreenReading) -> Retained<Self> {
+        let this = Self::alloc().set_ivars(reading);
+        // SAFETY: `NSObject`'s designated initializer, called on a fresh allocation whose ivars
+        // are set.
         unsafe { msg_send![super(this), init] }
     }
 }

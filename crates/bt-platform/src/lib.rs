@@ -439,6 +439,26 @@ impl PlatformChrome {
     };
 }
 
+/// **Whether a window stands in the platform's full screen, and whether it is on its way out**
+/// (0.4.11 plan row 15, part (a); R10 of 2026-11-12, answered by the 87c hand check 10 of
+/// 2026-11-25) — [`CustomWindowFrame::full_screen`].
+///
+/// On macOS a window in full screen has a Space of its own, and a window ordered out of it leaves
+/// that Space standing, black and empty, until the window comes back: so a put-away first leaves
+/// full screen ([`CustomWindowFrame::leave_full_screen`]) and puts the window away once it is out.
+/// Leaving is AppKit's animation, and it ends with `NSWindowDidExitFullScreenNotification`; the
+/// state between the ask and that notification is [`Self::Leaving`], which is what a caller waits
+/// out. Windows has no full screen of this kind, and its windows answer [`Self::Off`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FullScreen {
+    /// On the desktop: every window on Windows, and a Mac window in no full-screen Space.
+    Off,
+    /// In a full-screen Space of its own.
+    On,
+    /// Asked to leave full screen, and not out yet: AppKit's transition is under way.
+    Leaving,
+}
+
 /// **One box the application draws in the title bar, and what it is to the
 /// window** (T-SNAP-LAYOUTS-MAXBUTTON, `docs/DESIGN.md` §13.11 ⑥).
 ///
@@ -11882,6 +11902,18 @@ mod windows_impl {
         #[must_use]
         pub fn platform_chrome(&self) -> PlatformChrome {
             PlatformChrome::FOLIO_DRAWS_THE_WHOLE_BAR
+        }
+
+        /// **Whether this window is in full screen** (0.4.11 plan row 15): never — a Windows
+        /// window has no full-screen Space to stand in (see [`crate::FullScreen`]).
+        #[must_use]
+        pub fn full_screen(&self) -> crate::FullScreen {
+            crate::FullScreen::Off
+        }
+
+        /// **Leave full screen**: nothing to leave on this platform (see [`crate::FullScreen`]).
+        pub fn leave_full_screen(&self) -> Result<(), String> {
+            Ok(())
         }
 
         /// **This window wears a different band now — put the platform's own

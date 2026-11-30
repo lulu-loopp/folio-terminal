@@ -166,6 +166,8 @@ pub(crate) enum WindowEffect {
     FrameTitle(String),
     /// A press on the title bar handed to the platform.
     TitleBarPressed,
+    /// The frame asked to leave full screen (0.4.11 plan row 15, part (a)).
+    FullScreenLeft,
     /// The band the frame wears, in logical pixels.
     WindowBand(f32),
     /// The title bar's own boxes, each with its role.
@@ -1687,6 +1689,10 @@ impl CompositorDoor for HeadlessCompositor {
 /// **A frame Folio draws whole**, as the Windows frame is.
 pub(crate) struct HeadlessFrame {
     ledger: Ledger,
+    /// The window's full screen as the test scripts it (0.4.11 plan row 15, part (a)): `Off`
+    /// unless a test puts the window in full screen; a leave asked of `On` answers `Leaving` until
+    /// the test says the exit has completed (AppKit's notification, on a Mac).
+    pub(crate) full_screen: Cell<bt_platform::FullScreen>,
 }
 
 impl FrameDoor for HeadlessFrame {
@@ -1708,6 +1714,16 @@ impl FrameDoor for HeadlessFrame {
     }
     fn press_title_bar(&self) -> Result<(), String> {
         self.ledger.record(WindowEffect::TitleBarPressed);
+        Ok(())
+    }
+    fn full_screen(&self) -> bt_platform::FullScreen {
+        self.full_screen.get()
+    }
+    fn leave_full_screen(&self) -> Result<(), String> {
+        self.ledger.record(WindowEffect::FullScreenLeft);
+        if self.full_screen.get() == bt_platform::FullScreen::On {
+            self.full_screen.set(bt_platform::FullScreen::Leaving);
+        }
         Ok(())
     }
     fn set_title_bar_boxes(&self, boxes: &[bt_platform::TitleBarBox]) {
@@ -1965,6 +1981,7 @@ impl HeadlessParts {
             },
             frame: HeadlessFrame {
                 ledger: ledger.clone(),
+                full_screen: Cell::new(bt_platform::FullScreen::Off),
             },
             math_menu: HeadlessPicker::new(ledger.clone()),
             folder_picker: HeadlessPicker::new(ledger.clone()),

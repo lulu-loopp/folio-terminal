@@ -11,11 +11,15 @@
 //! hand check's (the report's §4); what this file holds is what the application does with each.
 
 use super::{CARRY_ASKS, PutAwayRun};
+use crate::attention::{self, Reach};
 use crate::carry_pass::CarryAsk;
 use crate::headless::WindowEffect;
+use crate::put_away_activity::QUIET;
+use bt_layout::SeatId;
 use bt_platform::HostPlatform::MacOs;
 use bt_platform::close_road::OwnCloseRoad;
 use bt_platform::{AppDelegateEvent, AppDelegateEventKind, AppDelegateOrigin};
+use std::time::{Duration, Instant};
 use winit::event::WindowEvent;
 
 impl PutAwayRun {
@@ -574,10 +578,17 @@ fn a_macs_log_out_writes_a_put_away_runs_layout_and_leaves() {
 /// its exit (`test_support::land_a_live_shell`); where the turn runs the fold is pinned by
 /// [`the_turn_settles_the_activity_after_every_windows_turn`].
 fn a_turn(run: &mut PutAwayRun) -> Vec<WindowEffect> {
-    run.application
+    a_turn_at(run, Instant::now()).0
+}
+
+/// [`a_turn`] on the turn's clock `now`, with the wake the fold asks of the loop (the end of the
+/// quiet stretch while the activity is held; 0.4.11 plan row 15, part (b)).
+fn a_turn_at(run: &mut PutAwayRun, now: Instant) -> (Vec<WindowEffect>, Option<Instant>) {
+    let wake = run
+        .application
         .folio
-        .settle_the_put_away_activity(&run.application.event_loop);
-    run.application.event_loop.ledger.take()
+        .settle_the_put_away_activity(&run.application.event_loop, now);
+    (run.application.event_loop.ledger.take(), wake)
 }
 
 /// How many times `effect` is among `effects`.
@@ -712,7 +723,311 @@ fn the_turn_settles_the_activity_after_every_windows_turn() {
         .find("self.tell_the_tray();")
         .expect("the run's icon is told");
     let activity = turn
-        .find("self.settle_the_put_away_activity(event_loop);")
+        .find("self.settle_the_put_away_activity(event_loop,Instant::now());")
         .expect("the activity is settled");
     assert!(windows < icon && icon < activity, "{turn}");
+}
+
+/// RED (0.4.11 plan row 15, part (b)) — **work that has written nothing for the quiet stretch
+/// lets the activity go while the window stays away, and the next output begins it again**.
+/// Measured with 0.4.10 on the Mac mini: a put-away window holding one idle `sleep 900` kept
+/// Activity Monitor's App Nap column at No for as long as the command ran. While the activity is
+/// held, the fold asks the loop for a wake at the end of the stretch, so that the turn that lets
+/// it go comes even when nothing else wakes a put-away run.
+///
+/// PLANT k15-P2: drop the last-output term from `put_away_activity::the_activity_is_wanted` -
+/// the quiet command holds the activity past the stretch.
+#[test]
+fn quiet_work_lets_the_activity_go_and_its_next_output_begins_it_again() {
+    let mut run = PutAwayRun::put_away_on_a_mac("mac-activity-quiet");
+    run.a_command_runs();
+    let spoke = run
+        .app()
+        .put_away_activity
+        .last_output()
+        .expect("the command's bytes were heard");
+    let (first, wake) = a_turn_at(&mut run, spoke);
+    assert_eq!(
+        times_seen(&first, &WindowEffect::ActivityHeld),
+        1,
+        "{first:?}"
+    );
+    assert_eq!(
+        wake,
+        Some(spoke + QUIET),
+        "the loop is woken for the stretch's end"
+    );
+    let (inside, _) = a_turn_at(&mut run, spoke + QUIET - Duration::from_millis(1));
+    assert_eq!(
+        times_seen(&inside, &WindowEffect::ActivityLetGo),
+        0,
+        "{inside:?}"
+    );
+    let (quiet, wake) = a_turn_at(&mut run, spoke + QUIET);
+    assert_eq!(
+        times_seen(&quiet, &WindowEffect::ActivityLetGo),
+        1,
+        "the quiet stretch lets it go: {quiet:?}"
+    );
+    assert_eq!(wake, None, "and nothing more is asked of the loop");
+    assert!(run.window().put_away, "the window stays away");
+    assert!(
+        run.application
+            .folio
+            .every_windows_running_work()
+            .expect("the windows are read")
+            .any(),
+        "with the command still running"
+    );
+    let resumed = spoke + Duration::from_secs(60);
+    run.app().put_away_activity.heard_output(resumed);
+    let (again, wake) = a_turn_at(&mut run, resumed);
+    assert_eq!(
+        times_seen(&again, &WindowEffect::ActivityHeld),
+        1,
+        "output begins it again: {again:?}"
+    );
+    assert_eq!(wake, Some(resumed + QUIET));
+}
+
+/// RED (0.4.11 plan row 15, part (b)) — **the drain tells the activity a pane wrote, and the
+/// loop's wake carries the stretch's end**: the stamp beside the web engine's stir, on any drain
+/// that took bytes; the fold's answer joined to the loop's last wake.
+#[test]
+fn the_drain_stamps_the_output_and_the_loop_wakes_for_the_quiet_stretch() {
+    let drain = crate::test_support::squeezed_body("Runtime", "drain_pty");
+    assert!(
+        drain.contains(
+            "ifoutcomes.iter().any(|outcome|outcome.bytes>0){self.app.web_warmup.stir(now);self.app.put_away_activity.heard_output(now);}"
+        ),
+        "{drain}"
+    );
+    let turn = crate::test_support::squeezed_body("FolioApp", "about_to_wait_inner");
+    assert!(
+        turn.contains(
+            "wake_owner::owned(WakeOwner::PutAwayQuiet,quiet_wake),]);self.park_until(event_loop,wake);"
+        ),
+        "{turn}"
+    );
+}
+
+/// **A turn's end in this run's put-away window, raised through attention's door**
+/// (`Runtime::raise_attention`) on the pane `seat` of its first tab, its reach decided on the
+/// window's own place as a pass decides it (`notify::desktop_reach`, the tab not the one looked at:
+/// the window is put away). Answers the reach, the ledger's effects taken.
+fn a_turn_ends_while_away(run: &mut PutAwayRun, seat: SeatId) -> (Reach, Vec<WindowEffect>) {
+    let id = run.application.id;
+    let mut runtime = run
+        .application
+        .folio
+        .runtime(id)
+        .expect("the put-away window is the registry's");
+    let reach = crate::notify::desktop_reach(false, runtime.window.place());
+    let tab = runtime.window.tabs[0].id;
+    runtime
+        .raise_attention(vec![crate::AttentionDelivery {
+            tab,
+            seat,
+            reach,
+            why: attention::Why::TurnEnd,
+            title: "claude".to_owned(),
+            body: None,
+        }])
+        .expect("the delivery is raised");
+    (reach, run.application.event_loop.ledger.take())
+}
+
+/// The fixture tab's pane that does not hold its focus: the agent's, in the tests below.
+fn the_other_pane(run: &mut PutAwayRun) -> SeatId {
+    let tab = &run.window().tabs[0];
+    tab.seats
+        .terminals()
+        .into_iter()
+        .find(|seat| *seat != tab.focused_leaf)
+        .expect("the fixture's tab holds two panes")
+}
+
+/// RED (0.4.11 plan row 15, part (c)) — **a turn that ends in a window put away on a Mac bounces
+/// the Dock, and the Dock's click brings the window back on the agent's pane**: the Agents page's
+/// Mac row (*"Bounces the Dock icon when an agent finishes a turn in a window out of sight.
+/// Minimised windows get a desktop message."*), which the 87c hand check's step 11 now checks. The
+/// bounce is the flash (`bt_platform::flash_window`, `requestUserAttention:`), no message reaches
+/// the desktop, and the click spends the bounce's record.
+///
+/// PLANT k15-P4: drop the `open_the_flashed_pane` call from `FolioApp::bring_the_window_back` -
+/// the window comes back on the pane it was put away on.
+#[test]
+fn a_turn_end_while_put_away_on_a_mac_bounces_the_dock_and_the_click_lands_on_its_pane() {
+    let mut run = PutAwayRun::put_away_on_a_mac("mac-bounce");
+    let agent = the_other_pane(&mut run);
+    let (reach, effects) = a_turn_ends_while_away(&mut run, agent);
+    assert_eq!(
+        reach,
+        Reach::Flash,
+        "out of sight, with the Dock to call to"
+    );
+    assert_eq!(
+        times_seen(&effects, &WindowEffect::Flashed),
+        1,
+        "the Dock bounces: {effects:?}"
+    );
+    assert!(
+        run.app().notifications.handed_over.is_empty(),
+        "and nothing reaches the desktop"
+    );
+    assert!(
+        run.window().taskbar_flash.is_some(),
+        "the bounce is recorded"
+    );
+
+    run.click_the_dock();
+    assert!(!run.window().put_away, "the Dock brought the window back");
+    assert_eq!(
+        run.window().tabs[0].focused_leaf,
+        agent,
+        "on the agent's pane"
+    );
+    assert!(
+        run.window().taskbar_flash.is_none(),
+        "the bounce is answered"
+    );
+}
+
+/// RED (0.4.11 plan row 15, part (c)) — **and on Windows the put-away window's turn end is still
+/// a desktop message**: its taskbar button went with the hidden window, so there is no icon to
+/// flash (`notify::the_icon_stands_for_a_put_away_window`), and the Agents page's Windows row is
+/// unchanged; a window put away with no turn ending comes back where it was.
+#[test]
+fn a_turn_end_while_put_away_on_windows_is_a_desktop_message() {
+    let mut run = PutAwayRun::start_the_run("windows-message", true);
+    let _ = run.close();
+    assert!(run.window().put_away, "put away on Windows");
+    let _ = run.application.event_loop.ledger.take();
+    // The first put-away's own notification (part 87d) is not this test's.
+    run.app().notifications.handed_over.clear();
+    let agent = the_other_pane(&mut run);
+    let (reach, effects) = a_turn_ends_while_away(&mut run, agent);
+    assert_eq!(reach, Reach::Toast);
+    assert_eq!(
+        times_seen(&effects, &WindowEffect::Flashed),
+        0,
+        "{effects:?}"
+    );
+    assert_eq!(
+        run.app().notifications.handed_over.len(),
+        1,
+        "the message reaches the desktop"
+    );
+
+    let mut quiet = PutAwayRun::put_away_on_a_mac("mac-no-bounce");
+    let focused = quiet.window().tabs[0].focused_leaf;
+    quiet.click_the_dock();
+    assert_eq!(
+        quiet.window().tabs[0].focused_leaf,
+        focused,
+        "no bounce, no pane changed"
+    );
+}
+
+/// The frame's full screen, as the test scripts it (AppKit's two notifications, on a Mac).
+fn set_full_screen(run: &mut PutAwayRun, state: bt_platform::FullScreen) {
+    run.window().custom_window_frame.full_screen.set(state);
+}
+
+/// The close waits re-run on the loop's turn (`FolioApp::settle_close_waits`), its effects taken.
+fn the_waits_turn(run: &mut PutAwayRun) -> Vec<WindowEffect> {
+    run.application
+        .folio
+        .settle_close_waits(&run.application.event_loop, std::time::Instant::now())
+        .expect("the waits' turn");
+    run.application.event_loop.ledger.take()
+}
+
+/// RED (0.4.11 plan row 15, part (a); R10 of 2026-11-12, answered by the 87c hand check 10) — **a
+/// full-screen window's put-away leaves full screen first, and puts the window away once it is
+/// out**: the close asks the frame to leave full screen and hides nothing; while AppKit's exit
+/// runs, a turn puts nothing away and a second close asks no second exit; on the first turn after
+/// the exit's notification the held close is re-run and the window put away, its line naming the
+/// road of the close it held (the newest, row 103's rule) — and the turn after does nothing again.
+///
+/// PLANT k15-P1: answer `false` at once from `Runtime::leave_full_screen_before_the_put_away` — the
+/// full-screen window is ordered out of its Space, which stays behind empty.
+#[test]
+fn a_full_screen_window_leaves_full_screen_before_it_is_put_away() {
+    use bt_platform::FullScreen;
+    let mut run = PutAwayRun::on_a_mac("mac-full-screen", true);
+    set_full_screen(&mut run, FullScreen::On);
+    let asked = run.close_by(OwnCloseRoad::CaptionButton);
+    assert_eq!(
+        times_seen(&asked, &WindowEffect::FullScreenLeft),
+        1,
+        "the close asks the window to leave full screen: {asked:?}"
+    );
+    assert!(
+        !asked.contains(&WindowEffect::Visible(false)),
+        "and does not order it out of its Space: {asked:?}"
+    );
+    assert!(!run.window().put_away, "nothing is put away yet");
+    assert_eq!(
+        run.window().custom_window_frame.full_screen.get(),
+        FullScreen::Leaving,
+        "the window is on its way out of full screen"
+    );
+
+    let leaving = the_waits_turn(&mut run);
+    assert!(
+        !leaving.contains(&WindowEffect::Visible(false)),
+        "a turn while the exit runs puts nothing away: {leaving:?}"
+    );
+    let again = run.close_by(OwnCloseRoad::FinalTab);
+    assert_eq!(
+        times_seen(&again, &WindowEffect::FullScreenLeft),
+        0,
+        "a second close waits with the first: no second exit: {again:?}"
+    );
+    assert!(!run.window().put_away, "still nothing put away");
+
+    set_full_screen(&mut run, FullScreen::Off);
+    let out = the_waits_turn(&mut run);
+    assert!(
+        out.contains(&WindowEffect::Visible(false)),
+        "out of full screen, the window is put away: {out:?}"
+    );
+    let window = run.window();
+    assert!(window.put_away, "put away");
+    assert!(window.leaving.is_none(), "and not on its way out");
+    let lines = super::close_lines_of(&out);
+    assert_eq!(lines.len(), 1, "one close line: {lines:?}");
+    assert!(
+        lines[0].starts_with("Folio: last window put away — ")
+            && lines[0].contains("road=final-tab"),
+        "the re-run keeps the arrival of the close it holds, the newest one: {lines:?}"
+    );
+    assert!(run.sentinel_stands(), "the run is still running");
+    let after = the_waits_turn(&mut run);
+    assert!(
+        !after.iter().any(|effect| matches!(
+            effect,
+            WindowEffect::Visible(_) | WindowEffect::FullScreenLeft
+        )),
+        "the wait is spent: {after:?}"
+    );
+}
+
+/// RED (0.4.11 plan row 15, part (a)) — **a window not in full screen is put away at once**, as
+/// before the row: no exit is asked and no turn is waited for.
+#[test]
+fn a_window_on_the_desktop_is_put_away_at_once() {
+    let mut run = PutAwayRun::on_a_mac("mac-desktop", true);
+    let effects = run.close();
+    assert_eq!(
+        times_seen(&effects, &WindowEffect::FullScreenLeft),
+        0,
+        "{effects:?}"
+    );
+    assert!(
+        effects.contains(&WindowEffect::Visible(false)),
+        "{effects:?}"
+    );
+    assert!(run.window().put_away, "put away on the close itself");
 }

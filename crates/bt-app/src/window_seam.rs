@@ -1450,6 +1450,11 @@ pub(crate) trait FrameDoor {
     fn set_window_band(&self, band_logical_px: f32) -> Result<(), String>;
     fn set_title(&self, title: &str) -> bool;
     fn press_title_bar(&self) -> Result<(), String>;
+    /// Whether the window stands in the platform's full screen, or is on its way out of it
+    /// (0.4.11 plan row 15, part (a)).
+    fn full_screen(&self) -> bt_platform::FullScreen;
+    /// Ask the window to leave full screen; the frame wakes the loop when it is out.
+    fn leave_full_screen(&self) -> Result<(), String>;
     fn set_title_bar_boxes(&self, boxes: &[bt_platform::TitleBarBox]);
     fn set_min_client_size(&self, logical: Option<(u32, u32)>) -> Result<(), String>;
 }
@@ -1469,6 +1474,12 @@ impl FrameDoor for bt_platform::CustomWindowFrame {
     }
     fn press_title_bar(&self) -> Result<(), String> {
         bt_platform::CustomWindowFrame::press_title_bar(self)
+    }
+    fn full_screen(&self) -> bt_platform::FullScreen {
+        bt_platform::CustomWindowFrame::full_screen(self)
+    }
+    fn leave_full_screen(&self) -> Result<(), String> {
+        bt_platform::CustomWindowFrame::leave_full_screen(self)
     }
     fn set_title_bar_boxes(&self, boxes: &[bt_platform::TitleBarBox]) {
         bt_platform::CustomWindowFrame::set_title_bar_boxes(self, boxes);

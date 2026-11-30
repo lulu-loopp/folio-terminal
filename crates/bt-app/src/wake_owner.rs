@@ -89,6 +89,7 @@ pub(crate) enum WakeOwner {
     ImeReport,
     QuitBound,
     CloseWait,
+    PutAwayQuiet,
     Retirement,
     RunEnd,
 }
@@ -161,6 +162,7 @@ impl WakeOwner {
         Self::ImeReport,
         Self::QuitBound,
         Self::CloseWait,
+        Self::PutAwayQuiet,
         Self::Retirement,
         Self::RunEnd,
     ];
@@ -233,6 +235,7 @@ impl WakeOwner {
             Self::ImeReport => "IME report",
             Self::QuitBound => "quit bound",
             Self::CloseWait => "close wait",
+            Self::PutAwayQuiet => "put-away quiet",
             Self::Retirement => "retirement",
             Self::RunEnd => "run end",
         }
@@ -317,6 +320,7 @@ impl WakeOwner {
             | Self::ImeReport
             | Self::QuitBound
             | Self::CloseWait
+            | Self::PutAwayQuiet
             | Self::Retirement
             | Self::RunEnd => false,
         }

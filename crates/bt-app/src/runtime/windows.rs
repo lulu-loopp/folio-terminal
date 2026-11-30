@@ -902,10 +902,18 @@ impl<B: Backend> Runtime<'_, B> {
     /// `platform` is the one the close's rules were asked of (`FolioApp::platform`, part 87c's R1),
     /// handed to the first-hide toast's rule so that a Mac's put-away run on any host says what a
     /// Mac says: nothing.
+    ///
+    /// **A window in full screen leaves it first** (0.4.11 plan row 15, part (a); R10, measured by
+    /// the 87c hand check 10): [`Self::leave_full_screen_before_the_put_away`] asks the exit and
+    /// the close waits for it, its arrival kept; `FolioApp::settle_close_waits` re-runs the close
+    /// once the frame says the window is out.
     pub(crate) fn put_the_window_away(
         &mut self,
         platform: bt_platform::HostPlatform,
     ) -> Result<()> {
+        if self.leave_full_screen_before_the_put_away() {
+            return Ok(());
+        }
         let how = crate::exit_diagnostics::ClosedHow::Asked(
             self.take_close_asked()
                 .unwrap_or(crate::exit_diagnostics::CloseAsked::UNMARKED),
@@ -920,6 +928,10 @@ impl<B: Backend> Runtime<'_, B> {
             return Ok(());
         }
         self.window.put_away = true;
+        // **And whether its icon still stands for it** (0.4.11 plan row 15, part (c)): on a Mac a
+        // turn that ends in it bounces the Dock, as for any window out of sight.
+        self.window.put_away_beside_its_icon =
+            crate::notify::the_icon_stands_for_a_put_away_window(platform);
         // Off AppKit's Window menu and the Dock tile's list while it is away (part 87c, R5): a row
         // there would order it in behind the door. Nothing to do on Windows, whose taskbar has no
         // button for a hidden window. A refusal is said; the door still brings the window back.
@@ -939,6 +951,52 @@ impl<B: Backend> Runtime<'_, B> {
         });
         self.tell_the_first_put_away(platform);
         Ok(())
+    }
+
+    /// **A put-away of a window in full screen waits for the window to leave it** (0.4.11 plan row
+    /// 15, part (a); R10 of 2026-11-12, answered by the 87c hand check 10 of 2026-11-25): a Mac
+    /// window ordered out of its full-screen Space leaves the Space standing, black and empty, so
+    /// the put-away asks the frame to leave full screen and waits — `true`, nothing put away yet,
+    /// the close's arrival kept for the re-run — until the frame says the window is out
+    /// ([`Self::the_full_screen_put_away_goes_on`]). The exit is AppKit's animation, and its end is
+    /// a notification that wakes the loop: the wait is on that, and on no clock.
+    ///
+    /// Asked once: a close that arrives while the window is still leaving waits with the first. A
+    /// refused leave is said, and the window is put away as it stands (`false`). A window not in
+    /// full screen — every window on Windows — answers `false` and is put away at once.
+    fn leave_full_screen_before_the_put_away(&mut self) -> bool {
+        let frame = &self.window.custom_window_frame;
+        match frame.full_screen() {
+            bt_platform::FullScreen::Off => return false,
+            bt_platform::FullScreen::On => {
+                if let Err(error) = frame.leave_full_screen() {
+                    self.window
+                        .window
+                        .note(&format!("BT_PUT_AWAY the full screen: {error}"));
+                    return false;
+                }
+                self.window
+                    .window
+                    .note("BT_PUT_AWAY the window leaves full screen first; it is put away when it is out");
+            }
+            bt_platform::FullScreen::Leaving => {}
+        }
+        self.window.put_away_after_full_screen = true;
+        true
+    }
+
+    /// **Whether a put-away that waited for full screen's end may go on now** (0.4.11 plan row 15,
+    /// part (a)): `true` once, on the first turn the frame reads the window out of full screen;
+    /// the caller re-runs the close it held (`FolioApp::settle_close_waits`). `false` while the
+    /// exit is under way and for a window no put-away waits on.
+    pub(crate) fn the_full_screen_put_away_goes_on(&mut self) -> bool {
+        if !self.window.put_away_after_full_screen
+            || self.window.custom_window_frame.full_screen() != bt_platform::FullScreen::Off
+        {
+            return false;
+        }
+        self.window.put_away_after_full_screen = false;
+        true
     }
 
     /// **Store the reader's answer about `Keep running when closed`** (0.4.10 plan row 87, part

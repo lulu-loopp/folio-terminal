@@ -12235,6 +12235,17 @@ struct WindowRuntime<B: Backend = Native> {
     /// (`Runtime::let_go_of_this_window`); a `WM_CLOSE` that reaches it while set is ignored
     /// (`CloseFate::AlreadyAway`), and gate 1 reads it (`runtime::frame::window_is_hidden`).
     put_away: bool,
+    /// **The application's icon stands for this window while it is put away** (0.4.11 plan row
+    /// 15, part (c)): [`notify::the_icon_stands_for_a_put_away_window`] of the platform the
+    /// put-away was asked on, written by `Runtime::put_the_window_away` and read only beside
+    /// [`Self::put_away`], into the place's [`notify::WindowPlace::icon_stands_while_hidden`].
+    put_away_beside_its_icon: bool,
+    /// **A put-away waits for this window to leave full screen** (0.4.11 plan row 15, part (a);
+    /// R10): set by `Runtime::leave_full_screen_before_the_put_away` when the close found the
+    /// window in full screen and asked the exit, spent by
+    /// `Runtime::the_full_screen_put_away_goes_on` on the turn the frame reads it out, when
+    /// `FolioApp::settle_close_waits` re-runs the close.
+    put_away_after_full_screen: bool,
     /// **How this window's close was asked for** (0.4.10 plan row 103): what the close witness
     /// saw of the request and where the pointer was, taken when the request arrived
     /// ([`Runtime::note_close_arrival`]). Kept through the close's re-runs — the gate's answer,
@@ -12689,6 +12700,7 @@ impl<B: Backend> WindowRuntime<B> {
             hidden: self.window_hidden,
             exposed: self.window_exposed,
             taskbar_is_auto_hidden: self.taskbar_reading.auto_hidden,
+            icon_stands_while_hidden: self.put_away && self.put_away_beside_its_icon,
         }
     }
 }
@@ -35391,6 +35403,7 @@ fn new_window_runtime<B: Backend>(parts: NewWindowParts<B>) -> WindowRuntime<B> 
             hidden: false,
             exposed: true,
             taskbar_is_auto_hidden: false,
+            icon_stands_while_hidden: false,
         },
         ime_outbound: ime_outbound::State::default(),
         ime_system_caret,
@@ -35521,6 +35534,8 @@ fn new_window_runtime<B: Backend>(parts: NewWindowParts<B>) -> WindowRuntime<B> 
         window_close_requested: None,
         // A window is born on its way to the glass, not put away.
         put_away: false,
+        put_away_beside_its_icon: false,
+        put_away_after_full_screen: false,
         close_asked: None,
         close_rerun: false,
         preview_menu: profiles::PreviewMenu::default(),
@@ -48456,6 +48471,11 @@ impl<B: Backend> FolioApp<B> {
     /// notifications (`route_clicked_notifications`); the notification-area icon (part 87b) and
     /// the macOS Reopen (part 87c) call it too. Answers the window brought back, or `None` when no
     /// window was put away — which leaves everything as it was.
+    ///
+    /// **A window the Dock bounced for comes back on the bounce's pane** (0.4.11 plan row 15, part
+    /// (c); [`Runtime::open_the_flashed_pane`]): whichever door brought it, the bounce is what
+    /// called the reader, and a notification's own route, opened after this, still has the last
+    /// word.
     fn bring_the_window_back(&mut self) -> Result<Option<WindowId>> {
         let mut brought = None;
         for index in 0..self.windows.len() {
@@ -48473,6 +48493,9 @@ impl<B: Backend> FolioApp<B> {
             if let Err(error) = bring_owned_window_forward(&runtime.window.window) {
                 crate::diagnostics::note(&format!("BT_PUT_AWAY {error}"));
             }
+            // **On the pane the Dock's bounce was about** (0.4.11 plan row 15, part (c)): a turn
+            // that ended while the window was away bounced the icon, and the way back is its answer.
+            runtime.open_the_flashed_pane()?;
             brought = Some(id);
         }
         if brought.is_some() {
@@ -48651,10 +48674,21 @@ impl<B: Backend> FolioApp<B> {
     /// has taken its turn, compared with what the last turn held
     /// ([`put_away_activity::ActivityStand::answer_the_turn`]). Wanted while a window is put away
     /// ([`Self::a_window_is_put_away`]) and the one reader of running work says something runs
-    /// ([`Self::every_windows_running_work`]); begun through the backend's door, so that on macOS
-    /// App Nap leaves the drains alone, and let go on the turn the window comes back or the work
-    /// ends. A window that could not be read is read as nothing running, and said.
-    fn settle_the_put_away_activity(&mut self, event_loop: &B::Loop) {
+    /// ([`Self::every_windows_running_work`]) and a pane has written within
+    /// [`put_away_activity::QUIET`] (0.4.11 plan row 15, part (b)); begun through the backend's
+    /// door, so that on macOS App Nap leaves the drains alone, and let go on the turn the window
+    /// comes back, the work ends or the work has been quiet for the stretch. A window that could
+    /// not be read is read as nothing running, and said.
+    ///
+    /// Returns the end of the quiet stretch while the activity is held
+    /// ([`put_away_activity::ActivityStand::quiet_at`]), which joins the loop's wake: a put-away
+    /// window whose work has gone quiet may hear nothing else, and the turn that lets the activity
+    /// go is the one that has to come.
+    fn settle_the_put_away_activity(
+        &mut self,
+        event_loop: &B::Loop,
+        now: Instant,
+    ) -> Option<Instant> {
         let put_away = self.a_window_is_put_away();
         let work = if put_away {
             self.every_windows_running_work().unwrap_or_else(|error| {
@@ -48664,19 +48698,24 @@ impl<B: Backend> FolioApp<B> {
         } else {
             running_work::RunningWork::NONE
         };
-        let wanted = put_away_activity::the_activity_is_wanted(put_away, work);
-        if let Some(app) = self.app.as_mut() {
-            app.put_away_activity.answer_the_turn(
-                wanted,
-                || {
-                    B::begin_activity(
-                        event_loop,
-                        "Folio is running shells and agents in a window that is put away",
-                    )
-                },
-                crate::diagnostics::note,
-            );
-        }
+        let app = self.app.as_mut()?;
+        let wanted = put_away_activity::the_activity_is_wanted(
+            put_away,
+            work,
+            app.put_away_activity.last_output(),
+            now,
+        );
+        app.put_away_activity.answer_the_turn(
+            wanted,
+            || {
+                B::begin_activity(
+                    event_loop,
+                    "Folio is running shells and agents in a window that is put away",
+                )
+            },
+            crate::diagnostics::note,
+        );
+        app.put_away_activity.quiet_at()
     }
 
     /// **How many windows a person could still see after this one goes** (0.4.10 plan row 87,
@@ -50539,6 +50578,14 @@ impl<B: Backend> FolioApp<B> {
                 continue;
             };
             if runtime.window.leaving.is_some() {
+                continue;
+            }
+            // **A put-away that waited for full screen's end** (0.4.11 plan row 15, part (a)): the
+            // close it held is re-run from the top once the window is out, keeping its arrival,
+            // and asks the close's rules again as any re-run does.
+            if runtime.the_full_screen_put_away_goes_on() {
+                runtime.mark_close_rerun(true);
+                self.on_window_event(event_loop, id, WindowEvent::CloseRequested);
                 continue;
             }
             let after = runtime.settle_close_wait(now)?;
@@ -52782,8 +52829,9 @@ impl<B: Backend> FolioApp<B> {
         // R2): after every window's turn, so every attention pass has run; a read, booking no wake.
         self.tell_the_tray();
         // **And the put-away run's activity, from what the same turns settled** (part 87c): an
-        // agent's turn heard this turn is read on this turn.
-        self.settle_the_put_away_activity(event_loop);
+        // agent's turn heard this turn is read on this turn, and a pane's output drained this
+        // turn too (0.4.11 plan row 15, part (b)).
+        let quiet_wake = self.settle_the_put_away_activity(event_loop, Instant::now());
         // **And the quit's bound, while it waits for an answer across turns** (0.4.6 U-21): an
         // update's quit looks for its session's receipt with the windows still up. The answer
         // itself wakes the loop (`AppEvent::DocumentsAnswered`); the clock is only the bound.
@@ -52799,6 +52847,7 @@ impl<B: Backend> FolioApp<B> {
             wake,
             wake_owner::owned(WakeOwner::QuitBound, quit_wake),
             wake_owner::owned(WakeOwner::CloseWait, close_wake),
+            wake_owner::owned(WakeOwner::PutAwayQuiet, quiet_wake),
         ]);
         self.park_until(event_loop, wake);
     }

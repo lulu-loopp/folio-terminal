@@ -15,25 +15,50 @@
 //! is left to App Nap as before this part; the hand check measures that state beside the put-away
 //! one, and a later row widens this on a measured stall only.
 //!
+//! **Only while the work writes** (0.4.11 plan row 15, part (b); T-MACOS-PUT-AWAY-FOLLOW-UPS): the
+//! drains are owed promptness while bytes arrive, and a writer blocks on a full pipe only while it
+//! writes. Work that has written nothing for [`QUIET`] — an agent waiting at its prompt with no
+//! hook heard yet, `sleep`, an editor or an `ssh` left open — is not kept from App Nap: measured on
+//! the Mac mini with 0.4.10, a put-away window holding one idle `sleep 900` kept Activity Monitor's
+//! App Nap column at No for as long as it ran, which is what the 87c hand run saw with an idle
+//! Claude Code in a second tab. The first byte after the quiet stretch is drained on a turn (a
+//! napped process still wakes for its pipes), and that turn begins the activity again.
+//!
 //! **Compare and record, once a turn** (`FolioApp::settle_the_put_away_activity`, after every
 //! window's turn, beside the run's icon): begun on the turn it is first wanted, let go on the turn
-//! it is no longer — the window brought back, or the work ended — and **let go for good** by
+//! it is no longer — the window brought back, the work ended, or the work quiet for [`QUIET`],
+//! which the loop is woken for ([`ActivityStand::quiet_at`]) — and **let go for good** by
 //! `App::finish`, after which no turn begins it again (the loop's last turns run after the exit was
 //! asked, as the icon's do).
 
-/// **Whether the run wants the activity**: a window is put away, and work runs.
+use std::time::{Duration, Instant};
+
+/// **How long work may write nothing before the activity is let go** (part (b)). Not a measure of
+/// any program: a gap of any length is safe to nap through, because nothing blocks while nothing
+/// is written. The stretch only keeps a writer that pauses between lines from beginning and ending
+/// the activity on every line.
+pub(crate) const QUIET: Duration = Duration::from_secs(10);
+
+/// **Whether the run wants the activity**: a window is put away, work runs, and a pane has written
+/// within [`QUIET`] of `now` (`last_output`, the newest drain that took bytes).
 #[must_use]
-pub(crate) const fn the_activity_is_wanted(
+pub(crate) fn the_activity_is_wanted(
     a_window_is_put_away: bool,
     work: crate::running_work::RunningWork,
+    last_output: Option<Instant>,
+    now: Instant,
 ) -> bool {
-    a_window_is_put_away && work.any()
+    a_window_is_put_away
+        && work.any()
+        && last_output.is_some_and(|at| now.saturating_duration_since(at) < QUIET)
 }
 
-/// **The activity the run holds, if any, and whether it has ended for good.**
+/// **The activity the run holds, if any, whether it has ended for good, and when a pane last
+/// wrote.**
 pub(crate) struct ActivityStand<A> {
     held: Option<A>,
     ended_for_good: bool,
+    last_output: Option<Instant>,
 }
 
 impl<A> Default for ActivityStand<A> {
@@ -41,11 +66,31 @@ impl<A> Default for ActivityStand<A> {
         Self {
             held: None,
             ended_for_good: false,
+            last_output: None,
         }
     }
 }
 
 impl<A> ActivityStand<A> {
+    /// **A drain took bytes out of a pane at `at`** — every window's, put away or not: the
+    /// newest is kept.
+    pub(crate) fn heard_output(&mut self, at: Instant) {
+        self.last_output = Some(self.last_output.map_or(at, |last| last.max(at)));
+    }
+
+    /// When a pane last wrote, as [`Self::heard_output`] kept it.
+    pub(crate) const fn last_output(&self) -> Option<Instant> {
+        self.last_output
+    }
+
+    /// **The instant the held activity is let go if nothing writes before it** — the loop's wake
+    /// for it, so that the quiet stretch ends on a turn even when nothing else wakes the loop.
+    /// `None` while nothing is held.
+    pub(crate) fn quiet_at(&self) -> Option<Instant> {
+        self.held.as_ref()?;
+        self.last_output.map(|at| at + QUIET)
+    }
+
     /// **This turn's answer, compared with the last one's**: `begin` is asked only on the turn
     /// the activity is first wanted, and the held one dropped (ended) on the turn it is not. A
     /// refused beginning is said through `note` and asked again on the next turn that wants it.
@@ -103,10 +148,74 @@ mod tests {
     /// works wants it.
     #[test]
     fn the_activity_is_wanted_only_while_put_away_with_work() {
-        assert!(the_activity_is_wanted(true, WORK));
-        assert!(!the_activity_is_wanted(true, RunningWork::NONE));
-        assert!(!the_activity_is_wanted(false, WORK));
-        assert!(!the_activity_is_wanted(false, RunningWork::NONE));
+        let now = Instant::now();
+        let spoke = Some(now);
+        assert!(the_activity_is_wanted(true, WORK, spoke, now));
+        assert!(!the_activity_is_wanted(true, RunningWork::NONE, spoke, now));
+        assert!(!the_activity_is_wanted(false, WORK, spoke, now));
+        assert!(!the_activity_is_wanted(
+            false,
+            RunningWork::NONE,
+            spoke,
+            now
+        ));
+    }
+
+    /// RED (0.4.11 plan row 15, part (b)) — **work that has written nothing for [`QUIET`] wants
+    /// no activity**: measured with 0.4.10, one idle `sleep 900` in a put-away window held App
+    /// Nap off for as long as it ran. Wanted while the last output is younger than the stretch,
+    /// not at its end, and not when no pane has ever written.
+    ///
+    /// PLANT k15-P2: drop the last-output term from `the_activity_is_wanted` - quiet work wants it.
+    #[test]
+    fn work_that_has_written_nothing_for_the_quiet_stretch_wants_no_activity() {
+        let spoke = Instant::now();
+        let just_inside = spoke + QUIET - Duration::from_millis(1);
+        assert!(the_activity_is_wanted(true, WORK, Some(spoke), just_inside));
+        assert!(!the_activity_is_wanted(
+            true,
+            WORK,
+            Some(spoke),
+            spoke + QUIET
+        ));
+        assert!(!the_activity_is_wanted(
+            true,
+            WORK,
+            Some(spoke),
+            spoke + Duration::from_secs(180)
+        ));
+        assert!(!the_activity_is_wanted(true, WORK, None, spoke));
+    }
+
+    /// RED — **the stand keeps the newest output, and names the wake that ends the quiet
+    /// stretch only while it holds the activity**: an older drain's instant does not move the
+    /// stretch back, and a stand holding nothing books no wake.
+    #[test]
+    fn the_stand_books_the_end_of_the_quiet_stretch_only_while_it_holds() {
+        let told = Rc::new(RefCell::new(Vec::new()));
+        let spoke = Instant::now();
+        let mut stand = ActivityStand::default();
+        assert_eq!(stand.quiet_at(), None);
+        stand.heard_output(spoke + Duration::from_secs(2));
+        stand.heard_output(spoke);
+        assert_eq!(stand.last_output(), Some(spoke + Duration::from_secs(2)));
+        assert_eq!(stand.quiet_at(), None, "nothing held, no wake");
+        stand.answer_the_turn(
+            true,
+            || Ok(EndSaid(Rc::clone(&told))),
+            |_| panic!("nothing refused"),
+        );
+        assert_eq!(
+            stand.quiet_at(),
+            Some(spoke + Duration::from_secs(2) + QUIET)
+        );
+        stand.answer_the_turn(
+            false,
+            || Ok(EndSaid(Rc::clone(&told))),
+            |_| panic!("nothing refused"),
+        );
+        assert_eq!(*told.borrow(), ["ended"]);
+        assert_eq!(stand.quiet_at(), None);
     }
 
     /// RED — **begun once while wanted, ended once when not, and never again after the end for

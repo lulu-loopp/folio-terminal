@@ -494,6 +494,7 @@ fn covered_window_on(taskbar: bt_platform::TaskbarReading) -> notify::WindowPlac
         hidden: false,
         exposed: false,
         taskbar_is_auto_hidden: taskbar.auto_hidden,
+        icon_stands_while_hidden: false,
     }
 }
 

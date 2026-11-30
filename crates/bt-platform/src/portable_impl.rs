@@ -295,6 +295,12 @@ pub struct CustomWindowFrame {
     /// window on every other host and any window this crate could not measure.
     #[cfg(target_os = "macos")]
     buttons: Option<crate::macos_impl::WindowButtonsWatch>,
+    /// **What hears this window go into full screen and come out of it** (0.4.11 plan row 15,
+    /// part (a)): [`Self::full_screen`]'s answer and the wake at the end of a leave. `None` on a
+    /// window this crate could not subscribe for, which answers [`crate::FullScreen::Off`] and is
+    /// put away as it stands, as before the row.
+    #[cfg(target_os = "macos")]
+    full_screen: Option<crate::macos_impl::FullScreenWatch>,
 }
 
 impl CustomWindowFrame {
@@ -309,6 +315,15 @@ impl CustomWindowFrame {
         // nothing in that band to agree with; the traffic lights are centred on
         // the strip Folio draws, and the height of that strip is the caller's
         // fact rather than AppKit's.
+        // One wake for both watches: the bar's re-measure and the full screen's end each ask the
+        // loop for a turn, and the frame is the one owner of either.
+        #[cfg(target_os = "macos")]
+        let (wake, full_screen) = {
+            let wake: std::rc::Rc<dyn Fn()> = std::rc::Rc::from(wake);
+            let full_screen = watch_full_screen(window, std::rc::Rc::clone(&wake));
+            let wake: Box<dyn Fn()> = Box::new(move || wake());
+            (wake, full_screen)
+        };
         let adopted = adopt_platform_chrome(window, f64::from(geometry.title_bar_logical_px), wake);
         #[cfg(target_os = "macos")]
         let (chrome, buttons) = adopted;
@@ -319,7 +334,35 @@ impl CustomWindowFrame {
             chrome,
             #[cfg(target_os = "macos")]
             buttons,
+            #[cfg(target_os = "macos")]
+            full_screen,
         })
+    }
+
+    /// **Whether this window is in full screen, or on its way out of it** (0.4.11 plan row 15,
+    /// part (a); [`crate::FullScreen`]). On macOS the watch's reading — set by AppKit's
+    /// `NSWindowDidEnterFullScreenNotification` and `NSWindowDidExitFullScreenNotification`, and
+    /// [`crate::FullScreen::Leaving`] from [`Self::leave_full_screen`] to the second of them;
+    /// elsewhere [`crate::FullScreen::Off`], a window with no full-screen Space to stand in.
+    #[must_use]
+    pub fn full_screen(&self) -> crate::FullScreen {
+        #[cfg(target_os = "macos")]
+        if let Some(watch) = &self.full_screen {
+            return watch.state();
+        }
+        crate::FullScreen::Off
+    }
+
+    /// **Leave full screen** (0.4.11 plan row 15, part (a)): on macOS `-[NSWindow
+    /// toggleFullScreen:]`, asked once — a window already leaving, or not in full screen, is left
+    /// as it is — and the watch wakes the loop when AppKit says the window is out. Nothing to leave
+    /// elsewhere.
+    pub fn leave_full_screen(&self) -> Result<(), String> {
+        #[cfg(target_os = "macos")]
+        if let Some(watch) = &self.full_screen {
+            watch.leave();
+        }
+        Ok(())
     }
 
     /// **What the platform draws in this window's title bar** — the one read
@@ -454,6 +497,25 @@ fn adopt_platform_chrome(
                 "bt-platform: {reason}; the window keeps the title bar the system gave it"
             ));
             (crate::PlatformChrome::FOLIO_DRAWS_THE_WHOLE_BAR, None)
+        }
+    }
+}
+
+/// [`CustomWindowFrame::install`]'s full-screen watch, **reported rather than propagated**, for
+/// [`adopt_platform_chrome`]'s reason: the install may not refuse. A window without the watch
+/// answers [`crate::FullScreen::Off`] and is put away as it stands.
+#[cfg(target_os = "macos")]
+fn watch_full_screen(
+    window: NativeWindow,
+    wake: std::rc::Rc<dyn Fn()>,
+) -> Option<crate::macos_impl::FullScreenWatch> {
+    match crate::macos_impl::FullScreenWatch::install(window, wake) {
+        Ok(watch) => Some(watch),
+        Err(reason) => {
+            crate::stderr_road::say(format!(
+                "bt-platform: {reason}; the window is read as never in full screen"
+            ));
+            None
         }
     }
 }
