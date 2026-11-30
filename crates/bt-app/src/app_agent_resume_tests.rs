@@ -300,8 +300,9 @@ fn a_resumed_agent_that_exits_before_a_hook_hands_back_its_shell_with_one_line()
 
 /// RED (row 195) — **a record ends with the agent's own exit, and `SessionEnd` ends nothing**: a
 /// pane whose program is the agent records the session its `Stop` names; Claude Code's
-/// `SessionEnd`, which also fires while the system is ending the agent, leaves it standing; the
-/// child's own end clears it. A shell pane that marks nothing records nothing at all.
+/// `SessionEnd`, which also fires while the system is ending the agent, leaves it standing when it
+/// says no reason a person chose (0.4.11 plan row 19); the child's own end clears it. A shell pane
+/// that marks nothing records nothing at all.
 ///
 /// MUTATION: in `AgentAccount::child_ended`, read the record with `self.record.clone()` instead of
 /// taking it, and the record outlives the agent's exit: the last assertion goes red.
@@ -332,6 +333,7 @@ fn a_record_is_cleared_by_the_agents_own_exit_and_not_by_session_end() {
         text: None,
         resume,
         another_client: false,
+        ended: None,
     };
     let heard = Heard {
         id: SESSION.to_owned(),
@@ -394,6 +396,237 @@ fn a_record_is_cleared_by_the_agents_own_exit_and_not_by_session_end() {
         .session;
     assert_eq!(leaf.agent.child_ended(), Ended::Cleared);
     assert_eq!(leaf.agent.record(), None, "the agent's own exit ends it");
+}
+
+/// A second made-up session id of the vendors' shape: the one a `/clear` or a `/resume` moves the
+/// agent to.
+const NEXT_SESSION: &str = "1c2d3e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f";
+
+/// **Claude Code's `SessionStart` payload** for `session`, from `source`, on the fields the hooks
+/// reference names (code.claude.com/docs/en/hooks: the common `session_id`, `transcript_path`,
+/// `cwd`, `hook_event_name`, and its own `source`).
+fn session_start(session: &str, source: &str) -> serde_json::Value {
+    serde_json::json!({
+        "session_id": session,
+        "transcript_path": format!(r"{FOLDER}\{session}.jsonl"),
+        "cwd": FOLDER,
+        "hook_event_name": "SessionStart",
+        "source": source,
+    })
+}
+
+/// **Claude Code's `SessionEnd` payload** for `session`, ended for `reason`.
+fn session_end(session: &str, reason: &str) -> serde_json::Value {
+    serde_json::json!({
+        "session_id": session,
+        "transcript_path": format!(r"{FOLDER}\{session}.jsonl"),
+        "cwd": FOLDER,
+        "hook_event_name": "SessionEnd",
+        "reason": reason,
+    })
+}
+
+/// A one-pane tab whose pane's program is Claude Code, and the capability its hooks speak with.
+fn a_claude_pane(agent: AgentAccount) -> (Vec<TabState>, SeatId, String) {
+    let mut tabs = vec![ringing_tab(1, 1)];
+    let seat = tabs[0].seats.terminals()[0];
+    let capability = attention_wire::mint_capability();
+    let leaf = &mut tabs[0]
+        .sessions
+        .get_mut(&seat)
+        .expect("the fixture's seat holds a shell")
+        .session;
+    leaf.attention.capability.clone_from(&capability);
+    leaf.launch.program = Some(PathBuf::from("claude.exe"));
+    leaf.agent = agent;
+    (tabs, seat, capability)
+}
+
+/// **One Claude Code hook, as the verb reads its payload and the window takes the line** —
+/// `attention_wire::message_for`, the verb's own reading, then `deliver_attention`. Whether the
+/// pane's record changed.
+fn claude_says(
+    tabs: &mut [TabState],
+    capability: &str,
+    event: &str,
+    payload: &serde_json::Value,
+) -> bool {
+    let installed =
+        attention_map::installed_rows(attention_map::ROWS, attention_map::CLAUDE_CODE, |_| true);
+    let message = attention_wire::message_for(
+        capability.to_owned(),
+        attention_map::CLAUDE_CODE,
+        event,
+        Some(payload),
+    );
+    deliver_attention(
+        tabs,
+        1,
+        on_a_screen(false),
+        BOTH_NOTIFICATION_ROWS_ON,
+        &mut attention::Places::default(),
+        &[message],
+        &installed,
+        Instant::now(),
+        None,
+        &mut Vec::new(),
+    )
+}
+
+/// RED (0.4.11 plan row 19) — **an agent is recorded at its session's start, follows its session,
+/// and is ended by the person's `/exit`**, through the verb's reading of each payload and the
+/// window's delivery: Claude Code's `SessionStart` records the session before any turn has ended;
+/// a compaction's start (the same id) changes nothing; a `/clear` — `SessionEnd` `clear`, then the
+/// next session's start — moves the record to the next session; the system's end (`other`) leaves
+/// it; a typed `/exit` (`prompt_input_exit`) of a session the pane no longer records leaves it, and
+/// of the recorded one clears it at once.
+///
+/// MUTATIONS: plant `plant-k19-P1.py` (`attention_map::names_a_session` answers only a turn end's
+/// session), and the start records nothing: the first assertion goes red. Drop the `left` arm in
+/// `deliver_attention`, and the record outlives the person's `/exit`: the last one goes red.
+#[test]
+fn an_agent_is_recorded_at_its_sessions_start_and_ended_by_the_persons_exit() {
+    let (mut tabs, seat, capability) = a_claude_pane(AgentAccount::default());
+    let record = |tabs: &[TabState]| tabs[0].sessions[&seat].session.agent.record().cloned();
+    assert!(
+        claude_says(
+            &mut tabs,
+            &capability,
+            "SessionStart",
+            &session_start(SESSION, "startup")
+        ),
+        "a session's start is owed to the layout"
+    );
+    assert_eq!(
+        record(&tabs),
+        Some(claude_record()),
+        "recorded before any turn has ended"
+    );
+    assert!(
+        !claude_says(
+            &mut tabs,
+            &capability,
+            "SessionStart",
+            &session_start(SESSION, "compact")
+        ),
+        "a compaction keeps its session"
+    );
+    assert!(
+        !claude_says(
+            &mut tabs,
+            &capability,
+            "SessionEnd",
+            &session_end(SESSION, "clear")
+        ),
+        "a /clear's end leaves the record to the next session's start"
+    );
+    assert_eq!(record(&tabs), Some(claude_record()));
+    assert!(claude_says(
+        &mut tabs,
+        &capability,
+        "SessionStart",
+        &session_start(NEXT_SESSION, "clear")
+    ));
+    assert_eq!(
+        record(&tabs).map(|record| record.resume_id),
+        Some(NEXT_SESSION.to_owned()),
+        "the record follows the agent to its next session"
+    );
+    assert!(!claude_says(
+        &mut tabs,
+        &capability,
+        "SessionEnd",
+        &session_end(NEXT_SESSION, "other")
+    ));
+    assert!(
+        record(&tabs).is_some(),
+        "the system's end, which says `other`, leaves the record"
+    );
+    assert!(!claude_says(
+        &mut tabs,
+        &capability,
+        "SessionEnd",
+        &session_end(SESSION, "prompt_input_exit")
+    ));
+    assert!(
+        record(&tabs).is_some(),
+        "the end of a session the pane no longer records leaves the one it does"
+    );
+    assert!(
+        claude_says(
+            &mut tabs,
+            &capability,
+            "SessionEnd",
+            &session_end(NEXT_SESSION, "prompt_input_exit")
+        ),
+        "the person's /exit is owed to the layout"
+    );
+    assert_eq!(record(&tabs), None, "the person's /exit ends the record");
+}
+
+/// RED (0.4.11 plan row 19) — **a resume is known to have run by its own `SessionStart`, and a
+/// refused one's `SessionEnd` does not say it ran**: Claude Code refusing an id it does not know
+/// fires no `SessionStart` and a `SessionEnd` whose reason is `other` (the row's report §7), and
+/// the agent's exit then hands the pane its shell with the could-not-resume line; a resume whose
+/// start was heard hands it back with no line — also after the person's `/exit` already cleared
+/// the record, in the resumed session's folder.
+///
+/// MUTATIONS: in `deliver_attention`, call `spoke()` for every arrival, and the refused resume's
+/// end reads as an agent that ran: the first case goes red. In `AgentAccount::child_ended`, take
+/// the hand-back's folder from the record again, and a hand-back after `/exit` is born nowhere:
+/// the last case goes red.
+#[test]
+fn a_resume_is_heard_by_its_start_and_a_refused_ones_end_says_nothing() {
+    let seed = SeedAgent::Resume(crate::agent_resume::Resume {
+        record: claude_record(),
+        hand_back: Some(profiles::fallback_profile_id().to_owned()),
+    });
+    for (what, said, fails) in [
+        (
+            "a refused resume",
+            vec![("SessionEnd", session_end(SESSION, "other"))],
+            true,
+        ),
+        (
+            "a resume that loaded",
+            vec![("SessionStart", session_start(SESSION, "resume"))],
+            false,
+        ),
+        (
+            "a resume the person left",
+            vec![
+                ("SessionStart", session_start(SESSION, "resume")),
+                ("SessionEnd", session_end(SESSION, "prompt_input_exit")),
+            ],
+            false,
+        ),
+    ] {
+        let (mut tabs, seat, capability) = a_claude_pane(AgentAccount::born(&seed, true));
+        for (event, payload) in &said {
+            claude_says(&mut tabs, &capability, event, payload);
+        }
+        let leaf = &mut tabs[0].sessions.get_mut(&seat).expect("the pane").session;
+        let Ended::HandBack {
+            profile,
+            cwd,
+            failed,
+        } = leaf.agent.child_ended()
+        else {
+            panic!("{what}: the agent's exit hands the pane its shell");
+        };
+        assert_eq!(
+            profile.as_deref(),
+            Some(profiles::fallback_profile_id()),
+            "{what}"
+        );
+        assert_eq!(
+            cwd,
+            PathBuf::from(FOLDER),
+            "{what}: in the session's folder"
+        );
+        assert_eq!(failed.is_some(), fails, "{what}: the line");
+        assert_eq!(leaf.agent.record(), None, "{what}: and the record is gone");
+    }
 }
 
 /// RED (row 195, review F2) — **a typed agent's record belongs to its command**: heard while the
@@ -1113,6 +1346,7 @@ fn a_resumed_shell_panes_clear_is_heard_through_the_attention_road() {
             text: None,
             resume: Some(cleared.clone()),
             another_client: false,
+            ended: None,
         }],
         &installed,
         Instant::now(),
@@ -1878,6 +2112,7 @@ fn a_headless_run_names_no_session() {
             launch: None,
         }),
         another_client: false,
+        ended: None,
     };
     let sent = attention_wire::with_launch(message.clone(), claude, || {
         Some(agent_argv(&["claude", "-p", "summarise"]))

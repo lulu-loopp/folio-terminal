@@ -124,6 +124,20 @@ pub(crate) struct Message {
     /// ([`ran_in_the_interactive_client`]), and crossing as `"another_client": true`. Such a turn
     /// end is no step of the pane's agent's turns ([`asks_of`]).
     pub another_client: bool,
+    /// **The session that ended, and whose act its end was** (0.4.11 plan row 19): only on a
+    /// session end whose payload named a well-formed session and gave a reason its row declares
+    /// ([`attention_map::Edge::End`]), crossing as `"ended": {"how": "left"|"moved", "id": …}`.
+    /// `None` for every other line, an end for a reason nobody declared among them.
+    pub ended: Option<EndedSession>,
+}
+
+/// **One session's end, as the verb read it** ([`Message::ended`]).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct EndedSession {
+    pub how: attention_map::SessionEnded,
+    /// The session that ended: the vendor's id, UUID-shaped
+    /// ([`bt_persist::resume_id_is_well_formed`]), so a pane clears only the record it names.
+    pub id: String,
 }
 
 /// The wire's version, and the reason for it: a `folio.exe` on `PATH` may be a different build from
@@ -161,6 +175,12 @@ impl Message {
         }
         if self.another_client {
             value.insert("another_client".to_owned(), true.into());
+        }
+        if let Some(ended) = &self.ended {
+            let mut session = serde_json::Map::new();
+            session.insert("how".to_owned(), ended.how.word().into());
+            session.insert("id".to_owned(), ended.id.clone().into());
+            value.insert("ended".to_owned(), serde_json::Value::Object(session));
         }
         serde_json::Value::Object(value).to_string()
     }
@@ -246,6 +266,29 @@ impl Message {
             None => false,
             Some(value) => value.as_bool()?,
         };
+        // Absent from every line but a session end a person chose (row 19), and from a verb of a
+        // build before it. Checked here for `resume`'s reason: the id decides which record a pane
+        // clears.
+        let ended = match object.get("ended") {
+            None => None,
+            Some(value) => {
+                let session = value.as_object()?;
+                if !session
+                    .keys()
+                    .all(|key| matches!(key.as_str(), "how" | "id"))
+                {
+                    return None;
+                }
+                let id = session.get("id")?.as_str()?;
+                if !bt_persist::resume_id_is_well_formed(id) {
+                    return None;
+                }
+                Some(EndedSession {
+                    how: attention_map::SessionEnded::of_word(session.get("how")?.as_str()?)?,
+                    id: id.to_owned(),
+                })
+            }
+        };
         Some(Self {
             capability: text("cap")?,
             family: text("family")?,
@@ -254,6 +297,7 @@ impl Message {
             text: words,
             resume,
             another_client,
+            ended,
         })
     }
 }
@@ -464,12 +508,18 @@ pub(crate) struct Asks {
     /// heard from inside one — [`attention_map::turn_step`], read off the same tables as the two
     /// lanes above. It is what an agent pane's blue dot is read from ([`crate::agent_turns`]).
     pub turn: Option<attention_map::TurnStep>,
+    /// **What the arrival says about the agent's session** (0.4.11 plan row 19): begun, or ended
+    /// and by whom — [`attention_map::SESSION_EDGES`] and the line's own [`Message::ended`].
+    pub session: Option<attention_map::SessionStep>,
 }
 
 impl Asks {
     #[must_use]
     pub(crate) fn is_empty(&self) -> bool {
-        self.ledger.is_none() && self.turn_end.is_none() && self.turn.is_none()
+        self.ledger.is_none()
+            && self.turn_end.is_none()
+            && self.turn.is_none()
+            && self.session.is_none()
     }
 }
 
@@ -499,6 +549,17 @@ pub(crate) fn asks_of(installed: &[crate::attention::MappingRow], message: &Mess
         } else {
             attention_map::turn_step(&message.family, &message.event)
         },
+        session: attention_map::session_edge(&message.family, &message.event).map(|row| match row
+            .edge
+        {
+            attention_map::Edge::Start(_) => attention_map::SessionStep::Started,
+            attention_map::Edge::End { .. } => message
+                .ended
+                .as_ref()
+                .map_or(attention_map::SessionStep::EndedUnsaid, |ended| {
+                    attention_map::SessionStep::Ended(ended.how)
+                }),
+        }),
     }
 }
 
@@ -619,7 +680,10 @@ pub(crate) fn known_events() -> Vec<String> {
     let ends = TURN_END
         .iter()
         .map(|row| format!("{}:{}", row.family, row.event));
-    let mut all = rows.chain(ends).collect::<Vec<_>>();
+    let edges = attention_map::SESSION_EDGES
+        .iter()
+        .map(|row| format!("{}:{}", row.family, row.event));
+    let mut all = rows.chain(ends).chain(edges).collect::<Vec<_>>();
     all.sort_unstable();
     all.dedup();
     all
@@ -660,7 +724,8 @@ pub(crate) fn run_verb(call: Result<crate::cli::AttentionCall, crate::cli::Atten
         return 2;
     };
     let known = attention_map::row(attention_map::ROWS, family, event).is_some()
-        || attention_map::turn_end(family, event).is_some();
+        || attention_map::turn_end(family, event).is_some()
+        || attention_map::session_edge(family, event).is_some();
     if !known {
         report(&format!(
             "folio attention: this build has no mapping for {}\n\n{}",
@@ -732,11 +797,12 @@ fn not_taken_line(event: &str, error: &std::io::Error) -> String {
 }
 
 /// **The exit when there was nowhere to say it** — no Folio pane named in this process's
-/// environment: `1`, unless the turn-end row says its program would read that as a failed hook
-/// ([`attention_map::Nowhere::Quiet`], codex's `Stop`, which codex runs in every session).
+/// environment: `1`, unless the turn-end or session-edge row says its program would read that as
+/// a failed hook ([`attention_map::Nowhere::Quiet`], codex's `Stop` and `SessionStart`, which codex
+/// runs in every session).
 #[must_use]
 fn nowhere_exit(family: &str, event: &str) -> i32 {
-    match attention_map::turn_end_row(family, event).map(|row| row.nowhere) {
+    match attention_map::nowhere_of(family, event) {
         Some(attention_map::Nowhere::Quiet) => 0,
         Some(attention_map::Nowhere::Says) | None => 1,
     }
@@ -764,11 +830,12 @@ pub(crate) fn message_for(
     let text = attention_map::turn_end_row(family, event)
         .and_then(|row| quoted(row.words, payload))
         .filter(|words| words_are_quotable(words));
-    // And the session, if — and only if — a turn-end row declared where it is named, the family
-    // is one this build resumes, and what the payload holds is well-formed (row 195).
-    let resume = attention_map::turn_end_row(family, event)
+    // And the session, if — and only if — a turn-end row (row 195) or a session start (0.4.11
+    // plan row 19) declared where it is named, the family is one this build resumes, and what the
+    // payload holds is well-formed.
+    let resume = Some(attention_map::names_a_session(family, event))
         .filter(|_| crate::agent_resume::vendor(family).is_some())
-        .and_then(|row| heard(row.resume, payload));
+        .and_then(|declared| heard(declared, payload));
     // And whether the turn was another client's (row 75, review N1): by the same check the
     // session's is, so the two can never come to disagree about which turns are the pane's.
     let another_client =
@@ -778,6 +845,10 @@ pub(crate) fn message_for(
             }
             attention_map::Resume::None => false,
         });
+    // And whose act a session's end was, if — and only if — a session-end row declared where its
+    // session and its reason are, and the reason is one it declares (row 19).
+    let ended =
+        attention_map::session_edge(family, event).and_then(|row| session_ended(row.edge, payload));
     Message {
         capability,
         family: family.to_owned(),
@@ -786,7 +857,41 @@ pub(crate) fn message_for(
         text,
         resume,
         another_client,
+        ended,
     }
+}
+
+/// **The session an end names and whose act it was**, or `None` at every step: an edge that is no
+/// end, no payload, a field missing or not a string, an id that is not UUID-shaped, or a reason
+/// the row does not declare — the system's end says `other`, which no row declares.
+#[must_use]
+fn session_ended(
+    edge: attention_map::Edge,
+    payload: Option<&serde_json::Value>,
+) -> Option<EndedSession> {
+    let attention_map::Edge::End {
+        id,
+        reason,
+        left,
+        moved,
+    } = edge
+    else {
+        return None;
+    };
+    let payload = payload?;
+    let reason = payload.get(reason)?.as_str()?;
+    let how = if left.contains(&reason) {
+        attention_map::SessionEnded::Left
+    } else if moved.contains(&reason) {
+        attention_map::SessionEnded::Moved
+    } else {
+        return None;
+    };
+    let id = payload.get(id)?.as_str()?;
+    bt_persist::resume_id_is_well_formed(id).then(|| EndedSession {
+        how,
+        id: id.to_owned(),
+    })
 }
 
 /// **The session a row's declared fields name**, or `None` at every step: no payload, a row that
@@ -1038,6 +1143,7 @@ mod tests {
             text: None,
             resume: None,
             another_client: false,
+            ended: None,
         };
         assert_eq!(Message::decode(&message.encode()), Some(message));
     }
@@ -1057,6 +1163,7 @@ mod tests {
             text: None,
             resume: None,
             another_client: false,
+            ended: None,
         }
         .encode();
         for coordinate in ["tab", "seat", "window", "pane", "leaf", "index"] {
@@ -1110,6 +1217,7 @@ mod tests {
             text: Some("收官了。".to_owned()),
             resume: None,
             another_client: false,
+            ended: None,
         };
         assert_eq!(Message::decode(&message.encode()), Some(message));
     }
@@ -1233,6 +1341,7 @@ mod tests {
             text: None,
             resume: None,
             another_client: false,
+            ended: None,
         };
         let stop = |payload: Option<&serde_json::Value>| {
             message_for("c".to_owned(), CLAUDE_CODE, "Stop", payload)
@@ -1294,6 +1403,7 @@ mod tests {
             text: None,
             resume: None,
             another_client: false,
+            ended: None,
         };
         assert_eq!(
             asks_of(&claude, &message("PermissionRequest")),
@@ -1301,6 +1411,7 @@ mod tests {
                 ledger: Some(Event::StrongWait(WaitSlot::Level(WaitKind::Permission))),
                 turn_end: None,
                 turn: None,
+                session: None,
             }
         );
         // **`Stop` reaches both lanes, and this is the assertion that keeps it doing so.** A lookup
@@ -1318,6 +1429,7 @@ mod tests {
             text: None,
             resume: None,
             another_client: false,
+            ended: None,
         };
         assert_eq!(
             asks_of(&installed(PI), &settled),
@@ -1325,6 +1437,7 @@ mod tests {
                 ledger: None,
                 turn_end: Some(Via::AgentSettled),
                 turn: Some(attention_map::TurnStep::Ended),
+                session: None,
             }
         );
         // And a name from nowhere asks nothing at all.
@@ -1339,6 +1452,7 @@ mod tests {
                     text: None,
                     resume: None,
                     another_client: false,
+                    ended: None,
                 }
             )
             .is_empty()
@@ -1444,6 +1558,7 @@ mod tests {
                 text: None,
                 resume: None,
                 another_client: false,
+                ended: None,
             }
             .encode();
             send_line(endpoint.name(), &line).expect("the endpoint took the line");
@@ -1821,6 +1936,7 @@ mod tests {
                 launch: None,
             }),
             another_client: false,
+            ended: None,
         };
         assert_eq!(Message::decode(&message.encode()), Some(message));
     }
@@ -1934,6 +2050,141 @@ mod tests {
         }
     }
 
+    /// RED (0.4.11 plan row 19) — **a session's start names the session, and its end says whose
+    /// act it was**, on the fields the vendors' references name: Claude Code's `SessionStart`
+    /// (`session_id`, `cwd`, `source`; code.claude.com/docs/en/hooks) and codex's
+    /// (`session-start.command.input.schema.json` at `rust-v0.166.0`) cross with the session they
+    /// name, as a turn's end does; Claude Code's `SessionEnd` crosses with the session that ended
+    /// and `left` for a typed `/exit` (`prompt_input_exit`), `moved` for `/clear` and `/resume`, and
+    /// with nothing for any other reason — `other` is also what the system's end and a refused
+    /// resume say. Both ends refuse an `ended` that is not exactly what this build writes.
+    ///
+    /// MUTATION (plant `plant-k19-P1.py`): `attention_map::names_a_session` answering only a turn
+    /// end's `resume`, and a session's start crosses naming no session: the first assertion goes
+    /// red.
+    #[test]
+    fn a_sessions_start_names_it_and_its_end_says_who_ended_it() {
+        let start = serde_json::json!({
+            "session_id": SESSION,
+            "transcript_path": r"C:\work\.claude\session.jsonl",
+            "cwd": r"C:\work",
+            "hook_event_name": "SessionStart",
+            "source": "resume",
+            "model": "claude-opus",
+        });
+        let message = message_for("c".to_owned(), CLAUDE_CODE, "SessionStart", Some(&start));
+        assert_eq!(
+            message
+                .resume
+                .as_ref()
+                .map(|heard| (heard.id.as_str(), heard.cwd.as_str())),
+            Some((SESSION, r"C:\work")),
+            "a session's start names the session it is"
+        );
+        assert_eq!(message.ended, None);
+        assert_eq!(
+            asks_of(&[], &message).session,
+            Some(attention_map::SessionStep::Started)
+        );
+        assert_eq!(Message::decode(&message.encode()), Some(message));
+        let codex = serde_json::json!({
+            "session_id": SESSION,
+            "transcript_path": null,
+            "cwd": "/srv/work",
+            "hook_event_name": "SessionStart",
+            "source": "startup",
+            "model": "gpt-5.5",
+            "permission_mode": "default",
+        });
+        assert_eq!(
+            message_for("c".to_owned(), CODEX, "session-start", Some(&codex))
+                .resume
+                .map(|heard| (heard.id, heard.cwd)),
+            Some((SESSION.to_owned(), "/srv/work".to_owned())),
+            "codex's start names its thread"
+        );
+        for (reason, how) in [
+            ("prompt_input_exit", Some(attention_map::SessionEnded::Left)),
+            ("clear", Some(attention_map::SessionEnded::Moved)),
+            ("resume", Some(attention_map::SessionEnded::Moved)),
+            ("other", None),
+            ("logout", None),
+            ("bypass_permissions_disabled", None),
+        ] {
+            let end = serde_json::json!({
+                "session_id": SESSION,
+                "transcript_path": r"C:\work\.claude\session.jsonl",
+                "cwd": r"C:\work",
+                "hook_event_name": "SessionEnd",
+                "reason": reason,
+            });
+            let message = message_for("c".to_owned(), CLAUDE_CODE, "SessionEnd", Some(&end));
+            assert_eq!(
+                message
+                    .ended
+                    .as_ref()
+                    .map(|ended| (ended.how, ended.id.as_str())),
+                how.map(|how| (how, SESSION)),
+                "{reason}"
+            );
+            assert_eq!(
+                message.resume, None,
+                "an end names no session to record: {reason}"
+            );
+            assert_eq!(
+                asks_of(&[], &message).session,
+                Some(how.map_or(
+                    attention_map::SessionStep::EndedUnsaid,
+                    attention_map::SessionStep::Ended
+                )),
+                "{reason}"
+            );
+            assert_eq!(
+                Message::decode(&message.encode()),
+                Some(message),
+                "{reason}"
+            );
+        }
+        // An end that names no well-formed session, and an end read with no payload (a hook an
+        // earlier Folio wrote), say nobody's act.
+        let unnamed = serde_json::json!({ "session_id": "--all", "reason": "prompt_input_exit" });
+        assert_eq!(
+            message_for("c".to_owned(), CLAUDE_CODE, "SessionEnd", Some(&unnamed)).ended,
+            None
+        );
+        let bare = message_for("c".to_owned(), CLAUDE_CODE, "SessionEnd", None);
+        assert_eq!(bare.ended, None);
+        assert_eq!(
+            asks_of(&[], &bare).session,
+            Some(attention_map::SessionStep::EndedUnsaid)
+        );
+        // And no other event says either edge.
+        assert_eq!(
+            asks_of(&[], &message_for("c".to_owned(), CLAUDE_CODE, "Stop", None)).session,
+            None
+        );
+        // The window's end.
+        let line = |ended: &str| {
+            format!(
+                r#"{{"v":1,"cap":"c","family":"claude-code","event":"SessionEnd","ended":{ended}}}"#
+            )
+        };
+        assert!(
+            Message::decode(&line(&format!(r#"{{"how":"left","id":"{SESSION}"}}"#))).is_some(),
+            "the well-formed one, for contrast"
+        );
+        for bad in [
+            r#"{"how":"left"}"#.to_owned(),
+            format!(r#"{{"how":"gone","id":"{SESSION}"}}"#),
+            r#"{"how":"left","id":"--dangerously-skip-permissions"}"#.to_owned(),
+            format!(r#"{{"how":"left","id":"{SESSION}","also":"clear"}}"#),
+            format!(r#"{{"how":1,"id":"{SESSION}"}}"#),
+            r#""left""#.to_owned(),
+        ] {
+            assert_eq!(Message::decode(&line(&bad)), None, "accepted: {bad}");
+        }
+    }
+
     /// A Claude Code turn's line that names [`SESSION`], before the hook has read its launch.
     fn session_line() -> Message {
         Message {
@@ -1949,6 +2200,7 @@ mod tests {
                 launch: None,
             }),
             another_client: false,
+            ended: None,
         }
     }
 
@@ -2345,8 +2597,11 @@ mod tests {
     #[test]
     fn a_codex_hook_outside_a_folio_pane_exits_zero() {
         assert_eq!(nowhere_exit(CODEX, "stop"), 0);
+        assert_eq!(nowhere_exit(CODEX, "session-start"), 0, "row 19");
         for (family, event) in [
             (CLAUDE_CODE, "Stop"),
+            (CLAUDE_CODE, "SessionStart"),
+            (CLAUDE_CODE, "SessionEnd"),
             (CLAUDE_CODE, "StopFailure"),
             (CLAUDE_CODE, "PermissionRequest"),
             (CODEX, "agent-turn-complete"),

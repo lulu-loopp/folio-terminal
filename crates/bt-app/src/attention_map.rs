@@ -820,6 +820,199 @@ pub(crate) fn turn_step(family: &str, event: &str) -> Option<TurnStep> {
         .then_some(TurnStep::Within)
 }
 
+/// **The fourth table: where an agent's session begins and ends** (0.4.11 plan row 19).
+///
+/// A pane learned its agent's session only from a turn's end ([`TURN_END`]'s `resume`), so an
+/// agent started by hand, or moved to another conversation with `/resume`, had no record until its
+/// first turn ended, and a restart before then brought back a plain shell. Claude Code says both
+/// edges as hook events, measured on 2.1.332 (the row's investigation report §3): `SessionStart`
+/// at a start, a `--resume` and an in-session `/resume`, a `/clear` and a compaction, each naming
+/// the session it is now in; `SessionEnd` when the session ends, saying why. A resume of an id
+/// Claude Code does not know fires no `SessionStart`, and only `SessionEnd` with `other`.
+///
+/// **A table of its own, for [`TURN_END`]'s reason.** These say what session the agent is in,
+/// which is neither a wait nor a turn: a start is no turn's beginning (nobody has said anything
+/// yet), and an end is no turn's end. `SessionEnd` is also a clear in [`ROWS`], the same double
+/// filing `Stop` has: as a clear it ends every wait the pane held, and here it says whose act the
+/// end was.
+pub(crate) const SESSION_EDGES: &[SessionEdge] = &[
+    // "Runs when Claude Code starts a new session or resumes an existing session", with `source`
+    // `startup`, `resume` (`--resume`, `--continue`, `/resume`), `clear`, `compact` or `fork`, and
+    // the common fields `session_id` and `cwd` (code.claude.com/docs/en/hooks, SessionStart). Every
+    // source names the session the agent is in from now on, so each is read the one way: a new id
+    // (`/clear`, `/resume`, a fork) replaces the pane's, and the same id (a compaction) changes
+    // nothing.
+    SessionEdge {
+        family: CLAUDE_CODE,
+        event: "SessionStart",
+        edge: Edge::Start(Resume::Fields {
+            id: "session_id",
+            cwd: "cwd",
+            only_client: None,
+        }),
+        nowhere: Nowhere::Says,
+    },
+    // "Runs when a Claude Code session ends", its `reason` one of `clear` ("Session cleared with
+    // `/clear` command"), `resume` ("Session switched via interactive `/resume`"), `logout`,
+    // `prompt_input_exit` ("User exited while prompt input was visible") and `other`. Measured: a
+    // typed `/exit` says `prompt_input_exit`, a `/resume` says `resume` and is followed by the
+    // picked session's `SessionStart`, and a refused resume says `other`. `logout` was not
+    // measured, and `other` is also what an end nobody chose says: neither is declared.
+    SessionEdge {
+        family: CLAUDE_CODE,
+        event: "SessionEnd",
+        edge: Edge::End {
+            id: "session_id",
+            reason: "reason",
+            left: &["prompt_input_exit"],
+            moved: &["clear", "resume"],
+        },
+        nowhere: Nowhere::Says,
+    },
+    // **codex's `SessionStart` hook**, quoted from upstream at `rust-v0.166.0`
+    // (`codex-rs/hooks/schema/generated/session-start.command.input.schema.json`, the same at
+    // `rust-v0.148.0`, the first codex Folio installs a hook on): `session_id`, `cwd`, `source`
+    // (`startup`, `resume`, `clear`, `compact`, `fork`), `model`, `permission_mode`,
+    // `transcript_path` and `hook_event_name`, all required. `session_id` is the thread
+    // `codex resume <id>` takes, as its `Stop` hook's is.
+    SessionEdge {
+        family: CODEX,
+        event: "session-start",
+        edge: Edge::Start(Resume::Fields {
+            id: "session_id",
+            cwd: "cwd",
+            only_client: None,
+        }),
+        // codex runs its hooks in every session and shows a non-zero exit as a failed hook, as it
+        // does for its `Stop`.
+        nowhere: Nowhere::Quiet,
+    },
+];
+
+/// One row of [`SESSION_EDGES`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct SessionEdge {
+    pub(crate) family: &'static str,
+    pub(crate) event: &'static str,
+    pub(crate) edge: Edge,
+    /// What the verb's exit says when there is nowhere to say it ([`Nowhere`]).
+    pub(crate) nowhere: Nowhere,
+}
+
+/// **Which edge of a session one row is, and where its payload says what.**
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Edge {
+    /// The session begins, and the payload names it as a turn end's does ([`Resume`]).
+    Start(Resume),
+    /// The session ends: `id` names it, and `reason` says why, in the vendor's words. `left` are
+    /// the reasons that are the person leaving the agent, which then exits; `moved` the reasons
+    /// that are the person moving the agent to another session, which runs on. Any other reason
+    /// is said by nobody this build knows of — the system's end among them — and ends nothing.
+    End {
+        id: &'static str,
+        reason: &'static str,
+        left: &'static [&'static str],
+        moved: &'static [&'static str],
+    },
+}
+
+/// **Whose act a session's end was**, as the verb read it off the payload's declared reason, and
+/// as it crosses the wire (`attention_wire::Message::ended`).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum SessionEnded {
+    /// The person left the agent (`/exit`): it is exiting.
+    Left,
+    /// The person moved the agent to another session (`/clear`, `/resume`): it runs on, and the
+    /// next session's start names where.
+    Moved,
+}
+
+impl SessionEnded {
+    /// The word it crosses the wire as.
+    #[must_use]
+    pub(crate) fn word(self) -> &'static str {
+        match self {
+            Self::Left => "left",
+            Self::Moved => "moved",
+        }
+    }
+
+    /// The value a wire word names, or `None` for a word this build does not write.
+    #[must_use]
+    pub(crate) fn of_word(word: &str) -> Option<Self> {
+        [Self::Left, Self::Moved]
+            .into_iter()
+            .find(|ended| ended.word() == word)
+    }
+}
+
+/// **What one arrival says about the pane's agent's session** — read off [`SESSION_EDGES`] and
+/// what the verb sent, and nothing else. [`crate::agent_resume::AgentAccount`] is what the pane
+/// does with it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum SessionStep {
+    /// The session began.
+    Started,
+    /// The person ended it ([`SessionEnded`]).
+    Ended(SessionEnded),
+    /// It ended, and nothing declared said by whom: the system's end, a resume the vendor refused,
+    /// or a hook written before its payload was read.
+    EndedUnsaid,
+}
+
+impl SessionStep {
+    /// **Whether the arrival shows the pane's agent ran** (`AgentAccount::spoke`): every one but an
+    /// end nobody is known to have chosen, which a resume the vendor refused also sends.
+    #[must_use]
+    pub(crate) fn speaks(self) -> bool {
+        !matches!(self, Self::EndedUnsaid)
+    }
+}
+
+/// The [`SESSION_EDGES`] row a `<family>:<event>` names, if this build knows one.
+#[must_use]
+pub(crate) fn session_edge(family: &str, event: &str) -> Option<&'static SessionEdge> {
+    SESSION_EDGES
+        .iter()
+        .find(|row| row.family == family && row.event == event)
+}
+
+/// **Where a `<family>:<event>`'s payload names the session the agent is in** — a turn end's
+/// declared [`Resume`], or a session start's — and `Resume::None` for every other event.
+#[must_use]
+pub(crate) fn names_a_session(family: &str, event: &str) -> Resume {
+    match (turn_end_row(family, event), session_edge(family, event)) {
+        (Some(end), _) if end.resume.is_declared() => end.resume,
+        (
+            _,
+            Some(SessionEdge {
+                edge: Edge::Start(resume),
+                ..
+            }),
+        ) => *resume,
+        _ => Resume::None,
+    }
+}
+
+/// **Whether a `<family>:<event>`'s hook needs its payload at all**: a turn end with words or a
+/// session to read, or either edge of a session. What the installer's command line says
+/// (`attention_hooks::args_for`).
+#[must_use]
+pub(crate) fn reads_a_payload(family: &str, event: &str) -> bool {
+    turn_end_row(family, event).is_some_and(|row| row.words.are_somewhere())
+        || names_a_session(family, event).is_declared()
+        || session_edge(family, event).is_some()
+}
+
+/// **The verb's exit when there is nowhere to say it**, as the event's turn-end or session-edge
+/// row declares; `None` for an event neither table holds.
+#[must_use]
+pub(crate) fn nowhere_of(family: &str, event: &str) -> Option<Nowhere> {
+    turn_end_row(family, event)
+        .map(|row| row.nowhere)
+        .or_else(|| session_edge(family, event).map(|row| row.nowhere))
+}
+
 /// **R2, made a function**: the rows one machine actually has installed.
 ///
 /// A kind that has a primary row keeps only its primary; a kind that has none keeps its fallbacks.

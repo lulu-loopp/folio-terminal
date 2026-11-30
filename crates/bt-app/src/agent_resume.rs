@@ -5,10 +5,14 @@
 //! # What a pane remembers, and who tells it
 //!
 //! A pane remembers **program + folder + session id**, and it learns them from the one party
-//! that knows: the agent's own hook, speaking from inside the pane. Two rows say it today —
-//! Claude Code's `Stop` (`session_id`, `cwd`) and codex's `notify` (`thread-id`, `cwd`) — both
-//! at the end of every turn, and both already read their payload, so nothing a reader installed
-//! has to be installed again. The fields cross the attention wire as the third declared field
+//! that knows: the agent's own hook, speaking from inside the pane. **First at the session's
+//! start** (0.4.11 plan row 19): Claude Code's and codex's `SessionStart` (`session_id`, `cwd`;
+//! [`attention_map::SESSION_EDGES`]) fire when the agent starts, when it is resumed by
+//! `--resume` or an in-session `/resume`, and after a `/clear`, each naming the session it is now
+//! in — so an agent started by hand, or moved to another conversation, is recorded in its first
+//! second rather than at its first turn's end. **Then at the end of every turn**, as before:
+//! Claude Code's `Stop` (`session_id`, `cwd`) and codex's `Stop` hook or `notify`
+//! (`thread-id`, `cwd`). The fields cross the attention wire as the third declared field
 //! ([`attention_map::Resume`], checked here by [`Heard::is_well_formed`]), and the window keeps
 //! them on the pane ([`AgentAccount`]) and writes them with the layout
 //! ([`bt_persist::TermLeafV1::agent`]).
@@ -23,8 +27,12 @@
 //!   retired while the command runs does not. A shell that marks nothing has no such end to read
 //!   — codex says nothing when it stops — so nothing is recorded there and the pane comes back as
 //!   its shell, as before.
-//! * **`SessionEnd` ends nothing.** It can fire while the system is ending the agent, which would
-//!   clear the record and autosave the loss before the shutdown's own question arrives.
+//! * **`SessionEnd` ends nothing, but for the one reason that is the person's leaving** (row 19).
+//!   It can fire while the system is ending the agent, which would clear the record and autosave
+//!   the loss before the shutdown's own question arrives, so its `other` is read as nobody's act.
+//!   Its `prompt_input_exit` — a typed `/exit` — is the person ending the agent, and clears the
+//!   record it names at once ([`AgentAccount::left`]); its `clear` and `resume` move the agent to
+//!   another session, which the next `SessionStart` names, and leave the record to it.
 //!
 //! # What a restore does with it
 //!
@@ -65,19 +73,26 @@
 //! below ([`AgentAccount::not_started`]).
 //!
 //! **A resume has failed when the resumed agent exits before any hook has spoken from it** — any
-//! hook, a submitted prompt's as much as a finished turn's ([`AgentAccount::spoke`]) — no
-//! clock: the vendors' refusals print text and exit (Claude Code: "No conversation found with
-//! session ID: …", exit 1, measured 2026-11-02 in a scratch configuration folder), and a pane
-//! that printed something is not a birth death. The pane's shell is then born in the folder with
-//! one line saying which session did not come back, and the record is cleared.
+//! hook, a submitted prompt's as much as a finished turn's, and first of all the resumed
+//! session's own `SessionStart` ([`AgentAccount::spoke`]) — no clock: the vendors' refusals
+//! print text and exit (Claude Code: "No conversation found with session ID: …", exit 1, measured
+//! 2026-11-02 in a scratch configuration folder; it fires no `SessionStart`, and only a
+//! `SessionEnd` whose reason is `other`, measured 2026-11-30, which therefore does not speak), and
+//! a pane that printed something is not a birth death. The pane's shell is then born in the
+//! folder with one line saying which session did not come back, and the record is cleared. **The
+//! line is decided from what the hooks said by the time the reaper sees the exit**, and needs no
+//! wait: a resume that loaded said so in its `SessionStart`, seconds before anybody could type
+//! `/exit`, and the `SessionEnd` a person's `/exit` sends, which Claude Code runs asynchronously
+//! and which may reach the window after the reaper, is not what the line waits on.
 //!
 //! # How this maps onto 0.5's session identity (C1), which this does not build
 //!
 //! The record is C1's *vendor conversation / resume id* and nothing else; the leaf's place in the
 //! saved tree stands in for C1's session id until C1 mints one; a resume is a new
 //! [`crate::ShellSession`] incarnation; one record is one `agent_epoch`'s resume face, written at
-//! its first turn's end and cleared at its end. Its launch is that epoch's launch words, read from
-//! the agent's own command line at its first turn's end.
+//! its session's start (or, from a hook installed before 0.4.11, at its first turn's end) and
+//! cleared at its end. Its launch is that epoch's launch words, read from the agent's own command
+//! line by the hook that wrote the record.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -1087,6 +1102,10 @@ struct Resumed {
     /// The shell profile the pane was before its agent was resumed in it, or `None` for a pane
     /// whose own profile is the agent's.
     hand_back: Option<String>,
+    /// The folder the hand-back's shell is born in: the resumed session's, which every hook of the
+    /// run keeps ([`AgentAccount::hear`]), held here because a person's `/exit` clears the record
+    /// before the reaper sees the exit ([`AgentAccount::left`]).
+    folder: PathBuf,
     /// The vendor's title, for the failure line.
     title: &'static str,
 }
@@ -1154,6 +1173,7 @@ impl AgentAccount {
                     heard: false,
                     not_started: false,
                     hand_back: resume.hand_back.clone(),
+                    folder: PathBuf::from(&resume.record.cwd),
                     title: vendor(&resume.record.vendor).map_or("", |vendor| vendor.title),
                 }),
                 handing_back: false,
@@ -1225,7 +1245,9 @@ impl AgentAccount {
     }
 
     /// **A hook spoke from this pane**, whatever it said (review N3): a resumed agent that was
-    /// heard from at all ran, so its end is no failed resume.
+    /// heard from at all ran, so its end is no failed resume. Every arrival speaks but a session
+    /// end nobody is known to have chosen ([`attention_map::SessionStep::speaks`]), which a resume
+    /// the vendor refused also sends (row 19).
     pub(crate) fn spoke(&mut self) {
         if let Some(resumed) = self.resumed.as_mut() {
             resumed.heard = true;
@@ -1295,6 +1317,35 @@ impl AgentAccount {
         changed
     }
 
+    /// **The person left the pane's agent** (`/exit`, `SessionEnd`'s `prompt_input_exit`; 0.4.11
+    /// plan row 19): the record of the session that ended is cleared now, rather than at the exit
+    /// the reaper sees a moment later, so a system's end between the two does not bring back an
+    /// agent somebody ended. Answers whether the record changed.
+    ///
+    /// Only the pane's own agent's end, of the session the record names: a pane whose program is
+    /// another vendor's, a shell whose recorded command has ended, and a session that is not the
+    /// recorded one — an end that reached the window after the next agent's start — clear
+    /// nothing.
+    pub(crate) fn left(&mut self, vendor: &Vendor, session: &str, child: Child<'_>) -> bool {
+        let ours = match child {
+            Child::Agent(own) => own.family == vendor.family,
+            Child::Shell(marks) => self
+                .command
+                .is_some_and(|command| command_goes_on(command, marks)),
+        };
+        if !ours
+            || !self
+                .record
+                .as_ref()
+                .is_some_and(|record| record.vendor == vendor.family && record.resume_id == session)
+        {
+            return false;
+        }
+        self.record = None;
+        self.command = None;
+        true
+    }
+
     /// The marked command a hook in a shell pane is heard for: the one the shell is running now,
     /// or the one already recorded while it goes on ([`command_goes_on`]) — a mark that was
     /// retired under a running command (Clear scrollback, an `ED 3`, eviction, a reflow) does not
@@ -1323,7 +1374,9 @@ impl AgentAccount {
     }
 
     /// **The pane's own child ended by itself** — not by the system's end of the session, which
-    /// keeps everything. What that asks of the pane, and the record is cleared in every case.
+    /// keeps everything. What that asks of the pane, and the record is cleared in every case. A
+    /// resumed agent that spoke hands its shell back in the resumed session's folder, whether its
+    /// record is still there or the person's `/exit` already cleared it ([`Self::left`]).
     pub(crate) fn child_ended(&mut self) -> Ended {
         let record = self.record.take();
         self.command = None;
@@ -1347,10 +1400,11 @@ impl AgentAccount {
             Some(Resumed {
                 heard: true,
                 hand_back: Some(profile),
+                folder,
                 ..
             }) => Ended::HandBack {
                 profile: Some(profile),
-                cwd: record.map_or_else(PathBuf::new, |record| PathBuf::from(record.cwd)),
+                cwd: folder,
                 failed: None,
             },
             _ if record.is_some() => Ended::Cleared,

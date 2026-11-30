@@ -31,6 +31,11 @@
 //!   `last_assistant_message` on stdin — what the turn-end mark, its words and row 195's resume read
 //!   ([`attention_map::TURN_END`](crate::attention_map::TURN_END)). It reaches the event lane and
 //!   never the queue, as `notify` did.
+//! - **`SessionStart`** (0.4.11 plan row 19), which fires at a session's start, its resume and a
+//!   `/clear` with `session_id` and `cwd` on stdin, so the pane's record is written in the agent's
+//!   first second ([`attention_map::SESSION_EDGES`](crate::attention_map::SESSION_EDGES)). A second
+//!   group, after `Stop`'s, in the same entry form; codex asks the person to approve it at its next
+//!   start, as it asks for any hook it has not seen.
 //! - **`async`**, because a synchronous `Stop` hook holds the turn's end on Folio's verb, and on one
 //!   an exit of 2 with text on stderr is fed back to the model as a continuation (R12). codex runs
 //!   asynchronous command hooks from 0.148.0.
@@ -139,6 +144,21 @@ const STOP_EVENT: &str = "Stop";
 /// The same event in the wire's `<family>:<event>` spelling — a row of both of
 /// [`attention_map`](crate::attention_map)'s tables.
 const STOP: &str = "stop";
+
+/// **The hook event Folio's second entry hangs on** (0.4.11 plan row 19): codex's `SessionStart`,
+/// which names the session at its start, so a codex started by hand or resumed is recorded before
+/// its first turn ends.
+const SESSION_START_EVENT: &str = "SessionStart";
+
+/// The same event in the wire's spelling — a row of
+/// [`attention_map::SESSION_EDGES`](crate::attention_map::SESSION_EDGES).
+const SESSION_START: &str = "session-start";
+
+/// **Every entry an install writes**: the event it hangs on and the row it speaks for, in the order
+/// they are written. codex keys the person's approval of a hook by its event and its place (R16),
+/// so the `SessionStart` group row 19 adds, under an event of its own, moves no group of `Stop`'s,
+/// and the `Stop` entry an earlier Folio wrote keeps the approval it has.
+const HOOK_ROWS: [(&str, &str); 2] = [(STOP_EVENT, STOP), (SESSION_START_EVENT, SESSION_START)];
 
 /// **How long codex lets Folio's hook run, in seconds.** The verb reads its payload for at most a
 /// fifth of a second and writes one line; codex's own default is ten minutes, and a hook that hung
@@ -878,7 +898,10 @@ pub(crate) fn hook_shell_runs(words: &[String], platform: HostPlatform) -> Optio
         matches!(run.as_str(), "-c" | "-lc").then_some(command)?
     };
     let path = ownership::legacy_path(command, CODEX).ok().flatten()?;
-    (hook_command_on(&path, STOP, platform) == *command).then_some(path)
+    HOOK_ROWS
+        .iter()
+        .any(|(_, row)| hook_command_on(&path, row, platform) == *command)
+        .then_some(path)
 }
 
 /// **Whether Windows PowerShell 5.1 can call Folio at this path with `& '<path>'`** (re-review R1).
@@ -958,17 +981,20 @@ fn codex_hook_owner(hook: &Json) -> Result<Option<PathBuf>, &'static str> {
     Ok(owner)
 }
 
-/// **The one entry an install writes**, in a group of its own under `Stop`. `Stop` reads no
-/// matcher, so the group carries none.
+/// **The entries an install writes** ([`HOOK_ROWS`]), each in a group of its own under its event.
+/// Neither reads a matcher Folio needs — `Stop` reads none, and a `SessionStart` group without one
+/// runs at every source — so the groups carry none.
 fn hook_wanted(exe: &Path) -> Vec<Wanted> {
-    vec![Wanted {
-        event: STOP_EVENT,
-        matcher: None,
-        row: STOP,
-        hook: hook_entry(STOP, exe),
-        carries_resume: attention_map::turn_end_row(CODEX, STOP)
-            .is_some_and(|row| row.resume.is_declared()),
-    }]
+    HOOK_ROWS
+        .iter()
+        .map(|&(event, row)| Wanted {
+            event,
+            matcher: None,
+            row,
+            hook: hook_entry(row, exe),
+            carries_resume: attention_map::names_a_session(CODEX, row).is_declared(),
+        })
+        .collect()
 }
 
 /// **The entry this build writes for one row** — [`HOOKS`]'s
@@ -2785,6 +2811,15 @@ mod tests {
         serde_json::to_string(&hook_wanted(exe)[0].hook).expect("an entry renders")
     }
 
+    /// This copy's `SessionStart` entry (row 19), rendered, and its event's whole member: what a
+    /// fixture that is "this copy's install" carries beside its `Stop`.
+    fn own_start_member(exe: &Path) -> String {
+        format!(
+            r#""SessionStart":[{{"hooks":[{}]}}]"#,
+            serde_json::to_string(&hook_wanted(exe)[1].hook).expect("an entry renders")
+        )
+    }
+
     /// A file of `lines` in LF, each leading `@` two spaces of indentation — so a fixture's layout
     /// is spelled without a run of spaces inside a literal.
     fn spaced(lines: &[String]) -> String {
@@ -2819,6 +2854,21 @@ mod tests {
             spaced(&[
                 "{".to_owned(),
                 "@\"hooks\": {".to_owned(),
+                "@@\"SessionStart\": [".to_owned(),
+                "@@@{".to_owned(),
+                "@@@@\"hooks\": [".to_owned(),
+                "@@@@@{".to_owned(),
+                "@@@@@@\"async\": true,".to_owned(),
+                format!(
+                    "@@@@@@\"command\": {},",
+                    Json::from(hook_command(&exe(), SESSION_START))
+                ),
+                "@@@@@@\"timeout\": 10,".to_owned(),
+                "@@@@@@\"type\": \"command\"".to_owned(),
+                "@@@@@}".to_owned(),
+                "@@@@]".to_owned(),
+                "@@@}".to_owned(),
+                "@@],".to_owned(),
                 "@@\"Stop\": [".to_owned(),
                 "@@@{".to_owned(),
                 "@@@@\"hooks\": [".to_owned(),
@@ -2988,6 +3038,67 @@ mod tests {
             ),
             None,
             "the sh spelling is not the Windows entry"
+        );
+        // **And Folio's own `SessionStart` entry is its hook shell as well** (0.4.11 plan row 19):
+        // the launch a session's start records is read one generation up from it, as a turn's
+        // end's is.
+        let start = hook_command_on(Path::new(windows_exe), SESSION_START, HostPlatform::Windows);
+        assert_eq!(
+            hook_shell_runs(
+                &words(&[pwsh, "-NoProfile", "-Command", start.as_str()]),
+                HostPlatform::Windows
+            ),
+            Some(PathBuf::from(windows_exe))
+        );
+        let start = hook_command_on(Path::new(mac_exe), SESSION_START, HostPlatform::MacOs);
+        assert_eq!(
+            hook_shell_runs(
+                &words(&["/bin/zsh", "-c", start.as_str()]),
+                HostPlatform::MacOs
+            ),
+            Some(PathBuf::from(mac_exe))
+        );
+    }
+
+    /// RED (0.4.11 plan row 19) — **an install of the build before this row is this copy's own old
+    /// shape, and its repair adds the `SessionStart` group and leaves `Stop`'s where it stands**:
+    /// the one entry an earlier Folio wrote reads as drift, an install writes `SessionStart`'s
+    /// group after it — byte for byte what was there, and the new member — and the result is
+    /// current; turning the switch off takes both out.
+    ///
+    /// MUTATION: `hook_wanted` answering the `Stop` entry alone, as before the row: the file reads
+    /// as current, and the first assertion goes red.
+    #[test]
+    fn an_install_before_row_19_gains_its_session_start_and_keeps_its_stop() {
+        let dir = scratch("row19-start");
+        let path = dir.join(HOOKS_FILE);
+        let before = format!(
+            r#"{{"hooks":{{"Stop":[{{"hooks":[{}]}}]}}}}"#,
+            own_stop(&exe())
+        );
+        std::fs::write(&path, &before).expect("an earlier Folio's install");
+        assert_eq!(
+            scan_by_version(&dir, &codex_at(0, 166, 0)),
+            HooksFound::Drifted
+        );
+        assert_eq!(apply_to(&path, true, &exe()), Outcome::Installed);
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("read back"),
+            format!(
+                "{},{}}}}}",
+                before.strip_suffix("}}").expect("the file's close"),
+                own_start_member(&exe())
+            )
+        );
+        assert_eq!(
+            scan_by_version(&dir, &codex_at(0, 166, 0)),
+            HooksFound::Current
+        );
+        assert_eq!(apply_to(&path, false, &exe()), Outcome::Removed);
+        assert_eq!(
+            codex_state_in(&dir, Some(&exe()), true),
+            State::Absent,
+            "both entries are taken out"
         );
     }
 
@@ -3197,7 +3308,15 @@ mod tests {
         let repaired = middle.replace(&own, &own_stop(&gone));
         std::fs::write(&path, &repaired).expect("their own file");
         assert_eq!(apply_to(&path, true, &exe()), Outcome::Installed);
-        assert_eq!(std::fs::read_to_string(&path).expect("read back"), middle);
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("read back"),
+            format!(
+                "{},{}}}}}",
+                middle.strip_suffix("}}").expect("the file's close"),
+                own_start_member(&exe())
+            ),
+            "the gone copy's entry is claimed where it stands, and row 19's group goes after"
+        );
     }
 
     /// **An entry of Folio's shape standing beside the person's in one group is not Folio's** under
@@ -3239,7 +3358,8 @@ mod tests {
             entry.to_string()
         };
         let mine = edited(&exe());
-        let file = format!(r#"{{"hooks":{{"Stop":[{{"hooks":[{mine}]}}]}}}}"#);
+        let start = own_start_member(&exe());
+        let file = format!(r#"{{"hooks":{{"Stop":[{{"hooks":[{mine}]}}],{start}}}}}"#);
         std::fs::write(&path, &file).expect("this copy's entry, edited");
         assert_eq!(
             scan_by_version(&dir, &codex_at(0, 166, 0)),
@@ -3249,11 +3369,12 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&path).expect("there"), file);
 
         let group = format!(r#"[{{"hooks":[{mine}]}}]"#);
-        let placed = format!(r#"{{"hooks":{{"Stop":{group},"SessionStart":{group}}}}}"#);
+        let placed =
+            format!(r#"{{"hooks":{{"Stop":{group},"UserPromptSubmit":{group},{start}}}}}"#);
         std::fs::write(&path, &placed).expect("a copy under another event");
         assert_eq!(
             scan_by_version(&dir, &codex_at(0, 166, 0)),
-            HooksFound::Placed(vec!["SessionStart".to_owned()])
+            HooksFound::Placed(vec!["UserPromptSubmit".to_owned()])
         );
         assert_eq!(apply_to(&path, true, &exe()), Outcome::Unchanged);
         assert_eq!(std::fs::read_to_string(&path).expect("there"), placed);

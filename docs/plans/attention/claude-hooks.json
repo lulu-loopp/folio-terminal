@@ -166,7 +166,26 @@
           {
             "args": [
               "attention",
-              "claude-code:SessionEnd"
+              "claude-code:SessionEnd",
+              "--json",
+              "-"
+            ],
+            "async": true,
+            "command": "C:\\folio\\folio.exe",
+            "type": "command"
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "args": [
+              "attention",
+              "claude-code:SessionStart",
+              "--json",
+              "-"
             ],
             "async": true,
             "command": "C:\\folio\\folio.exe",

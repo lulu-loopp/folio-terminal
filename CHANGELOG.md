@@ -6,7 +6,9 @@ All notable changes to Folio are recorded here. The format follows
 
 ## Unreleased
 
-Nothing yet.
+### Fixed
+
+- Agents started by hand or re-entered with `/resume` are recorded at once, so a restart brings them back even before their first turn ends; Codex asks once to allow Folio's new hook. <!-- zh: 手动启动或用 `/resume` 重新进入的 agent 现在会立即被记录，因此即使第一轮对话还没有结束，重启后也能恢复；Codex 会询问一次是否允许 Folio 新增的钩子。 -->
 
 ## 0.4.10-preview — 2026-11-25
 
