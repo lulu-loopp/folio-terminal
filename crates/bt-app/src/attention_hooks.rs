@@ -3423,8 +3423,15 @@ mod tests {
         };
         // The person's own file, with one setting and one hook of their own: an install and the
         // switch turned off give it back byte for byte.
-        let own = "{\n  \"model\": \"opus\",\n  \"hooks\": {\n    \"Stop\": [\n      {\n        \"hooks\": [\n          {\n            \"type\": \"command\",\n            \"command\": \"say done\"\n          }\n        ]\n      }\n    ]\n  }\n}\n";
-        std::fs::write(&path, own).expect("the person's file");
+        let own = format!(
+            "{}\n",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "model": "opus",
+                "hooks": { "Stop": [{ "hooks": [{ "type": "command", "command": "say done" }] }] },
+            }))
+            .expect("the person's file")
+        );
+        std::fs::write(&path, &own).expect("the person's file");
         assert_eq!(apply_to(&path, true, &exe()), Outcome::Installed);
         assert_eq!(scan(), HooksFound::Current);
         let today: Value =
