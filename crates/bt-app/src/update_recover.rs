@@ -170,13 +170,13 @@ pub(crate) fn run_here(
     // cannot be finished ends in the failure window, shown by this process;
     // the run at logon owes nobody.
     let mut outer = ExitGuard::new(Unnamed {
-        world: Machine,
+        world: Machine::default(),
         failed: None,
     });
     if then_launch.is_none() {
         outer.nobody_waiting();
     }
-    let mut world = Machine;
+    let mut world = Machine::default();
     let exe = match std::env::current_exe() {
         Ok(exe) => exe,
         Err(error) => {
@@ -212,6 +212,7 @@ pub(crate) fn run_here(
         road
     });
     let data = crate::persist::storage_dir_unmoved();
+    world.open_log = Some(log_file(&home, &data).0);
     let agents = update_apply_macos::launch_agents();
     let door = Door {
         home: &home,
@@ -775,12 +776,14 @@ impl<W: World> Hands for Logged<'_, W> {
 
 /// **The log the door appends its lines to by name**, or `None` when this
 /// process's standard error is that very file (0.4.7 U-42d; 0.4.6's D-11):
-/// the recovery a trial's watchdog starts inherits the trial's streams, which
-/// are its `diagnostics.log`, so the world's own line is already there and a
-/// second append would write it twice. Every other road (the logon, an
-/// ordinary start's hand-over, made before its streams are redirected) has a
-/// standard error that is not the log, and the append is the line's only way
-/// into it.
+/// the world's own line is then already there, and a second append would write
+/// it twice. Until 2026-11-25 that was the recovery a trial's watchdog starts,
+/// which inherited the trial's streams, its `diagnostics.log`. Since
+/// `bt_platform::detached_command` every process the update road starts is
+/// given the null device for standard error, so on every road (the logon, a
+/// watchdog, an ordinary start's hand-over) the answer is the log and the
+/// append is the line's only way into it; the `None` arm guards a recovery
+/// whose standard error was pointed at the log by hand.
 pub(crate) fn appended_to(log: &Path) -> Option<&Path> {
     (!bt_platform::standard_error_is(log)).then_some(log)
 }
@@ -803,7 +806,12 @@ pub(crate) fn log_file(home: &Home, data: &Path) -> (PathBuf, String) {
 }
 
 /// This process's own world.
-struct Machine;
+#[derive(Default)]
+struct Machine {
+    /// The road's log (`log_file`), where `open`'s own failure text goes when the trial is
+    /// launched (0.4.11 plan row 13); `None` until the road's home is known.
+    open_log: Option<PathBuf>,
+}
 
 impl Hands for Machine {
     fn say(&mut self, line: &str) {
@@ -823,7 +831,7 @@ impl Hands for Machine {
         bundle: &Path,
         args: &[OsString],
     ) -> io::Result<update_apply_macos::Launch> {
-        update_apply_macos::open_trial(bundle, args)
+        update_apply_macos::open_trial(bundle, args, self.open_log.as_deref())
     }
 
     fn acknowledged(&mut self, worker: Option<&WorkerCtx>, data: &Path) -> bool {
@@ -1184,7 +1192,7 @@ mod tests {
                 },
                 "BT_UPDATE_RECOVER the Windows road, once",
             );
-            let mut macos = Machine;
+            let mut macos = Machine::default();
             Hands::say(
                 &mut Logged {
                     world: &mut macos,
@@ -1235,7 +1243,7 @@ mod tests {
                 },
                 "BT_UPDATE_RECOVER the Windows symlink road, once",
             );
-            let mut macos = Machine;
+            let mut macos = Machine::default();
             Hands::say(
                 &mut Logged {
                     world: &mut macos,

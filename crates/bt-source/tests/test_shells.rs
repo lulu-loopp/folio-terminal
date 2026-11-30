@@ -132,12 +132,13 @@ struct MethodDoor {
 const PRODUCT_RETRIES: [&str; 2] = ["request_shell", "ThePersons"];
 
 /// The calls that start a process off a pseudoconsole: the standard library's,
-/// and `bt_platform`'s four doors in front of it.
-const PROCESS_STARTS: [&str; 5] = [
+/// and `bt_platform`'s five doors in front of it.
+const PROCESS_STARTS: [&str; 6] = [
     "Command::new",
     "quiet_command",
     "quiet_command_named",
     "detached_command",
+    "detached_command_saying_into",
     "quiet_breakaway_command",
 ];
 
