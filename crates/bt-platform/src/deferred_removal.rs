@@ -1933,16 +1933,13 @@ mod tests {
         answer
     }
 
-    /// **Whether this process is a [`JOB_HELPER`]**: in a helper, after its parent's `go`.
+    /// **A [`JOB_HELPER`] waits for its parent's `go`**, written once the parent has put it in
+    /// its job.
     #[cfg(windows)]
-    fn is_a_job_helper() -> bool {
-        if std::env::var_os(JOB_HELPER).is_none() {
-            return false;
-        }
+    fn the_parents_go() {
         let mut go = String::new();
         io::stdin().read_line(&mut go).expect("the parent's go");
         assert_eq!(go.trim_end(), "go");
-        true
     }
 
     /// RED (0.4.11 plan row 12) — **a process reads the room its own job leaves**: a helper put in
@@ -1959,7 +1956,8 @@ mod tests {
         };
         const TEST: &str =
             "deferred_removal::tests::a_process_reads_the_room_its_own_job_leaves_a_remover";
-        if is_a_job_helper() {
+        if std::env::var_os(JOB_HELPER).is_some() {
+            the_parents_go();
             println!("ANSWER {:?}", room_here().expect("read this process's job"));
             return;
         }
@@ -1993,7 +1991,8 @@ mod tests {
     fn a_job_that_lets_no_child_leave_refuses_the_start_out_of_it_only() {
         use windows::Win32::System::JobObjects::JOB_OBJECT_LIMIT;
         const TEST: &str = "deferred_removal::tests::a_job_that_lets_no_child_leave_refuses_the_start_out_of_it_only";
-        if is_a_job_helper() {
+        if std::env::var_os(JOB_HELPER).is_some() {
+            the_parents_go();
             let exe = std::env::current_exe().expect("test executable");
             let started = |start| {
                 remover_command(&exe, start)
