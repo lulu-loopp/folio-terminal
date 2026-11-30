@@ -11,7 +11,9 @@ use crate::{
 };
 use bt_platform::HostPlatform;
 use bt_platform::admission::WorkerCtx;
-use bt_platform::deferred_removal::{FailureWords, FileIdentity, Item, Removal, WaitFor};
+use bt_platform::deferred_removal::{
+    FailureWords, FileIdentity, Item, Removal, RemoverStart, Room, WaitFor,
+};
 use bt_platform::install_flip::Running;
 use std::{
     ffi::OsString,
@@ -783,6 +785,14 @@ impl Report {
             notices: Vec::new(),
             entries: vec![Entry::new("Folio", Fate::Refused(reason))],
             lang: Lang::English,
+        }
+    }
+    /// **No remover this door could start would outlive it** ([`uninstall`]): nothing was
+    /// changed, and the exit is [`NO_ROOM_FOR_THE_REMOVER`].
+    fn outlived(reason: Why) -> Self {
+        Self {
+            code: NO_ROOM_FOR_THE_REMOVER,
+            ..Self::blocked(reason)
         }
     }
     fn stdout(&self) -> String {
@@ -1943,6 +1953,7 @@ fn run_within(worker: &WorkerCtx, door: crate::cli::UninstallDoor) -> i32 {
                         &scope,
                         asker,
                         AFTER_PID_WITHIN,
+                        bt_platform::deferred_removal::room_here(),
                         |scope, program| {
                             execute(
                                 scope,
@@ -1951,7 +1962,7 @@ fn run_within(worker: &WorkerCtx, door: crate::cli::UninstallDoor) -> i32 {
                                 Some(program),
                             )
                         },
-                        |scope| {
+                        |scope, start| {
                             remove_the_program(
                                 worker,
                                 scope,
@@ -1965,6 +1976,7 @@ fn run_within(worker: &WorkerCtx, door: crate::cli::UninstallDoor) -> i32 {
                                         removal,
                                         home,
                                         REMOVER_READY_WITHIN,
+                                        start,
                                     )
                                 },
                             )
@@ -2055,27 +2067,51 @@ fn waited_for(worker: &WorkerCtx, clock: &dyn WaitClock, asker: Running, within:
 /// can run the cleanup again — and says so. The asker's end is waited for on
 /// the real clock ([`WallClock`]); [`uninstall_on`] is the same door on the
 /// clock it is handed.
+///
+/// **Where the remover can run is decided before anything is touched**
+/// (0.4.11 plan row 12): `room` is the room this process's job leaves a
+/// remover (`deferred_removal::room_here`), and the program's step is handed
+/// the start it allows. Where no remover can outlive the door — a job that
+/// lets no child leave and ends its processes at its close — the door answers
+/// [`NO_ROOM_FOR_THE_REMOVER`] and touches nothing, rather than removing the
+/// cleanup's rows and then keeping the program it cannot remove (the 0.4.10
+/// rehearsal's G4, C7: `uninstall.cmd` under `Start-Process -Wait`, whose
+/// start out of the job was refused after the hooks and the sign-in entry had
+/// gone). A room that cannot be read is said the same way, with Windows' words.
 fn uninstall(
     worker: &WorkerCtx,
     scope: &Scope,
     asker: Option<Running>,
     within: Duration,
+    room: io::Result<Room>,
     cleanup: impl FnOnce(&Scope, ProgramStep<'_>) -> Report,
-    program: impl FnOnce(&Scope) -> Vec<Entry>,
+    program: impl FnOnce(&Scope, RemoverStart) -> Vec<Entry>,
 ) -> Report {
-    uninstall_on(worker, &WallClock, scope, asker, within, cleanup, program)
+    uninstall_on(
+        worker, &WallClock, scope, asker, within, room, cleanup, program,
+    )
 }
+
+/// **The door's exit when no remover it could start would outlive it**
+/// ([`uninstall`]): nothing was changed. 1 is a refused row and 2 a running
+/// Folio; `uninstall.cmd` says what to do instead for this one.
+pub(crate) const NO_ROOM_FOR_THE_REMOVER: i32 = 3;
 
 /// [`uninstall`], with the wait for the asker's end ([`waited_for`]) set,
 /// read and paused on `clock` (T-UNINSTALL-DOOR-AFTER-PID-WAIT-ON-A-CLOCK).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the door's own ordering seam: each argument is a step or a fact the ordering reads"
+)]
 fn uninstall_on(
     worker: &WorkerCtx,
     clock: &dyn WaitClock,
     scope: &Scope,
     asker: Option<Running>,
     within: Duration,
+    room: io::Result<Room>,
     cleanup: impl FnOnce(&Scope, ProgramStep<'_>) -> Report,
-    program: impl FnOnce(&Scope) -> Vec<Entry>,
+    program: impl FnOnce(&Scope, RemoverStart) -> Vec<Entry>,
 ) -> Report {
     uninstall_waiting(
         worker,
@@ -2083,6 +2119,7 @@ fn uninstall_on(
         asker,
         within,
         |worker, asker, within| waited_for(worker, clock, asker, within),
+        room,
         cleanup,
         program,
     )
@@ -2091,25 +2128,42 @@ fn uninstall_on(
 /// The same ordering with the process wait supplied as a behavior seam. Tests
 /// use a readiness/release handshake here, so the ordering proof contains no
 /// sleep chosen to make a child "probably" still alive.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the door's own ordering seam: each argument is a step or a fact the ordering reads"
+)]
 fn uninstall_waiting(
     worker: &WorkerCtx,
     scope: &Scope,
     asker: Option<Running>,
     within: Duration,
     wait: impl FnOnce(&WorkerCtx, Running, Duration) -> bool,
+    room: io::Result<Room>,
     cleanup: impl FnOnce(&Scope, ProgramStep<'_>) -> Report,
-    program: impl FnOnce(&Scope) -> Vec<Entry>,
+    program: impl FnOnce(&Scope, RemoverStart) -> Vec<Entry>,
 ) -> Report {
     if let Some(asker) = asker
         && !wait(worker, asker, within)
     {
         return Report::blocked(Why::Said(Text::CleanupRunning)).in_lang(scope.lang);
     }
+    let start = match room {
+        Ok(Room::OutOfTheJob) => RemoverStart::OutOfTheJob,
+        Ok(Room::InsideTheJob) => RemoverStart::InsideTheJob,
+        Ok(Room::Nowhere) => {
+            return Report::outlived(Why::Said(Text::UninstallNoRoomForTheRemover))
+                .in_lang(scope.lang);
+        }
+        Err(error) => {
+            return Report::new(vec![Entry::new("Folio", Fate::Refused(Why::of(&error)))])
+                .in_lang(scope.lang);
+        }
+    };
     let mut program = Some(program);
     let mut step = |scope: &Scope| {
         program
             .take()
-            .map_or_else(Vec::new, |program| program(scope))
+            .map_or_else(Vec::new, |program| program(scope, start))
     };
     let mut report = cleanup(scope, &mut step);
     if program.is_some() && report.code != 0 {

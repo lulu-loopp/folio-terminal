@@ -356,6 +356,10 @@ text_entries! {
     UninstallScriptQuestion,
     #[cfg(test)]
     UninstallScriptRunning,
+    /// The script's line when the door answers that no remover could outlive it (0.4.11 plan
+    /// row 12).
+    #[cfg(test)]
+    UninstallScriptNoRoom,
 
     CleanupRecovery,
     CleanupRuntime,
@@ -435,6 +439,9 @@ text_entries! {
     UninstallProgramKept,
     UninstallProgramManaged,
     UninstallNotStarted,
+    /// `--uninstall` started where no remover could outlive it: a job that lets no child leave
+    /// and ends its processes at its close (0.4.11 plan row 12).
+    UninstallNoRoomForTheRemover,
     UninstallStillRunning,
     UninstallFilesLeft,
     UninstallResultAt,
@@ -5725,6 +5732,12 @@ impl Text {
                 "Folio is running. Quit Folio, then run uninstall.cmd again.",
                 "Folio 正在运行。退出 Folio 后重新运行 uninstall.cmd。",
             ),
+            #[cfg(test)]
+            Self::UninstallScriptNoRoom => pick(
+                lang,
+                "Run uninstall.cmd from File Explorer, or in a console window of its own.",
+                "请从文件资源管理器运行 uninstall.cmd，或在单独的控制台窗口中运行。",
+            ),
             Self::CleanupMarkProfiles => pick(lang, "PowerShell profiles", "PowerShell 配置文件"),
             Self::CleanupMarkPsReadLine => pick(lang, "PSReadLine module", "PSReadLine 模块"),
             Self::CleanupMarkClaude => pick(lang, "Claude Code hooks", "Claude Code 钩子"),
@@ -5807,6 +5820,12 @@ impl Text {
                 lang,
                 "The uninstaller did not start, and nothing was removed.",
                 "卸载程序未启动，未移除任何内容。",
+            ),
+            Self::UninstallNoRoomForTheRemover => pick(
+                lang,
+                "The program that started the uninstaller ends everything it started when it \
+                 closes, so the program files cannot be removed after it; nothing was changed.",
+                "启动卸载程序的程序关闭时会结束它启动的所有进程，程序文件无法在其后移除；未做任何更改。",
             ),
             Self::UninstallStillRunning => pick(lang, "Still running:", "仍在运行："),
             Self::UninstallFilesLeft => pick(lang, "Folio could not remove:", "Folio 未能移除："),
