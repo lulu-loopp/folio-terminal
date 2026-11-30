@@ -46,8 +46,8 @@ crates/bt-app/src/hang_watch.rs:5110 the hang report's label column: every label
 crates/bt-app/src/hang_watch.rs:5113 the hang report's label column: every label padded to one width, as the report prints it and its tests read it
 crates/bt-app/src/highlight.rs:723 code sample: the indentation after an escaped line break is the sample's own
 crates/bt-app/src/highlight.rs:781 code sample: the indentation after an escaped line break is the sample's own
-crates/bt-app/src/i18n.rs:8828 the command-line usage text: option descriptions aligned in one column
-crates/bt-app/src/i18n.rs:8845 the command-line usage text: option descriptions aligned in one column
+crates/bt-app/src/i18n.rs:8847 the command-line usage text: option descriptions aligned in one column
+crates/bt-app/src/i18n.rs:8864 the command-line usage text: option descriptions aligned in one column
 crates/bt-app/src/install_channel.rs:1440 a Scoop manifest sample: JSON indentation after an escaped line break
 crates/bt-app/src/install_channel.rs:1896 the Homebrew cask's own key alignment, as the cask writes it
 crates/bt-app/src/runtime/math.rs:3154 the chrome dump's tag column: `quad` padded to the width of the other tags
@@ -106,12 +106,12 @@ crates/bt-detect/tests/strand_lines.rs:28 terminal screen fixture: the columns a
 crates/bt-detect/tests/strand_lines.rs:44 terminal screen fixture: the columns are where the terminal draws them
 crates/bt-detect/tests/strand_lines.rs:49 terminal screen fixture: the columns are where the terminal draws them
 crates/bt-detect/tests/strand_lines.rs:54 terminal screen fixture: the columns are where the terminal draws them
-crates/bt-platform/src/lib.rs:23113 code sample: the indentation after an escaped line break is the sample's own
-crates/bt-platform/src/lib.rs:23165 code sample: the indentation after an escaped line break is the sample's own
-crates/bt-platform/src/lib.rs:23568 code sample: the indentation after an escaped line break is the sample's own
-crates/bt-platform/src/lib.rs:23884 code sample: the indentation after an escaped line break is the sample's own
-crates/bt-platform/src/lib.rs:24268 code sample: the indentation after an escaped line break is the sample's own
-crates/bt-platform/src/lib.rs:24474 code sample: the indentation after an escaped line break is the sample's own
+crates/bt-platform/src/lib.rs:23196 code sample: the indentation after an escaped line break is the sample's own
+crates/bt-platform/src/lib.rs:23248 code sample: the indentation after an escaped line break is the sample's own
+crates/bt-platform/src/lib.rs:23651 code sample: the indentation after an escaped line break is the sample's own
+crates/bt-platform/src/lib.rs:23967 code sample: the indentation after an escaped line break is the sample's own
+crates/bt-platform/src/lib.rs:24351 code sample: the indentation after an escaped line break is the sample's own
+crates/bt-platform/src/lib.rs:24557 code sample: the indentation after an escaped line break is the sample's own
 crates/bt-platform/src/macos_update_mount_tests.rs:13 recorded `hdiutil` output: its columns as the tool prints them
 crates/bt-platform/src/macos_update_mount_tests.rs:26 recorded `hdiutil` output: its columns as the tool prints them
 crates/bt-platform/src/macos_update_mount_tests.rs:139 recorded `hdiutil` output: its columns as the tool prints them
