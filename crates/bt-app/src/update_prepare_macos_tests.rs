@@ -774,6 +774,51 @@ fn press_as(
     channel: Channel,
     recorded: bool,
 ) -> Job<u32> {
+    let mut job = pressed(driver, transport, txn, channel, recorded);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(300);
+    loop {
+        job.drain_progress();
+        if matches!(job.state(), State::Verified(_) | State::Failed(..)) {
+            return job;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the Prepare did not finish: {:?}",
+            job.state()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
+/// [`press`], waiting on the job's inbox (`Job::await_reports`) rather than on
+/// the clock: a report, or the end of every poster, wakes it.
+#[cfg(target_os = "macos")]
+fn press_awaited(driver: &MacPrepare, transport: SharedTransport, txn: u8) -> Job<u32> {
+    let mut job = pressed(driver, transport, txn, Channel::Ours, false);
+    loop {
+        assert!(
+            job.await_reports(),
+            "the Prepare ended without a last word: {:?}",
+            job.state()
+        );
+        job.drain_progress();
+        if matches!(job.state(), State::Verified(_) | State::Failed(..)) {
+            return job;
+        }
+    }
+}
+
+/// **A job offering `v0.4.7` to a copy installed as `channel`, whose
+/// manager's record names it or not (`recorded`), with Update pressed on
+/// `driver`.**
+#[cfg(target_os = "macos")]
+fn pressed(
+    driver: &MacPrepare,
+    transport: SharedTransport,
+    txn: u8,
+    channel: Channel,
+    recorded: bool,
+) -> Job<u32> {
     let mut job = Job::with_offers(true);
     job.consider(
         Gathered {
@@ -803,19 +848,7 @@ fn press_as(
     );
     job.answer_verb(Verb::Press, driver, &transport)
         .expect("the press is taken");
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(300);
-    loop {
-        job.drain_progress();
-        if matches!(job.state(), State::Verified(_) | State::Failed(..)) {
-            return job;
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the Prepare did not finish: {:?}",
-            job.state()
-        );
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    }
+    job
 }
 
 #[cfg(target_os = "macos")]
@@ -1407,7 +1440,11 @@ fn every_stop_of_the_prepare_says_why_before_it_gives_the_transaction_up() {
                 release.statement = signed_statement(
                     &statement_of(
                         "v0.4.7",
-                        (bt_winres::release_statement::MACOS_ARM64, IMAGE, bytes.as_slice()),
+                        (
+                            bt_winres::release_statement::MACOS_ARM64,
+                            IMAGE,
+                            bytes.as_slice(),
+                        ),
                         Vec::new(),
                     ),
                     Signer::Foreign,
@@ -1424,7 +1461,7 @@ fn every_stop_of_the_prepare_says_why_before_it_gives_the_transaction_up() {
         } else {
             driver(&scene, &tools)
         };
-        let job = press(&driver, Arc::new(release), txn);
+        let job = press_awaited(&driver, Arc::new(release), txn);
         assert_eq!(
             job.state(),
             &State::Failed(Some(offer(txn)), Failure::Stopped(stop)),
@@ -1451,7 +1488,7 @@ fn every_stop_of_the_prepare_says_why_before_it_gives_the_transaction_up() {
         Arc::clone(&tools) as Arc<dyn Tools>,
         Some(Channel::Unknown),
     );
-    let job = press(&driver, scene.release(), 0x59);
+    let job = press_awaited(&driver, scene.release(), 0x59);
     assert_eq!(
         job.state(),
         &State::Failed(Some(offer(0x59)), Failure::Stopped(Stop::NotOurs))
