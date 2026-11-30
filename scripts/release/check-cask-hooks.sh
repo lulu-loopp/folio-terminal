@@ -21,21 +21,31 @@
 #      Folio's cleanup did not run (a planted update entrance is still there).
 #   3. plain `brew uninstall --cask`: the app is gone and the cleanup did not
 #      run — the consequence of `uninstall_hook: false`, recorded.
-#   4. `brew uninstall --cask --zap` while that Folio runs: the app is taken
-#      away anyway (Homebrew moves it back into the Caskroom before any zap
-#      step), the door refuses with exit 2, and the zap goes on.
+#   4. `brew uninstall --cask --zap` while that Folio runs: the door refuses
+#      with exit 2, the app is taken away anyway, and the zap goes on. Since
+#      Homebrew 7.0.10 the zap's `script:` runs before the app is removed,
+#      through the Caskroom's link to it; before, after it was moved back into
+#      the Caskroom. Either way the refusal cannot keep the app.
 #   5. `brew uninstall --cask --zap` with Folio closed: the door ran, the
-#      planted entrance is gone, and the data folder and a planted remover's
-#      folder (`Folio-uninstall`) are trashed.
+#      planted entrance is gone, and the data folder, a planted remover's
+#      folder (`Folio-uninstall`) and a planted update home beside the app
+#      (`.Folio.app.folio-update`, recorded in the data folder's
+#      `update-homes.json` as an update records it) are gone. On Homebrew
+#      7.0.10 and later the door leaves that home, whose app is still there,
+#      and the cask's `trash:` takes it after the app is removed; on an older
+#      Homebrew the door removes it. The run prints which order this Homebrew
+#      took.
 #
-# **Nothing of this account is touched.** Every brew command and the Folio it
-# starts run with HOME pointed at a scratch folder, so the cleanup door's
-# account-wide rows (LaunchAgents, agent hooks, shell profiles) and the zap's
-# `~/Library/Application Support/Folio` are the scratch folder's. The app is
-# installed with `--appdir` into the scratch folder, never /Applications. The
-# scratch tap is removed at the end. It refuses to start where a cask named
-# `folio` is already installed: that is somebody's Folio, and a second one of
-# the same token cannot be installed beside it.
+# **Nothing of this account is touched but its Trash.** Every brew command and
+# the Folio it starts run with HOME pointed at a scratch folder, so the cleanup
+# door's account-wide rows (LaunchAgents, agent hooks, shell profiles) and the
+# zap's `~/Library/Application Support/Folio` are the scratch folder's. The app
+# is installed with `--appdir` into the scratch folder, never /Applications. The
+# scratch tap is removed at the end. A zap's `trash:` goes through the system's
+# trash, which is this account's `~/.Trash` whatever HOME says, so what steps 4
+# and 5 trash lands there (the 0.4.10 rehearsal saw it). It refuses to start
+# where a cask named `folio` is already installed: that is somebody's Folio,
+# and a second one of the same token cannot be installed beside it.
 #
 # The planted entrance is a plist named as the update's entrance is
 # (`io.github.lulu-loopp.folio.update-` and eight hex digits), in the scratch
@@ -193,12 +203,30 @@ stop_folio
 b install --cask --appdir="$apps" "$tap/folio"
 # What a remover ended before it could retire leaves behind (REMOVER_HOME).
 mkdir -p "$home/Library/Application Support/Folio-uninstall/uninstall-0123"
+# What an update that finished leaves beside the app it updated (update_txn::Home::for_bundle):
+# its `admission` and `lock`, and the record's entry, written before the home was made.
+update_home="$(cd "$apps" && pwd -P)/.Folio.app.folio-update"
+mkdir -p "$update_home"
+: >"$update_home/admission"
+: >"$update_home/lock"
+mkdir -p "$home/Library/Application Support/Folio"
+printf '{"version":1,"homes":["%s"]}\n' "$update_home" >"$home/Library/Application Support/Folio/update-homes.json"
 said=$(b uninstall --cask --zap "$tap/folio" 2>&1)
 echo "$said"
 case "$said" in
 *"Update entrances (LaunchAgents)"*) check 0 "zap: the door ran and brew printed its lines" ;;
 *) check 1 "zap: the door ran and brew printed its lines" ;;
 esac
+# Which order this Homebrew took, for the record: the line numbers of the script's run and of
+# the app's removal in brew's own output.
+script_at=$(echo "$said" | grep -n 'Running uninstall script' | head -1 | cut -d: -f1)
+removed_at=$(echo "$said" | grep -n 'Removing App' | head -1 | cut -d: -f1)
+if [ -n "$script_at" ] && [ -n "$removed_at" ] && [ "$script_at" -lt "$removed_at" ]; then
+	echo "info this Homebrew ran the zap's script before it removed the app (7.0.10 and later)"
+else
+	echo "info this Homebrew ran the zap's script after it removed the app (before 7.0.10)"
+fi
+check "$(ok [ ! -e "$update_home" ])" "zap: the update home beside the app is gone"
 check "$(ok [ ! -f "$planted" ])" "zap: the planted entrance is gone"
 check "$(ok [ ! -e "$home/Library/Application Support/Folio" ])" "zap: the data folder is trashed"
 check "$(ok [ ! -e "$home/Library/Application Support/Folio-uninstall" ])" "zap: the remover's folder is trashed"

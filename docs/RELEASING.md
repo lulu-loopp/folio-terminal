@@ -916,7 +916,7 @@ folder and keeps the reader's settings and data.
 | **marker** | `post_install` writes `folio-install.json` into `$dir`, the version folder: `{"v":1,"manager":"scoop","uninstall_hook":true}` | `postflight_steps` (a `run` step: `/usr/bin/xattr -w`, the bundle at `{{appdir}}/Folio.app`) writes the attribute `io.github.lulu-loopp.folio.install` on the installed `Folio.app`: `{"v":1,"manager":"homebrew","uninstall_hook":false}` |
 | **written again** | at every install and every `scoop update` (into the new version folder) | at every install, `brew upgrade` and `brew reinstall` — a copy made without extended attributes loses it, and the next of these puts it back |
 | **cleanup** | `pre_uninstall`, on `scoop uninstall` only | `zap`, on `brew uninstall --zap` only |
-| **the door's exit 2** (a Folio is running; nothing changed) | the hook throws and scoop stops with the app intact | cannot stop anything: Homebrew has already taken the app away before a zap step runs; the zap goes on |
+| **the door's exit 2** (a Folio is running; nothing changed) | the hook throws and scoop stops with the app intact | cannot stop anything: Homebrew removes the app whatever a zap's `script:` answers (before it since Homebrew 7.0.10, after it earlier); the zap goes on |
 | **exit 1** (a removal was refused) | the uninstall goes on; scoop's output has the door's lines | the zap goes on (`must_succeed: false`) |
 
 **Why the cleanup is not run on an update.** scoop runs `pre_uninstall` on
@@ -933,11 +933,26 @@ an update must keep them.
 skips only `signal:` there (`UPGRADE_REINSTALL_SKIP_DIRECTIVES`); a `script:` is
 run with the arguments the cask wrote and nothing that says which command this
 is (`AbstractUninstall#uninstall_script`). `zap` runs only from
-`brew uninstall --zap` (and `brew reinstall --zap`), after `#uninstall_artifacts`
-has copied the app back into the Caskroom (`Moved#move_back`) — which is where
-the zap's relative `Folio.app/Contents/MacOS/folio` points. So the marker says
+`brew uninstall --zap` (and `brew reinstall --zap`). So the marker says
 `uninstall_hook: false`, and a plain `brew uninstall` leaves Folio's marks
 outside the app, as it did before; `brew uninstall --zap` removes them.
+
+**When the zap's steps run (0.4.11 plan row 16).** Up to Homebrew 7.0.9 a zap
+ran after `#uninstall_artifacts` had copied the app back into the Caskroom
+(`Moved#move_back`), which is where the zap's relative
+`Folio.app/Contents/MacOS/folio` points. Since 7.0.10 (Homebrew commit
+463e924193, "cask: run zap and uninstall directives together") a zap's
+directives up to `script:` run in the `uninstall` stanza's pass, before the
+artifacts are removed, and the relative path is the Caskroom's link to the
+installed app; `pkgutil:`, `delete:`, `trash:` and `rmdir:` are a zap's
+`deferred_directives`, run after the app is removed. So on 7.0.10 and later the
+cleanup finds the app still in place and leaves an update home beside it
+(`.Folio.app.folio-update`) as the home of a copy that exists, and the zap then
+trashes the data folder that recorded it. The cask therefore names that home in
+its own `trash:` list, as `#{appdir}/.Folio.app.folio-update` (`appdir` is the
+folder the installed cask's config put the app in), which runs after the app is
+removed in both orders. It is `trash:`, not `delete:`: Homebrew runs a `delete:`
+through `sudo`, and the home is this account's.
 
 **The hooks run the door with `--uninstall-cleanup` and nothing else**: the
 door's grammar answers any other word with its usage line and exit 1, which a

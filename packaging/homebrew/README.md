@@ -37,13 +37,17 @@ returns the manifest version without the tag's `v` and `-preview` parts.
   bundle's version, so it does not replace a Folio that has already updated
   itself with an older Caskroom version.
 - **`zap`** runs `Folio.app/Contents/MacOS/folio --uninstall-cleanup` with
-  `must_succeed: false`, then trashes the data folder. There is no `uninstall`
-  hook, and the marker says so: Homebrew runs a cask's `uninstall` steps on
-  `brew upgrade` and `brew reinstall` too, with nothing that tells a step which
-  command it is (E-10). A zap step runs after Homebrew has moved the app back
-  into the Caskroom, which is where the relative path points, and so the door's
-  exit 2 (a Folio is running) cannot keep the app: it changes nothing else, and
-  the zap goes on.
+  `must_succeed: false`, then trashes the update home beside the app
+  (`#{appdir}/.Folio.app.folio-update`) and the data folder. There is no
+  `uninstall` hook, and the marker says so: Homebrew runs a cask's `uninstall`
+  steps on `brew upgrade` and `brew reinstall` too, with nothing that tells a
+  step which command it is (E-10). Since Homebrew 7.0.10 the zap's `script:`
+  runs before the app is removed, through the Caskroom's link to it (earlier,
+  after the app was moved back into the Caskroom); either way the door's exit 2
+  (a Folio is running) cannot keep the app: it changes nothing else, and the zap
+  goes on. With the app still in place the door leaves the update home beside
+  it, so the cask's `trash:`, which runs after the app is removed in both
+  orders, names that home (0.4.11 plan row 16).
 
 Checked with no installer by `scripts/ci/check-manager-hooks.ps1` (`ruby -c`
 where Ruby is installed), and installed by `scripts/release/check-cask-hooks.sh`
