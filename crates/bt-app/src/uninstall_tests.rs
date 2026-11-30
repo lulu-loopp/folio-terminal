@@ -3450,6 +3450,15 @@ fn the_door_touches_nothing_where_no_remover_could_outlive_it() {
     fs::remove_dir_all(root).unwrap();
 }
 
+/// **The door's copy waits for the `go` its parent writes** once the copy is in its job
+/// (`deferred_removal::run_in_a_job`).
+#[cfg(windows)]
+fn the_job_holders_go() {
+    let mut go = String::new();
+    std::io::stdin().read_line(&mut go).unwrap();
+    assert_eq!(go.trim_end(), "go");
+}
+
 /// RED (0.4.11 plan row 12; the row's review, M1 and S3) — **the door that runs reads the job it
 /// was started in, after its asker and before anything is touched**: the whole `--uninstall`
 /// door (`run_within`, over a sandbox through `BT_UNINSTALL_ROOT`) in a copy of this test binary
@@ -3469,9 +3478,7 @@ fn the_door_reads_the_job_it_was_started_in_before_it_touches_anything() {
     const NAME: &str =
         "uninstall::tests::the_door_reads_the_job_it_was_started_in_before_it_touches_anything";
     if std::env::var_os(ROOM_CHILD).is_some() {
-        let mut go = String::new();
-        std::io::stdin().read_line(&mut go).unwrap();
-        assert_eq!(go.trim_end(), "go");
+        the_job_holders_go();
         let code = on_a_worker(|worker| {
             run_within(
                 worker,

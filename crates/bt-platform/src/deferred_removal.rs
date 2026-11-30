@@ -2115,6 +2115,11 @@ mod tests {
         answer
     }
 
+    /// A copy of this test binary a [`JOB_HELPER`] starts as a member of its job: it waits for its
+    /// standard input to end, and asserts nothing.
+    #[cfg(windows)]
+    const JOB_MEMBER: &str = "BT_DEFERRED_REMOVAL_JOB_MEMBER";
+
     /// **A [`JOB_HELPER`] waits for its parent's `go`**, written once the parent has put it in
     /// its job.
     #[cfg(windows)]
@@ -2144,17 +2149,25 @@ mod tests {
             pid,
             started: crate::install_flip::started_of(pid).expect("a running process's start"),
         };
+        if std::env::var_os(JOB_MEMBER).is_some() {
+            let mut end = String::new();
+            let _ = io::stdin().read_line(&mut end);
+            return;
+        }
         if std::env::var_os(JOB_HELPER).is_some() {
             the_parents_go();
-            // A member of this job that is still running while the room is read: a child that
-            // waits for its standard input to end.
-            let mut member = crate::quiet_command("cmd.exe")
-                .args(["/d", "/c", "set /p _="])
-                .stdin(Stdio::piped())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-                .expect("start a member of this job");
+            // A member of this job that is still running while the room is read: a copy of this
+            // test binary that waits for its standard input to end.
+            let mut member =
+                crate::quiet_command(std::env::current_exe().expect("test executable"))
+                    .args(["--exact", TEST, "--nocapture"])
+                    .env_remove(JOB_HELPER)
+                    .env(JOB_MEMBER, "1")
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+                    .expect("start a member of this job");
             let parent =
                 crate::install_flip::parent_of_this_process().expect("this helper's parent");
             let rooms = [
