@@ -6921,8 +6921,8 @@ crates/bt-app/src/update_apply_macos.rs	bt-app crate::update_apply_macos::exit_p
 crates/bt-app/src/update_apply_macos.rs	bt-app crate::update_apply_macos::launch_agents	Ambiguous	map	1	
 crates/bt-app/src/update_apply_macos.rs	bt-app crate::update_apply_macos::open_bundle	Ambiguous	args	1	
 crates/bt-app/src/update_apply_macos.rs	bt-app crate::update_apply_macos::open_bundle	Ambiguous	map	1	
-crates/bt-app/src/update_apply_macos.rs	bt-app crate::update_apply_macos::open_trial	Ambiguous	args	1	
-crates/bt-app/src/update_apply_macos.rs	bt-app crate::update_apply_macos::open_trial	Ambiguous	map	1	
+crates/bt-app/src/update_apply_macos.rs	bt-app crate::update_apply_macos::open_trial_by	Ambiguous	args	1	2026-11-30: T-DETACHED-DOOR-FOLLOW-UPS (0.4.11 plan row 13); open_trial's body moved into open_trial_by, which names the `open` it starts so a test can hand it a stand-in; the same Command::args on the same arguments, no wait
+crates/bt-app/src/update_apply_macos.rs	bt-app crate::update_apply_macos::open_trial_by	Ambiguous	map	1	2026-11-30: T-DETACHED-DOOR-FOLLOW-UPS (0.4.11 plan row 13); open_trial's body moved into open_trial_by, which names the `open` it starts so a test can hand it a stand-in; the same Result::map onto Launch, no wait
 crates/bt-app/src/update_apply_macos.rs	bt-app crate::update_apply_macos::opens_now_with	Ambiguous	locate	1	
 crates/bt-app/src/update_apply_macos.rs	bt-app crate::update_apply_macos::opens_now_with	Ambiguous	map	1	
 crates/bt-app/src/update_apply_macos.rs	bt-app crate::update_apply_macos::opens_now_with	Ambiguous	unwrap_or	1	
@@ -8521,6 +8521,10 @@ crates/bt-platform/src/deferred_removal.rs	bt-platform crate::deferred_removal::
 crates/bt-platform/src/deferred_removal.rs	bt-platform crate::deferred_removal::required_indexed_number	Ambiguous	parse	1	
 crates/bt-platform/src/deferred_removal.rs	bt-platform crate::deferred_removal::required_number	Ambiguous	map_err	1	
 crates/bt-platform/src/deferred_removal.rs	bt-platform crate::deferred_removal::required_string	Ambiguous	map_err	1	
+crates/bt-platform/src/deferred_removal.rs	bt-platform crate::deferred_removal::room_here	Ambiguous	as_bool	1	2026-11-30: T-UNINSTALL-CMD-WITHOUT-A-WINDOW (0.4.11 plan row 12); the door reads the job it runs in once before it touches anything: IsProcessInJob's BOOL read as a bool; in-memory, no wait
+crates/bt-platform/src/deferred_removal.rs	bt-platform crate::deferred_removal::room_here	Ambiguous	cast	1	2026-11-30: T-UNINSTALL-CMD-WITHOUT-A-WINDOW (0.4.11 plan row 12); the door reads the job it runs in once before it touches anything: the pointer QueryInformationJobObject fills, cast to its void parameter; in-memory, no wait
+crates/bt-platform/src/deferred_removal.rs	bt-platform crate::deferred_removal::room_here	Ambiguous	contains	3	2026-11-30: T-UNINSTALL-CMD-WITHOUT-A-WINDOW (0.4.11 plan row 12); the door reads the job it runs in once before it touches anything: the three limit flags (BREAKAWAY_OK, SILENT_BREAKAWAY_OK, KILL_ON_JOB_CLOSE) tested on the flags the job answered; in-memory, no wait
+crates/bt-platform/src/deferred_removal.rs	bt-platform crate::deferred_removal::room_here	Ambiguous	expect	1	2026-11-30: T-UNINSTALL-CMD-WITHOUT-A-WINDOW (0.4.11 plan row 12); the door reads the job it runs in once before it touches anything: the size of JOBOBJECT_EXTENDED_LIMIT_INFORMATION as the u32 the call takes, a constant that fits; no wait
 crates/bt-platform/src/deferred_removal.rs	bt-platform crate::deferred_removal::run_from_environment	Ambiguous	and_then	1	
 crates/bt-platform/src/deferred_removal.rs	bt-platform crate::deferred_removal::run_from_environment	Ambiguous	flush	1	
 crates/bt-platform/src/deferred_removal.rs	bt-platform crate::deferred_removal::run_from_environment	Ambiguous	is_err	2	
@@ -9230,6 +9234,8 @@ crates/bt-platform/src/lib.rs	bt-platform crate::context_menu_command_exe	Ambigu
 crates/bt-platform/src/lib.rs	bt-platform crate::context_menu_reassert_wanted	Dynamic	on_disk	1	
 crates/bt-platform/src/lib.rs	bt-platform crate::context_menu_same_exe	Ambiguous	to_lowercase	1	
 crates/bt-platform/src/lib.rs	bt-platform crate::context_menu_same_exe	Dynamic	fold	2	
+crates/bt-platform/src/lib.rs	bt-platform crate::detached_command_saying_into	Ambiguous	append	1	2026-11-30: T-DETACHED-DOOR-FOLLOW-UPS (0.4.11 plan row 13); macOS open's own failure text goes to the road's log again: OpenOptions::append on the builder before the log is opened; in-memory, no wait
+crates/bt-platform/src/lib.rs	bt-platform crate::detached_command_saying_into	Ambiguous	open	1	2026-11-30: T-DETACHED-DOOR-FOLLOW-UPS (0.4.11 plan row 13); macOS open's own failure text goes to the road's log again: the log opened for appending by name, a local file open on the road that already writes that log, before open is started
 crates/bt-platform/src/lib.rs	bt-platform crate::drain_probe_pipe	Ambiguous	lock	1	
 crates/bt-platform/src/lib.rs	bt-platform crate::drain_probe_pipe	Ambiguous	map	1	
 crates/bt-platform/src/lib.rs	bt-platform crate::drain_probe_pipe	Ambiguous	unwrap_or_else	1	
