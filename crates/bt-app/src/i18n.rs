@@ -7214,6 +7214,10 @@ impl Text {
         //   by `update_prepare_windows::staged_signature_note`: macOS's Prepare and resume hand
         //   `SignatureNote::Nothing` always, so no Mac card says it (row 102 part 3)
         Self::UpdateCardMayWarn,
+        // — the line `uninstall.cmd` says when the door answers that no remover could outlive
+        //   it: the script is the Windows archive's alone (a Mac uninstalls through the app or
+        //   Homebrew), and the entry is its copy for the archive pin (0.4.11 plan row 12)
+        Self::UninstallScriptNoRoom,
     ];
 
     /// The entries whose Chinese is owed, by column: the English stands in both until the

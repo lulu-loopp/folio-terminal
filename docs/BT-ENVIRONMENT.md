@@ -206,7 +206,15 @@ sandbox `bt-app`'s `uninstall::tests::the_door_holds_nothing_of_its_askers_so_re
 sets on the copies of its own test binary that play the asking Folio and the door it starts;
 `BT_UNINSTALL_ENDS_IN_A_PAUSE_CHILD` marks the copy of its own test binary `bt-app`'s
 `uninstall::tests::the_door_goes_on_in_the_pause_its_asker_ends` starts as the asker, which reads
-its stdin to its end and leaves, writing nothing. Only those
+its stdin to its end and leaves, writing nothing; `BT_DEFERRED_REMOVAL_JOB_HELPER` marks the
+copy of its own test binary `bt-platform`'s
+`deferred_removal::tests::a_process_reads_the_room_its_own_job_leaves_a_remover` and
+`deferred_removal::tests::a_job_that_lets_no_child_leave_refuses_the_start_out_of_it_only` put in a
+job of their own, which waits for its parent's `go` and prints one answer line, writing nothing;
+`BT_DETACHED_SAYING_INTO_HELPER` carries the line `bt-platform`'s
+`detached_command_saying_into_tests::a_detached_child_saying_into_a_log_appends_its_failure_text`
+has the copy of its own test binary write to its standard error, the test's own log, before it
+exits 1. Only those
 tests' child halves read them, and they write only into the test's own temporary folder. `BT_U37_ROAD_CHILD`, `BT_U37_ROAD_ROOT` and `BT_U37_ROAD_LINE` name the part
 (`trial` or `rescue`), the private folder and the hand-back line `bt-app`'s
 `update_apply_windows::tests::a_trial_hands_back_to_a_real_recovery_which_adopts_ends_or_defers`
