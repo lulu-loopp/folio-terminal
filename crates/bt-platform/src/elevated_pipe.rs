@@ -1634,10 +1634,27 @@ mod tests {
     /// started by the harness under another account; the client the kernel
     /// names is then put through the real handshake), and
     /// `BT_ELEVATED_PIPE_VM_DIR` to where `row.txt` is written.
+    ///
+    /// **Anywhere else it skips by name** (0.4.11 plan row 8): run without
+    /// `BT_ELEVATED_PIPE_VM_ROW` — the once-per-release `--ignored` run on the
+    /// build box is one such run — it prints a `SKIPPED` line naming the variable
+    /// and does nothing. The harness is not fooled by that: it reads the
+    /// `row.txt` this writes, and a skip writes none.
     #[test]
-    #[ignore = "clean-VM row: a real runas launch; run only by the guest harness"]
+    #[ignore = "clean-VM row: a real runas launch; run only by the guest harness, which sets BT_ELEVATED_PIPE_VM_ROW"]
     fn vm_row() {
-        let row = std::env::var("BT_ELEVATED_PIPE_VM_ROW").expect("the row");
+        let row = match std::env::var("BT_ELEVATED_PIPE_VM_ROW") {
+            Ok(row) => row,
+            Err(std::env::VarError::NotPresent) => {
+                crate::probe_skip::skipped(
+                    "BT_ELEVATED_PIPE_VM_ROW is not set: only the clean-VM guest harness runs this \
+                     row (docs/BT-ENVIRONMENT.md), with BT_ELEVATED_PIPE_VM_DIR and, for `launch`, \
+                     BT_ELEVATED_PIPE_VM_PROGRAM",
+                );
+                return;
+            }
+            Err(unreadable) => panic!("BT_ELEVATED_PIPE_VM_ROW: {unreadable}"),
+        };
         let dir = PathBuf::from(std::env::var_os("BT_ELEVATED_PIPE_VM_DIR").expect("the dir"));
         let mut said = vec![format!("row={row} parent_pid={}", std::process::id())];
         let endpoint = ElevatedEndpoint::create().expect("an endpoint");

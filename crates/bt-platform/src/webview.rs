@@ -4005,12 +4005,25 @@ mod engine_settings_tests {
 /// taken; the profile is a temporary folder of this test's own, so nothing of
 /// the user's is read or written; and both windows are destroyed and both
 /// folders removed however the run ends.
+///
+/// # Where it cannot run, it says so; where it fails, it fails alone
+///
+/// 0.4.11 plan row 8 (T-IGNORED-PROBES-IN-SESSION-0). A machine with no WebView2
+/// runtime, or a session DirectComposition gives no device (session 0: a
+/// service, an ssh login), cannot host the engine at all; each probe asks both
+/// before it makes anything ([`EngineThread::enter`]) and prints a `SKIPPED`
+/// line naming which ([`crate::probe_skip`]). And a probe that fails part-way
+/// closes its controllers and lets go of the engine on its own thread before
+/// that thread ends ([`EngineThread`]'s `Drop`): the environment is cached in a thread-local,
+/// and one released by the thread's exit, after a failed assertion had skipped
+/// the probe's own last lines, ended the whole test binary with
+/// `STATUS_FATAL_USER_CALLBACK_EXCEPTION` (`0xc000041d`, the 0.4.10 RC's G6).
 #[cfg(all(test, windows))]
 mod webview2_runtime_probe {
     use std::path::{Path, PathBuf};
     use std::time::{Duration, Instant};
 
-    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+    use windows::Win32::Foundation::{E_ACCESSDENIED, HWND, LPARAM, LRESULT, RECT, WPARAM};
     use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONULL, MonitorFromRect};
     use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
     use windows::Win32::UI::WindowsAndMessaging::{
@@ -4194,6 +4207,154 @@ mod webview2_runtime_probe {
         }
     }
 
+    /// **What a probe owes the thread it runs the engine on, however it ends.**
+    ///
+    /// The process's environment is cached in a thread-local (`ENVIRONMENT`), so
+    /// it is let go of when the probe says so or when its thread ends — and the
+    /// second is a crash, not a failure: libtest catches a failed assertion, the
+    /// test's thread exits, and the thread-local's destructor releases the
+    /// environment after the probe's pump has stopped for good. Measured on the
+    /// 0.4.10 RC's G6 run and again for row 8: with the probe's own last lines
+    /// (`forget_web_environment` and a turn of the pump) skipped by the panic, the
+    /// whole test binary ended `0xc000041d`; the same panic with
+    /// `forget_web_environment` alone run first, no pump turned after it, is an
+    /// ordinary `FAILED`. So that call is this guard's `Drop`, which runs on the way
+    /// out of a failed probe as it does at the end of a green one; the green end
+    /// turns the pump after it as well ([`settle`]), which a drop does not, since
+    /// a wait only an implicit call runs is one the timing census cannot see
+    /// (`docs/plans/TIMING-BOUND-TESTS.tsv`).
+    ///
+    /// Made first in a probe, so that it is dropped last: after every host,
+    /// window and compositor the probe made.
+    struct EngineThread(());
+
+    impl EngineThread {
+        /// **This thread, ready for the engine** — or `None`, with a `SKIPPED`
+        /// line saying why this machine cannot host one ([`cannot_host`]).
+        fn enter() -> Option<Self> {
+            if let Some(reason) =
+                cannot_host(webview2_runtime_version().map(drop), composition_device())
+            {
+                crate::probe_skip::skipped(&reason);
+                return None;
+            }
+            unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }
+                .ok()
+                .expect("an apartment for the engine's callbacks");
+            Some(Self::torn_down_on_drop())
+        }
+
+        /// The guard alone, for the test of its teardown.
+        const fn torn_down_on_drop() -> Self {
+            Self(())
+        }
+    }
+
+    impl Drop for EngineThread {
+        fn drop(&mut self) {
+            // **The environment is let go of before the thread that made it ends.**
+            forget_web_environment();
+        }
+    }
+
+    /// **Whether this process can have a DirectComposition device**: the one
+    /// thing every probe here needs that a session can refuse outright.
+    fn composition_device() -> windows::core::Result<()> {
+        use windows::Win32::Graphics::DirectComposition::{
+            DCompositionCreateDevice3, IDCompositionDesktopDevice,
+        };
+        use windows::core::IUnknown;
+
+        let device: windows::core::Result<IDCompositionDesktopDevice> =
+            unsafe { DCompositionCreateDevice3(None::<&IUnknown>) };
+        device.map(drop)
+    }
+
+    /// **Why this machine cannot host the engine, or `None` when it can**: no
+    /// WebView2 runtime, or a session whose DirectComposition answers a device
+    /// with `E_ACCESSDENIED` — which is what session 0 answers (the 0.4.10 RC's
+    /// G6: `DCompositionCreateDevice3 failed: Access is denied (0x80070005)`).
+    ///
+    /// Any other refusal of the device is not a place the probe cannot run but a
+    /// failure it should report, so it is not a skip: the probe goes on and its
+    /// own `Compositor::new` says what was refused.
+    fn cannot_host(
+        runtime: Result<(), String>,
+        device: windows::core::Result<()>,
+    ) -> Option<String> {
+        if let Err(missing) = runtime {
+            return Some(format!("no WebView2 runtime on this machine ({missing})"));
+        }
+        match device {
+            Err(refused) if refused.code() == E_ACCESSDENIED => Some(format!(
+                "DirectComposition refused this process a device ({}, 0x{:08X}): this session \
+                 has no desktop compositor, as session 0 (a service, an ssh login) has none; \
+                 run it in a signed-in desktop session",
+                refused.message(),
+                refused.code().0 as u32
+            )),
+            Err(_) | Ok(()) => None,
+        }
+    }
+
+    /// RED (0.4.11 plan row 8) — **a probe that fails part-way still lets go of
+    /// the engine on its own thread before the thread ends**: the guard's
+    /// teardown runs on the panic's way out, which is what keeps a failed probe
+    /// from ending the whole test binary (`0xc000041d`).
+    ///
+    /// No engine is needed to see it: forgetting the environment moves the
+    /// process's environment epoch, cached or not.
+    ///
+    /// MUTATION: return early from `EngineThread::drop` while the thread is
+    /// panicking (`plant-k8-P1.py`) and the epoch stays where it was.
+    #[test]
+    fn a_probe_that_fails_lets_go_of_the_engine_before_its_thread_ends() {
+        let before = web_environment_epoch();
+        let failed = std::panic::catch_unwind(|| {
+            let _engine = EngineThread::torn_down_on_drop();
+            panic!("a probe's assertion, failed after the engine was made");
+        });
+        assert!(failed.is_err(), "the probe failed");
+        assert_eq!(
+            web_environment_epoch(),
+            before + 1,
+            "the failed probe's thread forgot the cached environment on its way out"
+        );
+    }
+
+    /// RED (0.4.11 plan row 8) — **a session DirectComposition refuses is a named
+    /// skip, a missing runtime is one too, and any other refusal is not**: the
+    /// reasons name what was missing and its code, and a device refused for
+    /// another reason is left to fail the probe.
+    ///
+    /// MUTATION: answer a skip for every refusal of the device in `cannot_host`
+    /// and the `E_FAIL` row fails.
+    #[test]
+    fn a_session_without_a_compositor_is_a_named_skip_and_another_refusal_is_not() {
+        use windows::Win32::Foundation::E_FAIL;
+
+        let denied = cannot_host(Ok(()), Err(E_ACCESSDENIED.into())).expect("a named skip");
+        assert!(
+            denied.contains("DirectComposition") && denied.contains("0x80070005"),
+            "{denied}"
+        );
+        assert_eq!(
+            cannot_host(Ok(()), Err(E_FAIL.into())),
+            None,
+            "another refusal is the probe's failure to report, not a skip"
+        );
+        assert_eq!(
+            cannot_host(Ok(()), Ok(())),
+            None,
+            "a machine that can host one"
+        );
+        let missing = cannot_host(Err("not installed".to_owned()), Ok(())).expect("a named skip");
+        assert!(
+            missing.contains("WebView2 runtime") && missing.contains("not installed"),
+            "{missing}"
+        );
+    }
+
     /// The visible WebView2 top-level windows of the browser process `process` that intersect a
     /// monitor.
     ///
@@ -4263,6 +4424,36 @@ mod webview2_runtime_probe {
             .unwrap_or_default()
     }
 
+    /// **A host its probe closes however the pass ends**, before the window it
+    /// was given is destroyed (the window is made first, so it goes last): the
+    /// close is the drop, which a failed assertion part-way through a pass runs
+    /// too. A green pass then turns the pump ([`settle`]) — the controller goes on
+    /// posting to this thread for a moment after it is closed, and a window
+    /// destroyed under those messages is where a probe crashes instead of
+    /// failing — which the drop does not: a wait only an implicit call runs is one
+    /// the timing census cannot see.
+    struct ClosingHost(WebHost);
+
+    impl std::ops::Deref for ClosingHost {
+        type Target = WebHost;
+
+        fn deref(&self) -> &WebHost {
+            &self.0
+        }
+    }
+
+    impl std::ops::DerefMut for ClosingHost {
+        fn deref_mut(&mut self) -> &mut WebHost {
+            &mut self.0
+        }
+    }
+
+    impl Drop for ClosingHost {
+        fn drop(&mut self) {
+            self.0.close();
+        }
+    }
+
     /// What one pass of the probe measured.
     struct Pass {
         /// The last name the document gave itself, which is where the page
@@ -4291,7 +4482,7 @@ mod webview2_runtime_probe {
         let window = HiddenWindow::open();
         let asked: Rc<RefCell<Vec<(String, bool)>>> = Rc::new(RefCell::new(Vec::new()));
         let log = Rc::clone(&asked);
-        let mut host = WebHost::new(
+        let mut host = ClosingHost(WebHost::new(
             Box::new(|_| WebNavigationVerdict::Proceed),
             Box::new(move |candidate| {
                 let allowed = allow(candidate);
@@ -4303,7 +4494,7 @@ mod webview2_runtime_probe {
                 }
             }),
             Box::new(|| {}),
-        );
+        ));
         let mut seen = Vec::new();
         admitted::<doors::WebEnvironment, _>(|token| host.request_environment(token, profile, 1))
             .expect("admitted on the window thread")
@@ -4348,10 +4539,7 @@ mod webview2_runtime_probe {
         // navigation has completed, so the pump is turned for a while longer
         // rather than for another event.
         pump_for(&host, &mut seen, Duration::from_secs(2));
-        host.close();
-        // The controller goes on posting to this thread for a moment after it
-        // is closed, and a window destroyed under those messages is where a
-        // probe crashes instead of failing.
+        drop(host);
         settle();
         let asked = asked.borrow().clone();
         Pass {
@@ -4376,10 +4564,9 @@ mod webview2_runtime_probe {
     fn a_parked_spare_is_hidden_and_warms_off_every_monitor() {
         use crate::admission::{Role, admitted, doors, enter_window_thread, loop_running, role};
 
-        webview2_runtime_version().expect("a WebView2 runtime on this machine");
-        unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }
-            .ok()
-            .expect("an apartment for the engine's callbacks");
+        let Some(engine) = EngineThread::enter() else {
+            return;
+        };
         if role() != Role::Window {
             assert!(enter_window_thread());
             assert!(loop_running());
@@ -4399,11 +4586,11 @@ mod webview2_runtime_probe {
             "the spare parent intersects a monitor: {parent_rect:?}"
         );
 
-        let mut host = WebHost::new(
+        let mut host = ClosingHost(WebHost::new(
             Box::new(|_| WebNavigationVerdict::Proceed),
             Box::new(|_| WebRequestVerdict::Allow),
             Box::new(|| {}),
-        );
+        ));
         let mut seen = Vec::new();
         admitted::<doors::WebEnvironment, _>(|token| {
             host.request_environment(token, &profile.0, 1)
@@ -4448,11 +4635,11 @@ mod webview2_runtime_probe {
         let browser = host.browser_process_id();
         assert_ne!(browser, 0, "the engine names its browser process");
         let offenders = visible_engine_windows_of(browser);
-        host.close();
+        drop(host);
         settle();
         // The cached environment owns COM interfaces too. Release it while this apartment is
-        // still alive and pumping, as the older real-engine probe below does after its passes.
-        forget_web_environment();
+        // still alive and pumping ([`EngineThread`]).
+        drop(engine);
         settle();
         assert_eq!(
             initial_visibility,
@@ -4483,10 +4670,9 @@ mod webview2_runtime_probe {
     #[test]
     #[ignore = "needs a WebView2 runtime, a window and a message pump: run it with --ignored"]
     fn a_local_page_reaches_only_its_own_folder() {
-        webview2_runtime_version().expect("a WebView2 runtime on this machine");
-        unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }
-            .ok()
-            .expect("an apartment for the engine's callbacks");
+        let Some(engine) = EngineThread::enter() else {
+            return;
+        };
 
         let scratch = Scratch::make("tree");
         let profile = Scratch::make("profile");
@@ -4610,12 +4796,10 @@ mod webview2_runtime_probe {
             viewer.asked.len()
         );
 
-        // **The environment is let go of before the apartment is.** It is
-        // cached on this thread, so a thread that ended with it still cached
-        // would release a COM object into an apartment that had already gone —
-        // which is a crash and not a failure, and says nothing about the rule
-        // this probe is here to measure.
-        forget_web_environment();
+        // **The environment is let go of before the apartment is** — and
+        // before the scratch folders the browser was given are removed
+        // ([`EngineThread`]).
+        drop(engine);
         settle();
     }
 }
