@@ -23501,7 +23501,7 @@ fn deliver_attention(
             // session's own start first of all (0.4.11 plan row 19), a submitted prompt as much as
             // a finished turn — so its end is no failed resume. All but a session end nobody is
             // known to have chosen, which a resume the vendor refused sends too.
-            if asks.session.is_none_or(attention_map::SessionStep::speaks) {
+            if !matches!(asks.session, Some(attention_map::SessionStep::EndedUnsaid)) {
                 leaf.agent.spoke();
             }
             // What the pane's program makes it, asked once for the accounts below.

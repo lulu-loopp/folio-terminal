@@ -960,15 +960,6 @@ pub(crate) enum SessionStep {
     EndedUnsaid,
 }
 
-impl SessionStep {
-    /// **Whether the arrival shows the pane's agent ran** (`AgentAccount::spoke`): every one but an
-    /// end nobody is known to have chosen, which a resume the vendor refused also sends.
-    #[must_use]
-    pub(crate) fn speaks(self) -> bool {
-        !matches!(self, Self::EndedUnsaid)
-    }
-}
-
 /// The [`SESSION_EDGES`] row a `<family>:<event>` names, if this build knows one.
 #[must_use]
 pub(crate) fn session_edge(family: &str, event: &str) -> Option<&'static SessionEdge> {

@@ -1246,8 +1246,8 @@ impl AgentAccount {
 
     /// **A hook spoke from this pane**, whatever it said (review N3): a resumed agent that was
     /// heard from at all ran, so its end is no failed resume. Every arrival speaks but a session
-    /// end nobody is known to have chosen ([`attention_map::SessionStep::speaks`]), which a resume
-    /// the vendor refused also sends (row 19).
+    /// end nobody is known to have chosen ([`attention_map::SessionStep::EndedUnsaid`]), which a
+    /// resume the vendor refused also sends (row 19).
     pub(crate) fn spoke(&mut self) {
         if let Some(resumed) = self.resumed.as_mut() {
             resumed.heard = true;
