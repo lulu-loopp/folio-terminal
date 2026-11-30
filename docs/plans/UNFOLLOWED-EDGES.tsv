@@ -10186,7 +10186,7 @@ crates/bt-platform/src/macos_notify.rs	bt-platform crate::macos_notify::Notifier
 crates/bt-platform/src/macos_notify.rs	bt-platform crate::macos_notify::NotifierShared::take_refusal	Ambiguous	take	1	
 crates/bt-platform/src/macos_notify.rs	bt-platform crate::macos_notify::Taskbar::set_progress	Ambiguous	dockTile	1	
 crates/bt-platform/src/macos_notify.rs	bt-platform crate::macos_notify::Taskbar::set_progress	Ambiguous	setBadgeLabel	2	
-crates/bt-platform/src/macos_notify.rs	bt-platform crate::macos_notify::application_is_active	Ambiguous	isActive	1	
+crates/bt-platform/src/macos_notify.rs	bt-platform crate::macos_notify::application_is_active	Ambiguous	isActive	1	2026-11-30: T-MACOS-PUT-AWAY-FOLLOW-UPS (0.4.11 plan row 15, review M1, 2026-11-30), part (c): -[NSApplication isActive] on the shared application, read once a turn at the window-place sample to choose the Dock's bounce or the desktop message; a property read, no wait
 crates/bt-platform/src/macos_notify.rs	bt-platform crate::macos_notify::flash_window	Ambiguous	requestUserAttention	1	
 crates/bt-platform/src/macos_notify.rs	bt-platform crate::macos_notify::stop_flashing_window	Ambiguous	cancelUserAttentionRequest	1	
 crates/bt-platform/src/macos_notify.rs	bt-platform crate::macos_notify::taskbar_is_auto_hidden	Ambiguous	and_then	2	
