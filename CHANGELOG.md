@@ -6,7 +6,9 @@ All notable changes to Folio are recorded here. The format follows
 
 ## Unreleased
 
-Nothing yet.
+### Fixed
+
+- On macOS, Cmd+H hides Folio and Option+Cmd+H hides the other applications, as the Hide Folio and Hide Others items of the Folio menu now show. <!-- zh: 在 macOS 上，Cmd+H 隐藏 Folio，Option+Cmd+H 隐藏其他应用；Folio 菜单中的「隐藏 Folio」和「隐藏其他」现在标出了这两个快捷键。 -->
 
 ## 0.4.10-preview — 2026-11-25
 
