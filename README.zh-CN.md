@@ -24,8 +24,11 @@ Folio 是一个开源的 Windows 和 macOS 终端。公式在命令输出中原�
 **macOS**——从[发布页](https://github.com/lulu-loopp/folio-terminal/releases)下载 DMG，将 **Folio** 拖入 Applications。需要 Apple silicon Mac，macOS 14 及以上。也可以用 Homebrew：
 
 ```sh
+brew trust lulu-loopp/folio
 brew install --cask lulu-loopp/folio/folio
 ```
+
+第一行用于 Homebrew 7 及以后的版本：第三方 tap 须先信任才会加载；旧版 Homebrew 没有这条命令，也不需要它。
 
 Windows 上也可以用 winget：
 
