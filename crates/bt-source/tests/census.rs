@@ -1449,10 +1449,11 @@ const SUCCESSOR_MOVES: [&str; 3] = ["await_successor", "successor_mut", "take_su
 /// the shell through the one lend (`try_wait`, `take_birth_fallback` on what `pty_mut` lent) — and
 /// every access row is one of today's lends kept as they stood: `pty_mut` in the reaper and the two
 /// resize roads, and the two destructures of the input roads. The functions that touch it other
-/// than by reading are these seventeen (§2's 20 → 16: D10 folded the owed-resize roads; E5 kept
-/// the successor's three on the record; 0.4.11 plan row 19 added `take_the_seat`, where a successor
-/// taking a pane's seat retires the shell it replaces). And `TerminalPane.successor`'s every non-read site is in the
-/// pane's three methods that move it (the record's until O-5b moved the successor to the pane).
+/// than by reading are these seventeen: §2's 20, less D10's folded owed-resize roads, with E5's
+/// three successor moves kept on the record (16), and `take_the_seat`, where a successor taking a
+/// pane's seat retires the shell it replaces (0.4.11 plan row 19). And `TerminalPane.successor`'s
+/// every non-read site is in the pane's three methods that move it (the record's until O-5b moved
+/// the successor to the pane).
 ///
 /// MUTATION: `leaf.life.phase = Phase::Kept` written in `keep_face` (an assign row);
 /// `match &mut leaf.life.phase` in the reaper (an unlisted access row); `leaf.successor =
@@ -1631,8 +1632,9 @@ fn the_drain_reads_no_view_field() {
 /// expired, its shell retired), `expire_leaf_attention` (that expiry, per leaf),
 /// `TabState::retire_all_shells` (a window's teardown) and `take_the_seat` (a successor taking the
 /// pane's seat retires the shell it replaces, 0.4.11 plan row 19) — are the session's turn and
-/// nobody else's: they walk the record through the session accessors (`leaves_mut`, one leaf lent), so
-/// the census has no row of any column of any `TermView` fact, nor of the nest
+/// nobody else's: the first three walk the record through the session accessors (`leaves_mut`,
+/// one leaf lent), and `take_the_seat` is handed the sessions' map and takes the replaced leaf
+/// out of it, so the census has no row of any column of any `TermView` fact, nor of the nest
 /// `TerminalPane.view`, whose function is one of them. A road that took the pane to end it
 /// (`panes_mut`) and read what the view holds would show as such a row. Each road's own rows are
 /// asserted present, so a renamed road cannot pass by matching nothing. The behaviour half — the

@@ -31,7 +31,7 @@
 //!   It can fire while the system is ending the agent, which would clear the record and autosave
 //!   the loss before the shutdown's own question arrives, so its `other` is read as nobody's act.
 //!   Its `prompt_input_exit` — a typed `/exit` — is the person ending the agent, and clears the
-//!   record it names at once ([`AgentAccount::left`]); its `clear` and `resume` move the agent to
+//!   record it names at once ([`AgentAccount::ended`]); its `clear` and `resume` move the agent to
 //!   another session, which the next `SessionStart` names, and leave the record to it.
 //!
 //! # What a restore does with it
@@ -101,7 +101,7 @@ use bt_persist::{AgentLaunchV1, AgentRecordV1};
 use bt_platform::HostPlatform;
 use bt_term::{CommandMark, CommandMarkId};
 
-use crate::attention_map;
+use crate::attention_map::{self, SessionEnded};
 use crate::profiles;
 
 /// **How one vendor's CLI is told to resume one session** — read off its own `--help`.
@@ -1104,7 +1104,7 @@ struct Resumed {
     hand_back: Option<String>,
     /// The folder the hand-back's shell is born in: the resumed session's, which every hook of the
     /// run keeps ([`AgentAccount::hear`]), held here because a person's `/exit` clears the record
-    /// before the reaper sees the exit ([`AgentAccount::left`]).
+    /// before the reaper sees the exit ([`AgentAccount::ended`]).
     folder: PathBuf,
     /// The vendor's title, for the failure line.
     title: &'static str,
@@ -1121,6 +1121,19 @@ pub(crate) struct AgentAccount {
     /// A shell is being born in this pane's place after its resumed agent ended
     /// ([`crate::runtime`]'s hand-back): the pane holds its tab until it lands.
     handing_back: bool,
+    /// **The session starts heard from this pane whose end has not been** ([`Self::started`],
+    /// [`Self::ended`]), oldest first: what tells a late end of a session from the end of the
+    /// same session's next run.
+    open_starts: Vec<OpenStart>,
+}
+
+/// **One session start heard from a pane, its end not yet heard**: the vendor's, the session's
+/// id, and the shell command it was heard in (`None` for the pane's own agent).
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct OpenStart {
+    family: &'static str,
+    id: String,
+    command: Option<CommandMarkId>,
 }
 
 /// **What the end of a pane's own child asks of the pane.**
@@ -1177,6 +1190,7 @@ impl AgentAccount {
                     title: vendor(&resume.record.vendor).map_or("", |vendor| vendor.title),
                 }),
                 handing_back: false,
+                open_starts: Vec::new(),
             },
             _ => Self::default(),
         }
@@ -1287,21 +1301,49 @@ impl AgentAccount {
     /// names no session at all since row 74: its hook reads `-p` on its parent's command line
     /// ([`LaunchRead::Headless`]) and sends none.
     pub(crate) fn hear(&mut self, vendor: &Vendor, heard: &Heard, child: Child<'_>) -> bool {
-        if !heard.is_well_formed() {
+        self.take(vendor, heard, child).unwrap_or(false)
+    }
+
+    /// **A session of `vendor`'s started in this pane** (0.4.11 plan row 19): heard as a turn's end
+    /// is ([`Self::hear`]), and kept open until its end is heard ([`Self::ended`]). Answers whether
+    /// the record changed.
+    ///
+    /// A start of the session already open in the same command — a compaction's — opens nothing
+    /// more. A start of another session closes the other sessions' starts: an end that has not
+    /// reached the window by the time another session began is lost, or so late that it names
+    /// nothing the pane records, and the pane's record is guarded by its id from it either way. So
+    /// the list holds one session's starts, one per run of it.
+    pub(crate) fn started(&mut self, vendor: &Vendor, heard: &Heard, child: Child<'_>) -> bool {
+        let Some(changed) = self.take(vendor, heard, child) else {
             return false;
+        };
+        let start = OpenStart {
+            family: vendor.family,
+            id: heard.id.clone(),
+            command: self.command,
+        };
+        self.open_starts
+            .retain(|open| open.family == start.family && open.id == start.id);
+        if !self.open_starts.contains(&start) {
+            self.open_starts.push(start);
+        }
+        changed
+    }
+
+    /// [`Self::hear`]'s answer, or `None` when the hook was refused.
+    fn take(&mut self, vendor: &Vendor, heard: &Heard, child: Child<'_>) -> Option<bool> {
+        if !heard.is_well_formed() {
+            return None;
         }
         let command = match child {
             Child::Agent(own) if own.family == vendor.family => None,
-            Child::Agent(_) => return false,
-            Child::Shell(marks) => match self.command_heard_in(marks) {
-                Some(command) => Some(command),
-                None => return false,
-            },
+            Child::Agent(_) => return None,
+            Child::Shell(marks) => Some(self.command_heard_in(marks)?),
         };
         let same_run = self.command == command;
         let kept = self.record.as_ref().filter(|_| same_run);
         if kept.is_some_and(|kept| kept.vendor != vendor.family) {
-            return false;
+            return None;
         }
         let record = match kept {
             Some(kept) => AgentRecordV1 {
@@ -1314,19 +1356,44 @@ impl AgentAccount {
         let changed = self.record.as_ref() != Some(&record) || self.command != command;
         self.record = Some(record);
         self.command = command;
-        changed
+        Some(changed)
     }
 
-    /// **The person left the pane's agent** (`/exit`, `SessionEnd`'s `prompt_input_exit`; 0.4.11
-    /// plan row 19): the record of the session that ended is cleared now, rather than at the exit
-    /// the reaper sees a moment later, so a system's end between the two does not bring back an
-    /// agent somebody ended. Answers whether the record changed.
+    /// **A session of `vendor`'s ended in this pane, by the person's act** (0.4.11 plan row 19):
+    /// the oldest start of that session still open is closed, and when the person left the agent
+    /// (`/exit`, `SessionEnd`'s `prompt_input_exit`) the record of the session that ended is
+    /// cleared now, rather than at the exit the reaper sees a moment later, so a system's end
+    /// between the two does not bring back an agent somebody ended. Answers whether the record
+    /// changed.
     ///
-    /// Only the pane's own agent's end, of the session the record names: a pane whose program is
-    /// another vendor's, a shell whose recorded command has ended, and a session that is not the
-    /// recorded one — an end that reached the window after the next agent's start — clear
-    /// nothing.
-    pub(crate) fn left(&mut self, vendor: &Vendor, session: &str, child: Child<'_>) -> bool {
+    /// Only the pane's own agent's end, of the session the record names, and of its last run: a
+    /// pane whose program is another vendor's, a shell whose recorded command has ended, a session
+    /// that is not the recorded one — an end that reached the window after another session's
+    /// start — and an end of the recorded session while a newer start of it is still open — the
+    /// end of a run that `/exit`ed, reaching the window after a typed `claude` had resumed the
+    /// same session again — clear nothing.
+    pub(crate) fn ended(
+        &mut self,
+        vendor: &Vendor,
+        how: SessionEnded,
+        session: &str,
+        child: Child<'_>,
+    ) -> bool {
+        if let Some(at) = self
+            .open_starts
+            .iter()
+            .position(|open| open.family == vendor.family && open.id == session)
+        {
+            self.open_starts.remove(at);
+        }
+        if how != SessionEnded::Left
+            || self
+                .open_starts
+                .iter()
+                .any(|open| open.family == vendor.family && open.id == session)
+        {
+            return false;
+        }
         let ours = match child {
             Child::Agent(own) => own.family == vendor.family,
             Child::Shell(marks) => self
@@ -1376,7 +1443,7 @@ impl AgentAccount {
     /// **The pane's own child ended by itself** — not by the system's end of the session, which
     /// keeps everything. What that asks of the pane, and the record is cleared in every case. A
     /// resumed agent that spoke hands its shell back in the resumed session's folder, whether its
-    /// record is still there or the person's `/exit` already cleared it ([`Self::left`]).
+    /// record is still there or the person's `/exit` already cleared it ([`Self::ended`]).
     pub(crate) fn child_ended(&mut self) -> Ended {
         let record = self.record.take();
         self.command = None;

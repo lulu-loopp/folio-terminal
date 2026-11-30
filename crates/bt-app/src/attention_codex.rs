@@ -155,9 +155,12 @@ const SESSION_START_EVENT: &str = "SessionStart";
 const SESSION_START: &str = "session-start";
 
 /// **Every entry an install writes**: the event it hangs on and the row it speaks for, in the order
-/// they are written. codex keys the person's approval of a hook by its event and its place (R16),
-/// so the `SessionStart` group row 19 adds, under an event of its own, moves no group of `Stop`'s,
-/// and the `Stop` entry an earlier Folio wrote keeps the approval it has.
+/// they are written. codex records the person's trust of a hook under a key of its file, event and
+/// place (`file:<path>:<event>:<group>:<handler>`, R16) against the hook's current hash, and holds
+/// a new or changed hook for review, skipped until it is trusted (codex's hooks page). So the
+/// `SessionStart` group row 19 adds waits for one review, and, under an event of its own, it moves
+/// no group of `Stop`'s: the `Stop` entry an earlier Folio wrote keeps its key, its hash and the
+/// trust it has.
 const HOOK_ROWS: [(&str, &str); 2] = [(STOP_EVENT, STOP), (SESSION_START_EVENT, SESSION_START)];
 
 /// **How long codex lets Folio's hook run, in seconds.** The verb reads its payload for at most a

@@ -552,7 +552,7 @@ pub(crate) fn asks_of(installed: &[crate::attention::MappingRow], message: &Mess
         session: attention_map::session_edge(&message.family, &message.event).map(|row| match row
             .edge
         {
-            attention_map::Edge::Start(_) => attention_map::SessionStep::Started,
+            attention_map::Edge::Start { .. } => attention_map::SessionStep::Started,
             attention_map::Edge::End { .. } => message
                 .ended
                 .as_ref()
@@ -710,15 +710,21 @@ pub(crate) fn run_verb(call: Result<crate::cli::AttentionCall, crate::cli::Atten
     let call = match call {
         Ok(call) => call,
         Err(fault) => {
-            report(&refusal_text(&fault));
+            let text = refusal_text(&fault);
             return match fault {
-                crate::cli::AttentionFault::NothingAsked => 0,
-                _ => 2,
+                crate::cli::AttentionFault::NothingAsked => {
+                    report(&text);
+                    0
+                }
+                _ => {
+                    refuse(text);
+                    2
+                }
             };
         }
     };
     let Some((family, event)) = split_event(&call.event) else {
-        report(&refusal_text(&crate::cli::AttentionFault::ExtraEvent(
+        refuse(refusal_text(&crate::cli::AttentionFault::ExtraEvent(
             call.event.clone(),
         )));
         return 2;
@@ -727,7 +733,7 @@ pub(crate) fn run_verb(call: Result<crate::cli::AttentionCall, crate::cli::Atten
         || attention_map::turn_end(family, event).is_some()
         || attention_map::session_edge(family, event).is_some();
     if !known {
-        report(&format!(
+        refuse(format!(
             "folio attention: this build has no mapping for {}\n\n{}",
             call.event,
             usage_text()
@@ -832,9 +838,11 @@ pub(crate) fn message_for(
         .filter(|words| words_are_quotable(words));
     // And the session, if — and only if — a turn-end row (row 195) or a session start (0.4.11
     // plan row 19) declared where it is named, the family is one this build resumes, and what the
-    // payload holds is well-formed.
+    // payload holds is well-formed — and a start inside the pane's agent (a subagent's, a
+    // teammate's) names none of the pane's.
     let resume = Some(attention_map::names_a_session(family, event))
         .filter(|_| crate::agent_resume::vendor(family).is_some())
+        .filter(|_| !a_nested_start(family, event, payload))
         .and_then(|declared| heard(declared, payload));
     // And whether the turn was another client's (row 75, review N1): by the same check the
     // session's is, so the two can never come to disagree about which turns are the pane's.
@@ -859,6 +867,25 @@ pub(crate) fn message_for(
         another_client,
         ended,
     }
+}
+
+/// **Whether a session start is a subagent's or a teammate's inside the pane's agent**: its row
+/// declares the field that says so, and the payload holds it (row 19, the review's N3).
+#[must_use]
+fn a_nested_start(family: &str, event: &str, payload: Option<&serde_json::Value>) -> bool {
+    let Some(attention_map::SessionEdge {
+        edge: attention_map::Edge::Start {
+            nested: Some(field),
+            ..
+        },
+        ..
+    }) = attention_map::session_edge(family, event)
+    else {
+        return false;
+    };
+    payload
+        .and_then(|payload| payload.get(*field))
+        .is_some_and(|value| !value.is_null())
 }
 
 /// **The session an end names and whose act it was**, or `None` at every step: an edge that is no
@@ -1116,9 +1143,18 @@ fn refusal_text(fault: &crate::cli::AttentionFault) -> String {
     }
 }
 
-/// Onto whatever console started this process, and nowhere else if there is none.
+/// Onto whatever console started this process, and nowhere else if there is none: the answer to
+/// `folio attention` asked nothing.
 fn report(text: &str) {
     bt_platform::write_to_console(text);
+}
+
+/// **A call the verb refuses is said on standard error** (0.4.11 plan row 19, the review's N2):
+/// a hook's standard output is the agent's to read — what Claude Code's and codex's
+/// `SessionStart` print is added to the model's context — so a refusal on it would be read as
+/// part of the conversation.
+fn refuse(text: String) {
+    crate::diagnostics::stderr_line(text);
 }
 
 #[cfg(test)]

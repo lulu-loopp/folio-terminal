@@ -841,15 +841,20 @@ pub(crate) const SESSION_EDGES: &[SessionEdge] = &[
     // the common fields `session_id` and `cwd` (code.claude.com/docs/en/hooks, SessionStart). Every
     // source names the session the agent is in from now on, so each is read the one way: a new id
     // (`/clear`, `/resume`, a fork) replaces the pane's, and the same id (a compaction) changes
-    // nothing.
+    // nothing. A start whose payload carries the common `agent_id` ("Unique identifier for the
+    // subagent or in-process teammate the hook fires in") is a subagent's or a teammate's, not
+    // the pane's agent's, and names no session of the pane's.
     SessionEdge {
         family: CLAUDE_CODE,
         event: "SessionStart",
-        edge: Edge::Start(Resume::Fields {
-            id: "session_id",
-            cwd: "cwd",
-            only_client: None,
-        }),
+        edge: Edge::Start {
+            resume: Resume::Fields {
+                id: "session_id",
+                cwd: "cwd",
+                only_client: None,
+            },
+            nested: Some("agent_id"),
+        },
         nowhere: Nowhere::Says,
     },
     // "Runs when a Claude Code session ends", its `reason` one of `clear` ("Session cleared with
@@ -870,19 +875,25 @@ pub(crate) const SESSION_EDGES: &[SessionEdge] = &[
         nowhere: Nowhere::Says,
     },
     // **codex's `SessionStart` hook**, quoted from upstream at `rust-v0.166.0`
-    // (`codex-rs/hooks/schema/generated/session-start.command.input.schema.json`, the same at
-    // `rust-v0.148.0`, the first codex Folio installs a hook on): `session_id`, `cwd`, `source`
-    // (`startup`, `resume`, `clear`, `compact`, `fork`), `model`, `permission_mode`,
-    // `transcript_path` and `hook_event_name`, all required. `session_id` is the thread
-    // `codex resume <id>` takes, as its `Stop` hook's is.
+    // (`codex-rs/hooks/schema/generated/session-start.command.input.schema.json`): `session_id`,
+    // `cwd`, `source` (`startup`, `resume`, `clear`, `compact`, `fork`), `model`,
+    // `permission_mode`, `transcript_path` and `hook_event_name`, all required. At `rust-v0.148.0`,
+    // the first codex Folio installs a hook on, the schema has the same fields and its `source`
+    // has no `fork` yet; `source` is not read. `session_id` is the thread `codex resume <id>`
+    // takes, as its `Stop` hook's is. A subagent's start carries its parent's session id (codex's
+    // hooks page: "Subagent hooks use the parent session id"), so it names the pane's own session
+    // and needs no guard.
     SessionEdge {
         family: CODEX,
         event: "session-start",
-        edge: Edge::Start(Resume::Fields {
-            id: "session_id",
-            cwd: "cwd",
-            only_client: None,
-        }),
+        edge: Edge::Start {
+            resume: Resume::Fields {
+                id: "session_id",
+                cwd: "cwd",
+                only_client: None,
+            },
+            nested: None,
+        },
         // codex runs its hooks in every session and shows a non-zero exit as a failed hook, as it
         // does for its `Stop`.
         nowhere: Nowhere::Quiet,
@@ -902,8 +913,13 @@ pub(crate) struct SessionEdge {
 /// **Which edge of a session one row is, and where its payload says what.**
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Edge {
-    /// The session begins, and the payload names it as a turn end's does ([`Resume`]).
-    Start(Resume),
+    /// The session begins, and the payload names it as a turn end's does (`resume`). `nested`
+    /// names the payload field whose presence says the start is a subagent's or a teammate's
+    /// inside the pane's agent, which names no session of the pane's.
+    Start {
+        resume: Resume,
+        nested: Option<&'static str>,
+    },
     /// The session ends: `id` names it, and `reason` says why, in the vendor's words. `left` are
     /// the reasons that are the person leaving the agent, which then exits; `moved` the reasons
     /// that are the person moving the agent to another session, which runs on. Any other reason
@@ -977,7 +993,7 @@ pub(crate) fn names_a_session(family: &str, event: &str) -> Resume {
         (
             _,
             Some(SessionEdge {
-                edge: Edge::Start(resume),
+                edge: Edge::Start { resume, .. },
                 ..
             }),
         ) => *resume,
