@@ -1449,9 +1449,11 @@ const SUCCESSOR_MOVES: [&str; 3] = ["await_successor", "successor_mut", "take_su
 /// the shell through the one lend (`try_wait`, `take_birth_fallback` on what `pty_mut` lent) — and
 /// every access row is one of today's lends kept as they stood: `pty_mut` in the reaper and the two
 /// resize roads, and the two destructures of the input roads. The functions that touch it other
-/// than by reading are these sixteen (§2's 20 → 16: D10 folded the owed-resize roads; E5 kept the
-/// successor's three on the record). And `TerminalPane.successor`'s every non-read site is in the
-/// pane's three methods that move it (the record's until O-5b moved the successor to the pane).
+/// than by reading are these seventeen: §2's 20, less D10's folded owed-resize roads, with E5's
+/// three successor moves kept on the record (16), and `take_the_seat`, where a successor taking a
+/// pane's seat retires the shell it replaces (0.4.11 plan row 19). And `TerminalPane.successor`'s
+/// every non-read site is in the pane's three methods that move it (the record's until O-5b moved
+/// the successor to the pane).
 ///
 /// MUTATION: `leaf.life.phase = Phase::Kept` written in `keep_face` (an assign row);
 /// `match &mut leaf.life.phase` in the reaper (an unlisted access row); `leaf.successor =
@@ -1556,8 +1558,9 @@ fn the_shell_life_is_one_fact_written_only_by_its_transitions() {
                 "crate::runtime::terminal",
                 "Runtime::insert_path_into_terminal"
             ),
+            ("crate::runtime::terminal", "take_the_seat"),
         ]),
-        "the life's sixteen writers"
+        "the life's seventeen writers"
     );
     let moves: BTreeSet<&str> = census
         .rows()
@@ -1625,11 +1628,13 @@ fn the_drain_reads_no_view_field() {
 /// RED (O-5b, ruling E10; the census half of the ownership contract's pin 1) — **a session ends
 /// without reading its view.**
 ///
-/// The three roads that end a pane's shell — `end_leaves_of` (a close: the attention it held
-/// expired, its shell retired), `expire_leaf_attention` (that expiry, per leaf) and
-/// `TabState::retire_all_shells` (a window's teardown) — are the session's turn and nobody
-/// else's: they walk the record through the session accessors (`leaves_mut`, one leaf lent), so
-/// the census has no row of any column of any `TermView` fact, nor of the nest
+/// The four roads that end a pane's shell — `end_leaves_of` (a close: the attention it held
+/// expired, its shell retired), `expire_leaf_attention` (that expiry, per leaf),
+/// `TabState::retire_all_shells` (a window's teardown) and `take_the_seat` (a successor taking the
+/// pane's seat retires the shell it replaces, 0.4.11 plan row 19) — are the session's turn and
+/// nobody else's: the first three walk the record through the session accessors (`leaves_mut`,
+/// one leaf lent), and `take_the_seat` is handed the sessions' map and takes the replaced leaf
+/// out of it, so the census has no row of any column of any `TermView` fact, nor of the nest
 /// `TerminalPane.view`, whose function is one of them. A road that took the pane to end it
 /// (`panes_mut`) and read what the view holds would show as such a row. Each road's own rows are
 /// asserted present, so a renamed road cannot pass by matching nothing. The behaviour half — the
@@ -1639,10 +1644,11 @@ fn the_drain_reads_no_view_field() {
 /// `pane.view.card_skip` beside the retire, and its row is named.
 #[test]
 fn a_session_ends_without_reading_its_view() {
-    const ENDINGS: [&str; 3] = [
+    const ENDINGS: [&str; 4] = [
         "end_leaves_of",
         "expire_leaf_attention",
         "TabState::retire_all_shells",
+        "take_the_seat",
     ];
     let census = the_census();
     let name = |function: &str| function.split(' ').next().unwrap_or_default().to_owned();
@@ -2582,6 +2588,7 @@ fn each_life_transition_has_its_callers() {
             &[
                 "TabState::retire_all_shells",
                 "runtime::panes::end_leaves_of",
+                "runtime::terminal::take_the_seat",
             ],
         ),
         (

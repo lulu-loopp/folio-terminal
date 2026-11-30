@@ -808,6 +808,8 @@ impl Retirements {
 /// ends a pane in `bt-app` takes the session out of its leaf and hands it here; the session's
 /// `Drop` waits for nothing.
 pub fn retire_session(session: PtySession) {
+    #[cfg(any(test, feature = "test-shell"))]
+    let _ = RETIRED_ON_THIS_THREAD.try_with(|retired| retired.set(retired.get() + 1));
     retire_within(RETIREMENT_BUDGET, move || {
         let mut session = session;
         if let Err(error) = session.take_apart() {
@@ -816,6 +818,25 @@ pub fn retire_session(session: PtySession) {
             ));
         }
     });
+}
+
+#[cfg(any(test, feature = "test-shell"))]
+thread_local! {
+    /// The sessions this thread handed to [`retire_session`].
+    static RETIRED_ON_THIS_THREAD: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// **How many sessions this thread has handed to [`retire_session`]** — another crate's test's
+/// witness that a road which ends a pane's shell takes it through the door rather than dropping it
+/// (0.4.11 plan row 19: a hand-back's ended agent), where a stand-in session
+/// ([`PtySession::fake_exited`]) holds nothing whose drop would say a skipped door.
+#[cfg(any(test, feature = "test-shell"))]
+#[doc(hidden)]
+#[must_use]
+pub fn sessions_retired_on_this_thread() -> u64 {
+    RETIRED_ON_THIS_THREAD
+        .try_with(std::cell::Cell::get)
+        .unwrap_or(0)
 }
 
 /// The hand-over itself, as a function of what to run rather than of a session, so that "the
