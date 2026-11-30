@@ -505,11 +505,20 @@ fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 fn download(folder: &Folder, path: &str, name: &str) -> PathBuf {
+    download_if_published(folder, path, name)
+        .unwrap_or_else(|| panic!("{path}: the release page has no {name}"))
+}
+
+/// **A release file, or `None` when the page does not publish it** — GitHub
+/// answers a name the release does not carry with `404`, which the download
+/// door says in the words its own test pins (`http`'s `the server answered
+/// 404`). Any other failure is the probe's.
+fn download_if_published(folder: &Folder, path: &str, name: &str) -> Option<PathBuf> {
     use crate::https_download::{
-        DOWNLOAD_FLOOR_BYTES, DOWNLOAD_IDLE_TIMEOUT, DownloadMonitor, HttpsDownload,
+        DOWNLOAD_FLOOR_BYTES, DOWNLOAD_IDLE_TIMEOUT, DownloadMonitor, DownloadStage, HttpsDownload,
     };
     let monitor = std::sync::Arc::new(DownloadMonitor::new(|| {}));
-    crate::http::https_download(&HttpsDownload {
+    match crate::http::https_download(&HttpsDownload {
         host: "github.com",
         path,
         user_agent: AGENT,
@@ -519,9 +528,25 @@ fn download(folder: &Folder, path: &str, name: &str) -> PathBuf {
         idle_timeout: DOWNLOAD_IDLE_TIMEOUT,
         floor: DOWNLOAD_FLOOR_BYTES,
         monitor: &monitor,
-    })
-    .unwrap_or_else(|error| panic!("{path}: {error:?}"))
-    .path
+    }) {
+        Ok(downloaded) => Some(downloaded.path),
+        Err(error)
+            if error.stage == DownloadStage::Status
+                && error.reason == "the server answered 404" =>
+        {
+            None
+        }
+        Err(error) => panic!("{path}: {error:?}"),
+    }
+}
+
+/// A release version's three numbers.
+fn version_triple(version: &str) -> [u32; 3] {
+    let numbers: Vec<u32> = version
+        .split('.')
+        .map(|number| number.parse().expect("a version's numbers"))
+        .collect();
+    numbers.try_into().expect("three numbers")
 }
 
 fn latest_tag() -> String {
@@ -539,6 +564,11 @@ fn latest_tag() -> String {
 }
 
 pub fn the_released_windows_assets_carry_an_identity_oid() {
+    use bt_winres::release_statement::{
+        KeySet, OfferedRelease, SIGNATURE_FILE, STATEMENT_FILE, WINDOWS_X64, archive_members,
+        verify_statement,
+    };
+
     let tag = std::env::var("BT_TRUST_RELEASE_TAG")
         .ok()
         .filter(|tag| !tag.is_empty())
@@ -549,20 +579,77 @@ pub fn the_released_windows_assets_carry_an_identity_oid() {
         .next()
         .unwrap()
         .to_owned();
-    let archive_name = format!("folio-{version}-windows-x64.zip");
+    let running = env!("CARGO_PKG_VERSION");
+    let base = format!("/{REPOSITORY}/releases/download/{tag}");
     let folder = Folder::new("release");
-    let sums = download(
-        &folder,
-        &format!("/{REPOSITORY}/releases/download/{tag}/SHA256SUMS.txt"),
-        "SHA256SUMS.txt",
+    let sums = download(&folder, &format!("{base}/SHA256SUMS.txt"), "SHA256SUMS.txt");
+
+    // ── what vouches for the release: its statement, or (before it) nothing but Authenticode ──
+    let statement = download_if_published(&folder, &format!("{base}/{STATEMENT_FILE}"), STATEMENT_FILE)
+        .map(|statement| {
+            let signature = download(&folder, &format!("{base}/{SIGNATURE_FILE}"), SIGNATURE_FILE);
+            let verified = verify_statement(
+                &std::fs::read(statement).unwrap(),
+                &std::fs::read(signature).unwrap(),
+                &KeySet::EMBEDDED,
+                &[],
+            )
+            .unwrap_or_else(|refusal| {
+                panic!("E-6 {tag}: the release statement does not verify with the keys this build embeds: {refusal}")
+            });
+            verified
+                .vouches_for(&OfferedRelease {
+                    tag: &tag,
+                    version: &version,
+                    running,
+                })
+                .unwrap_or_else(|refusal| {
+                    panic!("E-6 {tag}: the statement does not vouch for this release to a copy of {running}: {refusal}")
+                });
+            verified
+        });
+    let (archive_name, authenticode) = match &statement {
+        Some(verified) => {
+            let said = verified.what_it_says();
+            let asset = verified
+                .asset_for(WINDOWS_X64)
+                .unwrap_or_else(|refusal| panic!("E-6 {tag}: {refusal}"));
+            eprintln!(
+                "E-6 {tag}: the release statement verifies (key {}) and lists {} for {WINDOWS_X64}; authenticode {}",
+                said.key, asset.name, said.authenticode
+            );
+            (asset.name.clone(), said.authenticode)
+        }
+        None => {
+            assert!(
+                version_triple(&version) < version_triple(running),
+                "E-6 {tag}: a release a copy of {running} would be offered publishes no {STATEMENT_FILE}, \
+                 so every copy from 0.4.10 on stops at the offer's first download"
+            );
+            eprintln!(
+                "E-6 {tag}: no {STATEMENT_FILE} on the page: a release from before the statement \
+                 (0.4.10 plan row 102), vouched for by its Authenticode signature alone"
+            );
+            (format!("folio-{version}-windows-x64.zip"), true)
+        }
+    };
+    // `package.ps1` (ruling R6): an archive packed without `-Sign` says so in its name, and
+    // `release-statement.ps1` writes `authenticode true` only when both files carry the signature.
+    let expected_name = if authenticode {
+        format!("folio-{version}-windows-x64.zip")
+    } else {
+        format!("folio-{version}-windows-x64-unsigned.zip")
+    };
+    assert_eq!(
+        archive_name, expected_name,
+        "E-6 {tag}: authenticode {authenticode} names the archive"
     );
-    let archive = download(
-        &folder,
-        &format!("/{REPOSITORY}/releases/download/{tag}/{archive_name}"),
-        &archive_name,
-    );
+
+    // ── the archive: the published sums, and the statement's line and members ──
+    let archive = download(&folder, &format!("{base}/{archive_name}"), &archive_name);
     let sums = std::fs::read_to_string(sums).unwrap();
-    let digest = sha256_hex(&std::fs::read(&archive).unwrap());
+    let bytes = std::fs::read(&archive).unwrap();
+    let digest = sha256_hex(&bytes);
     assert!(
         sums.lines().any(|line| {
             let mut fields = line.split_whitespace();
@@ -572,6 +659,20 @@ pub fn the_released_windows_assets_carry_an_identity_oid() {
         }),
         "{archive_name} does not match SHA256SUMS.txt"
     );
+    if let Some(verified) = &statement {
+        verified
+            .asset_matches(WINDOWS_X64, &digest, bytes.len() as u64)
+            .unwrap_or_else(|refusal| panic!("E-6 {tag}: {refusal}"));
+        let members = archive_members(&bytes, &bt_winres::release_manifest::archive_root(&version))
+            .unwrap_or_else(|refusal| panic!("E-6 {tag}: {refusal}"));
+        verified
+            .members_match(WINDOWS_X64, &members)
+            .unwrap_or_else(|refusal| panic!("E-6 {tag}: {refusal}"));
+        eprintln!(
+            "E-6 {tag}: {archive_name} and its {} members are the statement's",
+            members.len()
+        );
+    }
     let tar = std::path::Path::new(&std::env::var("SystemRoot").unwrap())
         .join("System32")
         .join("tar.exe");
@@ -584,9 +685,50 @@ pub fn the_released_windows_assets_carry_an_identity_oid() {
         .unwrap();
     assert!(status.success(), "tar -xf {status}");
     let root = folder.0.join(format!("folio-{version}"));
-
     let exe = root.join("folio.exe");
-    let identity = expectation_of(&exe, &Policy::System);
+    let msix = root.join("folio.msix");
+
+    // ── Authenticode, as the statement says it stands ──
+    if !authenticode {
+        for file in [&exe, &msix] {
+            assert_eq!(
+                signature(file, &Policy::System).map(drop),
+                Err(Refusal::Unsigned),
+                "E-6 {tag}: authenticode false, so {} carries no signature",
+                file.display()
+            );
+        }
+        eprintln!(
+            "E-6 {tag}: folio.exe and folio.msix carry no signature, as authenticode false says \
+             (a copy reading the staged folio.exe says Windows may warn)"
+        );
+    } else if signature(&exe, &Policy::System) == Err(Refusal::Revoked) {
+        crate::probe_skip::skipped(&format!(
+            "the Authenticode half on {tag}: Windows reports folio.exe's signing certificate \
+             revoked, so its identity OID cannot be read from it. No update decision rests on it \
+             (the statement vouches, 0.4.10 row 102 R4; a copy reading it says Windows may warn). \
+             Set BT_TRUST_RELEASE_TAG to a signed release whose certificate stands to measure it"
+        ));
+    } else {
+        the_signed_files_carry_our_identity(&tag, &exe, &msix);
+    }
+
+    // ── the two Microsoft sidecars are Microsoft's in every release ──
+    for sidecar in ["conpty.dll", "OpenConsole.exe"] {
+        let answer = crate::trust::verify_sidecar(&root.join(sidecar));
+        eprintln!(
+            "E-6 {tag}: {sidecar}: {:?}",
+            answer.as_ref().map(|signed| signed.stamped_at)
+        );
+        answer.unwrap_or_else(|refusal| panic!("{sidecar}: {refusal}"));
+    }
+}
+
+/// **E-6's Authenticode half on a signed release**: `folio.exe` carries an
+/// identity-validation OID and passes every step against itself under the
+/// system policy, and `folio.msix` passes the package's.
+fn the_signed_files_carry_our_identity(tag: &str, exe: &Path, msix: &Path) {
+    let identity = expectation_of(exe, &Policy::System);
     let arcs = identity.identity_oid[crate::trust::IDENTITY_PREFIX.len()..]
         .split('.')
         .count();
@@ -597,7 +739,7 @@ pub fn the_released_windows_assets_carry_an_identity_oid() {
         identity.version,
         identity.machine
     );
-    let signed = signature(&exe, &Policy::System).unwrap();
+    let signed = signature(exe, &Policy::System).unwrap();
     assert!(
         signed
             .key_usages
@@ -618,23 +760,13 @@ pub fn the_released_windows_assets_carry_an_identity_oid() {
         crate::msix::publisher_matches_subject(crate::msix::PACKAGE_PUBLISHER, &signed.subject),
         "the rendered subject is the package's publisher"
     );
-    verify_release_file_under(&exe, &identity, &Policy::System).unwrap();
+    verify_release_file_under(exe, &identity, &Policy::System).unwrap();
 
-    let msix = root.join("folio.msix");
     let package =
-        crate::trust::verify_release_package(&msix, &identity.clone().for_offer(identity.version))
+        crate::trust::verify_release_package(msix, &identity.clone().for_offer(identity.version))
             .unwrap_or_else(|refusal| panic!("folio.msix: {refusal}"));
     eprintln!(
         "E-6 {tag}: folio.msix passes: version {}",
         package.identity.version
     );
-
-    for sidecar in ["conpty.dll", "OpenConsole.exe"] {
-        let answer = crate::trust::verify_sidecar(&root.join(sidecar));
-        eprintln!(
-            "E-6 {tag}: {sidecar}: {:?}",
-            answer.as_ref().map(|signed| signed.stamped_at)
-        );
-        answer.unwrap_or_else(|refusal| panic!("{sidecar}: {refusal}"));
-    }
 }
