@@ -976,6 +976,17 @@ bt-pty = { path = "../bt-pty", features = ["test-shell"] }
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 winit.workspace = true
 
+# **The release statement's own check, for E-6** (0.4.11 plan row 8): the ignored
+# `trust::tests::the_released_windows_assets_carry_an_identity_oid` holds a real release to
+# its `RELEASE-STATEMENT.txt` the way the updater does — verified with the keys this build
+# embeds (`release-key`), the Windows archive's members held to it (`inflate`). The same
+# crate as the dependency above, with two of its features, for this crate's tests on
+# Windows only: it adds no package (`ed25519-compact` and `miniz_oxide` are already in
+# `Cargo.lock` through `bt-app`), and being a *dev*-dependency it is not in the shipped
+# graph, so §4.6's promise to a Linux server is untouched.
+[target.'cfg(windows)'.dev-dependencies]
+bt-winres = { path = "../bt-winres", features = ["release-key", "inflate"] }
+
 [target.'cfg(windows)'.dependencies]
 # The web preview's engine (`src/webview.rs`). It is a thin, generated binding
 # over the WebView2 SDK's COM interfaces on top of the same `windows` 0.62 this

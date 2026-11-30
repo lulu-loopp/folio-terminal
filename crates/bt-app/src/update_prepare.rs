@@ -404,6 +404,18 @@ pub(crate) fn note(line: &str) {
     crate::diagnostics::note(&format!("Folio: update job — {line}"));
 }
 
+/// **The line a Prepare says when it stops** (0.4.11 plan row 11,
+/// T-PREPARE-STOP-SAYS-WHY): the offer's tag and the check that stopped it, in
+/// the stop's own words ([`Stop::why`]). Each Prepare says it once per stop,
+/// through its tools (a test's hear it), and a stop after the journal exists
+/// says it before `Abandoned` is recorded — so every Prepare that gave a
+/// transaction up left its reason in `diagnostics.log`, where before only the
+/// card named it. A line a check writes first (a refused statement, a journal
+/// that was not written, a refused protocol…) stays as it was.
+pub(crate) fn stop_line(tag: &str, stop: Stop) -> String {
+    format!("the Prepare of {tag} stops: {}", stop.why())
+}
+
 /// **[`Stop::Journal`], and its one `diagnostics.log` line**: what the
 /// Prepare could not do with its home, its folders or its journal, never a
 /// path (T-UPDATE-PREPARE-REVALIDATION-RESUME-FLAKE: every such stop was
@@ -465,19 +477,23 @@ fn journal_written_by_the_owner(
 /// [`Stop::Cancelled`]: the job has moved on, so the report is stale to it and
 /// revives nothing, but whoever reads it knows the transaction is gone and its
 /// lock free — the journal's removal is not that sign, since the lock is let
-/// go only after it (the journal goes last, under the lock).
+/// go only after it (the journal goes last, under the lock). An `Err` was said
+/// by its Prepare already; a staged transaction given up here is said through
+/// `stopped` ([`stop_line`]) before it is discarded.
 pub(crate) fn finish(
     worker: &WorkerCtx,
     post: &Poster,
     prepared: Result<(Staged, SignatureNote), Stop>,
+    stopped: &dyn Fn(Stop) -> Stop,
 ) {
     match prepared {
         Ok((staged, note)) => {
             // Cancelled between the last look and the report: the job has
             // moved on, so the transaction is given up.
             if let Err(staged) = post.verified(staged, note) {
+                let stop = stopped(Stop::Cancelled);
                 let _ = discard(worker, *staged, &Event::Discarded);
-                post.post(Step::Stopped(Stop::Cancelled));
+                post.post(Step::Stopped(stop));
             }
         }
         Err(stop) => post.post(Step::Stopped(stop)),

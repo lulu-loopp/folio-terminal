@@ -767,16 +767,15 @@ impl<B: Backend> Runtime<'_, B> {
         .map(Some)
     }
 
-    /// **The restarted shell takes the pane** — the old leaf is dropped here, by the insert:
-    /// `PtySession::drop` takes the child with it, and it takes it only once the replacement is
-    /// known to exist. From `restart_shell` for a replacement with no shell to wait for, and from
-    /// the landing for one that was being born.
+    /// **The restarted shell takes the pane** — the old leaf's shell is retired here, once the
+    /// replacement is known to exist ([`take_the_seat`]). From `restart_shell` for a replacement
+    /// with no shell to wait for, and from the landing for one that was being born.
     pub(crate) fn replace_restarted_shell(
         &mut self,
         seat: SeatId,
         spawned: crate::TerminalPane,
     ) -> Result<()> {
-        self.sessions.insert(seat, spawned);
+        take_the_seat(&mut self.sessions, seat, spawned);
         // **The window's frame slot held the pane that is gone.** `focus_pane_at`
         // empties it for the same reason when the keyboard moves: leaving a
         // frame there would let the next present assert a grid belonging to a
@@ -847,7 +846,7 @@ impl<B: Backend> Runtime<'_, B> {
         if tab_index == self.window.active_tab {
             return self.replace_restarted_shell(seat, spawned);
         }
-        self.window.tabs[tab_index].sessions.insert(seat, spawned);
+        take_the_seat(&mut self.window.tabs[tab_index].sessions, seat, spawned);
         Ok(())
     }
 
@@ -2785,4 +2784,23 @@ fn drain_tab_pty(
         }
         Ok(outcome)
     })
+}
+
+/// **A successor takes a pane's place, and the shell it replaces goes through the door every
+/// ended pane's shell goes through** (`bt_pty::retire_session`; 0.4.11 plan row 19): *Restart
+/// shell*'s replacement, and the shell an ended agent's pane is handed back
+/// ([`Runtime::hand_back_shell`]). The replaced leaf used to be dropped by the insert, and a
+/// shell dropped without its door kills its child without a reap and leaves its pseudoconsole and
+/// recording to the end of the process, saying so in `diagnostics.log` at every hand-back. A
+/// replaced leaf with no shell — one still in birth — has nothing to retire.
+pub(in crate::runtime) fn take_the_seat(
+    sessions: &mut std::collections::BTreeMap<SeatId, crate::TerminalPane>,
+    seat: SeatId,
+    successor: crate::TerminalPane,
+) {
+    if let Some(mut replaced) = sessions.insert(seat, successor)
+        && let Some(pty) = replaced.session.life.retire()
+    {
+        bt_pty::retire_session(pty);
+    }
 }

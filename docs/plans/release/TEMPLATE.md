@@ -57,6 +57,15 @@ older folder keeps your settings. Needs **Windows 10 1809 or newer, or Windows
 11, 64-bit**. The web preview needs the **WebView2 Runtime**, which Windows 11
 has and Windows 10 usually does.
 
+Or, with [Scoop](https://scoop.sh). Scoop adds a bucket only with git, so on a
+Scoop without it run `scoop install git` first; the first line otherwise answers
+"Git is required for buckets".
+
+```powershell
+scoop bucket add folio https://github.com/lulu-loopp/scoop-folio
+scoop install folio
+```
+
 `folio.exe` and `folio.msix` are signed by **Weiyi Shi**, as they have been since
 0.2.0, but a signature is not a reputation, so SmartScreen can still raise
 **"Windows protected your PC"** on the first run: **More info** names

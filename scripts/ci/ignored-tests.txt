@@ -52,7 +52,10 @@
 #     spare stays hidden and warms off-screen. They need a runtime, a window and
 #     a message pump, which is the same "what does this machine do" question the
 #     ConPTY probes ask. Run them with
-#     `cargo test -p bt-platform -- --ignored --nocapture`.
+#     `cargo test -p bt-platform -- --ignored --nocapture`. Where the engine
+#     cannot be hosted -- no runtime, or a session DirectComposition refuses a
+#     device (session 0: a service, an ssh login; the build box's G6 run) -- each
+#     prints `SKIPPED <name>: <reason>` and does nothing (0.4.11 plan row 8).
 #
 # One is neither a probe nor a regression: it is a **writer**, like
 # the symbol sheet above it. `highlight::tests::regenerate_the_powershell_packdump`
@@ -141,11 +144,15 @@ shell_literal::tests::direct_crt_receives_the_exact_literal_after_the_program_to
 attention_ownership::tests::attention_a_linked_config_is_edited_at_its_target_inside_the_agents_folder
 
 # U-15 (E-6): downloads the latest release (or BT_TRUST_RELEASE_TAG) from GitHub,
-# checks it against SHA256SUMS.txt, and reads the real Artifact Signing signatures
-# of folio.exe, folio.msix and the two ConPTY sidecars online (revocation is
-# checked). A network fetch of a published asset, and a signed Folio names its
-# publisher, so nothing is committed; the policy it measures is pinned in the
-# normal suite by the test-signed files of trust::tests. Run it with
+# holds it to its RELEASE-STATEMENT.txt as the updater does (the keys this build
+# embeds, the archive's line and members) and to SHA256SUMS.txt, and reads the real
+# signatures of folio.exe, folio.msix and the two ConPTY sidecars online (revocation
+# is checked) as the statement's `authenticode` line says they stand: none at all
+# for an `-unsigned` archive, our identity for a signed one. A revoked signature
+# prints a SKIPPED line for that half (0.4.11 plan row 8). A network fetch of a
+# published asset, and a signed Folio names its publisher, so nothing is committed;
+# the policy it measures is pinned in the normal suite by the test-signed files of
+# trust::tests. Run it with
 # `cargo test -p bt-platform --lib the_released_windows_assets -- --ignored --nocapture`.
 # Expiry: when the updater's Windows acceptance (U-20) reads a real release in CI.
 trust::tests::the_released_windows_assets_carry_an_identity_oid
@@ -153,6 +160,7 @@ trust::tests::the_released_windows_assets_carry_an_identity_oid
 # T-ADMIN-2: the clean-VM row of the elevated pane's pipe and launch primitives. It
 # performs a real `ShellExecuteExW(runas)` launch, which on an ordinary machine shows a
 # UAC prompt, so only the guest harness runs it (BT_ELEVATED_PIPE_VM_ROW / _DIR / _PROGRAM,
-# docs/BT-ENVIRONMENT.md). Everything it exercises except the real elevation is pinned in
-# the normal suite by the fake-peer tests of elevated_pipe::tests.
+# docs/BT-ENVIRONMENT.md); run without BT_ELEVATED_PIPE_VM_ROW it prints a SKIPPED line
+# naming the variable (0.4.11 plan row 8). Everything it exercises except the real
+# elevation is pinned in the normal suite by the fake-peer tests of elevated_pipe::tests.
 elevated_pipe::tests::vm_row

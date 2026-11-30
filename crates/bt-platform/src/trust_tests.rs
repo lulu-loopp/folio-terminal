@@ -490,15 +490,32 @@ fn the_machine_store_is_never_written() {
     windows_world::the_machine_store_is_never_written();
 }
 
-/// E-6 (U-15) — **a released `folio.exe` and `folio.msix` carry an
-/// identity-validation OID, and pass every step against themselves under the
-/// system policy**; the two Microsoft sidecars pass theirs.
+/// E-6 (U-15) — **a released Windows archive is what its release statement
+/// says, and its Authenticode is what the statement says it is**: a released
+/// `folio.exe` and `folio.msix` that are signed carry an identity-validation
+/// OID and pass every step against themselves under the system policy; the two
+/// Microsoft sidecars pass theirs in every release.
 ///
 /// Downloads the release named by `BT_TRUST_RELEASE_TAG` (the latest release
-/// when it is unset) into a temporary folder, checks the archive against the
-/// release's `SHA256SUMS.txt`, expands it, and reads the real signatures —
-/// online, since revocation is checked. Nothing is committed: a signed Folio
-/// names its publisher. Prints the OID's shape only.
+/// when it is unset) into a temporary folder. **Since 0.4.10 (plan row 102)**
+/// the page carries `RELEASE-STATEMENT.txt`: it must verify with the keys this
+/// build embeds and vouch for the release to a copy of this build, exactly as
+/// the updater holds it, and the Windows archive is the file it lists, with its
+/// SHA-256, size and every member. Its `authenticode` line then says which
+/// reading follows (0.4.11 plan row 8): `false` — the archive is
+/// `folio-<version>-windows-x64-unsigned.zip` and `folio.exe` and `folio.msix`
+/// carry no signature at all; `true` — the archive is
+/// `folio-<version>-windows-x64.zip` and both carry our identity. A page with
+/// no statement is a release from before it, read as signed — and is a failure
+/// when it is newer than this build, since every copy from 0.4.10 on would stop
+/// at that offer's first download. **A signature Windows reports revoked**
+/// (0.4.8's certificate, on its issuer's list since 2026-10-29) is not this
+/// build's failure and decides no update (R4): its Authenticode half prints a
+/// `SKIPPED` line naming the revocation, and the rest still runs.
+///
+/// The archive is checked against `SHA256SUMS.txt` either way, expanded, and
+/// its signatures read online, since revocation is checked. Nothing is
+/// committed: a signed Folio names its publisher. Prints the OID's shape only.
 #[cfg(windows)]
 #[test]
 #[ignore = "downloads a release from GitHub; run by hand (E-6), see scripts/ci/ignored-tests.txt"]

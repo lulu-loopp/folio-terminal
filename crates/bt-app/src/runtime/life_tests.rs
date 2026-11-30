@@ -1073,6 +1073,61 @@ fn a_resumed_shell_panes_restart_duplicate_and_split_start_its_shell() {
     );
 }
 
+/// RED (0.4.11 plan row 19) — **an ended agent's shell goes through the door when the pane is
+/// handed its shell back**: a resumed agent that ran and exited is reaped, its pane's hand-back
+/// shell is asked for, and when that shell takes the pane's place the agent's shell is handed to
+/// `bt_pty::retire_session` — the road an ordinary pane close takes — rather than dropped by the
+/// insert, which killed its child without a reap and said a skipped door in `diagnostics.log` at
+/// every hand-back. A pane in a tab not in view lands through the same helper
+/// (`runtime::terminal::take_the_seat`).
+///
+/// MUTATION (plant `plant-k19-P2.py`): `Runtime::replace_restarted_shell` putting the successor in
+/// with a bare insert again, as before the row: no session is retired, and the count assertion
+/// goes red.
+#[test]
+fn a_hand_back_retires_the_ended_agents_shell_through_the_door() {
+    let home = test_support::EndSessionHome::new("row19-hand-back-retires");
+    let mut application = a_window_of("row19-hand-back-retires", &home, &[true]);
+    let mut runtime = application.runtime();
+    let seat = runtime.seats.identity();
+    {
+        let leaf = &mut runtime.sessions.get_mut(&seat).expect("the pane").session;
+        leaf.launch.profile = "claude".to_owned();
+        leaf.agent = crate::agent_resume::AgentAccount::born(&resumed_claude("gitbash"), true);
+        // Its own `SessionStart` said it ran.
+        leaf.agent.spoke();
+        leaf.life.land(Some(PtySession::fake_exited(
+            Duration::from_secs(60),
+            0,
+            b"",
+            false,
+        )));
+    }
+    runtime
+        .reap_exited_tabs(Instant::now())
+        .expect("the reaper takes its turn");
+    let pane = runtime
+        .sessions
+        .get_mut(&seat)
+        .expect("the pane is kept while its shell is asked for");
+    let shell = pane
+        .take_successor()
+        .expect("the hand-back's shell is asked for");
+    assert!(
+        pane.session.life.pty().is_some(),
+        "the agent's shell is still the pane's until its successor lands"
+    );
+    let before = bt_pty::sessions_retired_on_this_thread();
+    runtime
+        .replace_restarted_shell(seat, *shell)
+        .expect("the hand-back's shell lands");
+    assert_eq!(
+        bt_pty::sessions_retired_on_this_thread(),
+        before + 1,
+        "the agent's shell is retired, not dropped"
+    );
+}
+
 /// RED (row 195, review F3, re-review RN4) — **the gone-folder road, end to end**: a resume whose
 /// birth found its folder gone and started nothing lands as a pane with no shell, saying so in
 /// `diagnostics.log`; the reaper's next turn hands the pane its own shell, asked for with the

@@ -586,12 +586,29 @@ pub(crate) fn rows_to_install() -> Vec<MappingRow> {
     attention_map::installed_rows(attention_map::ROWS, CLAUDE_CODE, |_| true)
 }
 
-/// Direct argv, with stdin only for events whose mapping reads a payload.
+/// **Every `<event>` one install hangs an entry on**, in the order it writes them: each row of
+/// [`rows_to_install`], then each edge of a session ([`attention_map::SESSION_EDGES`]) no row
+/// already names — `SessionStart` (0.4.11 plan row 19); `SessionEnd` is a row's as well.
+#[must_use]
+pub(crate) fn events_to_install() -> Vec<&'static str> {
+    let rows = rows_to_install();
+    let mut events: Vec<&'static str> = rows.iter().map(|row| row.event).collect();
+    events.extend(
+        attention_map::SESSION_EDGES
+            .iter()
+            .filter(|edge| {
+                edge.family == CLAUDE_CODE && !rows.iter().any(|row| row.event == edge.event)
+            })
+            .map(|edge| edge.event),
+    );
+    events
+}
+
+/// Direct argv, with stdin only for events whose mapping reads a payload
+/// ([`attention_map::reads_a_payload`]).
 fn args_for(event: &str) -> Vec<String> {
     let mut args = vec!["attention".to_owned(), format!("{CLAUDE_CODE}:{event}")];
-    if attention_map::turn_end_row(CLAUDE_CODE, event)
-        .is_some_and(|row| row.words.are_somewhere() || row.resume.is_declared())
-    {
+    if attention_map::reads_a_payload(CLAUDE_CODE, event) {
         args.extend(["--json".to_owned(), crate::cli::STDIN_PAYLOAD.to_owned()]);
     }
     args
@@ -607,8 +624,9 @@ pub(crate) struct Wanted {
     /// says and never by where it stands (ruling N1; [`row_of`]).
     pub(crate) row: &'static str,
     pub(crate) hook: Value,
-    /// Whether its turn-end row carries resume — `Stop` — so that a file missing it is one whose
-    /// resume cannot work, and an old shape to the start-time scan (0.4.10 plan row 67, R3).
+    /// Whether its event names the agent's session — `Stop`'s turn-end row, and `SessionStart`
+    /// (0.4.11 plan row 19) — so that a file missing it is one whose resume cannot work, and an old
+    /// shape to the start-time scan, which writes it (0.4.10 plan row 67, R3).
     pub(crate) carries_resume: bool,
 }
 
@@ -639,22 +657,21 @@ fn todays_hook(row: &str, exe: &Path) -> Value {
     Value::Object(hook)
 }
 
-/// Every entry one install writes, in [`rows_to_install`]'s order.
+/// Every entry one install writes, in [`events_to_install`]'s order.
 fn wanted(exe: &Path) -> Vec<Wanted> {
-    rows_to_install()
+    events_to_install()
         .into_iter()
         .map(|row| {
-            let (event, matcher) = match row.event.split_once('.') {
+            let (event, matcher) = match row.split_once('.') {
                 Some((event, matcher)) => (event, Some(matcher)),
-                None => (row.event, None),
+                None => (row, None),
             };
             Wanted {
                 event,
                 matcher,
-                row: row.event,
-                hook: todays_hook(row.event, exe),
-                carries_resume: attention_map::turn_end_row(CLAUDE_CODE, row.event)
-                    .is_some_and(|row| row.resume.is_declared()),
+                row,
+                hook: todays_hook(row, exe),
+                carries_resume: attention_map::names_a_session(CLAUDE_CODE, row).is_declared(),
             }
         })
         .collect()
@@ -3209,7 +3226,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(seen, rows_to_install().len());
+        assert_eq!(seen, events_to_install().len());
     }
 
     /// A matcher-qualified event is registered under its event with its matcher, not under a name
@@ -3341,25 +3358,131 @@ mod tests {
 
     /// The command carries the family, so a bare `Stop` is never ambiguous.
     ///
-    /// **And it asks for a payload exactly where the table says there is something in one.** The
-    /// bar is the mapping table's own column rather than a list written here, so a row that gains
-    /// or loses a [`attention_map::Words`] source is a row whose command line follows it without
-    /// anybody remembering to come back — and a row that declares nothing gets the command line it
-    /// always had, which is the property this half is really about: nothing is spawned holding a
-    /// handle it has no reason to read.
+    /// **And it asks for a payload exactly where the tables say there is something in one.** The
+    /// bar is the mapping tables' own columns rather than a list written here, so a row that gains
+    /// or loses a [`attention_map::Words`] source, a session to name, or an edge of a session
+    /// ([`attention_map::SESSION_EDGES`], 0.4.11 plan row 19) is a row whose command line follows
+    /// it without anybody remembering to come back — and a row that declares nothing gets the
+    /// command line it always had, which is the property this half is really about: nothing is
+    /// spawned holding a handle it has no reason to read.
     #[test]
     fn every_command_says_which_upstream_it_speaks_for() {
-        for row in rows_to_install() {
-            let args = args_for(row.event);
+        for event in events_to_install() {
+            let args = args_for(event);
             assert_eq!(args[0], "attention");
-            assert_eq!(args[1], format!("{CLAUDE_CODE}:{}", row.event));
-            let wants_payload = attention_map::turn_end_row(CLAUDE_CODE, row.event)
-                .is_some_and(|end| end.words.are_somewhere());
-            assert_eq!(args.len() == 4, wants_payload);
+            assert_eq!(args[1], format!("{CLAUDE_CODE}:{event}"));
+            let wants_payload = attention_map::turn_end_row(CLAUDE_CODE, event)
+                .is_some_and(|end| end.words.are_somewhere() || end.resume.is_declared())
+                || attention_map::session_edge(CLAUDE_CODE, event).is_some();
+            assert_eq!(args.len() == 4, wants_payload, "{event}");
             if wants_payload {
                 assert_eq!(args[2..], ["--json", "-"]);
             }
         }
+        // The three that read one today, by name: the turn's end, and both edges of a session.
+        let reading: Vec<_> = events_to_install()
+            .into_iter()
+            .filter(|event| args_for(event).len() == 4)
+            .collect();
+        assert_eq!(reading, ["Stop", "SessionEnd", "SessionStart"]);
+    }
+
+    /// RED (0.4.11 plan row 19) — **the hooks an install writes include `SessionStart`, the scan
+    /// reads a file without it as one whose resume cannot work, and the start-time repair writes
+    /// it**: an install of the build before this row — every entry it wrote, with `SessionEnd`
+    /// still reading no payload — is this copy's own old shape ([`ownership::Form::Old`]), which the
+    /// start of
+    /// Folio rewrites without a press; the rewrite is today's install, and removing an install
+    /// gives the person's own file back byte for byte.
+    ///
+    /// MUTATION: `Wanted::carries_resume` read off the turn-end table alone, as before the row, and
+    /// a file whose only want is `SessionStart` reads as current: the first `Drifted` goes red.
+    #[test]
+    fn the_session_start_hook_is_installed_and_an_install_without_it_is_repaired() {
+        let events = events_to_install();
+        assert!(
+            events.contains(&"SessionStart") && events.contains(&"SessionEnd"),
+            "{events:?}"
+        );
+        assert_eq!(
+            wanted(&exe())
+                .iter()
+                .filter(|entry| entry.carries_resume)
+                .map(|entry| entry.row)
+                .collect::<Vec<_>>(),
+            ["Stop", "SessionStart"],
+            "the two entries a resume needs"
+        );
+        let dir = scratch("row19-session-start");
+        let path = dir.join("settings.json");
+        let scan = || {
+            let config = Config::resolve(&path)
+                .unwrap_or_else(|_| panic!("a fixture resolves"))
+                .with_one_read();
+            scan_resolved(&config, &exe(), &ownership::what_stands)
+        };
+        // The person's own file, with one setting and one hook of their own: an install and the
+        // switch turned off give it back byte for byte.
+        let own = format!(
+            "{}\n",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "model": "opus",
+                "hooks": { "Stop": [{ "hooks": [{ "type": "command", "command": "say done" }] }] },
+            }))
+            .expect("the person's file")
+        );
+        std::fs::write(&path, &own).expect("the person's file");
+        assert_eq!(apply_to(&path, true, &exe()), Outcome::Installed);
+        assert_eq!(scan(), HooksFound::Current);
+        let today: Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).expect("read back"))
+                .expect("JSON");
+        assert_eq!(
+            today["hooks"]["SessionStart"][0]["hooks"][0]["args"],
+            serde_json::json!(["attention", "claude-code:SessionStart", "--json", "-"])
+        );
+        assert_eq!(apply_to(&path, false, &exe()), Outcome::Removed);
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("read back"),
+            own,
+            "removing Folio's hooks gives the person's file back"
+        );
+        // The build before the row: no `SessionStart`, and a `SessionEnd` that reads nothing.
+        let mut before = today.clone();
+        before["hooks"]
+            .as_object_mut()
+            .expect("hooks")
+            .remove("SessionStart");
+        std::fs::write(
+            &path,
+            serde_json::to_string_pretty(&before).expect("an install without SessionStart"),
+        )
+        .expect("an install without SessionStart");
+        assert_eq!(
+            scan(),
+            HooksFound::Drifted,
+            "a missing SessionStart alone is a resume that cannot work"
+        );
+        before["hooks"]["SessionEnd"][0]["hooks"][0]["args"] =
+            serde_json::json!(["attention", "claude-code:SessionEnd"]);
+        std::fs::write(
+            &path,
+            serde_json::to_string_pretty(&before).expect("an earlier install"),
+        )
+        .expect("an earlier Folio's install");
+        assert_eq!(
+            scan(),
+            HooksFound::Drifted,
+            "an install without SessionStart is this copy's own old shape, which the start repairs"
+        );
+        assert_eq!(apply_to(&path, true, &exe()), Outcome::Installed);
+        assert_eq!(scan(), HooksFound::Current);
+        assert_eq!(
+            serde_json::from_str::<Value>(&std::fs::read_to_string(&path).expect("read back"))
+                .expect("JSON"),
+            today,
+            "and the repair is today's install"
+        );
     }
 
     /// **The block this writes into somebody's own file, spelled out.**

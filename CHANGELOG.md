@@ -6,7 +6,17 @@ All notable changes to Folio are recorded here. The format follows
 
 ## Unreleased
 
-Nothing yet.
+### Changed
+
+- The install notes now say that Scoop needs git to add Folio's bucket, so on a Scoop without it `scoop install git` comes first. <!-- zh: 安装说明现在写明 Scoop 添加 Folio 的 bucket 需要 git，没有 git 时先运行 `scoop install git`。 -->
+
+### Fixed
+
+- On macOS, Cmd+H hides Folio and Option+Cmd+H hides the other applications, as the Hide Folio and Hide Others items of the Folio menu now show. <!-- zh: 在 macOS 上，Cmd+H 隐藏 Folio，Option+Cmd+H 隐藏其他应用；Folio 菜单中的「隐藏 Folio」和「隐藏其他」现在标出了这两个快捷键。 -->
+- In Settings, the update mark beside About in the list of pages now sits near the item's right end instead of on the rounded corner of its highlight. Under Settings > About > Version, the What's new link is underlined when the pointer is over it, and the keyboard's focus ring round it is a small box that fits the words. <!-- zh: 设置页面列表中「关于」旁的更新标记现在位于该项右端附近，不再压在高亮底色的圆角上。设置 > 关于 > 版本中的「改了什么」链接在指针悬停时显示下划线；键盘焦点框是贴合文字的小框。 -->
+- On macOS with Homebrew 7.0.10 or later, `brew uninstall --zap folio` now also removes the hidden `.Folio.app.folio-update` folder an update left beside the app; before, it stayed where the app had been. <!-- zh: 在 macOS 上使用 Homebrew 7.0.10 及以后版本时，`brew uninstall --zap folio` 现在也会移除更新在应用旁留下的隐藏文件夹 `.Folio.app.folio-update`；以前，该文件夹会留在应用原来的位置旁。 -->
+- When an update stops before it is ready, `diagnostics.log` now says why in one line, naming the check that stopped it, such as the new build's code signature; before, for most reasons only the card said that the update had stopped. <!-- zh: 更新在准备就绪前停止时，`diagnostics.log` 现在会用一行说明原因，指出让它停止的检查，例如新版本的代码签名；以前，多数情况下只有卡片显示更新已停止。 -->
+- Once the update to this version is kept, agents started by hand or re-entered with `/resume` are recorded at once, so a restart brings them back even before their first turn ends; Codex asks once to allow Folio's new hook. <!-- zh: 更新到这一版并确认保留之后，手动启动或用 `/resume` 重新进入的 agent 会立即被记录，因此即使第一轮对话还没有结束，重启后也能恢复；Codex 会询问一次是否允许 Folio 新增的钩子。 -->
 
 ## 0.4.10-preview — 2026-11-25
 

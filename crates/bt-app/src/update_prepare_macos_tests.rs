@@ -516,6 +516,9 @@ struct TestTools {
     /// While the staged bundle is made durable, one of its folders cannot be
     /// listed (`Contents/Resources`, its permissions taken away).
     unlistable: bool,
+    /// Each line a stop said, and the phase of the journal (`journal`) on disk
+    /// when it said it: `None` where there was none.
+    said: Mutex<Vec<(String, Option<PhaseKind>)>>,
 }
 
 #[cfg(target_os = "macos")]
@@ -532,7 +535,17 @@ impl TestTools {
             journal: None,
             durable: Mutex::new(Vec::new()),
             unlistable: false,
+            said: Mutex::new(Vec::new()),
         }
+    }
+
+    /// The phase of the journal at `journal`, read now.
+    fn phase(&self) -> Option<PhaseKind> {
+        self.journal.as_ref().and_then(|journal| {
+            Journal::parse(&std::fs::read(journal).ok()?)
+                .ok()
+                .map(|journal| journal.body.phase.kind())
+        })
     }
 
     /// The download folders it made.
@@ -604,11 +617,7 @@ impl Tools for TestTools {
     }
 
     fn make_durable(&self, worker: &WorkerCtx, bundle: &Path) -> Result<(), String> {
-        let phase = self.journal.as_ref().and_then(|journal| {
-            Journal::parse(&std::fs::read(journal).ok()?)
-                .ok()
-                .map(|journal| journal.body.phase.kind())
-        });
+        let phase = self.phase();
         self.durable
             .lock()
             .unwrap()
@@ -629,6 +638,11 @@ impl Tools for TestTools {
             mode("755");
         }
         made
+    }
+
+    fn say(&self, line: &str) {
+        let phase = self.phase();
+        self.said.lock().unwrap().push((line.to_owned(), phase));
     }
 }
 
@@ -760,6 +774,51 @@ fn press_as(
     channel: Channel,
     recorded: bool,
 ) -> Job<u32> {
+    let mut job = pressed(driver, transport, txn, channel, recorded);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(300);
+    loop {
+        job.drain_progress();
+        if matches!(job.state(), State::Verified(_) | State::Failed(..)) {
+            return job;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the Prepare did not finish: {:?}",
+            job.state()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
+/// [`press`], waiting on the job's inbox (`Job::await_reports`) rather than on
+/// the clock: a report, or the end of every poster, wakes it.
+#[cfg(target_os = "macos")]
+fn press_awaited(driver: &MacPrepare, transport: SharedTransport, txn: u8) -> Job<u32> {
+    let mut job = pressed(driver, transport, txn, Channel::Ours, false);
+    loop {
+        assert!(
+            job.await_reports(),
+            "the Prepare ended without a last word: {:?}",
+            job.state()
+        );
+        job.drain_progress();
+        if matches!(job.state(), State::Verified(_) | State::Failed(..)) {
+            return job;
+        }
+    }
+}
+
+/// **A job offering `v0.4.7` to a copy installed as `channel`, whose
+/// manager's record names it or not (`recorded`), with Update pressed on
+/// `driver`.**
+#[cfg(target_os = "macos")]
+fn pressed(
+    driver: &MacPrepare,
+    transport: SharedTransport,
+    txn: u8,
+    channel: Channel,
+    recorded: bool,
+) -> Job<u32> {
     let mut job = Job::with_offers(true);
     job.consider(
         Gathered {
@@ -789,19 +848,7 @@ fn press_as(
     );
     job.answer_verb(Verb::Press, driver, &transport)
         .expect("the press is taken");
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(300);
-    loop {
-        job.drain_progress();
-        if matches!(job.state(), State::Verified(_) | State::Failed(..)) {
-            return job;
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the Prepare did not finish: {:?}",
-            job.state()
-        );
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    }
+    job
 }
 
 #[cfg(target_os = "macos")]
@@ -1330,6 +1377,131 @@ fn every_failure_road_detaches_and_removes_the_txn() {
             "{stop:?}: a download is left"
         );
     }
+}
+
+/// RED (0.4.11 plan row 11, T-PREPARE-STOP-SAYS-WHY) — **every stop of the
+/// macOS Prepare says why in `diagnostics.log`, once, and a stop after the
+/// journal exists says it before `Abandoned` is recorded**: a refused
+/// download, an image that is not the one the statement lists, an image that
+/// will not attach, a mounted bundle whose code signature is refused (the
+/// 0.4.10 gate G9's row: before, only its card said anything), a refused copy,
+/// a refused rescue clone, a statement no embedded key signed, a layout's own
+/// refusal that no check said, and a copy whose channel the road does not take
+/// (before anything is written).
+///
+/// The line is the stop's own words (`update_prepare::stop_line`), said
+/// through the road's tools; the journal is read when it is said, and still
+/// reads `Allocated`.
+///
+/// MUTATION: in `prepare_on`, say nothing when the layout's road stops
+/// (`let stop = road.stopped(stop);` dropped; plant `plants/plant-k11-P1.py`).
+#[cfg(target_os = "macos")]
+#[test]
+fn every_stop_of_the_prepare_says_why_before_it_gives_the_transaction_up() {
+    let scene = Scene::new("says-why", "Folio.app", |_| {});
+    let home = scene.home();
+    let garbage = scene.scratch.root.join("garbage.dmg");
+    std::fs::write(&garbage, b"not a disk image").unwrap();
+    let roads: [(Stop, bool, u8); 8] = [
+        (Stop::Download, false, 0x51),
+        (Stop::Sums, false, 0x52),
+        (Stop::Mount, false, 0x53),
+        (Stop::Identity, false, 0x54),
+        (Stop::Copy, false, 0x55),
+        (Stop::Clone, false, 0x56),
+        (Stop::StatementRefused, false, 0x57),
+        (Stop::Copy, true, 0x58),
+    ];
+    for (stop, by_the_layout, txn) in roads {
+        let mut release = Release {
+            image: scene.image.clone(),
+            statement: statement_for(&scene.image),
+            refuse: None,
+            fetched: Mutex::new(Vec::new()),
+        };
+        let mut tools = TestTools::new(&scene.scratch);
+        tools.downloads = scene.scratch.root.join(format!("downloads-{txn}"));
+        tools.journal = Some(home.journal());
+        match stop {
+            _ if by_the_layout => {}
+            Stop::Download => release.refuse = Some(IMAGE.to_owned()),
+            Stop::Sums => release.statement = statement_listing(b"another image"),
+            Stop::Mount => {
+                release.image = garbage.clone();
+                release.statement = statement_for(&garbage);
+            }
+            Stop::Identity => tools.requirement = "identifier \"another.publisher\"".to_owned(),
+            Stop::Copy => tools.fail_copy = true,
+            Stop::StatementRefused => {
+                use crate::update_prepare::test_statements::{
+                    Signer, signed_statement, statement_of,
+                };
+                let bytes = std::fs::read(&scene.image).unwrap();
+                release.statement = signed_statement(
+                    &statement_of(
+                        "v0.4.7",
+                        (
+                            bt_winres::release_statement::MACOS_ARM64,
+                            IMAGE,
+                            bytes.as_slice(),
+                        ),
+                        Vec::new(),
+                    ),
+                    Signer::Foreign,
+                );
+            }
+            _ => tools.fail_rescue = true,
+        }
+        let tools = Arc::new(tools);
+        let driver = if by_the_layout {
+            driver(&scene, &tools).laid_out(Arc::new(PrepareRecorder {
+                refuse: Some(stop),
+                ..PrepareRecorder::default()
+            }))
+        } else {
+            driver(&scene, &tools)
+        };
+        let job = press_awaited(&driver, Arc::new(release), txn);
+        assert_eq!(
+            job.state(),
+            &State::Failed(Some(offer(txn)), Failure::Stopped(stop)),
+            "{stop:?}"
+        );
+        assert!(!home.journal().exists(), "{stop:?}: the journal is left");
+        assert_eq!(
+            *tools.said.lock().unwrap(),
+            vec![(
+                crate::update_prepare::stop_line("v0.4.7", stop),
+                Some(PhaseKind::Allocated)
+            )],
+            "{stop:?}: one line, said before the transaction was given up"
+        );
+    }
+
+    // Before anything is written: the line, and no journal.
+    let tools = Arc::new(TestTools {
+        journal: Some(home.journal()),
+        ..TestTools::new(&scene.scratch)
+    });
+    let driver = MacPrepare::with(
+        scene.running.clone(),
+        Arc::clone(&tools) as Arc<dyn Tools>,
+        Some(Channel::Unknown),
+    );
+    let job = press_awaited(&driver, scene.release(), 0x59);
+    assert_eq!(
+        job.state(),
+        &State::Failed(Some(offer(0x59)), Failure::Stopped(Stop::NotOurs))
+    );
+    assert!(!home.journal().exists(), "nothing was written");
+    assert_eq!(
+        *tools.said.lock().unwrap(),
+        vec![(
+            crate::update_prepare::stop_line("v0.4.7", Stop::NotOurs),
+            None
+        )],
+        "a stop before the journal says why too"
+    );
 }
 
 // ── a later launch ──────────────────────────────────────────────────────────

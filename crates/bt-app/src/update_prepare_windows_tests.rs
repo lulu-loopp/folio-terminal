@@ -484,12 +484,21 @@ enum Copying {
 
 /// **The effects a test holds a Prepare to**: the space the volume reports
 /// (the real answer unless a test says otherwise) and the copy, which a test
-/// may tell to lie or to fail.
+/// may tell to lie or to fail; and every line a stop says, heard with the
+/// phase of the journal at `journal` at that moment.
 #[cfg(windows)]
 struct TestTools {
     available: Option<u64>,
     copying: Copying,
+    /// The journal whose phase each line said is heard with.
+    journal: Option<PathBuf>,
+    said: Arc<Mutex<Vec<Said>>>,
 }
+
+/// A line a stop said, and the phase of the journal on disk when it said it:
+/// `None` where there was none.
+#[cfg(windows)]
+type Said = (String, Option<PhaseKind>);
 
 #[cfg(windows)]
 impl TestTools {
@@ -497,6 +506,8 @@ impl TestTools {
         Self {
             available: None,
             copying: Copying::Real,
+            journal: None,
+            said: Arc::default(),
         }
     }
 
@@ -535,6 +546,15 @@ impl Tools for TestTools {
             }
             _ => System.copy(from, to),
         }
+    }
+
+    fn say(&self, line: &str) {
+        let phase = self.journal.as_ref().and_then(|journal| {
+            Journal::parse(&std::fs::read(journal).ok()?)
+                .ok()
+                .map(|journal| journal.body.phase.kind())
+        });
+        self.said.lock().unwrap().push((line.to_owned(), phase));
     }
 }
 
@@ -1434,7 +1454,7 @@ fn every_failure_road_removes_the_transaction_and_says_nothing_changed() {
             genuine(),
             TestTools {
                 available: Some(1_000),
-                copying: Copying::Real,
+                ..TestTools::real()
             },
             Stop::Space {
                 short_by: 2 * declared(&scene.archive)
@@ -1481,6 +1501,145 @@ fn every_failure_road_removes_the_transaction_and_says_nothing_changed() {
             );
         }
     }
+}
+
+/// RED (0.4.11 plan row 11, T-PREPARE-STOP-SAYS-WHY) — **every stop of the
+/// Prepare says why in `diagnostics.log`, once, and a stop after the journal
+/// exists says it before `Abandoned` is recorded**: a refused download, an
+/// archive that is not the one the statement lists, too little space, an
+/// archive that is not a release, a statement no embedded key signed, a
+/// refused copy, a refused rescue copy, a layout's own refusal that no check
+/// said, and a copy whose channel the road does not take (before anything is
+/// written).
+///
+/// Before, a stop other than a statement's refusal left no line: the card was
+/// the only trace (the 0.4.10 gate G9's codesign row). The line is the stop's
+/// own words (`update_prepare::stop_line`), said through the road's tools; the
+/// journal is read when it is said, and still reads `Allocated`.
+///
+/// MUTATION: in `prepare_on`, say nothing when the layout's road stops
+/// (`let stop = road.stopped(stop);` dropped; plant `plants/plant-k11-P1.py`).
+#[cfg(windows)]
+#[test]
+fn every_stop_of_the_prepare_says_why_before_it_gives_the_transaction_up() {
+    let scene = Scene::new("says-why");
+    let genuine = || Release::of(scene.archive.clone());
+    let space = Stop::Space {
+        short_by: 2 * declared(&scene.archive) + std::fs::metadata(&scene.exe).unwrap().len()
+            - 1_000,
+    };
+    let foreign = Release {
+        statement: statement_by(&scene.archive, Signer::Foreign),
+        ..genuine()
+    };
+    let roads: Vec<(u8, Release, TestTools, Option<Stop>, Stop)> = vec![
+        (
+            1,
+            Release {
+                refuse: Some(ARCHIVE.to_owned()),
+                ..genuine()
+            },
+            TestTools::real(),
+            None,
+            Stop::Download,
+        ),
+        (
+            2,
+            Release {
+                statement: statement_for(b"another archive"),
+                ..genuine()
+            },
+            TestTools::real(),
+            None,
+            Stop::Sums,
+        ),
+        (
+            3,
+            genuine(),
+            TestTools {
+                available: Some(1_000),
+                ..TestTools::real()
+            },
+            None,
+            space,
+        ),
+        (
+            4,
+            Release::of(b"not an archive".to_vec()),
+            TestTools::real(),
+            None,
+            Stop::Identity,
+        ),
+        (5, foreign, TestTools::real(), None, Stop::StatementRefused),
+        (
+            6,
+            genuine(),
+            TestTools::copying(Copying::DiskFull),
+            None,
+            Stop::Copy,
+        ),
+        (
+            7,
+            genuine(),
+            TestTools::copying(Copying::RescueRefused),
+            None,
+            Stop::Clone,
+        ),
+        (
+            8,
+            genuine(),
+            TestTools::real(),
+            Some(Stop::Copy),
+            Stop::Copy,
+        ),
+    ];
+    for (txn, release, mut tools, refuse, stop) in roads {
+        tools.journal = Some(scene.home().journal());
+        let said = Arc::clone(&tools.said);
+        let driver = match refuse {
+            Some(refuse) => scene.driver(tools).laid_out(Arc::new(PrepareRecorder {
+                refuse: Some(refuse),
+                ..PrepareRecorder::default()
+            })),
+            None => scene.driver(tools),
+        };
+        let job = press(&driver, Arc::new(release), txn);
+        failed_with(&job, txn, stop);
+        scene.left_nothing(txn);
+        assert_eq!(
+            *said.lock().unwrap(),
+            vec![(
+                crate::update_prepare::stop_line(TAG, stop),
+                Some(PhaseKind::Allocated)
+            )],
+            "{stop:?}: one line, said before the transaction was given up"
+        );
+    }
+
+    // Before anything is written: the line, and no journal.
+    let tools = TestTools {
+        journal: Some(scene.home().journal()),
+        ..TestTools::real()
+    };
+    let said = Arc::clone(&tools.said);
+    let driver = WinPrepare::with(
+        scene.exe.clone(),
+        Some(Channel::Unknown),
+        scene.vouching(),
+        scene.ca.policy(),
+        Arc::new(tools),
+    );
+    let job = press(&driver, Arc::new(genuine()), 9);
+    assert_eq!(
+        job.state(),
+        &State::Failed(Some(offer(9)), Failure::Stopped(Stop::NotOurs))
+    );
+    assert!(!scene.home().journal().exists(), "nothing was written");
+    assert_eq!(
+        *said.lock().unwrap(),
+        vec![(crate::update_prepare::stop_line(TAG, Stop::NotOurs), None)],
+        "a stop before the journal says why too"
+    );
 }
 
 /// What the scene's archive declares its members add up to.
@@ -2426,6 +2585,10 @@ impl Tools for ScansTheJournal {
         }
         drop(hold);
         System.copy(from, to)
+    }
+
+    fn say(&self, line: &str) {
+        System.say(line);
     }
 }
 
