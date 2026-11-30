@@ -246,11 +246,10 @@ What the system store does and does not do, stated exactly:
   the hint is the server's word, and the server is one the person added.
 - **Runtimes.** A hosted server needs whatever it needs — Node, Python. Folio
   ships none of them; Settings says which one a server's command could not find.
-- **Two uses this layer gives at once.** Playwright's MCP server hosted per
+- **A use this layer gives at once.** Playwright's MCP server hosted per
   agent with `--cdp-endpoint` set to that agent's own browser pane (the browser
   note §3), so a Playwright MCP user's agent drives its own Folio pane with no
-  change to its skill; and Glance's MCP server, if Glance's interface is MCP,
-  read by Folio for Q7 with this same client.
+  change to its skill.
 
 ## 7. Registration: Folio's one entry (T6)
 
@@ -370,5 +369,4 @@ Three kinds of account, and what a switch of each does:
 
 In the plan, §6: **Q32** (Google's review of the mail scopes), **Q35** (how far
 *Always allow* reaches), **Q36** (which configurations get the entry), **Q37**
-(the foundations inside 0.5.0). For the Glance side, through the coordinator:
-Glance's transport and a versioned schema for Q7.
+(the foundations inside 0.5.0).

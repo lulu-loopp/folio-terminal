@@ -75,19 +75,22 @@ D-rows (tokens, icons, overlay translucency, whole-window drafts), the O-rows
 (pane menu, where × what panel, Recent view, merging, groups) and the V-rows
 (agent rail, rows, cards, badges, float) are not in 0.5.0–0.5.2, because
 *the current look is fine*; the one view that stays early is **S2, the
-conversation view**; and **the quota panel is not built in Folio** — the
-owner's other program, Glance, already has an AI-usage panel and an interface,
-so Q1–Q6 are replaced by one integration row, **Q7, Folio shows Glance's
-usage**. New rows **B1b** (browser multi-instance), **MC1** (Folio's MCP
-server), **MC2** (Folio's connectors behind its MCP) and **Q7**; new contracts
+conversation view**; and **quota is Glance's AI module, ported** — the
+owner's other program, Glance, already reads what AI tools spent and their
+accounts' windows, so Folio ports its readers (Q1, Q2) once Glance shows every
+signed-in account side by side, not before, and builds only the UI (Q3–Q6),
+which 0.5.1 builds against a fixture of the port's schema; Folio may now read a
+vendor CLI's own sign-in to ask that vendor for its usage, read-only (§3 row 33,
+reversing 2026-09-15). New rows **B1b** (browser multi-instance), **MC1** (Folio's MCP
+server) and **MC2** (Folio's connectors behind its MCP); new contracts
 **C4** (web environments), **C5** (the grant door) and **C6** (Folio's tool
 namespace and routing); V6 splits into **V6a** (the card, in today's look) and
 **V6b**; the agent list's rows (V1–V4, V8) and a new row **V14** (the task
 board) are parked, kept and not deleted. §1.1 records what 0.4.6–0.4.10
 already shipped. §5 is re-sliced in the owner's order: 0.5.0 the browser, the
-MCP server and the connectors; 0.5.1 the conversation view and Q7; 0.5.2 the
+MCP server and the connectors; 0.5.1 the conversation view and the quota UI (the port when Glance is ready); 0.5.2 the
 selection and comment rows; the appearance, agent-list and board rows after.
-§6 gains Q32–Q37; §3 gains rows 26–32. The design notes
+§6 gains Q32–Q37; §3 gains rows 26–33. The design notes
 are `docs/plans/design/browser-multi-instance-2026-11-30.md` and
 `docs/plans/design/folio-mcp-and-connectors-2026-11-30.md`. §10 records it cell
 by cell. The rows M1 and M2 already name the Mac's menu bar and gear (§2.M), so
@@ -296,14 +299,13 @@ own note; its consumers may not ship before it.
 
 | id | title | what it is | source | state | depends on | size | open decisions |
 |---|---|---|---|---|---|---|---|
-| Q1 | The statusLine lane | Wrap or refuse, byte-identical on uninstall; a user's own statusLine is left alone and the data it would carry is absent | WB §7, §11.8, §13.6 row 6a; mem:quota-strip-probe (2026-09-20) | ruled; **superseded by Q7** (revision (h); the owner, 2026-11-30: the quota panel is not built in Folio; Glance shows usage). The design text above is kept as the record | — | M | — |
-| Q2 | The provider adapter table | Per vendor: billing form, mechanism, fields, whether the user configures anything; Codex app-server, Kimi's own local server and the bearer it prints (ruled acceptable), Anthropic's statusLine, DeepSeek balance opt-in, GLM none; a second probe for Grok, MiniMax, Gemini, Qwen | mem:quota-strip-probe (2026-09-20 night); WB §7 | ruled (the table); the second probe pending; **superseded by Q7** (revision (h); the owner, 2026-11-30: the quota panel is not built in Folio; Glance shows usage). The design text above is kept as the record | — | M + S (probe) | — |
-| Q3 | Chip, panel and toasts | Buckets read available / exhausted / unknown; toasts read what is left and the next reset; the panel groups company → account, subscriptions first, then API accounts with a balance, unreadable vendors last; used up is amber and static; vendor marks on the group heads; two time columns | WB §4.5, §13.3.8, §13.6 row 6b; PS first and second rounds (2026-09-23), 15, 51, 57, 61, 77, 78, 82 | ruled (structure); the control's form open; **superseded by Q7** (revision (h); the owner, 2026-11-30: the quota panel is not built in Folio; Glance shows usage). The design text above is kept as the record | Q1, Q2, L1, D1 | M–L | §6 Q6, Q7 |
-| Q4 | Accounts as bookkeeping | An account is attributed from the hook's or statusLine child's environment; a label appears only when one vendor has more than one account; no switching and no "reopen with another account"; the least-used account sorts first in the new-agent menu | WB §4.7, §11.8; mem:quota-strip-probe (owner, 2026-09-20) | ruled; **superseded by Q7** (revision (h); the owner, 2026-11-30: the quota panel is not built in Folio; Glance shows usage). The design text above is kept as the record | Q2 | S–M | — |
-| Q5a | "This turn" | Model, context bar, turn tokens, cache hits, output, tokens per second, from the conversation-view model | mem:ui-agent-workbench-scope (owner, 2026-09-26) | ruled, no design; **superseded in part by Q7** (revision (h)): the token fields would be Folio's own counting, which the owner ruled out on 2026-11-30; the model and the context, where the transcript states them, go with S2 in 0.5.1 | S2, Q3 | S (design) + M | — |
-| Q5b | "Resources" | The system's CPU and memory, and this session's: the second needs process attribution, which does not exist (the pane's root is the shell and there is no agent process walker, WB §13.1) — a measurement and design decision first | mem:ui-agent-workbench-scope (owner, 2026-09-26); WB §13.1 | ruled (ask); attribution undesigned; **superseded by Q7** (revision (h); the owner, 2026-11-30: the quota panel is not built in Folio; Glance shows usage). The design text above is kept as the record | Q3 | S (design) | §6 Q24 |
-| Q6 | The gauge follows the current tab's account | The chip shows the active tab's agent account, falling back to the worst in-use account | PS 58 | open (owner exploration); **superseded by Q7** (revision (h); the owner, 2026-11-30: the quota panel is not built in Folio; Glance shows usage). The design text above is kept as the record | Q3 | S | §6 Q6 |
-| Q7 | Folio shows Glance's usage (revision (h)) | **Folio reads the owner's other program, Glance, and builds no usage counter of its own.** Glance, a hardware and AI-usage monitor on the same machine, already has an AI-usage panel and an interface: an MCP server whose `ai_usage` gives tokens today by tool and model, the last days by tool, plan limits with their window, percent and reset, and account balances; and a statusLine. When Glance is present, Folio reads that interface and shows it where the Q-rows meant to (the chip and its panel, the toasts at a limit, Q5b's machine readings); when Glance is absent, nothing is shown and nothing says it is missing. No token is counted by Folio, no statusLine is wrapped (Q1 falls), no vendor is probed (Q2 falls). **The transport is the Glance side's to state** (its MCP server over stdio, or a local HTTP endpoint) together with a stable schema with a version; the coordinator asks Glance's session for both. If it is Glance's MCP server, Folio reads it as a client with MC2's hosted-server client, so no second client is written. What it looks like is decided with the appearance slice; until then the readings are reachable through MC1 for agents and in Settings ▸ Agents as text | the owner's ruling of 2026-11-30, relayed by the coordinator | ruled (2026-11-30); the transport open on the Glance side | the Glance interface (outside this repository); MC2 (its client, if the interface is MCP) | S–M | the transport and schema (Glance's side) |
+| Q1 | The statusLine lane (revision (h): Glance's, ported with Q2) | **Folio becomes Claude Code's status line only when the user turns it on** (Settings ▸ Agents), as Glance does: `folio statusline` keeps what Claude Code tells it — `rate_limits.five_hour` and `.seven_day`, each a used percentage and a reset, dated by the session's last answer in `transcript_path` — and passes the same input on to the status line it took the place of (claude-hud's, or Glance's own), run by the same shell, whose words are shown unchanged; with none it prints nothing. Only the `statusLine` member is written, through the hooks installers' byte-preserving splice, its self-check and `Config::land` (`crates/bt-app/src/attention_hooks.rs:1079`–`1104`, `:1397`–`1418`, `:2120`–`2157`), the setting's other fields (padding, refresh) kept; the value it replaced is kept in Folio's folder and put back when it is turned off and on uninstall, where Folio's value is still the one there (a tool that replaced it since is left alone); Folio's value is known by its program operand, as its hooks are (`crates/bt-app/src/attention_ownership.rs:152`). "Wrap or refuse" (2026-09-20): wrapping is taken. Ported with the readers (Q2), so it waits with them | Glance `src/ai/statusline.rs:1`–`9` (the lane), `:37`–`56` (what is read), `:73`–`120` (dated by the transcript), `:199`–`234` (the replaced command, run by the same shell), `:346`–`398` (put in, taken out, the other fields kept); WB §7, §11.8, §13.6 row 6a; mem:quota-strip-probe (2026-09-20) | ruled; **with the port** (Q2): not before Glance's multi-account support is done | Q2 | M (a port) | — |
+| Q2 | The readers: Glance's `src/ai`, ported (revision (h)) | **Folio ports Glance's AI module when Glance's multi-account support is done — not before** (the owner, 2026-11-30: Glance first builds the windows of every account signed in once, several ChatGPT or Claude accounts side by side; Folio takes the result and adds only its UI). Same owner, so the code moves as it is; token-monitor's parts keep its MIT licence file, and Qwen's reading keeps tokscale's (both in Glance's `licenses/`), listed in Folio's third-party notices. What it reads, as Glance reads it today: **tokens by tool, model and day** from the tools' own records — Claude Code's transcripts in each `CLAUDE_CONFIG_DIR` folder's `projects`, else the user's `.claude` and `.config/claude`; Codex's `sessions`, `archived_sessions` and `session_index.jsonl` under `CODEX_HOME`; Kimi Code's, Qwen Code's and MiniMax Code's session files; ZCode's database — read as they grow, how far each file was read kept in a local binary file, every response counted once however many copied or forked transcripts hold it (by the response's id and its request's), in quarter hours, kept 32 days; **Codex's windows** from the logs' `token_count` as they last stood, and from the account itself as Codex asks for them, with the sign-in Codex keeps; **Claude's** from Q1; **the providers' plans and balances** (DeepSeek, Kimi, Moonshot, GLM, MiniMax, Volcengine, OpenRouter) by the user's keys, read from the environment variables each provider's own tools read, each provider off until turned on, nothing read that spends from an account. **Sign-ins** (§3 row 33, reversing 2026-09-15): Folio may read a vendor CLI's own sign-in (Codex's `auth.json`, Claude Code's credentials) and ask that vendor's usage endpoint, read-only, sent only to that vendor; the residual risk is that these endpoints are undocumented and use the vendor's own client id, so they may change or be disallowed — hence read-only, at low frequency, and silent on failure (the lane shows nothing; Settings ▸ Agents says why). **Keys:** Folio reads the environment and stores none (Glance also keeps keys typed in, under DPAPI, `src/ai/keys.rs:1`–`4`: not ported). **What the port adds:** the Mac (Glance's sign-in, provider, status-line and SQLite parts are Windows-only, `src/ai/mod.rs:16`–`28`; `sqlite.rs` loads Windows' own `winsqlite3.dll`, so MiniMax's and ZCode's names on the Mac wait on a reader that keeps §3.3), and MC2's HTTP client in place of Glance's updater's (`providers.rs:65`–`67`). Its schema (`Tool`, `Tokens`, `Limit`, `Balance`, `Window`, `Usage`) is what the UI rows build against as a fixture before the port lands | Glance `src/ai/mod.rs:1`–`9`, `:41`–`48`, `:56`, `:82`, `:135`, `:161`, `:193`, `:300`–`306`, `:318`, `:343`–`362`; `claude.rs:1`–`5`, `:26`, `:105`; `codex.rs:1`–`12`, `:113`, `:138`–`160`; `providers.rs:1`–`8`, `:41`–`55`, `:213`–`223`; `kimi.rs:1`–`5`; `qwen.rs:1`–`5`; `minimax.rs:1`–`6`; `watch.rs:1`–`8`; `licenses/token-monitor-MIT.txt`, `licenses/THIRD-PARTY.txt:67`–`70`; mem:quota-strip-probe (2026-09-15, 2026-09-20: the adapter table, kept as the record); the owner's rulings of 2026-11-30 | ruled (2026-11-30); **waits on Glance's multi-account support** | Glance's AI module with multi-account support (outside this repository) | M–L (a port: about 5,000 lines with their tests exist) | — |
+| Q3 | Chip, panel and toasts | Buckets read available / exhausted / unknown; toasts read what is left and the next reset; the panel groups company → account, subscriptions first, then API accounts with a balance, unreadable vendors last; used up is amber and static; vendor marks on the group heads; two time columns. Revision (h): **Folio's UI over the Glance port**, built in 0.5.1 in today's look (the appearance rows come later, §3 row 32; D1 restyles it) against a fixture of Q2's schema, and shown only once the port lands (an empty source shows nothing, WB §7). The panel carries what Glance's AI module reads: each account's windows with their used share and reset, balances, tokens today by tool and model and the last days by tool; a value from a log or a status line carries its time and is never extrapolated (mem:quota-strip-probe, 2026-09-20) | WB §4.5, §13.3.8, §13.6 row 6b; PS first and second rounds (2026-09-23), 15, 51, 57, 61, 77, 78, 82; Glance `src/ai/mod.rs:135`, `:161`, `:193`, `:318` (what it shows) | ruled (structure); the control's form open; **built in 0.5.1 against the fixture, shown with the port** (revision (h)) | Q2 (its schema; the port before it is shown), Q1, L1; D1 preferred (revision (h)) | M–L | §6 Q6, Q7 |
+| Q4 | Accounts as bookkeeping, per company | An account is attributed from the hook's or statusLine child's environment; a label appears only when one vendor has more than one account; no switching and no "reopen with another account"; the least-used account sorts first in the new-agent menu. Revision (h): an account is a configuration folder (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `KIMI_CODE_HOME`) or a provider's key; **the port tells each account's windows apart** (Glance's multi-account work: every account signed in once, side by side), and Folio adds only a pane's attribution to its account and the label; companies as Glance's `Tool` lists them | WB §4.7, §11.8; mem:quota-strip-probe (owner, 2026-09-20); Glance `src/ai/mod.rs:56`, `:343`–`362`; the owner, 2026-11-30 (several accounts side by side) | ruled; **built in 0.5.1 against the fixture** (revision (h)) | Q2 | S–M | — |
+| Q5a | "This turn" | Model, context bar, turn tokens, cache hits, output, tokens per second, from the conversation-view model. Revision (h): the turn's tokens are counted from S2's model once per response, by the response's id and its request's, as Glance's reader counts them | mem:ui-agent-workbench-scope (owner, 2026-09-26); Glance `src/ai/claude.rs:1`–`5`, `:26` | ruled, no design; **0.5.1** (revision (h)) | S2, Q3 | S (design) + M | — |
+| Q5b | "Resources" | The system's CPU and memory, and this session's: the second needs process attribution, which does not exist (the pane's root is the shell and there is no agent process walker, WB §13.1) — a measurement and design decision first. Revision (h): the machine's half lands in 0.5.1, read by Folio itself; the session's half waits on Q24 | mem:ui-agent-workbench-scope (owner, 2026-09-26); WB §13.1 | ruled (ask); attribution undesigned; **0.5.1 for the machine's half** (revision (h)) | Q3 | S (design) | §6 Q24 |
+| Q6 | The gauge follows the current tab's account | The chip shows the active tab's agent account, falling back to the worst in-use account. Revision (h): over Q4's attribution, built in 0.5.1 against the fixture | PS 58 | open (owner exploration); **built in 0.5.1 against the fixture** (revision (h)) | Q3, Q4 | S | §6 Q6 |
 
 ### 2.O Opening things, menus and tabs
 
@@ -464,8 +466,9 @@ out in `docs/plans/design/folio-mcp-and-connectors-2026-11-30.md`.
 | 28 | **A task board is refused** (§5.2's row, from WB §2: an orchestrator, a built-in controller agent, a task board) | The owner asked for a task board on 2026-11-03 and five prototype rounds drew it; on 2026-11-30 he called it *"useless now"*. It is **parked** as V14, kept and not deleted; WB §2's refusal of an orchestrator and a controller agent inside Folio stands | mem:workbench-05-task-board-1103; the owner's words of 2026-11-30 |
 | 29 | **One web environment per process** (`docs/plans/web-preview/plan.md` §0; `crates/bt-platform/src/webview.rs:814`–`825`: two environments over one folder with different options fail, two with the same options are two browser trees for nothing) | **One environment per open profile** (C4, B1b). What does **not** fall: never two environments over one folder; the preview's and the person's own web panes keep today's environment and folder; a spare and a warm-up belong to one environment | the owner's words of 2026-11-30; C4 |
 | 30 | **The first 0.5 is the attention surfaces** (WB §13.6's order; §5's slices ruled by Q1 on 2026-09-27: the rail, the badge and the notifications in 0.5.0, quota in 0.5.1) | **The owner's order of 2026-11-30**: the browser, Folio's MCP server and the connectors first; the conversation view next; the selection and comment rows; the appearance, agent-list and board rows after (§5) | the owner's words of 2026-11-30 |
-| 31 | **Quota is part of 0.5** (2026-09-18, row 5), built in Folio as Q1–Q6 | **Not built in Folio**: Glance already shows AI usage and has an interface, so Folio reads it when Glance is present and shows nothing when it is absent (Q7). Q1–Q6 stay in §2.Q as the record, superseded | the owner's ruling of 2026-11-30 |
+| 31 | **Quota is part of 0.5** (2026-09-18, row 5), built in Folio as Q1–Q6 from a probe of each vendor (WB §7, mem:quota-strip-probe) | **Ported from Glance** (the owner, 2026-11-30): Glance, the owner's other program, already reads what AI tools spent and their accounts' windows (its `src/ai`); Folio ports those readers (Q1, Q2) once Glance's multi-account support is done, not before, and builds only the UI (Q3–Q6), against a fixture of the port's schema in 0.5.1. A Q7 drafted the same day, reading Glance's interface at run time, was withdrawn: the owner meant *ask Glance how it does it and do the same in Folio* | the owner's rulings of 2026-11-30 |
 | 32 | **0.5.0 wears the new look** (§5's 0.5.0 row, 2026-09-27; the owner's clarification of 2026-11-03 that 0.5's new UI is drawn afresh, the allow/deny card included) | **The current look is fine** (the owner, 2026-11-30): the D-, O- and V-rows of the appearance work are not in 0.5.0–0.5.2. What does **not** fall: D1's specification stays the target of the later slice; a surface born before it (V6a's card, B1b's profile choice, V9b's tables) wears today's look and is restyled with the rest | the owner's ruling of 2026-11-30 |
+| 33 | **Folio never touches the vendors' OAuth tokens** (2026-09-15, mem:quota-strip-probe: Folio starts the vendor's own CLI to read percentages and never reads, keeps or sends a token) | **Folio may read a vendor CLI's own sign-in** (Codex's `auth.json`, Claude Code's credentials) **and ask that vendor's usage endpoint, read-only, sent only to that vendor**, as Glance does for Codex (Glance `src/ai/codex.rs:138`–`160`, `providers.rs:213`–`223`). The residual risk: the endpoints are undocumented and use the vendor's own client id, so they may change or be disallowed; hence read-only, at low frequency and silent on failure. Nothing is refreshed or written back, so no sign-in is rotated under the CLI | the owner's ruling of 2026-11-30 |
 
 ## 4. Dependencies (revised in (b))
 
@@ -504,8 +507,13 @@ flowchart LR
   D5[D5 marks] --> V1
   D2 -.-> V1 & O1a & Q3 & T8
   Q1[Q1 statusLine] --> Q3
-  Q2[Q2 providers] --> Q3
+  Q2[Q2 Glance's readers, ported] --> Q3
   L1 --> Q3
+  GL[Glance's multi-account readers, outside] --> Q2
+  Q2 --> Q1 & Q4[Q4 accounts]
+  Q3 --> Q5a[Q5a this turn] & Q5b[Q5b resources] & Q6[Q6 follows the tab]
+  S2 --> Q5a
+  Q4 --> Q6
   O3a --> O3b[O3b file events]
   C2[C2 typed-input admission] --> T9a[T9a comments typed] & V11[V11 reply] & S2[S2 conversation] & T5[T5 acting verbs] & T3b[T3b send, operate]
   C1 --> C2
@@ -562,7 +570,6 @@ flowchart LR
   C2 -->|"pane_send only"| MC1
   MC1 --> MC2
   V9b --> MC2
-  MC2 -.->|"its client, if Glance speaks MCP"| Q7[Q7 Glance's usage]
   S2 -.->|"V5 consumes S2's model"| V5
 ```
 
@@ -628,8 +635,10 @@ flowchart LR
   must end the whole process tree — a Windows Job object, a macOS process group:
   the one new obligation on the PTY layer, checked when A15 lands. S5's two
   tool verbs follow T5's tiers. S6's exit and error notices are L1 facts.
-- **Q1 and Q2 before Q3**: the chip shows only what an honest source gives
-  (WB §7).
+- **Q2's schema before Q3, Q4 and Q6 are built; the port (Q1, Q2) before any
+  of them is shown**: the chip shows only what an honest source gives (WB §7),
+  and a fixture is not one. **Glance's multi-account support before the port**
+  (the owner, 2026-11-30).
 - **D1 (the tokens and components a surface actually uses) before that
   surface**; **D3 before the translucent restyle it affects**; **D4a before O2
   and O1a**; **D5 before V1** (the rail wears vendor marks).
@@ -653,7 +662,7 @@ flowchart LR
   reason in its row: L2 → L1 (L2 is keyed by C1 and C6), T1 → L3a for
   everything but agent state on the wire, V9b → V9a, S2 → V5 (turned round:
   V5 consumes S2's model), B1b → B1a (the page set is built over C4's
-  environments), and D1 → T8 and D1 → B1a (a surface born before the
+  environments), and D1 → T8, D1 → B1a and D1 → Q3 (a surface born before the
   appearance slice wears today's look and is restyled with it, §3 row 32).
 
 **Preferred sequences** (the owner may reorder them).
@@ -685,8 +694,8 @@ from D1 to T8 and to B1a become the later restyle, not a prerequisite.
 
 | version | what a user sees | what the engineering line gets | rows landing (a design row lands as its note) | design notes due here for later rows |
 |---|---|---|---|---|
-| **0.5.0** | Every browser pane can be a browser of its own: a blank one, or a named profile you signed into; an agent opens its own browser panes in its tab and, on Windows, drives them with Playwright without touching anyone else's. Agents get one `folio` entry, which Folio registers for Claude Code and Codex: through it they list, open and read panes, raise a card and get your answer, and list the tab's recent files. Behind the same entry, every agent can read your mail and calendar, and a send or an invitation reply asks you first; other MCP servers Folio hosts appear there too. A card asks before an agent uses a signed-in profile, another tab or a connected account: Allow · Deny · Always allow. Settings ▸ Agents lists what is always allowed, with Revoke, and the accounts | Session identity and the session façade (C1, A3, A4, A15 — the ledger's 0.5 rows, Q37); the fourth entrance (A6); the tool face's first cut (T1, T2, T3a, T3b, T6); the grant door, the namespace and the log (C5, C6, L2); web environments (C4); OAuth and the secret store; an MCP client for hosted servers | C1, A3, A4, A15, A6, T1, T2, T3a, T3b, T6, C4, C5, C6, B1b, MC1, MC2, V6a, V9b, L2, G1 | C2, S2's research and note, L1 and L3a's refresh against MC1, B1's page-set lifecycle note (for B1a and C3a), Q7's interface (Glance's side) |
-| **0.5.1** | A pane toggles to a conversation view of its agent, built from the agent's own transcript; at a wait you reply there and it goes to the agent; a finished turn reads in three lines if that is cheap on the same model; where Glance runs, its AI usage shows in Folio; agents can type into another pane, which shows it | The ledger v2 with its model contract and the recognition floor; typed-input admission; the transcript model | L1, L3a, L4, C2, S2, S3b, S4 (built only if cheap on S2's model; else back to awaiting), Q5a (model and context only), Q7 | C3a, T10's research |
+| **0.5.0** | Every browser pane can be a browser of its own: a blank one, or a named profile you signed into; an agent opens its own browser panes in its tab and, on Windows, drives them with Playwright without touching anyone else's. Agents get one `folio` entry, which Folio registers for Claude Code and Codex: through it they list, open and read panes, raise a card and get your answer, and list the tab's recent files. Behind the same entry, every agent can read your mail and calendar, and a send or an invitation reply asks you first; other MCP servers Folio hosts appear there too. A card asks before an agent uses a signed-in profile, another tab or a connected account: Allow · Deny · Always allow. Settings ▸ Agents lists what is always allowed, with Revoke, and the accounts | Session identity and the session façade (C1, A3, A4, A15 — the ledger's 0.5 rows, Q37); the fourth entrance (A6); the tool face's first cut (T1, T2, T3a, T3b, T6); the grant door, the namespace and the log (C5, C6, L2); web environments (C4); OAuth and the secret store; an MCP client for hosted servers | C1, A3, A4, A15, A6, T1, T2, T3a, T3b, T6, C4, C5, C6, B1b, MC1, MC2, V6a, V9b, L2, G1 | C2, S2's research and note, L1 and L3a's refresh against MC1, B1's page-set lifecycle note (for B1a and C3a), Q3's form (§6 Q6, Q7) |
+| **0.5.1** | A pane toggles to a conversation view of its agent, built from the agent's own transcript; at a wait you reply there and it goes to the agent; a finished turn reads in three lines if that is cheap on the same model; the view shows this turn's model, context and tokens, and the machine's CPU and memory; agents can type into another pane, which shows it | The ledger v2 with its model contract and the recognition floor; typed-input admission; the transcript model; the quota chip, panel and toasts over a fixture of the Glance port's schema, shown once the port lands | L1, L3a, L4, C2, S2, S3b, S4 (built only if cheap on S2's model; else back to awaiting), Q3, Q4, Q5a, Q5b (the machine's half), Q6 | C3a, T10's research |
 | **0.5.2** | Select any text and Comment, Translate or Search; comments batched and typed to the agent; several pages in a browser pane, a link opening beside the page in use | The revisioned selection mapping; the web selection boundary; the page set | A5, C3a, T8, T10, T11, T9a, B1a | T4's refresh, C3 |
 | **0.5.3** | The new look; the six-item pane menu and the where × what panel; the Recent view, with what agents wrote; the panel's agent levels and resumable Recent | The tokens as a generated palette; encoded overlays; the file-event adapter; the rest of agent recovery | D1, D2, D3, D4a, D5, M2, O2, O1a, O3a, O3b, O1b, S1 | V6b, A7b |
 | **0.5.4** | Agents read what you are looking at — the focused file and line, the selection, a page's text; comments carry a `folio comment` link; agents open a file at a line, split, navigate and type; more agents recognised, Gemini CLI among them | The rest of the read verbs; acting verbs; the outward serializer; the remote protocol's design | T4, T9b, L3b, T5, R2, A7a, G2, G3, G4 | S5 |
@@ -698,6 +707,10 @@ from D1 to T8 and to B1a become the later restyle, not a prerequisite.
 **0.5.0 is the largest**, and it may ship in two at the owner's choice: MC1 and
 B1b first, MC2 in a point release, if Google's review of the mail scopes (Q32)
 is slower than the code.
+
+**The Glance port (Q1, Q2) is in no numbered slice:** it lands in the first
+point release after Glance's multi-account support is done (the owner,
+2026-11-30), and with it the chip, the panel and the toasts show.
 
 **0.5.0's acceptance, in the user's terms.** On Windows, two agents in two tabs
 each open a blank browser pane and run a Playwright script against it; neither
@@ -722,7 +735,7 @@ of the action log. Nothing about the rail, the badge or the look changes.
 | conditional on a measurement ruling | I7, A10 |
 | shipped before 0.5 (§1.1) | L5, S3a |
 | 0.5.0 | C1, A3, A4, A15, A6, T1, T2, T3a, T3b, T6, C4, C5, C6, B1b, MC1, MC2, V6a, V9b, L2, G1 |
-| 0.5.1 | L1, L3a, L4, C2, S2, S3b, S4, Q5a, Q7 |
+| 0.5.1 | L1, L3a, L4, C2, S2, S3b, S4, Q3, Q4, Q5a, Q5b, Q6 |
 | 0.5.2 | A5, C3a, T8, T10, T11, T9a, B1a |
 | 0.5.3 | D1, D2, D3, D4a, D5, M2, O2, O1a, O3a, O3b, O1b, S1 |
 | 0.5.4 | T4, T9b, L3b, T5, R2, A7a, G2, G3, G4 |
@@ -730,7 +743,7 @@ of the action log. Nothing about the rail, the badge or the look changes.
 | 0.5.6 | V10, A9, A7b |
 | 0.5.7 | V5, V6b, V11, V9a, S5 |
 | 0.5.8 | P1, P2 (design note only; build unscheduled), M1, A12, A13, X2 |
-| superseded by Q7 (§3 row 31; kept as the record) | Q1, Q2, Q3, Q4, Q5b, Q6 |
+| with the Glance port, after Glance's multi-account support (§3 row 31) | Q1, Q2 |
 | parked by the owner, 2026-11-30 (kept, not deleted) | V1, V2, V3, V4, V8, V14 |
 | standing acceptance rule (applies to every version) | A14, D7, D4b, X4 |
 | awaiting the owner's scope ruling | V7, V12, V13, G5, K1, O4, L6, T7, P3, D6, X1, X3 |
@@ -741,9 +754,9 @@ of the action log. Nothing about the rail, the badge or the look changes.
 A7b's design lands at 0.5.3's design column and the row itself in 0.5.6. S1 is
 listed once, in 0.5.3, for what 0.4.10 left (§1.1). D3 leaves gate I3 for the
 appearance slice by the owner's ruling (§3 row 32); D-65 and D-66's version
-cells are the ledger's to realign. Q5a's token fields are superseded with Q1–Q6;
-its model and context fields land in 0.5.1. C3a is C3's narrow half, one row in
-§2.C, so §2's 121 rows take 122 entries here.
+cells are the ledger's to realign. Q5b is listed once, in 0.5.1, for its
+machine half; its per-session half waits on Q24. C3a is C3's narrow half, one row in
+§2.C, so §2's 120 rows take 121 entries here.
 
 ### 5.0.2 The slicing of revisions (b)–(g), superseded by (h)
 
@@ -850,7 +863,6 @@ proceed against (a)–(e) while they are built.
 | The zoom float (PS 35) | an exploration outside 0.5 (§6 Q5(b), 2026-09-27: the coordinator's recommendation, taken under the owner's blanket "as recommended") | V10's in-window float |
 | Folio as an ACP client | 0.6/0.7 | the ACP registry's per-agent icons (WB §13.5) |
 | An orchestrator, a built-in controller agent, a task board | refused (WB §2); the task board, asked on 2026-11-03, is parked since 2026-11-30 as V14 (§3 row 28) | V6a's card and MC1's `card_ask` |
-| A usage counter of Folio's own | not built (the owner, 2026-11-30; §3 row 31) | Q7 reads Glance |
 | VS Code extension compatibility, in-process plugins, dynamic loading | refused (WB §2, §6) | A14's recorded seams |
 | Account switching or rotation | refused (WB §4.3, §4.7) | Q4's bookkeeping |
 | Tab groups as projects (O5) | deferred, not refused (WB §9) | — |
@@ -984,9 +996,9 @@ Added in revision (c):
     **Ruled 2026-09-27** (revision (f)): the reply follows its view: the conversation view sends to the agent; a terminal view sends keystrokes as typed, Enter included; no paste-without-Enter mode.
 
 Added in revision (h) — six questions, each with a recommendation. The task
-board's parking, the appearance move and the quota's move to Glance are the
-owner's own rulings of 2026-11-30 and are not asked again. Q21 is answered by
-the 0.4.7 and 0.4.8 releases (§1.1); Q6 and Q7 fall with Q3 (§3 row 31).
+board's parking, the appearance move, the quota's port from Glance and the
+sign-in reversal are the owner's own rulings of 2026-11-30 and are not asked again. Q21 is answered by
+the 0.4.7 and 0.4.8 releases (§1.1); Q6 and Q7 stand, for Q3's build in 0.5.1.
 
 32. **Owner: Google's review of the mail scopes.** Reading Gmail is one of the
     scopes Google calls *restricted*: an app that asks for it is shown as
@@ -1081,10 +1093,11 @@ repository are named by file, never by location.
 | The owner's ruling of 2026-09-28 in conversation (background services, on the coordinator's proposal; recorded in the revision (g) brief, `tickets-046/P05-services-row.md`, the coordinator's records), with the remote-seam note's §4.2 and §7 Q3, Q12 (commit 7fd826f9) | S5, S6, §3 row 25, §4.2's no-second-process-model bullet | boot-time start, daemon management, dependencies between services, restart policies beyond one toggle and readiness matchers (out of scope by the ruling; S6 says so) |
 | Code read for B1a's size and prerequisite: `webhost::{WebSeat, WebMachine}`, `WindowRuntime.web` (OC census row 130), `bt-platform`'s `NewWindowRequested` handler and WebKit `createWebViewWithConfiguration:` | B1a; §4.2's B1a bullet | — |
 | Codex's scoped check of (d) (`tickets-046/P05-0d-review-codex-2026-09-27.md`, the coordinator's records), with its code trace (`bt_platform::PageVisual`, `apply_web_outcomes`' routing by pane, the census row's call sites, `webnav::Origin`) and DESIGN §7.9 ①⑧, §7.12 | revision (e): B1a, C3a, B1, §4.1, §4.2, §3 rows 23, 24, §6 Q10 | finding 7 (the D-41 version cell): the ledger's, changed on main by the coordinator, not in this plan |
-| The owner's words and rulings of 2026-11-30, relayed by the coordinator (the revision (h) brief and three follow-ups in the coordinator's records: the asks, the shape of MC2, the shipped-rows check, the appearance and quota rulings) | header (h), B1b, MC1, MC2, Q7, C4–C6, V6a, V14, §3 rows 26–32, §5.0, §6 Q32–Q37 | the brief's "inject third-party servers into each agent's configuration": withdrawn by the owner the same day (§3 row 26) |
+| The owner's words and rulings of 2026-11-30, relayed by the coordinator (the revision (h) brief and five follow-ups in the coordinator's records: the asks, the shape of MC2, the shipped-rows check, the appearance and quota rulings, Q7's withdrawal, the sign-in reversal and the wait for Glance's multi-account support) | header (h), B1b, MC1, MC2, Q1–Q6, C4–C6, V6a, V14, §3 rows 26–33, §5.0, §6 Q32–Q37 | the brief's "inject third-party servers into each agent's configuration": withdrawn by the owner the same day (§3 row 26) |
 | mem:browser-05-multi-instance-1103, mem:workbench-05-task-board-1103 (2026-11-03, with their same-day additions) | B1b, C4, C5, V6a, V14, V4 and V8's parking notes, Q35 | the "main agent" (总管) as a preset profile and a sidebar place: not asked again on 2026-11-30, left with V14 |
 | `CHANGELOG.md` (0.1.0–0.4.10) and `docs/plans/structural-debt.md` on main at `290bdd9b5` | §1.1 (S1, S3a, L5, V5, §3 row 25, the gates) | 0.4.10's other additions (video gestures, start at sign-in, the quit card, the release key): not 0.5 rows |
 | Code read for revision (h): `bt-platform`'s `webview.rs` (the environment slot, its options, its one creation call), `macos_webview.rs` (the data store), `http.rs`, `launch_pipe.rs`, `attention_pipe.rs`; `bt-app`'s `webhost.rs` (the folder), `attention_wire.rs`, `attention_hooks.rs` (the splice, the self-check, `Config::land`), `attention_codex.rs` (`toml_edit`), `uninstall.rs` (the marks), `cli.rs` (the attention verb) | C4, B1b, MC1, MC2, T6, Q36 | — |
+| Glance's AI module, read on 2026-11-30 at its commit `22b856c` (the owner's other program: `src/ai/mod.rs`, `claude.rs`, `codex.rs`, `kimi.rs`, `qwen.rs`, `minimax.rs`, `providers.rs`, `keys.rs`, `statusline.rs`, `watch.rs`, `sqlite.rs`; its `licenses/`) | Q1–Q6; §3 rows 31, 33 | its multi-account support, not yet written: Q2 waits on it |
 | Vendor documentation read on 2026-11-30 (Claude Code's MCP page, Codex's MCP and configuration pages, the MCP transports specification, Playwright's WebView2 and `connectOverCDP` pages, the Playwright MCP README, WebView2's user-data-folder, profile and browser-flag pages, Chrome's 2025 note on the debugging port) | the two design notes | Apple's WebKit pages did not load; the macOS data-store facts are marked to verify in the notes |
 | mem:ui-agent-workbench-scope | B1, B2, O4, O5, P1, Q5a, Q5b, S1, S2, S3a, D4b, G5, V8, §1.5 | the herdr/Orca notes (unverified references); the "Agent group by company" sketch (withdrawn by the coordinator 2026-09-20) |
 | mem:workbench-05-notification-model | V5, V6, V10, V11 | "every notification appears" vs "the foreground one does not" — the owner's version was taken (WB §12.1) |
@@ -1460,10 +1473,19 @@ ruling or the finding, then the cells changed.
    early; a surface born earlier wears today's look. Cells: V6a's and B1b's
    look; O3a (its model half first, for MC1); D3 leaves gate I3's coverage for
    0.5.3; §3 row 32; §4.2's preferred-edge list (D1 → T8, D1 → B1a); §5.0.
-7. **Quota through Glance.** Q1–Q4, Q5b and Q6 are superseded by the new row
-   Q7 and keep their text as the record; Q5a is superseded in its token fields
-   and keeps model and context for S2. Cells: the seven Q rows' state; Q7
-   (new); §3 row 31; §5.2's new row; §5.0.1's "superseded" line.
+7. **Quota ported from Glance** (three of the owner's rulings of 2026-11-30,
+   the last two relayed after this revision's first draft). A row Q7 that read
+   Glance's interface at run time was drafted and withdrawn the same day: the
+   owner meant *ask Glance how it does it and do the same in Folio*. Q1 and Q2
+   are rewritten as the port of Glance's `src/ai` (the status-line lane; the
+   readers of tokens, windows and balances), which waits until Glance's
+   multi-account support is done; Q3–Q6 are rewritten as Folio's UI over the
+   port, built in 0.5.1 against a fixture of its schema and shown once the port
+   lands; the 2026-09-15 ruling that Folio never touches a vendor's OAuth token
+   is reversed for read-only usage reads (§3 row 33). Cells: Q1–Q6 (text,
+   state, edges); §3 rows 31, 33; §4.1 (the Q edges); §4.2 (the Q bullet,
+   D1 → Q3); §5.0 (0.5.1, the port paragraph); §5.0.1; §6's intro; §9 (one
+   row).
 8. **The slicing.** §5.0 (new, the live table, its acceptance and the
    coverage table §5.0.1); the slicing of (b)–(g) kept as §5.0.2 and its
    coverage as §5.1, both marked superseded. S2's edge to V5 is turned round
@@ -1474,11 +1496,11 @@ ruling or the finding, then the cells changed.
    (C1, A3, A4, A6 in 0.5.0; A5 in 0.5.2; A12 in 0.5.8). Cells: §1.1; §5.0.1's
    gate line; §6 Q37; §8.
 10. **§6.** Q32–Q37 added, each with a recommendation; Q21 noted as answered by
-    the releases; Q6 and Q7 noted as falling with Q3.
+    the releases; Q6 and Q7 kept, for Q3's build.
 
 Cells: header paragraph (h); §1.1; §2.C (C3's text; C4, C5, C6 new); §2.L (L2,
-L5); §2.V (V1–V5, V6a and V6b from V6, V8, V9b, V14 new); §2.Q (Q1–Q6 state,
-Q7 new); §2.O (O3a); §2.S (S1, S2, S3a, S5); §2.T (T1, T3b, T4, T6); §2.B (B1a,
-B1, B1b new, B2); §2.N (new: MC1, MC2); §3 rows 26–32; §4.1; §4.2; §5 (§5.0 and
-§5.0.1 new, the older slicing relabelled); §5.2 (two rows); §6 Q32–Q37; §8; §9
-(five rows).
+L5); §2.V (V1–V5, V6a and V6b from V6, V8, V9b, V14 new); §2.Q (Q1–Q6
+rewritten); §2.O (O3a); §2.S (S1, S2, S3a, S5); §2.T (T1, T3b, T4, T6); §2.B (B1a,
+B1, B1b new, B2); §2.N (new: MC1, MC2); §3 rows 26–33; §4.1; §4.2; §5 (§5.0 and
+§5.0.1 new, the older slicing relabelled); §5.2 (one row); §6 Q32–Q37; §8; §9
+(six rows).
