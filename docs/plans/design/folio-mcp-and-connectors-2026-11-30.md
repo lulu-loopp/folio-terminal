@@ -16,6 +16,15 @@ flight (§5, §6.3); the token store said plainly not to be an OS boundary
 (§6.2); the vendors' registration paths and scopes (§7, §8); the untrusted
 envelope in 0.5.0 and the identity checks (§3, §11).
 
+**Revised 2026-12-01 with the spikes' facts** (plan revision (j)). The
+registration spikes are recorded in `trace/tickets-05/spikes/SPIKES-2026-12-01.md`
+(the coordinator's records): **spike S-4**, Claude Code's user-scope MCP
+registration (Claude Code 2.1.332), and **spike S-5**, Codex's (codex-cli
+0.166.0), both run against throwaway configuration folders. They
+change §2 (what the server inherits), §7 (the paths confirmed, the environment
+each agent passes, how each file is written and checked, what the agent asks
+the person), §9 and §11. S-1 to S-3 are the browser note's.
+
 ## 1. What is asked
 
 The owner, 2026-11-30: agents drive Folio — panes, browser panes, cards —
@@ -53,8 +62,10 @@ process then talks to the running Folio over a local endpoint.
 The reasons, in order:
 
 1. **Identity comes for free and cannot be copied into a file.** A stdio server
-   is the agent's child, started inside the pane, so it inherits the pane's
-   environment and with it the pane's tool credential (T2). A local HTTP server
+   is the agent's child, started inside the pane, so it gets the pane's tool
+   credential (T2) from the pane's environment: Claude Code passes its whole
+   environment (spike S-4), and Codex passes the variables Folio's entry names
+   in `env_vars` (spike S-5, §7). A local HTTP server
    would need the credential in the agent's configuration — a bearer token in a
    file the agent reads, prints and may commit — or a per-session header the
    vendors spell differently.
@@ -87,7 +98,10 @@ calls of one agent may be in flight. On macOS the same family's Unix-socket arm
 **Outside a Folio pane** (an agent started in another terminal), `folio mcp`
 finds no credential. It answers `initialize` with no tools and one line of
 instructions saying so, so the agent's context does not carry tools it cannot
-use. When the agent is in a pane and Folio has quit, each call fails with a
+use. When one of `FOLIO_TOOL_CAP` and `FOLIO_TOOL_PIPE` arrives without the
+other — Codex forwards only what `env_vars` lists (§7), and a person may have
+edited that list — the line names the missing variable and the entry that must
+list it; it is a refusal with its reason, never a guess at the pipe. When the agent is in a pane and Folio has quit, each call fails with a
 structured error saying Folio is not running; `folio mcp` never starts Folio.
 
 ## 3. Who is calling: identity and routing (C6)
@@ -333,9 +347,22 @@ actually started with, a wrapper's overrides included:
 
 A project-scope entry that shadows Folio's (an entry named `folio` in a project
 scope, which the agent prefers there) is reported in Settings ▸ Agents and on
-the pane's next registration check, never overwritten. Pinned at T6's ticket,
-per vendor release: these paths, whether the agent passes its environment to a
-stdio server, and when an added entry is read (at start, or on a reload).
+the pane's next registration check, never overwritten.
+
+**Measured** (spikes S-4 and S-5, 2026-12-01, Claude Code 2.1.332 and codex-cli
+0.166.0). The table's paths hold. Claude Code's `mcp add --scope user` writes
+the top-level `mcpServers` of `.claude.json` in the folder `CLAUDE_CONFIG_DIR`
+names when it is set, with a `backups` folder of its own beside it; Codex's
+`codex mcp add` writes `[mcp_servers.<name>]` into the `config.toml` of
+`CODEX_HOME`. Claude Code's documentation gives the precedence local scope,
+project scope, user scope, then plugins and claude.ai connectors, with the
+whole entry taken from one source and no fields merged across scopes; so a
+local-scope (project-private) entry named `folio` wins over Folio's
+user-scope one, which is the shadowing case V9b reports. That wording came
+from a summary of a truncated page and is re-read at T6's ticket. Pinned again
+at T6's ticket, per vendor release: these facts, and when an added entry is
+read by an agent already running (both spikes saw the server started at
+session start; neither tested a reload).
 
 **What is written.** Claude Code, user scope:
 
@@ -352,31 +379,76 @@ args = ["mcp"]
 env_vars = ["FOLIO_TOOL_CAP", "FOLIO_TOOL_PIPE"]
 ```
 
-Codex starts a stdio server with a limited environment and forwards the
-variables `env_vars` names (Codex's configuration reference, read 2026-11-30);
-whether Claude Code passes its whole environment is a fact T6's survey records
-per release. Claude Code's user-scope servers are in `.claude.json` under
-`CLAUDE_CONFIG_DIR` when it is set (the review, from Claude Code's directory
-documentation); the survey pins it per release.
+**Claude Code's entry carries no `env` map.** Claude Code starts a stdio
+server with the parent's **whole environment** — 96 names in S-4,
+`FOLIO_TOOL_CAP` and `FOLIO_TOOL_PIPE` among them — plus the entry's `env` map,
+`CLAUDE_PROJECT_DIR` and its own markers, at session start, before the model
+is reached. Folio's variables reach `folio mcp` by inheritance, so the entry
+names none of them.
 
-**How it is written.** By the hooks installers' own edit, never by hand-rolled
-string work:
+**Codex's entry must carry `env_vars`.** Codex starts a stdio server with its
+default set only — on Windows 18 names (`APPDATA`, `COMSPEC`, `HOMEDRIVE`,
+`HOMEPATH`, `LOCALAPPDATA`, `PATH`, `PATHEXT`, `PROGRAMDATA`, `PROGRAMFILES`,
+`PROGRAMFILES(X86)`, `PROGRAMW6432`, `SHELL`, `SYSTEMDRIVE`, `SYSTEMROOT`,
+`TEMP`, `TMP`, `USERPROFILE`, `WINDIR`) — plus the names `env_vars` lists and
+the `env` map. In S-5, `FOLIO_TOOL_PIPE`, set in the parent but not listed, did
+not arrive, and neither did `CODEX_HOME`. Without the `env_vars` line neither of
+Folio's variables reaches `folio mcp` (§2 says what it answers then). Codex
+accepts an unknown key in a server table silently (S-5), so a key Folio adds
+in a later release does not break an older Codex.
 
-- JSON through `attention_hooks`' splice, which changes only Folio's extent
-  and keeps every other byte (`crates/bt-app/src/attention_hooks.rs:1079`–`1104`),
-  checked by the write-time self-check that compares the file with Folio's
-  extent cut out, byte for byte (`attention_hooks.rs:1397`–`1418`);
-- TOML through `toml_edit`, which keeps comments, key order and blank lines
-  (`crates/bt-app/src/attention_codex.rs:1`–`6`, `:102`);
-- landed by `Config::land` (`attention_hooks.rs:2120`–`2157`): atomic, a dated
-  copy first, the link rules, and **the bytes replaced are the bytes that were
-  read** — a file changed since it was read is not written.
+**How it is written.** By Folio's own edit, the hooks installers', never by
+hand-rolled string work, and **never through the vendor's `mcp add`**: neither
+vendor's command keeps the round trip T6 asks for (TF §4). Claude Code's
+rewrites the whole `.claude.json`; Codex's has no flag for `env_vars` (nor for
+`cwd` or timeouts) and re-serialises the `mcp_servers` tables, dropping a
+comment inside them (S-4, S-5).
 
-The last property matters more here than for the hooks: Claude Code rewrites
-its own state file often. Folio's edit keeps every other byte; Claude Code's
-next write keeps Folio's entry as a value, in its own layout. The vendors'
-`mcp add` commands are used only where the survey proves a byte-keeping round
-trip (TF §4).
+- **`.claude.json`: JSON through `attention_hooks`' splice**, which changes
+  only Folio's extent (`crates/bt-app/src/attention_hooks.rs:1079`–`1104`).
+  Its write-time self-check compares **parsed JSON** — the file's value outside
+  Folio's key `mcpServers.folio`, before and after the edit — **not bytes**,
+  because Claude Code itself does not keep this file's bytes: it rewrites the
+  file at every start and on its own `mcp add` and `remove`, with a 2-space
+  indent, its own key order, its own state keys added and no trailing newline
+  (S-4). That is the contrast with the hooks' `settings.json`, whose self-check
+  compares the file with Folio's extent cut out, byte for byte
+  (`attention_hooks.rs:1397`–`1418`), and keeps that rule.
+- **`config.toml`: TOML through `toml_edit`**, the hooks installer's own
+  comment-keeping splice, which keeps comments, key order and blank lines
+  (`crates/bt-app/src/attention_codex.rs:1`–`6`, `:102`); its self-check stays
+  byte for byte outside Folio's table. Folio puts **no marker comment inside
+  `[mcp_servers.folio]`**, because a person's `codex mcp add` or `remove`
+  re-serialises those tables and drops it; Folio's entry is known by its name
+  and its program (below), and the uninstall mark lives in the uninstall table
+  (§9). In S-5 a `codex mcp add` and `remove` of another server kept Folio's
+  table and its values, `env_vars` included; `codex mcp remove folio` deletes
+  the whole table, hand-added keys included.
+- **Landed by `Config::land`** (`attention_hooks.rs:2120`–`2157`): atomic, a
+  dated copy first, the link rules, and **the bytes replaced are the bytes that
+  were read** — a file changed since it was read is not written. For
+  `.claude.json` the file is read again immediately before the edit, and
+  running Claude Code sessions are expected to be rewriting it at the same
+  time: a write refused because the file changed is made again from a fresh
+  read, a number of times bounded at the ticket, and never forced.
+
+Claude Code's next write keeps Folio's entry as a value, in its own layout: in
+S-4 the entry survived the vendor's own `add` and `remove` of another server
+with its values unchanged.
+
+**What the agent asks the person** (S-4, S-5). Adding a user-scope server asks
+for no trust in either agent. Codex's `codex mcp add` asks nothing, and a
+session started with no question about the new server; whether its
+interactive screen asks at first use was not observed (S-5). Claude Code asks
+for approval of a project's shared `.mcp.json` servers, not of a user-scope
+entry (its MCP page, read 2026-11-30). A tool call then follows the agent's
+own approval rules — in Codex, `default_tools_approval_mode` or a tool's
+`approval_mode`, one of `auto`, `prompt`, `writes` and `approve`.
+Registration adds no allow rules (TF Q4), so Folio writes no `approval_mode`
+and leaves the agent's default in force; V9b may show Codex's effective mode,
+read only. **The Agents page says both**: adding Folio's entry asks nothing in
+the agent; the agent's own approval setting decides when it asks before calling
+a Folio tool; and Folio's own card (C5) is asked on top of that where §5 says.
 
 **Whose entry it is.** An entry named `folio` whose program is a copy of Folio
 is Folio's, owned by its program operand as the hooks are
@@ -404,7 +476,11 @@ Three kinds of account, and what a switch of each does:
 
 - **Two new marks** in the uninstall table, beside the hooks' three
   (`crates/bt-app/src/uninstall.rs:176`–`207`): *Claude Code MCP entry* and
-  *Codex MCP entry*, per copy, removed by the same byte-keeping edit.
+  *Codex MCP entry*, per copy, removed by the same edit as §7's, with the same
+  self-check: every value of `.claude.json` outside Folio's key kept (Claude
+  Code does not keep that file's bytes itself), every byte of `config.toml`
+  outside Folio's table kept. The marks live in the uninstall table, never as a
+  comment inside an agent's file (§7).
 - **The secrets go on every uninstall**, with or without `--purge`: the DPAPI
   blobs, the Keychain items, and a revocation at each provider tried once and
   reported in the uninstall's log. A token left behind is worse than a sign-in
@@ -444,10 +520,18 @@ Three kinds of account, and what a switch of each does:
 - **Registration**: install and remove on the hooks' fixture corpus of
   `.claude.json` files and `config.toml`s, comments and odd layouts included;
   the entry under `CLAUDE_CONFIG_DIR` and `CODEX_HOME` when set; `settings.json`
-  and the project scopes never written, a shadowing project entry reported; the
-  self-check refuses an edit that moved another byte; a file changed between
-  read and write is not written; ownership by operand; a person's own `folio`
-  entry left alone.
+  and the project scopes never written, a shadowing project entry reported
+  (a local-scope `folio` entry included); for `config.toml` the self-check
+  refuses an edit that moved another byte, and for `.claude.json` one that
+  changed another value, while a file the vendor reformatted between Folio's
+  writes (another indent, another key order, no trailing newline) passes; a
+  file changed between read and write is not written and is edited again from
+  a fresh read; Claude Code's entry has no `env` map and Codex's has `env_vars`
+  with both variables; no comment inside Folio's TOML table; Folio's table
+  kept through a vendor's `mcp add` and `remove` of another server; ownership
+  by operand; a person's own `folio` entry left alone.
+- **The environment**: `folio mcp` under Codex with `env_vars` missing or
+  short answers with the missing variable named, and no tools.
 - **Connectors**: against a local fake of each API (the house's test loopback
   server, `crates/bt-platform/src/loopback_server.rs:1`–`2`): sign-in with
   PKCE and `state`, refresh, sign-out with revocation, a send blocked until the
@@ -458,7 +542,9 @@ Three kinds of account, and what a switch of each does:
 - **Uninstall**: both marks and all secrets removed; the evidence run on a
   clean VM shows the agents' files byte-identical to before install.
 - **An evidence run** with Claude Code and Codex on the build box: register,
-  restart each agent, call `pane_list`, `card_ask` and `mail_search`.
+  restart each agent, call `pane_list`, `card_ask` and `mail_search`; both
+  `FOLIO_TOOL_*` variables arrive in `folio mcp` under each agent; Codex's
+  interactive screen watched for a question about the new server.
 
 ## 12. Questions
 
@@ -469,3 +555,9 @@ Codex's review: Q36 and Q37 as recommended, Q32 as recommended with a fact to
 verify with Google first (§6.1), Q35 with the review's additions (§5, §6.2,
 §6.3). One thing stays open: Google's answer on "through a third-party server"
 (§6.1).
+
+**Open items from the spikes** (revision (j); answered at T6's ticket): Claude
+Code's scope and precedence wording, re-read from the full page; when an
+agent already running reads an added entry; whether Codex's interactive screen
+asks anything at first use; each fact pinned again for the releases T6 ships
+against (§7).
