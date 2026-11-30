@@ -191,8 +191,8 @@ shasum -c SHA256SUMS-macos.txt
 
 **Folio has no telemetry, no analytics and no crash reporting.** Two things reach
 the network: a page you open in the web preview, and the update check with the
-updates it downloads. About ▸ Version ▸ **Automatic check** switches off the
-daily check; pressing Check there still asks.
+updates it downloads. Settings ▸ About ▸ **Automatic check** switches off the
+daily check; **Check** on the Version row above it still asks.
 
 </details>
 
