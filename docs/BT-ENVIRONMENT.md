@@ -214,6 +214,8 @@ copy of its own test binary `bt-platform`'s
 `deferred_removal::tests::a_process_reads_the_room_its_own_job_leaves_a_remover` and
 `deferred_removal::tests::a_job_that_lets_no_child_leave_refuses_the_start_out_of_it_only` put in a
 job of their own, which waits for its parent's `go` and prints one answer line, writing nothing;
+`BT_DEFERRED_REMOVAL_JOB_MEMBER` marks the copy of its own test binary that helper starts as a
+member of its job, which waits for its standard input to end and writes nothing;
 `BT_DETACHED_SAYING_INTO_HELPER` carries the line `bt-platform`'s
 `detached_command_saying_into_tests::a_detached_child_saying_into_a_log_appends_its_failure_text`
 has the copy of its own test binary write to its standard error, the test's own log, before it
