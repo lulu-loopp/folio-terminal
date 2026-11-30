@@ -693,8 +693,8 @@ const COMMAND_DONE: &[u8] = b"\x1b]133;D;0\x07\x1b]133;A\x07PS> ";
 /// picked session, keeping the run's folder; the person's `/exit` clears it while the shell's
 /// command is still running, before the shell's next prompt says the command ended.
 ///
-/// MUTATIONS: in `AgentAccount::ended`, ignore the shell's command (`ours` true only for a pane
-/// whose program is the agent), and the `/exit` leaves the record: both orders go red at the last
+/// MUTATIONS: plant `plant-k19-P4.py` (in `AgentAccount::ended`, `ours` only for a pane whose
+/// program is the agent), and the `/exit` leaves the record: both orders go red at the `/exit`'s
 /// assertion. Plant `plant-k19-P1.py`, and the typed command's start records nothing: the second
 /// assertion goes red.
 #[test]
@@ -841,8 +841,9 @@ fn a_fork_and_a_resume_of_another_conversation_move_the_record() {
 /// `SessionEnd` `prompt_input_exit` reaches the window late. It clears nothing, since a newer
 /// start of that session is open; the second run's own `/exit` clears the record.
 ///
-/// MUTATION: in `AgentAccount::ended`, clear for `Left` without asking `open_starts`, and the late
-/// end clears the second run's record: the assertion after it goes red.
+/// MUTATION: plant `plant-k19-P3.py` (in `AgentAccount::ended`, clear for `Left` without asking
+/// `open_starts`), and the late end clears the second run's record: the assertion after it goes
+/// red.
 #[test]
 fn the_late_end_of_an_exited_run_leaves_the_same_sessions_next_run() {
     let (mut tabs, seat, capability) = a_shell_pane();
@@ -904,8 +905,8 @@ fn the_late_end_of_an_exited_run_leaves_the_same_sessions_next_run() {
 /// does a Claude Code start whose payload carries `agent_id` — a subagent's or an in-process
 /// teammate's. The pane's own start then records as ever.
 ///
-/// MUTATION: drop the `nested` filter in `attention_wire::message_for`, and the teammate's start
-/// replaces the pane's session: the second assertion goes red.
+/// MUTATION: plant `plant-k19-P5.py` (drop the `nested` filter in `attention_wire::message_for`),
+/// and the teammate's start names the pane's session: the third assertion goes red.
 #[test]
 fn a_start_from_another_vendor_or_inside_the_agent_names_no_session() {
     let (mut tabs, seat, capability) = a_claude_pane(AgentAccount::default());
