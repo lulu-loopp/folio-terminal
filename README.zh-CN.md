@@ -33,6 +33,13 @@ Windows 上也可以用 winget：
 winget install --id WeiyiShi.Folio --exact
 ```
 
+也可以用 Scoop。Scoop 添加 bucket 需要 git，没有 git 时先运行 `scoop install git`：
+
+```powershell
+scoop bucket add folio https://github.com/lulu-loopp/scoop-folio
+scoop install folio
+```
+
 其余内容见 [`docs/install.zh-CN.md`](docs/install.zh-CN.md)：压缩包里有什么、初次启动询问什么，以及系统弹出提示时该怎么办。
 
 ## 卸载

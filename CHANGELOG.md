@@ -6,7 +6,9 @@ All notable changes to Folio are recorded here. The format follows
 
 ## Unreleased
 
-Nothing yet.
+### Changed
+
+- The install notes now say that Scoop needs git to add Folio's bucket, so on a Scoop without it `scoop install git` comes first. <!-- zh: 安装说明现在写明 Scoop 添加 Folio 的 bucket 需要 git，没有 git 时先运行 `scoop install git`。 -->
 
 ## 0.4.10-preview — 2026-11-25
 
