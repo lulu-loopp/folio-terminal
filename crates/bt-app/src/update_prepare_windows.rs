@@ -77,7 +77,9 @@
 //! `H\<txn>` removed, the journal removed last, the lock let go
 //! (`update_prepare::abandon`). The card names the reason and says *Nothing
 //! changed*: nothing in the install folder is written by any step here. A
-//! Cancel is the same road, taken at the next step.
+//! Cancel is the same road, taken at the next step. **Every stop says why in
+//! `diagnostics.log`**, once and before anything is given up
+//! (`update_prepare::stop_line`, 0.4.11 plan row 11).
 //!
 //! **A later launch** is `update_prepare::at_launch`, shared with macOS (W1's
 //! sweep, W2's count and its discard at the second launch). **Before any
@@ -121,7 +123,7 @@ use crate::update_job::{
 };
 use crate::update_prepare::{
     Vouching, WORKER, abandon_on, digest_of, discard, fetch_vouched_asset, finish, journal_failed,
-    journal_stop, kept_statement, note, statement_refused, vouched,
+    journal_stop, kept_statement, note, statement_refused, stop_line, vouched,
 };
 use crate::update_txn::{
     Adapter, Digest, Event, Home, Inventories, Journal, Layout, Member, Place, TxnId,
@@ -159,8 +161,9 @@ const EXPANSION_BUDGET: Duration = Duration::from_secs(5 * 60);
 // ── the seam ────────────────────────────────────────────────────────────────
 
 /// **The two effects a Prepare takes on the volume** that a test must be able
-/// to make fail — the space left, and the durable copy — the system's in the
-/// product ([`System`]).
+/// to make fail — the space left, and the durable copy — and the line a stop
+/// says, which a test must be able to hear: the system's in the product
+/// ([`System`]).
 pub(crate) trait Tools: Send + Sync {
     /// How many bytes the volume `folder` is on still has for this account.
     ///
@@ -174,10 +177,15 @@ pub(crate) trait Tools: Send + Sync {
     /// # Errors
     /// Why not, as a sentence; nothing is left under `to`.
     fn copy(&self, from: &Path, to: &Path) -> Result<(), String>;
+
+    /// **One line of the update job's in `diagnostics.log`**: the line a stop
+    /// says before the transaction is given up (`update_prepare::stop_line`).
+    fn say(&self, line: &str);
 }
 
 /// **The system's effects**: `install_txn::available_bytes` and
-/// `install_txn::durable_copy`, the source read on `file_reads`' `Lane::Update`.
+/// `install_txn::durable_copy`, the source read on `file_reads`' `Lane::Update`,
+/// and `diagnostics.log` (`update_prepare::note`).
 pub(crate) struct System;
 
 impl Tools for System {
@@ -190,6 +198,10 @@ impl Tools for System {
         install_txn::durable_copy(&mut source, to)
             .map(drop)
             .map_err(|failure| failure.to_string())
+    }
+
+    fn say(&self, line: &str) {
+        note(line);
     }
 }
 
@@ -294,7 +306,9 @@ impl Driver for WinPrepare {
                     layouts: &layouts,
                     clock: clock.as_ref(),
                 };
-                finish(worker, &post, prepare_on(worker, &road));
+                finish(worker, &post, prepare_on(worker, &road), &|stop| {
+                    road.stopped(stop)
+                });
             },
         )
         .map(drop)
@@ -375,6 +389,13 @@ impl Road<'_> {
             Ok(())
         }
     }
+
+    /// **`stop`, said**: its line (`update_prepare::stop_line`) through the
+    /// road's tools, before anything is given up (0.4.11 plan row 11).
+    fn stopped(&self, stop: Stop) -> Stop {
+        self.tools.say(&stop_line(self.offer.tag(), stop));
+        stop
+    }
 }
 
 // ── step 1: the road, and the running build ─────────────────────────────────
@@ -449,8 +470,70 @@ fn running(exe: &Path) -> Result<Running, Stop> {
 
 // ── steps 2–8 ───────────────────────────────────────────────────────────────
 
-/// **The Prepare, on its worker** — the module header's eight steps.
+/// **The Prepare, on its worker** — the module header's eight steps. Every
+/// stop says its line once ([`Road::stopped`]), and a stop after the journal
+/// exists says it before the transaction is given up (0.4.11 plan row 11).
 fn prepare_on(worker: &WorkerCtx, road: &Road<'_>) -> Result<(Staged, SignatureNote), Stop> {
+    let Allocation {
+        home,
+        layout,
+        lock,
+        allocated,
+        running,
+        rescue,
+    } = allocate(worker, road).map_err(|stop| road.stopped(stop))?;
+    let txn = road.offer.txn();
+
+    // From here a refusal abandons the transaction and leaves nothing.
+    let staged = layout
+        .prepare(road, &home, &running, &rescue)
+        .and_then(|recorded| {
+            let prepared = allocated.prepare_with(recorded).map_err(|refusal| {
+                journal_stop(&format!("the journal refuses Prepared: {refusal:?}"))
+            })?;
+            journal_written(worker, road, &home, &prepared, "Prepared")?;
+            Ok(prepared)
+        });
+    match staged {
+        Ok(journal) => {
+            let note = staged_signature_note(&home, txn, road.policy);
+            Ok((
+                Staged {
+                    home,
+                    journal,
+                    lock,
+                },
+                note,
+            ))
+        }
+        Err(stop) => {
+            // Said while the journal still reads `Allocated`.
+            let stop = road.stopped(stop);
+            let _ = abandon_on(worker, road.clock, &home, &allocated, &Event::PrepareFailed);
+            drop(lock);
+            Err(stop)
+        }
+    }
+}
+
+/// **What steps 1 and 2 leave the rest of the Prepare**: the home, the layout
+/// the adapter names, the transaction lock, the journal at `Allocated`, the
+/// running build and its rescue copy's place.
+struct Allocation {
+    home: Home,
+    layout: Arc<dyn PreparePoint>,
+    lock: install_txn::Held,
+    allocated: Journal,
+    running: Running,
+    rescue: PathBuf,
+}
+
+/// **Steps 1 and 2**: the road, the running build, the home, the lock and the
+/// journal at `Allocated`.
+///
+/// # Errors
+/// The [`Stop`] the card names; no transaction is left to give up.
+fn allocate(worker: &WorkerCtx, road: &Road<'_>) -> Result<Allocation, Stop> {
     let (home, adapter) = eligible(road.exe, road.channel).map_err(|why| stop_for(&why))?;
     let layout = road.layouts.named(adapter).map_err(|_| Stop::NotOurs)?;
     road.go_on()?;
@@ -482,35 +565,14 @@ fn prepare_on(worker: &WorkerCtx, road: &Road<'_>) -> Result<(Staged, SignatureN
     }
     let allocated = Journal::allocate(txn, rescue_text, layout.allocated(&running)).naming(adapter);
     journal_written(worker, road, &home, &allocated, "Allocated")?;
-
-    // From here a refusal abandons the transaction and leaves nothing.
-    let staged = layout
-        .prepare(road, &home, &running, &rescue)
-        .and_then(|recorded| {
-            let prepared = allocated.prepare_with(recorded).map_err(|refusal| {
-                journal_stop(&format!("the journal refuses Prepared: {refusal:?}"))
-            })?;
-            journal_written(worker, road, &home, &prepared, "Prepared")?;
-            Ok(prepared)
-        });
-    match staged {
-        Ok(journal) => {
-            let note = staged_signature_note(&home, txn, road.policy);
-            Ok((
-                Staged {
-                    home,
-                    journal,
-                    lock,
-                },
-                note,
-            ))
-        }
-        Err(stop) => {
-            let _ = abandon_on(worker, road.clock, &home, &allocated, &Event::PrepareFailed);
-            drop(lock);
-            Err(stop)
-        }
-    }
+    Ok(Allocation {
+        home,
+        layout,
+        lock,
+        allocated,
+        running,
+        rescue,
+    })
 }
 
 /// The folders of one transaction a Prepare works in, all under `H\<txn>`.
