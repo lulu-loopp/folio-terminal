@@ -179,6 +179,8 @@ $root = (Resolve-Path (Join-Path (Join-Path $here '..') '..')).Path
 . (Join-Path $here 'release-manifest.ps1')
 # How two distinguished names are compared: as names, not as strings.
 . (Join-Path $here 'signer-names.ps1')
+# Where the shell's answer about the tray icon puts it: shown, in overflow, or absent.
+. (Join-Path $here 'tray-place.ps1')
 
 # **Every path this script was handed is made absolute here, before anything
 # reads it.** A relative path has two answers on Windows and they are allowed to
@@ -857,9 +859,11 @@ if (-not $folio.HasExited -and $window -ne [IntPtr]::Zero) {
 # **And its icon stands in the notification area while it is put away** (0.4.10 plan row 87,
 # part 87b). The icon's host is the process's window of class `FolioTrayHost`
 # (`bt_platform::tray::TRAY_HOST_CLASS`); the shell answers where icon 1 of that host is, and an
-# icon it does not hold has no place. Windows 11 parks a new icon in the overflow, and the shell
-# answers for an icon there too (row 87b's clean-machine check 1).
-$iconStood = $false
+# icon it does not hold has no place. Windows 11 parks a new icon in the overflow and answers
+# S_OK for it there (row 87b's clean-machine check 1); Windows 10's default notification area
+# answers S_FALSE for an icon in its overflow, which is an icon that stands as well (0.4.11 plan
+# row 6; `tray-place.ps1` reads the answer).
+$iconPutAway = $null
 $trayHost = [IntPtr]::Zero
 $icon = $null
 if ($putAway) {
@@ -881,7 +885,7 @@ if ($putAway) {
         $icon.hWnd = $trayHost
         $icon.uID = 1
         $place = New-Object Smoke.Win32+RECT
-        $iconStood = [Smoke.Win32]::Shell_NotifyIconGetRect([ref] $icon, [ref] $place) -eq 0
+        $iconPutAway = Get-TrayIconPlace ([Smoke.Win32]::Shell_NotifyIconGetRect([ref] $icon, [ref] $place))
     }
 }
 
@@ -898,11 +902,12 @@ $closed = $folio.WaitForExit(20000)
 # no icon 1 of that host. If the shell still holds an icon for a host destroyed under it, this
 # catches it; whether it answers for such a dead icon is not something a run has shown, so the
 # guard against an icon put up again after the exit is the clean VM's count of one
-# `BT_TRAY the icon is put up` per run (re-review N-R3).
-$iconGone = $true
+# `BT_TRAY the icon is put up` per run (re-review N-R3). An icon left in the overflow is an icon
+# left: only an answer for no icon at all (`absent`) is the icon gone.
+$iconAfterExit = $null
 if ($closed -and $null -ne $icon) {
     $place = New-Object Smoke.Win32+RECT
-    $iconGone = [Smoke.Win32]::Shell_NotifyIconGetRect([ref] $icon, [ref] $place) -ne 0
+    $iconAfterExit = Get-TrayIconPlace ([Smoke.Win32]::Shell_NotifyIconGetRect([ref] $icon, [ref] $place))
 }
 
 $seen = (Get-Content -LiteralPath $trace -Raw -Encoding UTF8 -ErrorAction SilentlyContinue)
@@ -939,12 +944,21 @@ Write-Host ("dpi: window and monitor agree at {0} ({1:P0} scaling)." -f $windowD
 
 if (-not $putAway) { throw 'the window close did not put Folio away: the window stayed up, or the run ended' }
 Write-Host 'its window close put it away, and the process stayed.'
-if (-not $iconStood) { throw 'the put-away run has no icon in the notification area' }
-Write-Host 'its icon stood in the notification area while it was put away.'
+if ($null -eq $iconPutAway) { throw 'the put-away run has no icon in the notification area: it has no FolioTrayHost window' }
+if ($iconPutAway.Place -eq 'absent') {
+    throw "the put-away run has no icon in the notification area: the shell answered $($iconPutAway.Answer)"
+}
+if ($iconPutAway.Place -eq 'overflow') {
+    Write-Host "its icon stood in the notification area while it was put away, in overflow (the shell answered $($iconPutAway.Answer))."
+} else {
+    Write-Host 'its icon stood in the notification area while it was put away, shown.'
+}
 if (-not $closed) { throw 'Folio did not quit when asked by its quit from outside' }
 if ($folio.ExitCode -ne 0) { throw "folio exited $($folio.ExitCode)" }
 Write-Host 'it quit when asked from outside, and exited 0.'
-if (-not $iconGone) { throw 'the run exited and its icon stayed in the notification area' }
+if ($null -ne $iconAfterExit -and $iconAfterExit.Place -ne 'absent') {
+    throw "the run exited and its icon stayed in the notification area, $($iconAfterExit.Place) (the shell answered $($iconAfterExit.Answer))"
+}
 Write-Host 'its icon left the notification area with the run.'
 
 # ── 7: the log an ordinary run leaves says which build left it ───────────────
