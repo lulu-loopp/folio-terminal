@@ -789,10 +789,10 @@ The shape, in order:
    be honest has a paragraph in `CHANGELOG.md`, and the line here is the
    sentence that sends a reader there.
 5. **One `<details>` block**, summarised
-   `Install notes (SmartScreen, Gatekeeper, checksums)`, holding what used to be
-   the *Download and verify* section: the asset tables, the first-run warnings
-   for each system, and the commands that check a download against the checksum
-   file. Collapsed, because it is read once by the people who need it and
+   `Install notes (SmartScreen, Gatekeeper, checksums, the release statement)`,
+   holding what used to be the *Download and verify* section: the asset tables,
+   the first-run warnings for each system, the commands that check a download
+   against the checksum file, and how to check the release statement. Collapsed, because it is read once by the people who need it and
    scrolled past by everybody else.
 6. **The last line**: `Full changelog:` with a link into `CHANGELOG.md` **pinned
    to this release's tag**, at the version's own anchor, and a compare link from
