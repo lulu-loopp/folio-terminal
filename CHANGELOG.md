@@ -36,6 +36,7 @@ Nothing yet.
 - macOS: the first self-update makes macOS show its "…software was added that can run in the background" notice for Folio's login item; it is the updater's recovery entry and is removed once the update finishes. <!-- zh: macOS：首次自行更新时，macOS 会提示"已添加可在后台运行的软件"；该登录项是更新器的恢复入口，更新完成后自动移除。 -->
 - A copy installed with Homebrew before 0.4.8 takes this update with `brew upgrade`; from then on it updates itself from About. <!-- zh: 0.4.8 之前用 Homebrew 安装的副本，这次更新请用 `brew upgrade`；之后即可在关于页中自行更新。 -->
 - Windows, with PowerShell 7 installed from the Microsoft Store: if Folio is ended from outside or crashes at the moment it starts that PowerShell to learn about it, the PowerShell can stay behind, paused, until it is ended in Task Manager. macOS: after a force quit or a crash, a command Folio had started to learn about the machine finishes on its own instead of being stopped. <!-- zh: Windows，从微软商店安装了 PowerShell 7 时：如果 Folio 恰在启动该 PowerShell 以了解其信息时被外部结束或崩溃，该 PowerShell 可能暂停并一直留在后台，直到在任务管理器中结束它。macOS：Folio 被强制退出或崩溃后，它为了解本机环境而启动的命令会自行运行结束，而不是被停止。 -->
+- macOS: while Folio's window is closed and Folio keeps running, Folio still uses CPU: a check that starts with Folio keeps running every 10 ms, and the hidden window keeps redrawing. With one idle pane this came to about 11 % of one core when 0.4.10 was measured. A fix is planned for a later version. <!-- zh: macOS：窗口关闭而 Folio 继续运行时，Folio 仍会占用 CPU：随 Folio 启动的一项检查每 10 毫秒运行一次且不会停止，隐藏的窗口也一直在重绘。在 0.4.10 上测量时，只有一个空闲窗格，约占一个核心的 11%。计划在以后的版本中修复。 -->
 
 ### Internal
 

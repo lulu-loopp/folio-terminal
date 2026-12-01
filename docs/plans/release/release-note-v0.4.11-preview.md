@@ -9,8 +9,10 @@
 **Folio 0.4.10 updates itself to this version from About.** It is the first
 update a Folio checks with Folio's own release key, on Windows and on macOS.
 
-The Windows version is not signed, as 0.4.10 was not; the first two Known
-issues say what that means for a copy older than 0.4.10 and for a first start.
+The Windows version is not signed, as 0.4.10 was not. Under Known issues, the
+items on the unsigned version say what that means for a first start, for
+Folio 0.4.7 and 0.4.6, for Smart App Control, for Explorer's menu and for
+antivirus programs.
 
 ## Highlights
 
@@ -81,6 +83,10 @@ issues say what that means for a copy older than 0.4.10 and for a first start.
   Task Manager. macOS: after a force quit or a crash, a command Folio had
   started to learn about the machine finishes on its own instead of being
   stopped.
+- macOS: while Folio's window is closed and Folio keeps running, Folio still
+  uses CPU: a check that starts with Folio keeps running every 10 ms, and the
+  hidden window keeps redrawing. With one idle pane this came to about 11 % of
+  one core when 0.4.10 was measured. A fix is planned for a later version.
 
 <details>
 <summary>Install notes (SmartScreen, Gatekeeper, checksums, the release statement)</summary>
