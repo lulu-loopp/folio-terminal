@@ -5005,6 +5005,7 @@ impl<B: Backend> Runtime<'_, B> {
             shape.rect(),
             scale,
             self.video_meta_of(surface).width,
+            bar_carries_the_speed(surface),
         )
     }
 
@@ -5151,12 +5152,10 @@ impl<B: Backend> Runtime<'_, B> {
                     seat.toggle(now);
                 }
                 Some(video_seat::BarSlot::Mute) => seat.toggle_mute(now),
-                // **The speed button lists the speeds** (owner's ruling 2026-12-01, row 23), on
-                // a pane's bar and a window's. The glance card's button says the speed and lists
-                // nothing: a list is a popup, every popup puts the glance card away (user report,
-                // 2026-08-19), and the card would take the bar the list hangs from with it.
+                // **The speed button lists the speeds** (owner's ruling 2026-12-01, row 23). Only
+                // a pane's bar and a window's carry the button ([`bar_carries_the_speed`]).
                 Some(video_seat::BarSlot::Rate) => {
-                    lists = surface != PreviewSurface::Peek;
+                    lists = true;
                     seat.acted(now);
                 }
                 Some(slot @ (video_seat::BarSlot::Seek | video_seat::BarSlot::Volume)) => {
@@ -5260,7 +5259,7 @@ impl<B: Backend> Runtime<'_, B> {
     }
 
     /// **The speed button under `at`**, as the surface whose bar it is on — `None` off every
-    /// speed button, and on the glance card's, which raises no list.
+    /// speed button (the glance card's bar has none, [`bar_carries_the_speed`]).
     ///
     /// The bars are asked in [`Self::press_video_at`]'s order and the first bar that holds the
     /// point answers, so the button a press would land on and the button this names are one.
@@ -5273,8 +5272,23 @@ impl<B: Backend> Runtime<'_, B> {
                     .filter(|layout| layout.holds(at))
                     .map(|layout| (surface, layout))
             })?;
-        (surface != PreviewSurface::Peek && layout.slot_at(at) == Some(video_seat::BarSlot::Rate))
-            .then_some(surface)
+        (layout.slot_at(at) == Some(video_seat::BarSlot::Rate)).then_some(surface)
+    }
+
+    /// **A speed list whose button has left the glass goes** (row 23's review S4). The list
+    /// hangs from its button and holds the bar up while it is open; when the button goes with no
+    /// press in between — a window narrowed until the bar sheds its speed first, a picture too
+    /// short for a bar — the list goes the way a second press on the button puts it away
+    /// ([`Popup::VideoRate`]'s [`Self::close_popup`] arm), so it neither holds the bar up over
+    /// nothing nor comes back unasked when the room returns. Asked by every chrome rebuild,
+    /// because every change of room is one.
+    pub(in crate::runtime) fn settle_video_rate_menu(&mut self) {
+        if self
+            .video_rate_menu_surface()
+            .is_some_and(|surface| self.video_rate_menu_stand(surface).is_none())
+        {
+            self.close_popup(Popup::VideoRate);
+        }
     }
 
     /// **A double click on the glance card's recording** (user ruling
@@ -5657,7 +5671,10 @@ impl<B: Backend> Runtime<'_, B> {
             now,
             self.app.motion,
             &bt_render::chrome_palette(),
-            self.video_meta_of(surface),
+            video_seat::BarHost {
+                meta: self.video_meta_of(surface),
+                speed: bar_carries_the_speed(surface),
+            },
         );
         (!bar.is_empty()).then_some(bar)
     }
@@ -21058,6 +21075,15 @@ pub(crate) fn picture_channel_owner(surface: PreviewSurface) -> u64 {
         PreviewSurface::Seat(leaf) => leaf.seat.0,
         PreviewSurface::Float(_) | PreviewSurface::Peek => u64::MAX,
     }
+}
+
+/// **Whether `surface`'s bar carries the speed button** (owner's ruling 2026-12-01, row 23's
+/// review S2): a pane's and a floating window's do; the glance card's does not. The button opens
+/// a list, every popup puts the card away (user report, 2026-08-19), so on the card it could only
+/// show `1×` and do nothing. The card is a peek; the pane has the list. One answer for the painter
+/// and the hit test, so the two lay out the same bar.
+fn bar_carries_the_speed(surface: PreviewSurface) -> bool {
+    surface != PreviewSurface::Peek
 }
 
 #[cfg(test)]

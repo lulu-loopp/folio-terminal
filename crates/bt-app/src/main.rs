@@ -30697,8 +30697,8 @@ enum PopoverTrigger {
     /// is drawn in a float as readily as in a pane.
     GraphTool(PreviewSurface, git_graph::GraphTool),
     /// **The speed button on a recording's bar, on whichever host drew it**
-    /// (row 23) — a pane's or a floating window's; the glance card's raises no
-    /// list.
+    /// (row 23) — a pane's or a floating window's; the glance card's bar has no
+    /// speed button.
     VideoRate(PreviewSurface),
 }
 

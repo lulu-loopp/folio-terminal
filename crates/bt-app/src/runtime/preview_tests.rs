@@ -2481,7 +2481,7 @@ fn a_press_on_the_speed_button_lists_the_speeds_and_a_pick_reaches_the_engine() 
     );
     assert_eq!(speed_index(&folio, surface), 4, "and picks nothing");
 
-    // Esc puts it away; `↓` `↓` Enter picks the second row.
+    // Esc puts it away; from the speed in force (`1.5×`), `↑` `↑` `↑` Enter picks `0.75×`.
     click(&mut folio, centre(button));
     picture_key(
         &mut folio,
@@ -2492,8 +2492,8 @@ fn a_press_on_the_speed_button_lists_the_speeds_and_a_pick_reaches_the_engine() 
     );
     assert!(!folio.runtime().popups_up().holds(Popup::VideoRate));
     click(&mut folio, centre(button));
-    for _ in 0..2 {
-        arrow(&mut folio, NamedKey::ArrowDown, KeyCode::ArrowDown);
+    for _ in 0..3 {
+        arrow(&mut folio, NamedKey::ArrowUp, KeyCode::ArrowUp);
     }
     picture_key(
         &mut folio,
@@ -2504,6 +2504,94 @@ fn a_press_on_the_speed_button_lists_the_speeds_and_a_pick_reaches_the_engine() 
     );
     runs_at(&folio, surface, 0.75);
     assert!(!folio.runtime().popups_up().holds(Popup::VideoRate));
+
+    // A press outside puts the list away and goes on being the press it was: on the picture,
+    // a play or a pause. Far enough along not to pair with the test's first click on the picture.
+    click(&mut folio, centre(button));
+    assert!(folio.runtime().popups_up().holds(Popup::VideoRate));
+    let was_playing = played(&folio, surface, |_| true).playing;
+    let stage = stage_of(&mut folio, surface);
+    click(&mut folio, on_the_picture(stage, 140.0));
+    assert!(
+        !folio.runtime().popups_up().holds(Popup::VideoRate),
+        "a press outside the list puts it away"
+    );
+    let after = played(&folio, surface, |state| state.playing != was_playing);
+    assert_ne!(
+        after.playing, was_playing,
+        "and the press is still the picture's: {after:?}"
+    );
+    folio.window.video.shutdown_all();
+    crate::test_support::engines_settling_to(before);
+}
+
+/// RED (T-VIDEO-SPEED-LIST, row 23's review S4) — **a speed list whose button leaves the bar goes
+/// with it**: a window narrowed until the bar sheds its speed button closes the open list, the
+/// way a second press on the button would, so the bar is not held up over nothing and the list
+/// does not come back unasked when the window widens again.
+///
+/// MUTATION: drop the `settle_video_rate_menu` call from the chrome rebuild (`plant-k23-P3.py`) —
+/// the seat's list stays open under a bar with no button, and the first assertion goes red.
+#[test]
+fn a_speed_list_whose_button_leaves_the_bar_is_put_away() {
+    let _ledger = crate::test_support::ledger_gate();
+    let before = bt_platform::video::engine::engines_outstanding();
+    let (mut folio, surface) = a_recording_beside_a_shell("video-speed-list-narrowed");
+    let stage = stage_of(&mut folio, surface);
+    click(&mut folio, on_the_picture(stage, 20.0));
+    loaded(&folio, surface);
+    let wide = folio.window.window.size;
+    let button = speed_button(&mut folio, surface);
+    click(&mut folio, centre(button));
+    assert!(folio.runtime().popups_up().holds(Popup::VideoRate));
+
+    // The window narrowed through its own resize door, a step at a time, until the bar sheds the
+    // speed button.
+    let mut narrow = wide;
+    while narrow.width > 200
+        && folio
+            .runtime()
+            .video_bar_layout_of(surface)
+            .is_some_and(|layout| layout.rate.is_some())
+    {
+        narrow.width -= 40;
+        folio.window.window.size = narrow;
+        folio
+            .runtime()
+            .resized(narrow)
+            .expect("the window takes its new rectangle");
+    }
+    assert!(
+        folio
+            .runtime()
+            .video_bar_layout_of(surface)
+            .is_some_and(|layout| layout.rate.is_none()),
+        "the fixture's own precondition: narrowed until the bar is up with no speed button"
+    );
+    assert_eq!(
+        folio
+            .window
+            .video
+            .get(surface)
+            .and_then(|seat| seat.rate_list()),
+        None,
+        "the list went with its button"
+    );
+    assert!(!folio.runtime().popups_up().holds(Popup::VideoRate));
+
+    folio.window.window.size = wide;
+    folio
+        .runtime()
+        .resized(wide)
+        .expect("the window takes its old rectangle back");
+    assert!(
+        speed_button(&mut folio, surface)[2] > 0.0,
+        "the button is back on the bar"
+    );
+    assert!(
+        !folio.runtime().popups_up().holds(Popup::VideoRate),
+        "and the list does not come back with it"
+    );
     folio.window.video.shutdown_all();
     crate::test_support::engines_settling_to(before);
 }

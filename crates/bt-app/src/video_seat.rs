@@ -336,6 +336,17 @@ impl BarMeta<'_> {
     }
 }
 
+/// **What the surface drawing a recording's bar hands it**: the facts about its file
+/// ([`BarMeta`]), and whether this host's bar carries the speed button at all
+/// ([`bar_layout`]'s `speed`: a pane's and a floating window's do, the glance card's does
+/// not — owner's ruling 2026-12-01, row 23's review S2). Both are the host's to say and
+/// neither is the engine's, so they travel together from the one place that knows the host.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct BarHost<'a> {
+    pub meta: BarMeta<'a>,
+    pub speed: bool,
+}
+
 /// **The bar, laid out in a body** — or `None` where there is no room for one.
 ///
 /// # What gives way, and in what order
@@ -357,8 +368,21 @@ impl BarMeta<'_> {
 ///
 /// `None` when even play plus a minimum scrubber will not fit, which is a box
 /// too small to be a player and is drawn as a picture with no bar.
+///
+/// **`speed` is whether this host's bar carries the speed button at all**
+/// (owner's ruling 2026-12-01, row 23's review S2): a pane's and a floating
+/// window's do; the glance card's does not, because the button opens a list, a
+/// list is a popup, and every popup puts the card away — so on the card the
+/// button could only ever show `1×` and do nothing. The card is a peek; the
+/// pane has the list.
 #[must_use]
-fn bar_layout(body: [f32; 4], scale: f32, clock_figures: usize, meta_px: f32) -> Option<BarLayout> {
+fn bar_layout(
+    body: [f32; 4],
+    scale: f32,
+    clock_figures: usize,
+    meta_px: f32,
+    speed: bool,
+) -> Option<BarLayout> {
     let px = |logical: f32| logical * scale;
     let height = px(VIDEO_BAR_HEIGHT_LOGICAL_PX).round().max(1.0);
     let body_width = body[2] - body[0];
@@ -386,7 +410,7 @@ fn bar_layout(body: [f32; 4], scale: f32, clock_figures: usize, meta_px: f32) ->
     let mut wants_duration = true;
     let mut wants_mute = true;
     let mut wants_volume = true;
-    let mut wants_rate = true;
+    let mut wants_rate = speed;
     let mut wants_meta = meta_px > 0.0;
     // Widths of everything that is not the scrubber, plus one gap for each of
     // them, plus the two paddings, plus the scrubber's floor.
@@ -537,16 +561,18 @@ fn bar_layout(body: [f32; 4], scale: f32, clock_figures: usize, meta_px: f32) ->
 ///
 /// The clocks are reserved for the wider of the two readings
 /// ([`clock_figures`]), and a recording that has loaded and declares no length
-/// ([`Length::Unknown`]) has no scrubber to take hold of.
+/// ([`Length::Unknown`]) has no scrubber to take hold of. `speed` is
+/// [`bar_layout`]'s: whether this host's bar carries the speed button.
 #[must_use]
 pub fn bar_layout_of(
     state: &EngineState,
     body: [f32; 4],
     scale: f32,
     meta_px: f32,
+    speed: bool,
 ) -> Option<BarLayout> {
     let figures = clock_figures(state.position_secs, state.duration_secs);
-    bar_layout(body, scale, figures, meta_px).map(|layout| BarLayout {
+    bar_layout(body, scale, figures, meta_px, speed).map(|layout| BarLayout {
         seekable: state.length() != Length::Unknown,
         ..layout
     })
@@ -1203,18 +1229,20 @@ impl VideoSeat {
     }
 
     /// **`↓` or `↑` over the open list**: the next row in that direction, stopping at the
-    /// ends; with no row lit, the first row going down and the last going up — the file
-    /// menu's walk ([`crate::profiles::file_menu_step`]) over six rows.
+    /// ends. With no row lit the walk starts from **the speed in force** (row 23's review N3):
+    /// the list is a radio of six with one row marked, so `↓` lights the row under the mark (one
+    /// speed faster) and `↑` the row above it (one speed slower), never a far end of the list.
     pub fn walk_rate_list(&mut self, forwards: bool) {
+        let current = self.rate_index;
         let Some(list) = self.rate_list.as_mut() else {
             return;
         };
         let last = VIDEO_RATES.len() - 1;
-        list.lit = Some(match list.lit {
-            None if forwards => 0,
-            None => last,
-            Some(at) if forwards => (at + 1).min(last),
-            Some(at) => at.saturating_sub(1),
+        let from = list.lit.unwrap_or(current);
+        list.lit = Some(if forwards {
+            (from + 1).min(last)
+        } else {
+            from.saturating_sub(1)
         });
     }
 
@@ -1535,7 +1563,7 @@ impl VideoSeat {
         now: Instant,
         motion: crate::Motion,
         palette: &ChromePalette,
-        meta: BarMeta<'_>,
+        host: BarHost<'_>,
     ) -> Band {
         paint_bar(
             &self.engine.state(),
@@ -1548,7 +1576,7 @@ impl VideoSeat {
             body,
             scale,
             palette,
-            meta,
+            host,
         )
     }
 }
@@ -1662,14 +1690,15 @@ fn paint_bar(
     body: [f32; 4],
     scale: f32,
     palette: &ChromePalette,
-    meta: BarMeta<'_>,
+    host: BarHost<'_>,
 ) -> Band {
+    let meta = host.meta;
     if presence <= 0.0 {
         return Band::default();
     }
     let elapsed = clock_text(state.position_secs);
     let whole = clock_text(state.duration_secs.unwrap_or(0.0));
-    let Some(layout) = bar_layout_of(state, body, scale, meta.width) else {
+    let Some(layout) = bar_layout_of(state, body, scale, meta.width, host.speed) else {
         return Band::default();
     };
     let grab = hand.grab;
@@ -2638,7 +2667,7 @@ mod tests {
     fn the_video_bar_is_flush_with_the_stage_bottom_and_leaves_nothing_when_hidden() {
         let scale = 1.0;
         let body = a_body();
-        let layout = bar_layout(body, scale, 4, 90.0).expect("a pane fits the whole bar");
+        let layout = bar_layout(body, scale, 4, 90.0, true).expect("a pane fits the whole bar");
         // ① Flush on the bottom edge, spanning it: there is no rectangle here
         // that is neither picture nor bar, so a bar that has faded leaves the
         // picture running to the floor.
@@ -2671,7 +2700,8 @@ mod tests {
         // on this row that is a fact rather than a verb.
         let mut narrow = body;
         narrow[2] = body[0] + 320.0;
-        let squeezed = bar_layout(narrow, scale, 4, 90.0).expect("a narrow pane is still a player");
+        let squeezed =
+            bar_layout(narrow, scale, 4, 90.0, true).expect("a narrow pane is still a player");
         assert_eq!(
             squeezed.meta, None,
             "the speed was dropped before the facts were"
@@ -2679,7 +2709,10 @@ mod tests {
         assert!(squeezed.rate.is_some(), "and the speed went with them");
         // A recording whose facts have not been measured yet reserves nothing
         // for them, which is the honest answer on the first frame.
-        assert_eq!(bar_layout(body, scale, 4, 0.0).expect("a bar").meta, None);
+        assert_eq!(
+            bar_layout(body, scale, 4, 0.0, true).expect("a bar").meta,
+            None
+        );
     }
 
     /// RED — **the bar keeps play and the scrubber and gives up the rest from
@@ -2696,7 +2729,7 @@ mod tests {
     #[test]
     fn the_bar_sheds_its_controls_from_the_right_and_never_its_player() {
         let scale = 1.0;
-        let wide = bar_layout(a_body(), scale, 4, 0.0).expect("a pane fits the whole bar");
+        let wide = bar_layout(a_body(), scale, 4, 0.0, true).expect("a pane fits the whole bar");
         assert!(wide.at.is_some() && wide.duration.is_some());
         assert!(wide.mute.is_some() && wide.volume.is_some() && wide.rate.is_some());
         // The scrubber took the leftover, and every box is inside the bar.
@@ -2712,7 +2745,7 @@ mod tests {
         while width > 1.0 {
             width -= 4.0;
             let body = [100.0, 40.0, 100.0 + width, 640.0];
-            let Some(layout) = bar_layout(body, scale, 4, 0.0) else {
+            let Some(layout) = bar_layout(body, scale, 4, 0.0, true) else {
                 break;
             };
             for (name, was, now) in [
@@ -2739,8 +2772,46 @@ mod tests {
 
         // A box with no room for a bar has none, rather than a bar drawn off its
         // own edge.
-        assert!(bar_layout([0.0, 0.0, 40.0, 400.0], scale, 4, 0.0).is_none());
-        assert!(bar_layout([0.0, 0.0, 900.0, 4.0], scale, 4, 0.0).is_none());
+        assert!(bar_layout([0.0, 0.0, 40.0, 400.0], scale, 4, 0.0, true).is_none());
+        assert!(bar_layout([0.0, 0.0, 900.0, 4.0], scale, 4, 0.0, true).is_none());
+    }
+
+    /// RED (T-VIDEO-SPEED-LIST, row 23's review S2, owner's ruling 2026-12-01) — **the glance
+    /// card's bar carries no speed button, and the room goes to the controls that do something
+    /// there**: at the card's own width a pane's bar would draw the speed, and the card's does not.
+    ///
+    /// MUTATION: ignore `speed` in [`bar_layout`] (`wants_rate = true`) — the card's bar draws a
+    /// `1×` that does nothing, and the first assertion goes red.
+    #[test]
+    fn the_glance_cards_bar_carries_no_speed_button() {
+        let scale = 1.0;
+        let card = [
+            0.0,
+            0.0,
+            crate::file_peek::PEEK_WIDTH_LOGICAL_PX,
+            crate::file_peek::PEEK_MAX_HEIGHT_LOGICAL_PX,
+        ];
+        let on_the_card = bar_layout(card, scale, 4, 0.0, false).expect("the card is a player");
+        assert_eq!(on_the_card.rate, None, "no speed button on the card");
+        assert!(
+            on_the_card.volume.is_some() && on_the_card.mute.is_some(),
+            "the card keeps its volume and its mute"
+        );
+        assert!(on_the_card.at.is_some() && on_the_card.duration.is_some());
+        let in_a_pane =
+            bar_layout(card, scale, 4, 0.0, true).expect("a pane as narrow as the card");
+        let pane_button = in_a_pane.rate.expect(
+            "a pane as narrow as the card still carries the speed, so the card's lack is the rule",
+        );
+        let middle = [
+            f32::midpoint(pane_button[0], pane_button[2]),
+            f32::midpoint(pane_button[1], pane_button[3]),
+        ];
+        assert_ne!(
+            on_the_card.slot_at(middle),
+            Some(BarSlot::Rate),
+            "and nothing on the card's bar answers as the speed where a pane's button stands"
+        );
     }
 
     /// RED — **a bar that has just been asked for is not forgotten on the tick
@@ -2822,7 +2893,7 @@ mod tests {
     /// control and at one point that is on the bar and on nothing.
     #[test]
     fn every_control_answers_where_it_is_drawn() {
-        let layout = bar_layout(a_body(), 1.0, 4, 0.0).expect("a bar");
+        let layout = bar_layout(a_body(), 1.0, 4, 0.0, true).expect("a bar");
         let centre = |rect: [f32; 4]| [(rect[0] + rect[2]) / 2.0, (rect[1] + rect[3]) / 2.0];
         assert_eq!(
             layout.slot_at(centre(layout.play)),
@@ -2929,7 +3000,10 @@ mod tests {
             [0.0, 0.0, 900.0, 500.0],
             1.0,
             &palette,
-            BarMeta::none(),
+            BarHost {
+                meta: BarMeta::none(),
+                speed: true,
+            },
         );
         assert_eq!(
             bar.layers.len(),
@@ -2968,7 +3042,10 @@ mod tests {
                 [0.0, 0.0, 900.0, 500.0],
                 1.0,
                 &palette,
-                BarMeta::none()
+                BarHost {
+                    meta: BarMeta::none(),
+                    speed: true,
+                }
             )
             .is_empty(),
             "a bar that is not there is no surface"
@@ -3009,7 +3086,8 @@ mod tests {
         };
         let no_length = crate::i18n::Text::VideoNoLength.text();
         let painted = |state: &EngineState| {
-            let layout = bar_layout_of(state, body, 1.0, 0.0).expect("a pane fits the whole bar");
+            let layout =
+                bar_layout_of(state, body, 1.0, 0.0, true).expect("a pane fits the whole bar");
             let bar = paint_bar(
                 state,
                 BarHand::default(),
@@ -3017,7 +3095,10 @@ mod tests {
                 body,
                 1.0,
                 &palette,
-                BarMeta::none(),
+                BarHost {
+                    meta: BarMeta::none(),
+                    speed: true,
+                },
             );
             (layout, bar.layers[0].clone())
         };
@@ -3403,6 +3484,12 @@ mod tests {
             shifted(typed("0"), typed("à"), KeyCode::Digit0),
             Some(PlayerKey::NormalSpeed)
         );
+        // AZERTY's `Shift+,` types `?` on the key with `,` on it: slower. There is no faster key
+        // there (its `.` is the frame step), so the faster step is the wheel or the list.
+        assert_eq!(
+            shifted(typed("?"), typed(","), KeyCode::KeyM),
+            Some(PlayerKey::Slower)
+        );
         // Without `Shift` the three keys are what they were: two frame steps and nothing.
         let bare = |key: Key, code| player_key(&key, &key, PhysicalKey::Code(code), false);
         assert_eq!(bare(typed("0"), KeyCode::Digit0), None);
@@ -3412,12 +3499,14 @@ mod tests {
         );
     }
 
-    /// RED (T-VIDEO-SPEED-LIST, row 23) — **`↓`/`↑` over the open speed list walk its six rows
-    /// and stop at either end**: with nothing lit the first row going down and the last going
-    /// up, the file menu's walk; a pick puts the list away.
+    /// RED (T-VIDEO-SPEED-LIST, row 23, and its review N3) — **`↓`/`↑` over the open speed list
+    /// walk its six rows from the speed in force and stop at either end**; a pick puts the list
+    /// away.
     ///
-    /// MUTATION: wrap the walk (`(at + 1) % len`) — the seventh `↓` lights the first row again
-    /// and the clamp assertion goes red.
+    /// MUTATION: start the walk at the first row (`None if forwards => 0`) — the first `↓` at 1×
+    /// lights `0.5×` and the first assertion goes red. MUTATION: wrap the walk
+    /// (`(at + 1) % len`) — the walk past the last row lights the first and the clamp assertion
+    /// goes red.
     #[test]
     fn the_speed_lists_arrows_stop_at_either_end() {
         let _ledger = crate::test_support::ledger_gate();
@@ -3427,8 +3516,17 @@ mod tests {
         seat.walk_rate_list(true);
         assert_eq!(seat.rate_list(), None, "no list, nothing to walk");
         seat.open_rate_list(now);
+        assert_eq!(
+            seat.rate_list().and_then(|list| list.lit),
+            None,
+            "nothing lit on opening"
+        );
         seat.walk_rate_list(true);
-        assert_eq!(seat.rate_list().and_then(|list| list.lit), Some(0));
+        assert_eq!(
+            seat.rate_list().and_then(|list| list.lit),
+            Some(VIDEO_NORMAL_RATE_INDEX + 1),
+            "at 1×, `↓` lights `1.25×`, the row under the mark"
+        );
         for _ in 0..VIDEO_RATES.len() + 2 {
             seat.walk_rate_list(true);
         }
@@ -3446,8 +3544,8 @@ mod tests {
         seat.walk_rate_list(false);
         assert_eq!(
             seat.rate_list().and_then(|list| list.lit),
-            Some(VIDEO_RATES.len() - 1),
-            "with nothing lit, `↑` lights the last row"
+            Some(VIDEO_NORMAL_RATE_INDEX - 1),
+            "at 1×, `↑` lights `0.75×`, the row above the mark"
         );
         assert!(seat.situation().listing, "an open list holds the bar");
         seat.pick_rate_row(1, now);
@@ -3806,7 +3904,7 @@ mod tests {
         let mut seat = a_playing_seat();
         let state = seat.state_reaching(|state| state.duration_secs.is_some());
         let body = [0.0, 0.0, 900.0, 500.0];
-        let layout = bar_layout_of(&state, body, 1.0, 0.0).expect("a pane fits the bar");
+        let layout = bar_layout_of(&state, body, 1.0, 0.0, true).expect("a pane fits the bar");
         let now = Instant::now();
         let row = |rect: [f32; 4]| (rect[1] + rect[3]) / 2.0;
         let along = |fraction: f32| {
@@ -3867,7 +3965,7 @@ mod tests {
     fn the_scrubber_says_the_time_under_the_pointer() {
         let body = [0.0, 0.0, 900.0, 500.0];
         let state = a_paused_recording(Some(100.0), 30.0);
-        let layout = bar_layout_of(&state, body, 1.0, 0.0).expect("a pane fits the bar");
+        let layout = bar_layout_of(&state, body, 1.0, 0.0, true).expect("a pane fits the bar");
         let track = layout.seek;
         let row = (track[1] + track[3]) / 2.0;
         let x_at = |fraction: f32| track[0] + (track[2] - track[0]) * fraction;
@@ -3902,7 +4000,10 @@ mod tests {
             body,
             1.0,
             &palette,
-            BarMeta::none(),
+            BarHost {
+                meta: BarMeta::none(),
+                speed: true,
+            },
         );
         assert!(
             band.layers[0]
@@ -3919,7 +4020,10 @@ mod tests {
             body,
             1.0,
             &palette,
-            BarMeta::none(),
+            BarHost {
+                meta: BarMeta::none(),
+                speed: true,
+            },
         );
         assert!(
             band.layers[0].quads.len() > bare.layers[0].quads.len(),
@@ -3928,7 +4032,7 @@ mod tests {
 
         // Past an hour, the hours.
         let long = a_paused_recording(Some(2.0 * 3_600.0), 0.0);
-        let long_layout = bar_layout_of(&long, body, 1.0, 0.0).expect("a pane fits the bar");
+        let long_layout = bar_layout_of(&long, body, 1.0, 0.0, true).expect("a pane fits the bar");
         let long_track = long_layout.seek;
         let three_quarters = [
             long_track[0] + (long_track[2] - long_track[0]) * 0.75,
@@ -3968,7 +4072,7 @@ mod tests {
         // No length: nothing to take a fraction of.
         let lengthless = a_paused_recording(None, 30.0);
         let lengthless_layout =
-            bar_layout_of(&lengthless, body, 1.0, 0.0).expect("a pane fits the bar");
+            bar_layout_of(&lengthless, body, 1.0, 0.0, true).expect("a pane fits the bar");
         let middle = [
             (lengthless_layout.seek[0] + lengthless_layout.seek[2]) / 2.0,
             row,
@@ -3990,12 +4094,23 @@ mod tests {
         let body = [0.0, 0.0, 900.0, 500.0];
         let palette = bt_render::chrome_palette();
         let state = a_paused_recording(Some(100.0), 0.0);
-        let layout = bar_layout_of(&state, body, 1.0, 0.0).expect("a pane fits the bar");
+        let layout = bar_layout_of(&state, body, 1.0, 0.0, true).expect("a pane fits the bar");
         let flashing = BarHand {
             gain_flash: true,
             ..BarHand::default()
         };
-        let band = paint_bar(&state, flashing, 1.0, body, 1.0, &palette, BarMeta::none());
+        let band = paint_bar(
+            &state,
+            flashing,
+            1.0,
+            body,
+            1.0,
+            &palette,
+            BarHost {
+                meta: BarMeta::none(),
+                speed: true,
+            },
+        );
         let label = band.layers[0]
             .labels
             .iter()
@@ -4015,7 +4130,10 @@ mod tests {
             body,
             1.0,
             &palette,
-            BarMeta::none(),
+            BarHost {
+                meta: BarMeta::none(),
+                speed: true,
+            },
         );
         assert!(
             quiet.layers[0]
@@ -4026,7 +4144,7 @@ mod tests {
         );
         // A bar that has shed its volume track says it over the mute.
         let narrow = [0.0, 0.0, 240.0, 200.0];
-        if let Some(narrow_layout) = bar_layout_of(&state, narrow, 1.0, 0.0)
+        if let Some(narrow_layout) = bar_layout_of(&state, narrow, 1.0, 0.0, true)
             && narrow_layout.volume.is_none()
         {
             let (_, rect) = gain_label(&narrow_layout, 0.5, 1.0);
