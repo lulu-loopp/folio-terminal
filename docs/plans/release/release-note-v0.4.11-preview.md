@@ -2,16 +2,14 @@
 
 # Folio 0.4.11
 
-<!--U-->**Download:** [zip](https://github.com/lulu-loopp/folio-terminal/releases/download/v0.4.11-preview/folio-0.4.11-windows-x64-unsigned.zip) (Windows 10 1809+ / 11, 64-bit) · [dmg](https://github.com/lulu-loopp/folio-terminal/releases/download/v0.4.11-preview/Folio-0.4.11-macos-arm64.dmg) (macOS 14+, Apple silicon)
-
-<!--S-->**Download:** [zip](https://github.com/lulu-loopp/folio-terminal/releases/download/v0.4.11-preview/folio-0.4.11-windows-x64.zip) (Windows 10 1809+ / 11, 64-bit) · [dmg](https://github.com/lulu-loopp/folio-terminal/releases/download/v0.4.11-preview/Folio-0.4.11-macos-arm64.dmg) (macOS 14+, Apple silicon)
+**Download:** [zip](https://github.com/lulu-loopp/folio-terminal/releases/download/v0.4.11-preview/folio-0.4.11-windows-x64-unsigned.zip) (Windows 10 1809+ / 11, 64-bit) · [dmg](https://github.com/lulu-loopp/folio-terminal/releases/download/v0.4.11-preview/Folio-0.4.11-macos-arm64.dmg) (macOS 14+, Apple silicon)
 
 **下载：** 上方 zip 与 dmg 即为完整下载，其余为校验和、发布声明、物料清单与源码。[中文版发布说明](https://github.com/lulu-loopp/folio-terminal/blob/v0.4.11-preview/docs/plans/release/release-note-v0.4.11-preview.zh-CN.md)
 
 **Folio 0.4.10 updates itself to this version from About.** It is the first
 update a Folio checks with Folio's own release key, on Windows and on macOS.
 
-<!--U-->The Windows version is not signed, as 0.4.10 was not; the first two Known
+The Windows version is not signed, as 0.4.10 was not; the first two Known
 issues say what that means for a copy older than 0.4.10 and for a first start.
 
 ## Highlights
@@ -32,6 +30,7 @@ issues say what that means for a copy older than 0.4.10 and for a first start.
 ### Changed
 
 - The install notes now say that Scoop needs git to add Folio's bucket, so on a Scoop without it `scoop install git` comes first.
+- On macOS, when an agent finishes a turn while Folio's window is closed and Folio keeps running, the Dock icon now bounces once you are in another app, as Settings > Agents > Turn finished says, instead of a desktop notification appearing; clicking the Dock icon brings the window back on that agent's pane. While Folio is still the app in front, a notification appears as before.
 - The speed button on a video's control bar opens a list of six speeds, 0.5× to 2×, with the current one marked. The mouse wheel over the button and Shift+, / Shift+. step one speed slower or faster, and Shift+0 returns to 1×.
 
 ### Fixed
@@ -39,12 +38,10 @@ issues say what that means for a copy older than 0.4.10 and for a first start.
 - On macOS, Cmd+H hides Folio and Option+Cmd+H hides the other applications, as the Hide Folio and Hide Others items of the Folio menu now show.
 - In Settings, the update mark beside About in the list of pages now sits near the item's right end instead of on the rounded corner of its highlight. Under Settings > About > Version, the What's new link is underlined when the pointer is over it, and the keyboard's focus ring round it is a small box that fits the words.
 - On macOS with Homebrew 7.0.10 or later, `brew uninstall --zap folio` now also removes the hidden `.Folio.app.folio-update` folder an update left beside the app; before, it stayed where the app had been.
-- When an update stops before it is ready, `diagnostics.log` now says why in one line, naming the check that stopped it, such as the new build's code signature; before, for most reasons only the card said that the update had stopped.
 - Once the update to this version is kept, agents started by hand or re-entered with `/resume` are recorded at once, so a restart brings them back even before their first turn ends; Codex asks once to allow Folio's new hook.
 - On Windows, `uninstall.cmd` run by another program that holds what it starts and does not let it go (PowerShell's `Start-Process -Wait`, for one) now removes Folio's program files too; before, it removed the agent hooks, the PowerShell profile line and the sign-in entry, then stopped with the files left. Where the program files could not be removed after that program, the uninstaller now changes nothing and says to run `uninstall.cmd` from File Explorer, or from a console window opened from the Start menu.
 - On macOS, closing a window that is in full screen while Keep running when closed is on now takes it out of full screen first and then hides it; before, an empty black full-screen space was left behind.
 - On macOS, while Folio's window is closed and Folio keeps running, macOS can now slow Folio down with App Nap once its shells and agents have written nothing for 10 seconds; before, any command left running, even one that printed nothing, kept Folio at full speed.
-- On macOS, when an agent finishes a turn while Folio's window is closed and Folio keeps running, the Dock icon now bounces once you are in another app, as Settings > Agents > Turn finished says, instead of a desktop notification appearing; clicking the Dock icon brings the window back on that agent's pane. While Folio is still the app in front, a notification appears as before.
 
 ## Known issues
 
@@ -55,27 +52,21 @@ issues say what that means for a copy older than 0.4.10 and for a first start.
   it over your Folio folder; your settings stay. A copy installed with Scoop
   takes it with `scoop update folio`. From 0.4.10 on, updates are checked
   with Folio's own release key, so later versions arrive through About again.
-- <!--U-->**This Windows version is not signed**, which the `-unsigned` in the
+- **This Windows version is not signed**, which the `-unsigned` in the
   archive's name says. Before the first start Windows warns: SmartScreen shows
   *Windows protected your PC* with an unknown publisher; choose **More info** ▸
   **Run anyway**. About ▸ Version says the copy is not signed. The release
   statement on this page vouches that the files are the ones published (see
   the install notes).
-- <!--U-->Folio 0.4.7 and 0.4.6 on Windows cannot update themselves to this version
+- Folio 0.4.7 and 0.4.6 on Windows cannot update themselves to this version
   either: they take only a signed archive, and their card says *Download
   stopped.* Nothing is changed; install by hand as above.
-- <!--S-->Folio 0.4.7 and 0.4.6 on Windows cannot update themselves to this version
-  either: they take only an archive signed the way they were. Nothing is
-  changed; install by hand as above.
-- <!--U-->With Smart App Control on, Windows does not start this version; keep the
+- With Smart App Control on, Windows does not start this version; keep the
   version you have.
-- <!--S-->With Smart App Control on, Windows checks every program Folio's updater
-  installs; if it stops the new version from starting, Folio puts the previous
-  version back and says *Previous version restored.*
-- <!--U-->On Windows 11, Folio cannot be put on the first page of Explorer's menu with
+- On Windows 11, Folio cannot be put on the first page of Explorer's menu with
   this version, because Windows registers only a signed package; an entry an
   earlier version added keeps working.
-- <!--U-->Some antivirus programs hold or remove a new program that is not signed; if
+- Some antivirus programs hold or remove a new program that is not signed; if
   yours does, allow Folio's folder.
 - Updating from 0.4.6 still uses 0.4.6's updater: on macOS, do not open Folio
   while the update is finishing, or 0.4.6 may come back although 0.4.11 works.
@@ -98,8 +89,7 @@ issues say what that means for a copy older than 0.4.10 and for a first start.
 
 | asset | what it is |
 | --- | --- |
-| <!--U-->`folio-0.4.11-windows-x64-unsigned.zip` | the ten files that belong together, in one folder — `sha256:<ZIP_SHA256>` |
-| <!--S-->`folio-0.4.11-windows-x64.zip` | the ten files that belong together, in one folder — `sha256:<ZIP_SHA256>` |
+| `folio-0.4.11-windows-x64-unsigned.zip` | the ten files that belong together, in one folder — `sha256:<ZIP_SHA256>` |
 | `folio-windows-x64.zip` | the same archive under a name that does not change from one release to the next — the same `sha256` |
 | `SHA256SUMS.txt` | the hash of the archive under each of its two names and of the bill of materials, in the format `sha256sum -c` reads |
 | `folio-0.4.11.cdx.json` | the CycloneDX bill of materials for what is in the build |
@@ -121,14 +111,9 @@ scoop bucket add folio https://github.com/lulu-loopp/scoop-folio
 scoop install folio
 ```
 
-<!--U-->`folio.exe` and `folio.msix` in this version are **not signed**. On the first
+`folio.exe` and `folio.msix` in this version are **not signed**. On the first
 run SmartScreen raises **"Windows protected your PC"** and names no publisher:
 **More info** ▸ **Run anyway** is the way through.
-
-<!--S-->`folio.exe` and `folio.msix` are signed by **<SIGNER>**, but a signature is
-not a reputation, so SmartScreen can still raise **"Windows protected your PC"**
-on the first run: **More info** names **<SIGNER>** as the publisher, and **Run
-anyway** is the way through.
 
 What shows that the files are the ones published is the release statement. It
 is signed with Folio's own release key, the key every Folio from 0.4.10 on
@@ -138,14 +123,8 @@ file in the zip. How to check it with stock OpenSSL, and the public key, are in
 
 To check the download, with the zip and `SHA256SUMS.txt` in the same folder:
 
-<!--U-->
 ```powershell
 Get-FileHash folio-0.4.11-windows-x64-unsigned.zip -Algorithm SHA256
-```
-
-<!--S-->
-```powershell
-Get-FileHash folio-0.4.11-windows-x64.zip -Algorithm SHA256
 ```
 
 or, where `sha256sum` is available — Git Bash, WSL, Linux:
@@ -197,4 +176,4 @@ daily check; **Check** on the Version row above it still asks.
 
 </details>
 
-Full changelog: [CHANGELOG.md](https://github.com/lulu-loopp/folio-terminal/blob/v0.4.11-preview/CHANGELOG.md#0411-preview--<DATE>) · [v0.4.10-preview…v0.4.11-preview](https://github.com/lulu-loopp/folio-terminal/compare/v0.4.10-preview...v0.4.11-preview)
+Full changelog: [CHANGELOG.md](https://github.com/lulu-loopp/folio-terminal/blob/v0.4.11-preview/CHANGELOG.md#0411-preview--2026-12-01) · [v0.4.10-preview…v0.4.11-preview](https://github.com/lulu-loopp/folio-terminal/compare/v0.4.10-preview...v0.4.11-preview)
