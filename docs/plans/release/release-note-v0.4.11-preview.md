@@ -32,6 +32,7 @@ issues say what that means for a copy older than 0.4.10 and for a first start.
 ### Changed
 
 - The install notes now say that Scoop needs git to add Folio's bucket, so on a Scoop without it `scoop install git` comes first.
+- The speed button on a video's control bar opens a list of six speeds, 0.5× to 2×, with the current one marked. The mouse wheel over the button and Shift+, / Shift+. step one speed slower or faster, and Shift+0 returns to 1×.
 
 ### Fixed
 
