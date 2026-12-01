@@ -8709,3 +8709,60 @@ fn a_pages_picture_in_reach_keeps_its_failed_record() {
         "and with no page holding it, the record goes"
     );
 }
+
+/// RED (T-VIDEO-SPEED-LIST, 0.4.11 plan row 23) — **over a recording's speed button one detent is
+/// one speed, a fraction is carried for the surface it was turned over, and a turn reaching
+/// either end stops there and is spent on nothing**: the first notch back is a whole speed, and
+/// nothing goes round.
+///
+/// MUTATION: wrap [`RateCarry::notch`] round the list (`plant-k23-P1.py`) — the notch past `2×`
+/// answers `-5` and the no-wrap assertion goes red.
+#[test]
+fn the_speed_buttons_wheel_is_one_speed_a_detent_and_stops_at_either_end() {
+    let at = |seat: u64| {
+        PreviewSurface::Seat(LeafId {
+            tab: TabId(1),
+            seat: SeatId(seat),
+        })
+    };
+    let lines = |y: f32| WheelBurst::of(MouseScrollDelta::LineDelta(0.0, y));
+    let last = video_seat::VIDEO_RATES.len() - 1;
+    let mut slot = None;
+    assert_eq!(RateCarry::notch(None, &mut slot, at(1), lines(0.5), 2), 0);
+    assert_eq!(
+        RateCarry::notch(slot.take(), &mut slot, at(1), lines(0.5), 2),
+        1,
+        "two halves over one button are one speed"
+    );
+    assert_eq!(
+        RateCarry::notch(slot.take(), &mut slot, at(1), lines(0.5), 3),
+        0
+    );
+    assert_eq!(
+        RateCarry::notch(slot.take(), &mut slot, at(2), lines(0.5), 3),
+        0,
+        "another recording's button did not inherit the half"
+    );
+    assert_eq!(
+        RateCarry::notch(slot.take(), &mut slot, at(2), lines(3.0), last - 1),
+        1,
+        "a flick past 2× stops there"
+    );
+    assert_eq!(slot, None, "and reaching an end spends the carry");
+    assert_eq!(
+        RateCarry::notch(slot.take(), &mut slot, at(2), lines(1.0), last),
+        0,
+        "a notch past 2× never goes round to 0.5×"
+    );
+    assert_eq!(
+        RateCarry::notch(slot.take(), &mut slot, at(2), lines(-1.0), last),
+        -1,
+        "the first notch back down is a whole speed"
+    );
+    assert_eq!(
+        RateCarry::notch(None, &mut slot, at(2), lines(-1.0), 0),
+        0,
+        "a notch under 0.5× is 0.5×"
+    );
+    assert_eq!(slot, None);
+}

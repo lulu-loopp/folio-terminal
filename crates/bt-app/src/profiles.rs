@@ -14491,6 +14491,200 @@ pub fn git_filter_menu_build(
     }]
 }
 
+// ── a recording's speed list (owner's ruling 2026-12-01, 0.4.11 plan row 23) ─
+//
+// The speed button on a video's bar used to go round four speeds, upward only, with a
+// 2026-08-27 ruling that a list "would need its own entrance, its own way of closing and a
+// focus hand-over". This window has had all three since — they are this module's — so the
+// button raises one more member of the family: `push_float_window` and `push_row` with the
+// branch filter's spacing, hung from the button the way that menu hangs from its own.
+
+/// Every rectangle the speed list draws and hit-tests. Its rows are
+/// [`crate::video_seat::VIDEO_RATES`], top to bottom, one rectangle each.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RateListLayout {
+    scale: f32,
+    frame: [f32; 4],
+    items: Vec<[f32; 4]>,
+    /// Which way it grew — [`ProfileMenuLayout::travel`]'s field.
+    travel: Travel,
+}
+
+impl RateListLayout {
+    /// Which way this list grew out of the speed button.
+    #[must_use]
+    pub fn travel(&self) -> Travel {
+        self.travel
+    }
+
+    /// The list's outer frame — read by the tests that pin where it hangs; the window walks
+    /// the list through [`rate_list_hit`].
+    #[cfg(test)]
+    #[must_use]
+    pub fn frame(&self) -> [f32; 4] {
+        self.frame
+    }
+
+    /// Row `index`'s rectangle, top to bottom — for the tests, as [`Self::frame`].
+    #[cfg(test)]
+    #[must_use]
+    pub fn row(&self, index: usize) -> Option<[f32; 4]> {
+        self.items.get(index).copied()
+    }
+}
+
+/// **The speed list, hung from the speed button.**
+///
+/// **Above the button, right edges together**, and below it only when the surface has no room
+/// above. The button stands at the right end of a bar that lies along the picture's bottom edge,
+/// so a list dropping down would hang off the stage — over the pane below, or under the window's
+/// edge — while the picture above is the room this list is drawn over. Clamped on both axes for
+/// the branch filter's reason: the bar can be anywhere in the window. The caller re-finds the
+/// button every frame (`Runtime::video_rate_menu_stand`), so a list never floats over where the
+/// button was.
+#[must_use]
+pub fn rate_list_layout(
+    anchor: [f32; 4],
+    surface: (f32, f32),
+    scale: f32,
+    measure: &mut dyn FnMut(&str, f32) -> f32,
+) -> RateListLayout {
+    let px = |value: f32| value * scale;
+    let border = (FLOAT_WINDOW_BORDER_LOGICAL_PX * scale).max(1.0);
+    let padding = px(MENU_PADDING_LOGICAL_PX);
+    let item_height = px(ITEM_HEIGHT_LOGICAL_PX).round();
+    let rows = crate::video_seat::VIDEO_RATES.len();
+
+    let chrome = 2.0 * (border + padding) + 2.0 * px(ITEM_PADDING_X_LOGICAL_PX);
+    let content = (0..rows)
+        .map(|index| {
+            px(ITEM_ICON_COLUMN_LOGICAL_PX)
+                + px(ITEM_GAP_LOGICAL_PX)
+                + measure(
+                    &crate::video_seat::rate_row_text(index),
+                    px(ITEM_FONT_LOGICAL_PX),
+                )
+        })
+        .fold(0.0_f32, f32::max);
+    let width = (chrome + content)
+        .max(px(FILE_MENU_MIN_WIDTH_LOGICAL_PX))
+        .round();
+    #[allow(clippy::cast_precision_loss)]
+    let height = (2.0 * (border + padding) + rows as f32 * item_height).round();
+
+    let (surface_width, surface_height) = surface;
+    let edge = px(MENU_EDGE_MARGIN_LOGICAL_PX);
+    let left = (anchor[2] - width)
+        .min(surface_width - width - edge)
+        .max(edge)
+        .round();
+    let above = anchor[1] - height;
+    let top = if above >= edge {
+        above
+    } else {
+        anchor[3].min(surface_height - height - edge).max(edge)
+    }
+    .round();
+    let frame = [left, top, left + width, top + height];
+
+    let content_left = frame[0] + border + padding;
+    let content_right = frame[2] - border - padding;
+    let first = frame[1] + border + padding;
+    #[allow(clippy::cast_precision_loss)]
+    let items = (0..rows)
+        .map(|index| {
+            let row_top = first + index as f32 * item_height;
+            [content_left, row_top, content_right, row_top + item_height]
+        })
+        .collect();
+    RateListLayout {
+        scale,
+        frame,
+        items,
+        travel: Travel::away_from(anchor, frame),
+    }
+}
+
+/// What a point is over, with the three answers every menu here gives: a row (its index into
+/// [`crate::video_seat::VIDEO_RATES`]), the frame but no row, or nothing at all.
+#[must_use]
+pub fn rate_list_hit(layout: &RateListLayout, x: f64, y: f64) -> Option<Option<usize>> {
+    let (x, y) = (x as f32, y as f32);
+    if let Some(index) = layout.items.iter().position(|rect| contains(*rect, x, y)) {
+        return Some(Some(index));
+    }
+    contains(layout.frame, x, y).then_some(None)
+}
+
+/// **The speed list as one overlay layer**: the speed in force is marked with the filled dot
+/// this module draws for "this is the one" where exactly one row can be it (`git_filter_mark`'s
+/// radio), and the others stand with an empty mark column so the figures line up.
+#[must_use]
+pub fn rate_list_build(
+    layout: &RateListLayout,
+    current: usize,
+    lit: Option<usize>,
+) -> Vec<OverlayLayer> {
+    let palette = chrome_palette();
+    let scale = layout.scale;
+    let px = |value: f32| value * scale;
+    let alpha = |value: u8| f32::from(value) / 255.0;
+    let border = (FLOAT_WINDOW_BORDER_LOGICAL_PX * scale).max(1.0);
+    let mut quads = Vec::new();
+    let mut labels = Vec::new();
+    let mut sprites = Vec::new();
+
+    push_float_window(
+        &mut quads,
+        layout.frame,
+        px(MENU_RADIUS_LOGICAL_PX),
+        border,
+        px(FLOAT_WINDOW_SHADOW_LOGICAL_PX),
+        palette.menu_surface,
+        palette.menu_shadow,
+        alpha(palette.menu_popup_shadow_inner_alpha),
+        alpha(palette.menu_popup_shadow_outer_alpha),
+        palette.menu_border,
+        alpha(palette.menu_border_alpha),
+    );
+    for (index, rect) in layout.items.iter().enumerate() {
+        push_row(
+            &Row {
+                rect: *rect,
+                mark: rate_list_mark(index == current),
+                name: &crate::video_seat::rate_row_text(index),
+                hint: None,
+                // The speed keys are the player's own and not rows of the shortcut table
+                // (系统性发现 ②).
+                accel: None,
+                dirty: false,
+                hovered: lit == Some(index),
+                available: true,
+                pin: None,
+            },
+            scale,
+            palette,
+            &mut quads,
+            &mut labels,
+            &mut sprites,
+        );
+    }
+    vec![OverlayLayer {
+        quads,
+        labels,
+        sprites,
+        ..Default::default()
+    }]
+}
+
+/// The mark a speed row wears: the radio's dot on the speed in force, nothing on the rest.
+#[must_use]
+fn rate_list_mark(current: bool) -> Option<ChromeMark> {
+    current.then_some(ChromeMark::ControlPill {
+        radius_px: GIT_FILTER_RADIO_RADIUS_PX,
+    })
+}
+
 // ── the preview pane's buffer switcher (`#pv-menu`, mock-up 5085-5138) ───────
 //
 // "Every live buffer, dirty dots and all — **the dropdown IS the honest
@@ -25188,6 +25382,93 @@ mod tests {
         let first_flag = layout.items[rows.len() - 2];
         assert!(layout.separator[1] >= last_branch[3]);
         assert!(layout.separator[3] <= first_flag[1]);
+    }
+
+    /// RED (T-VIDEO-SPEED-LIST, 0.4.11 plan row 23) — **the speed list hangs from the speed
+    /// button, right edges together, above it when there is room and under it when there is
+    /// not; it lists the six speeds top to bottom as figures, and marks the one in force and no
+    /// other.**
+    ///
+    /// MUTATION: mark every row (`rate_list_mark(true)`) — six dots, and the mark assertion
+    /// goes red.
+    #[test]
+    fn the_speed_list_hangs_from_its_button_and_marks_the_speed_in_force() {
+        let surface = (960.0, 600.0);
+        let button = [700.0, 500.0, 740.0, 522.0];
+        let layout = rate_list_layout(button, surface, 1.0, &mut fake_measure);
+        let frame = layout.frame();
+        assert_eq!(frame[2], button[2], "right edges together");
+        assert_eq!(
+            frame[3], button[1],
+            "above the button: it stands on a bar at the bottom"
+        );
+        assert!(
+            layout
+                .row(crate::video_seat::VIDEO_RATES.len() - 1)
+                .is_some()
+        );
+        assert_eq!(
+            layout.row(crate::video_seat::VIDEO_RATES.len()),
+            None,
+            "six rows"
+        );
+        // No room above: under the button, still inside the surface.
+        let high = [700.0, 20.0, 740.0, 42.0];
+        let dropped = rate_list_layout(high, surface, 1.0, &mut fake_measure);
+        assert_eq!(
+            dropped.frame()[1],
+            high[3],
+            "under a button with no room above it"
+        );
+        assert!(dropped.frame()[3] <= surface.1);
+
+        // A point on a row is that row; on the padding, the list and no row; off it, nothing.
+        for index in 0..crate::video_seat::VIDEO_RATES.len() {
+            let row = layout.row(index).expect("a row");
+            let hit = rate_list_hit(
+                &layout,
+                f64::from((row[0] + row[2]) / 2.0),
+                f64::from((row[1] + row[3]) / 2.0),
+            );
+            assert_eq!(hit, Some(Some(index)));
+        }
+        assert_eq!(
+            rate_list_hit(
+                &layout,
+                f64::from(frame[0] + 1.0),
+                f64::from(frame[1] + 1.0)
+            ),
+            Some(None)
+        );
+        assert_eq!(rate_list_hit(&layout, 1.0, 1.0), None);
+
+        let current = 3;
+        let layers = rate_list_build(&layout, current, None);
+        let layer = &layers[0];
+        let texts: Vec<&str> = layer
+            .labels
+            .iter()
+            .map(|label| label.text.as_str())
+            .collect();
+        let figures: Vec<String> = (0..crate::video_seat::VIDEO_RATES.len())
+            .map(crate::video_seat::rate_row_text)
+            .collect();
+        assert_eq!(texts, figures, "the six figures, slowest first");
+        assert_eq!(figures.first().map(String::as_str), Some("0.5×"));
+        assert_eq!(figures.last().map(String::as_str), Some("2×"));
+        let dots: Vec<[f32; 4]> = layer
+            .sprites
+            .iter()
+            .filter(|sprite| matches!(sprite.mark, ChromeMark::ControlPill { .. }))
+            .map(|sprite| sprite.rect)
+            .collect();
+        assert_eq!(dots.len(), 1, "one mark, on the speed in force");
+        let row = layout.row(current).expect("the row in force");
+        let middle = (dots[0][1] + dots[0][3]) / 2.0;
+        assert!(
+            row[1] <= middle && middle <= row[3],
+            "the mark stands on row {current}: {dots:?} in {row:?}"
+        );
     }
 
     /// T2 — a row's mark says whether it is on, and the radio and the checkboxes

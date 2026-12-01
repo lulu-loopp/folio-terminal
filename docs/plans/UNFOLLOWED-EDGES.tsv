@@ -4,7 +4,7 @@
 # name) with the number of calls behind it. Held equal to the tree by bt-source's call_graph test;
 # shrink-only against the merge base by scripts/ci/check-unfollowed-edges.ps1 - a key added or grown
 # carries a reason 'YYYY-MM-DD: <why>'. Never edit a key or a count by hand.
-# Ambiguous calls with exactly one candidate, not listed by site above or below (bt_source::call_graph::Unresolved::sole_candidate; a guard naming a callee's callers counts each as a call of its one candidate): 1847. A call whose name is renamed to one only one item declares leaves the list and is counted here.
+# Ambiguous calls with exactly one candidate, not listed by site above or below (bt_source::call_graph::Unresolved::sole_candidate; a guard naming a callee's callers counts each as a call of its one candidate): 1845. A call whose name is renamed to one only one item declares leaves the list and is counted here.
 file	item	kind	name	sites	reason
 crates/bt-app/src/agent_hooks_step.rs	bt-app crate::agent_hooks_step::AgentHooksStep::say_changed	Ambiguous	as_deref	1	2026-11-08: T-UPDATE-CARRIES-EVERYTHING-FOLIO-WROTE (0.4.10 plan row 68a, R-D); a family's line compared with the last one said for it in this process, under the memory's lock (Option::as_deref, String::as_str, clone, iter_mut, zip, the lock's unwrap_or_else for a poisoned lock); in-memory, no wait
 crates/bt-app/src/agent_hooks_step.rs	bt-app crate::agent_hooks_step::AgentHooksStep::say_changed	Ambiguous	as_str	1	2026-11-08: T-UPDATE-CARRIES-EVERYTHING-FOLIO-WROTE (0.4.10 plan row 68a, R-D); a family's line compared with the last one said for it in this process, under the memory's lock (Option::as_deref, String::as_str, clone, iter_mut, zip, the lock's unwrap_or_else for a poisoned lock); in-memory, no wait
@@ -2293,7 +2293,6 @@ crates/bt-app/src/main.rs	bt-app crate::BirthDecision::with_folder_gone	Ambiguou
 crates/bt-app/src/main.rs	bt-app crate::BirthDecision::with_folder_gone	Ambiguous	to_string	1	
 crates/bt-app/src/main.rs	bt-app crate::BirthDecision::with_folder_gone	Dynamic	note	1	
 crates/bt-app/src/main.rs	bt-app crate::BirthDecision::with_resume_not_started	Dynamic	note	1	2026-11-03: T-AGENT-RESUME-AFTER-RESTART (plan row 195, review folds); the landing of a resume whose folder is gone says so in diagnostics.log through the landing's own note closure (review F3), the sink every with_folder_gone line takes; a line handed to the diagnostics channel, no wait
-crates/bt-app/src/main.rs	bt-app crate::CardAim::spend	Ambiguous	unwrap_or_else	1	
 crates/bt-app/src/main.rs	bt-app crate::ChevronTurn::sample	Ambiguous	as_secs_f32	1	
 crates/bt-app/src/main.rs	bt-app crate::ClipboardPictureJob::take	Ambiguous	map	1	
 crates/bt-app/src/main.rs	bt-app crate::ClipboardPictureJob::take	Ambiguous	ok	1	
@@ -2478,6 +2477,7 @@ crates/bt-app/src/main.rs	bt-app crate::PreviewPane::take_document	Ambiguous	unw
 crates/bt-app/src/main.rs	bt-app crate::PreviewRestore::from_persisted	Ambiguous	ok	2	
 crates/bt-app/src/main.rs	bt-app crate::PreviewRestore::from_persisted	Ambiguous	parse	2	
 crates/bt-app/src/main.rs	bt-app crate::PreviewTextPiece::shaped_range	Dynamic	map	2	
+crates/bt-app/src/main.rs	bt-app crate::RateCarry::notch	Ambiguous	unwrap_or	3	2026-12-01: T-VIDEO-SPEED-LIST (0.4.11 plan row 23); the speed button's wheel carry: a standard-library method (Option, Iterator, f32, str) on a receiver the grammar does not type, which reaches no door
 crates/bt-app/src/main.rs	bt-app crate::RevealTween::sample	Ambiguous	as_secs_f32	1	
 crates/bt-app/src/main.rs	bt-app crate::Runtime::announce_persistence_faults	Ambiguous	flatten	1	
 crates/bt-app/src/main.rs	bt-app crate::Runtime::create	Ambiguous	as_deref	1	
@@ -2570,7 +2570,6 @@ crates/bt-app/src/main.rs	bt-app crate::TaskbarFlash::replaced	Dynamic	standing	
 crates/bt-app/src/main.rs	bt-app crate::TerminalPane::birth_at	Ambiguous	and_then	1	2026-10-27: T-CONTRACT-M8 (O-5a); re-keyed from crate::LeafSession::birth_at, the same site: the type is renamed LeafSession -> ShellSession (the ownership contract's M8); 2026-10-28: T-CONTRACT-M8 (O-5b); re-keyed from crate::ShellSession::birth_at, the same site: the successor's methods move from the session record to the pane, TerminalPane (ruling E5, the ownership contract's M8)
 crates/bt-app/src/main.rs	bt-app crate::TextSizeAim::notch	Ambiguous	fold	1	
 crates/bt-app/src/main.rs	bt-app crate::TextSizeAim::notch	Ambiguous	stepped	2	
-crates/bt-app/src/main.rs	bt-app crate::TextSizeAim::spend	Ambiguous	unwrap_or_else	1	
 crates/bt-app/src/main.rs	bt-app crate::TransferRefusal::notice	Ambiguous	text	2	
 crates/bt-app/src/main.rs	bt-app crate::TransferRefusal::notice	Ambiguous	to_owned	2	
 crates/bt-app/src/main.rs	bt-app crate::Windows::in_order_mut	Ambiguous	collect	1	
@@ -2747,6 +2746,7 @@ crates/bt-app/src/main.rs	bt-app crate::web_address_activation	Ambiguous	is_some
 crates/bt-app/src/main.rs	bt-app crate::web_address_activation	Ambiguous	is_whitespace	1	
 crates/bt-app/src/main.rs	bt-app crate::web_address_activation	Ambiguous	len	1	
 crates/bt-app/src/main.rs	bt-app crate::web_address_activation	Ambiguous	starts_with	1	
+crates/bt-app/src/main.rs	bt-app crate::whole_detents	Ambiguous	unwrap_or	1	2026-12-01: T-VIDEO-SPEED-LIST (0.4.11 plan row 23); the whole-detent arithmetic CardAim::spend and TextSizeAim::spend shared, now one function under them and RateCarry (their two unwrap_or_else rows leave the list): a standard-library method (Option, Iterator, f32, str) on a receiver the grammar does not type, which reaches no door
 crates/bt-app/src/marks.rs	bt-app crate::marks::Backdrop::luminance_under	Dynamic	covers	2	
 crates/bt-app/src/marks.rs	bt-app crate::marks::Backdrop::luminance_under	Dynamic	over	2	
 crates/bt-app/src/marks.rs	bt-app crate::marks::Band::append	Ambiguous	map	1	
@@ -3661,6 +3661,14 @@ crates/bt-app/src/profiles.rs	bt-app crate::profiles::push_row	Dynamic	px	15
 crates/bt-app/src/profiles.rs	bt-app crate::profiles::push_submenu	Dynamic	alpha	3	
 crates/bt-app/src/profiles.rs	bt-app crate::profiles::push_submenu	Dynamic	measure	1	
 crates/bt-app/src/profiles.rs	bt-app crate::profiles::push_submenu	Dynamic	px	3	
+crates/bt-app/src/profiles.rs	bt-app crate::profiles::rate_list_build	Dynamic	alpha	3	2026-12-01: T-VIDEO-SPEED-LIST (0.4.11 plan row 23); the speed list's paint: a local closure turning a palette byte into an alpha, which reaches no door
+crates/bt-app/src/profiles.rs	bt-app crate::profiles::rate_list_build	Dynamic	px	2	2026-12-01: T-VIDEO-SPEED-LIST (0.4.11 plan row 23); the speed list's paint: a local closure scaling a logical length by the window's scale, which reaches no door
+crates/bt-app/src/profiles.rs	bt-app crate::profiles::rate_list_layout	Ambiguous	collect	1	2026-12-01: T-VIDEO-SPEED-LIST (0.4.11 plan row 23); the speed list's layout: a standard-library method (Option, Iterator, f32, str) on a receiver the grammar does not type, which reaches no door
+crates/bt-app/src/profiles.rs	bt-app crate::profiles::rate_list_layout	Ambiguous	fold	1	2026-12-01: T-VIDEO-SPEED-LIST (0.4.11 plan row 23); the speed list's layout: a standard-library method (Option, Iterator, f32, str) on a receiver the grammar does not type, which reaches no door
+crates/bt-app/src/profiles.rs	bt-app crate::profiles::rate_list_layout	Ambiguous	map	2	2026-12-01: T-VIDEO-SPEED-LIST (0.4.11 plan row 23); the speed list's layout: a standard-library method (Option, Iterator, f32, str) on a receiver the grammar does not type, which reaches no door
+crates/bt-app/src/profiles.rs	bt-app crate::profiles::rate_list_layout	Ambiguous	round	1	2026-12-01: T-VIDEO-SPEED-LIST (0.4.11 plan row 23); the speed list's layout: a standard-library method (Option, Iterator, f32, str) on a receiver the grammar does not type, which reaches no door
+crates/bt-app/src/profiles.rs	bt-app crate::profiles::rate_list_layout	Dynamic	measure	1	2026-12-01: T-VIDEO-SPEED-LIST (0.4.11 plan row 23); the speed list's layout: the caller's text measure (the renderer's measure_chrome_text, as every menu layout in this module is handed), which reaches no door
+crates/bt-app/src/profiles.rs	bt-app crate::profiles::rate_list_layout	Dynamic	px	8	2026-12-01: T-VIDEO-SPEED-LIST (0.4.11 plan row 23); the speed list's layout: a local closure scaling a logical length by the window's scale, which reaches no door
 crates/bt-app/src/profiles.rs	bt-app crate::profiles::recent_label	Ambiguous	is_empty	1	
 crates/bt-app/src/profiles.rs	bt-app crate::profiles::recent_label	Ambiguous	unwrap_or_else	1	
 crates/bt-app/src/profiles.rs	bt-app crate::profiles::recent_section_label	Ambiguous	text	1	
@@ -4218,7 +4226,7 @@ crates/bt-app/src/runtime/floats.rs	bt-app crate::runtime::floats::Runtime::load
 crates/bt-app/src/runtime/floats.rs	bt-app crate::runtime::floats::Runtime::observe_chevrons	Ambiguous	is_some	1	
 crates/bt-app/src/runtime/floats.rs	bt-app crate::runtime::floats::Runtime::observe_chevrons	Ambiguous	is_some_and	1	
 crates/bt-app/src/runtime/floats.rs	bt-app crate::runtime::floats::Runtime::page_carried_by	Ambiguous	then_some	1	2026-10-26: T-SPLIT-2B batch 15; the same site, moved by K2 batch 15 with `page_carried_by` from main.rs into runtime/floats.rs: K2 moves the item, not the call
-crates/bt-app/src/runtime/floats.rs	bt-app crate::runtime::floats::Runtime::popup_trigger	Ambiguous	and_then	5	
+crates/bt-app/src/runtime/floats.rs	bt-app crate::runtime::floats::Runtime::popup_trigger	Ambiguous	and_then	6	2026-12-01: T-VIDEO-SPEED-LIST (0.4.11 plan row 23); grown 5 -> 6: the speed list's trigger (the surface whose list is open, as the button that raised it): a standard-library method (Option, Iterator, f32, str) on a receiver the grammar does not type, which reaches no door
 crates/bt-app/src/runtime/floats.rs	bt-app crate::runtime::floats::Runtime::raise_file_menu_on_row	Ambiguous	map	1	
 crates/bt-app/src/runtime/floats.rs	bt-app crate::runtime::floats::Runtime::refresh_chrome_with_overlay	Ambiguous	address	1	
 crates/bt-app/src/runtime/floats.rs	bt-app crate::runtime::floats::Runtime::refresh_chrome_with_overlay	Ambiguous	and_then	1	
@@ -4410,6 +4418,7 @@ crates/bt-app/src/runtime/handoff.rs	bt-app crate::runtime::handoff::Runtime::an
 crates/bt-app/src/runtime/keyboard.rs	bt-app crate::runtime::keyboard::Runtime::ime_input	Ambiguous	is_empty	2	
 crates/bt-app/src/runtime/keyboard.rs	bt-app crate::runtime::keyboard::Runtime::ime_input	Ambiguous	len	1	
 crates/bt-app/src/runtime/keyboard.rs	bt-app crate::runtime::keyboard::Runtime::ime_input	Ambiguous	then_some	1	
+crates/bt-app/src/runtime/keyboard.rs	bt-app crate::runtime::keyboard::Runtime::keyboard_input	Ambiguous	and_then	1	2026-12-01: T-VIDEO-SPEED-LIST (0.4.11 plan row 23); the speed list's Enter reads the lit row off the seat: a standard-library method (Option, Iterator, f32, str) on a receiver the grammar does not type, which reaches no door
 crates/bt-app/src/runtime/keyboard.rs	bt-app crate::runtime::keyboard::Runtime::keyboard_input	Ambiguous	has_submenu	2	
 crates/bt-app/src/runtime/keyboard.rs	bt-app crate::runtime::keyboard::Runtime::keyboard_input	Ambiguous	unwrap_or	2	
 crates/bt-app/src/runtime/keyboard.rs	bt-app crate::runtime::keyboard::Runtime::keyboard_input	Ambiguous	unwrap_or_default	2	
@@ -4454,6 +4463,7 @@ crates/bt-app/src/runtime/math.rs	bt-app crate::runtime::math::Runtime::refresh_
 crates/bt-app/src/runtime/math.rs	bt-app crate::runtime::math::Runtime::refresh_overlay_with_formula	Ambiguous	clone	2	
 crates/bt-app/src/runtime/math.rs	bt-app crate::runtime::math::Runtime::refresh_overlay_with_formula	Ambiguous	map	5	2026-10-30: T-SETTINGS-FIELDS-IME-POSITION (plan row 98); grown 3 -> 4: the painter now hands EditorInk the fields' composed text (TextField::composed, the pre-edit spliced at the caret) where it handed the stored text, and the summon command is read through text_field(QuakeCommand).map(composed).unwrap_or_default(): Cow and Option reads on the window's own thread, no new door; grown 4 -> 5 by 2026-11-02: T-CHROME-FIELDS-CARET-BY-POINTER (0.4.9 plan row 180): the editor's caret mapped into a settings::FieldCaret carrying the settled scroll
 crates/bt-app/src/runtime/math.rs	bt-app crate::runtime::math::Runtime::refresh_overlay_with_formula	Ambiguous	to_vec	1	
+crates/bt-app/src/runtime/math.rs	bt-app crate::runtime::math::Runtime::refresh_overlay_with_formula	Ambiguous	unwrap_or	1	2026-12-01: T-VIDEO-SPEED-LIST (0.4.11 plan row 23); the speed list's arm of the modal chain reads the speed in force and the lit row: a standard-library method (Option, Iterator, f32, str) on a receiver the grammar does not type, which reaches no door
 crates/bt-app/src/runtime/math.rs	bt-app crate::runtime::math::Runtime::refresh_overlay_with_formula	Ambiguous	unwrap_or_default	5	2026-10-30: T-SETTINGS-FIELDS-IME-POSITION (plan row 98); grown 4 -> 5: the painter now hands EditorInk the fields' composed text (TextField::composed, the pre-edit spliced at the caret) where it handed the stored text, and the summon command is read through text_field(QuakeCommand).map(composed).unwrap_or_default(): Cow and Option reads on the window's own thread, no new door
 crates/bt-app/src/runtime/math.rs	bt-app crate::runtime::math::Runtime::refresh_overlay_with_formula	Dynamic	field_caret	1	2026-11-02: T-CHROME-FIELDS-CARET-BY-POINTER (0.4.9 plan row 180); added: the local closure that pairs a field's caret with the frame's settled scroll (settings::FieldCaret); pure arithmetic
 crates/bt-app/src/runtime/math.rs	bt-app crate::runtime::math::Runtime::search_hit_line_text	Ambiguous	ok	1	
@@ -4679,7 +4689,7 @@ crates/bt-app/src/runtime/pointer/mod.rs	bt-app crate::runtime::pointer::Runtime
 crates/bt-app/src/runtime/pointer/mod.rs	bt-app crate::runtime::pointer::Runtime::plane_at	Ambiguous	or_else	2	
 crates/bt-app/src/runtime/pointer/release.rs	bt-app crate::runtime::pointer::release::FolioApp::capture_before_pointer_event	Ambiguous	map_or	1	
 crates/bt-app/src/runtime/pointer/router.rs	bt-app crate::runtime::pointer::router::modal_at	Ambiguous	and_then	1	
-crates/bt-app/src/runtime/pointer/router.rs	bt-app crate::runtime::pointer::router::modal_at	Dynamic	menu	4	
+crates/bt-app/src/runtime/pointer/router.rs	bt-app crate::runtime::pointer::router::modal_at	Dynamic	menu	5	2026-12-01: T-VIDEO-SPEED-LIST (0.4.11 plan row 23); grown 4 -> 5: the speed list's hit, wrapped by the same local closure as the other four menus, which reaches no door
 crates/bt-app/src/runtime/pointer/router.rs	bt-app crate::runtime::pointer::router::overlay_layer_at	Ambiguous	map	8	
 crates/bt-app/src/runtime/pointer/router.rs	bt-app crate::runtime::pointer::router::walk_pointer_layers	Dynamic	plane	1	
 crates/bt-app/src/runtime/pointer/row_middle.rs	bt-app crate::runtime::pointer::row_middle::Runtime::press_files_row_middle	Ambiguous	is_some_and	1	2026-10-23: T-FILES-MIDDLE-CLICK-OPENS-BESIDE; Option::is_some_and over the column's pending-entry box (FilesRowEdit), comparing its row index, which reaches no door
@@ -4954,6 +4964,8 @@ crates/bt-app/src/runtime/preview.rs	bt-app crate::runtime::preview::Runtime::vi
 crates/bt-app/src/runtime/preview.rs	bt-app crate::runtime::preview::Runtime::video_pointer_surfaces	Ambiguous	extend	2	
 crates/bt-app/src/runtime/preview.rs	bt-app crate::runtime::preview::Runtime::video_pointer_surfaces	Ambiguous	into_iter	1	
 crates/bt-app/src/runtime/preview.rs	bt-app crate::runtime::preview::Runtime::video_pointer_surfaces	Ambiguous	rev	1	
+crates/bt-app/src/runtime/preview.rs	bt-app crate::runtime::preview::Runtime::video_rate_button_at	Ambiguous	find_map	1	2026-12-01: T-VIDEO-SPEED-LIST (0.4.11 plan row 23); the speed button under a point, asked of the bars in press order: a standard-library method (Option, Iterator, f32, str) on a receiver the grammar does not type, which reaches no door
+crates/bt-app/src/runtime/preview.rs	bt-app crate::runtime::preview::Runtime::video_rate_button_at	Ambiguous	slot_at	1	2026-12-01: T-VIDEO-SPEED-LIST (0.4.11 plan row 23); video_seat::BarLayout::slot_at, a pure hit test of the bar's own rectangles, which reaches no door
 crates/bt-app/src/runtime/preview.rs	bt-app crate::runtime::preview::Runtime::video_shape_of	Ambiguous	flatten	1	
 crates/bt-app/src/runtime/preview.rs	bt-app crate::runtime::preview::Runtime::widen_preview_caret	Ambiguous	is_empty	1	
 crates/bt-app/src/runtime/preview.rs	bt-app crate::runtime::preview::animation_refusal_notice	Ambiguous	text	3	2026-10-26: T-SPLIT-2B batch 20; the same site, moved by K2 batch 20 with `animation_refusal_notice` from main.rs into runtime/preview.rs: K2 moves the item, not the call
@@ -7349,6 +7361,7 @@ crates/bt-app/src/video_seat.rs	bt-app crate::video_seat::VideoSeat::pointer_mov
 crates/bt-app/src/video_seat.rs	bt-app crate::video_seat::VideoSeat::seek_end	Ambiguous	is_finite	1	2026-10-23: T-VIDEO-POINTER-AND-KEYS; a standard-library method (Option, bool, Iterator, Result, str, f32/f64) on a receiver the grammar does not type, which reaches no door
 crates/bt-app/src/video_seat.rs	bt-app crate::video_seat::VideoSeat::seek_to	Ambiguous	is_finite	1	
 crates/bt-app/src/video_seat.rs	bt-app crate::video_seat::VideoSeat::step	Ambiguous	is_finite	1	
+crates/bt-app/src/video_seat.rs	bt-app crate::video_seat::VideoSeat::step_rate	Ambiguous	unwrap_or	1	2026-12-01: T-VIDEO-SPEED-LIST (0.4.11 plan row 23); a step's size as a usize: a standard-library method (Option, Iterator, f32, str) on a receiver the grammar does not type, which reaches no door
 crates/bt-app/src/video_seat.rs	bt-app crate::video_seat::VideoSeats::shutdown_all	Ambiguous	shutdown	1	
 crates/bt-app/src/video_seat.rs	bt-app crate::video_seat::bar_layout	Ambiguous	map	3	
 crates/bt-app/src/video_seat.rs	bt-app crate::video_seat::bar_layout	Ambiguous	round	8	
@@ -7371,7 +7384,9 @@ crates/bt-app/src/video_seat.rs	bt-app crate::video_seat::paint_bar	Ambiguous	th
 crates/bt-app/src/video_seat.rs	bt-app crate::video_seat::paint_bar	Ambiguous	to_owned	1	
 crates/bt-app/src/video_seat.rs	bt-app crate::video_seat::paint_bar	Dynamic	clock_label	3	
 crates/bt-app/src/video_seat.rs	bt-app crate::video_seat::paint_bar	Dynamic	tag	2	2026-10-23: T-VIDEO-POINTER-AND-KEYS; paint_bar's local `tag` closure, which pushes a label's panel and its figures into the bar's layer and reaches no door
-crates/bt-app/src/video_seat.rs	bt-app crate::video_seat::player_key	Ambiguous	as_str	2	2026-10-23: T-VIDEO-POINTER-AND-KEYS; a standard-library method (Option, bool, Iterator, Result, str, f32/f64) on a receiver the grammar does not type, which reaches no door
+crates/bt-app/src/video_seat.rs	bt-app crate::video_seat::player_key	Ambiguous	any	1	2026-12-01: T-VIDEO-SPEED-LIST (0.4.11 plan row 23); the speed keys read the typed and the unshifted character: a standard-library method (Option, Iterator, f32, str) on a receiver the grammar does not type, which reaches no door
+crates/bt-app/src/video_seat.rs	bt-app crate::video_seat::player_key	Ambiguous	as_str	3	2026-12-01: T-VIDEO-SPEED-LIST (0.4.11 plan row 23); grown 2 -> 3: the speed keys compare a key's character, as the two frame keys do: a standard-library method (Option, Iterator, f32, str) on a receiver the grammar does not type, which reaches no door
+crates/bt-app/src/video_seat.rs	bt-app crate::video_seat::player_key	Dynamic	typed_or_on_the_key	3	2026-12-01: T-VIDEO-SPEED-LIST (0.4.11 plan row 23); a local closure comparing the typed and the unshifted character with a string, which reaches no door
 crates/bt-app/src/video_seat.rs	bt-app crate::video_seat::seek_label	Ambiguous	count	1	2026-10-23: T-VIDEO-POINTER-AND-KEYS; a standard-library method (Option, bool, Iterator, Result, str, f32/f64) on a receiver the grammar does not type, which reaches no door
 crates/bt-app/src/wake_owner.rs	bt-app crate::wake_owner::unbook_the_pictures	Ambiguous	zip	1	2026-11-18: T-TRAY-87A-WINDOWS-PUT-AWAY (0.4.10 plan row 87, part 87a); zips the turn's deadline owners with their deadlines, two arrays the fold already holds (gate 2); no wait
 crates/bt-app/src/watch_steward.rs	bt-app crate::watch_steward::<EarHandle as std::fmt::Debug>::fmt	Ambiguous	field	1	

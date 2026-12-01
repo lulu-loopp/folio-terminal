@@ -5999,14 +5999,16 @@ impl<B: Backend> Runtime<'_, B> {
                     .map(|seat| seats::PaneLayer { seat, door: None }),
                 // The `+`'s list, a file row's menu, the graph toolbar's branch
                 // filter, a repository row's menu, the terminal's own right
-                // press, and the menu a right press on a tab raises. None of
-                // them is dropped from a head.
+                // press, the menu a right press on a tab raises, and a
+                // recording's speed list, which hangs from the bar on its
+                // picture. None of them is dropped from a head.
                 Popup::Profile
                 | Popup::File
                 | Popup::GraphFilter
                 | Popup::GitMenu
                 | Popup::TermMenu
-                | Popup::Tab => None,
+                | Popup::Tab
+                | Popup::VideoRate => None,
             }),
             // **The head's 🗀** — and only it. A flyout summoned from a tab's
             // folder hangs off the strip, and one summoned from a folder printed
@@ -7373,7 +7375,8 @@ pub(crate) fn popup_owner(popup: Popup, tabs: TabSurface) -> PopupOwner {
         | Popup::Preview
         | Popup::GitMenu
         | Popup::TermMenu
-        | Popup::Palette => PopupOwner::Stage,
+        | Popup::Palette
+        | Popup::VideoRate => PopupOwner::Stage,
     }
 }
 

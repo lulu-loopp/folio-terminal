@@ -817,7 +817,7 @@ impl<B: Backend> Runtime<'_, B> {
     /// now holds for a pinned menu only: a menu a rest raised is closed by the
     /// hand leaving, and a press on its button is the hand asking to keep it.
     /// The gate's pin is the one fact that tells the two apart.
-    fn press_on_its_own_trigger(
+    pub(in crate::runtime) fn press_on_its_own_trigger(
         &mut self,
         popup: Popup,
         position: PhysicalPosition<f64>,
@@ -2011,6 +2011,26 @@ impl<B: Backend> Runtime<'_, B> {
                 return Ok(());
             }
         }
+        // And a recording's speed list (row 23), the same three lines a fourth
+        // time: the row under the hand is lit, and the list's own padding keeps
+        // the hand from what is under it.
+        if let Some(surface) = self.video_rate_menu_surface()
+            && let Some(layout) = self.video_rate_menu_layout()
+        {
+            let over = profiles::rate_list_hit(&layout, position.x, position.y);
+            if let Some(row) = over
+                && let Some(seat) = self.window.video.get_mut(surface)
+                && seat.light_rate_row(row)
+                && self.refresh_overlay()
+            {
+                self.present_chrome_change()?;
+            }
+            if over.is_some() {
+                self.note_tooltip(None)?;
+                self.update_chrome_hover_target(None)?;
+                return Ok(());
+            }
+        }
         // And the pane head's menu on the same level. Its own function rather
         // than the file menu's three lines a fourth time, because this is the
         // one popup in the window with a *child*: what the highlight does when
@@ -2538,6 +2558,12 @@ impl<B: Backend> Runtime<'_, B> {
                     && self.graph_filter_menu_layout().is_some_and(|layout| {
                         profiles::git_filter_menu_hit(&layout, x, y).is_some()
                     })
+                {
+                    return true;
+                }
+                if self
+                    .video_rate_menu_layout()
+                    .is_some_and(|layout| profiles::rate_list_hit(&layout, x, y).is_some())
                 {
                     return true;
                 }
@@ -4764,6 +4790,12 @@ impl<B: Backend> Runtime<'_, B> {
                 }
             }
         }
+        // A recording's speed list (row 23), by the same three rules and the file
+        // menu's fourth: a row runs on a left press and puts the list away. Its
+        // arm is written where pointer data is read ([`Self::press_video_rate_menu`]).
+        if self.press_video_rate_menu(state, button)? {
+            return Ok(());
+        }
         // **The glance card takes its own presses** (user ruling, 2026-08-14),
         // above the float and below the menus — the order it is drawn in.
         //
@@ -5586,6 +5618,9 @@ impl<B: Backend> Runtime<'_, B> {
         // if the text-size rung below spends this one: a notch taken by any other route — another
         // surface, no modifier, another modifier — ends the gesture the carry belonged to.
         let text_size_carry = self.window.text_size_aim.take();
+        // **And the speed button's** (row 23), on the same terms: only the notch the speed
+        // button spends puts it back.
+        let rate_carry = self.window.video_rate_carry.take();
         // **The wheel road's opening station** (`BT_MOUSE_TRACE`, §7.60), which
         // is `mouse_input`'s own opening station said in the wheel's words and
         // for its reason exactly: everything a report about a *resized* window
@@ -5906,6 +5941,22 @@ impl<B: Backend> Runtime<'_, B> {
                 self.mouse_trace(|| {
                     format!("wheel_route taken=pane at=video-finger surface={surface:?}")
                 });
+                return Ok(());
+            }
+            // **A notch over a recording's speed button is one speed** (owner's ruling
+            // 2026-12-01, row 23), up faster and down slower, stopping at either end; on a
+            // pane's or a window's bar, with no modifier held, and asked before the picture
+            // because the bar stands on it.
+            if self.window.modifiers.is_empty()
+                && !wheel_points_sideways(delta)
+                && self.wheel_video_rate(
+                    surface,
+                    [position.x as f32, position.y as f32],
+                    rate_carry,
+                    WheelBurst::of(delta),
+                )?
+            {
+                self.mouse_trace(|| "wheel_route taken=pane at=video-rate".to_owned());
                 return Ok(());
             }
             if self.window.modifiers.is_empty()

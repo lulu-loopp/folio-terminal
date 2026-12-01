@@ -2368,6 +2368,370 @@ fn a_wheel_notch_over_a_recordings_picture_is_its_volume() {
     crate::test_support::engines_settling_to(before);
 }
 
+/// The speed button on `surface`'s bar, where it is drawn now.
+fn speed_button(folio: &mut HeadlessFolio, surface: PreviewSurface) -> [f32; 4] {
+    folio
+        .runtime()
+        .video_bar_layout_of(surface)
+        .expect("the bar is up")
+        .rate
+        .expect("the bar carries the speed button")
+}
+
+/// The speed `surface`'s seat has in force, as an index into [`video_seat::VIDEO_RATES`].
+fn speed_index(folio: &HeadlessFolio, surface: PreviewSurface) -> usize {
+    folio
+        .window
+        .video
+        .get(surface)
+        .expect("the surface is playing the recording")
+        .rate_index()
+}
+
+/// The engine on `surface` running at `rate`, once it says so.
+fn runs_at(folio: &HeadlessFolio, surface: PreviewSurface, rate: f64) {
+    let state = played(folio, surface, |state| (state.rate - rate).abs() < 1e-9);
+    assert!(
+        (state.rate - rate).abs() < 1e-9,
+        "the engine runs at {rate}: {state:?}"
+    );
+}
+
+/// One key through the whole keyboard ladder with `modifiers` held, typing `typed` on a key
+/// whose unshifted character is `unmodified` — what winit reports for a shifted punctuation key.
+fn speed_key(
+    folio: &mut HeadlessFolio,
+    modifiers: winit::keyboard::ModifiersState,
+    typed: &str,
+    unmodified: &str,
+    code: KeyCode,
+) {
+    let mut key = key_down(Key::Character(typed.into()), code, Some(typed));
+    key.unmodified_key = Key::Character(unmodified.into());
+    folio.window.modifiers = modifiers;
+    folio
+        .runtime()
+        .keyboard_input(&key, false)
+        .expect("a headless key is answered");
+    folio.window.modifiers = winit::keyboard::ModifiersState::empty();
+}
+
+/// RED (T-VIDEO-SPEED-LIST, 0.4.11 plan row 23) — **a press on a recording's speed button lists
+/// the six speeds, hung from the button; a pick sets the engine's rate and puts the list away;
+/// the button's own press puts it away again; and the keyboard has the file menu's four rules
+/// over it.**
+///
+/// MUTATION: pick a row without telling the engine (`plant-k23-P2.py`) — the seat says `1.5×`,
+/// the engine keeps playing at 1×, and the first `runs_at` goes red.
+#[test]
+fn a_press_on_the_speed_button_lists_the_speeds_and_a_pick_reaches_the_engine() {
+    let _ledger = crate::test_support::ledger_gate();
+    let before = bt_platform::video::engine::engines_outstanding();
+    let (mut folio, surface) = a_recording_beside_a_shell("video-speed-list");
+    let stage = stage_of(&mut folio, surface);
+    click(&mut folio, on_the_picture(stage, 20.0));
+    loaded(&folio, surface);
+    assert_eq!(
+        speed_index(&folio, surface),
+        video_seat::VIDEO_NORMAL_RATE_INDEX,
+        "a recording opens at 1×"
+    );
+
+    let button = speed_button(&mut folio, surface);
+    click(&mut folio, centre(button));
+    assert!(
+        folio.runtime().popups_up().holds(Popup::VideoRate),
+        "a press on the speed button lists the speeds"
+    );
+    let list = folio
+        .runtime()
+        .video_rate_menu_layout()
+        .expect("the list is drawn");
+    let frame = list.frame();
+    assert!(
+        (frame[2] - button[2]).abs() <= 1.0
+            && ((frame[3] - button[1]).abs() <= 1.0 || (frame[1] - button[3]).abs() <= 1.0),
+        "it hangs from the button, right edges together: {frame:?} from {button:?}"
+    );
+    assert!(list.row(video_seat::VIDEO_RATES.len() - 1).is_some());
+    assert_eq!(list.row(video_seat::VIDEO_RATES.len()), None, "six speeds");
+    assert_eq!(
+        speed_index(&folio, surface),
+        video_seat::VIDEO_NORMAL_RATE_INDEX,
+        "opening the list changes nothing"
+    );
+
+    // A pick: `1.5×`, the fifth row.
+    click(&mut folio, centre(list.row(4).expect("the fifth row")));
+    runs_at(&folio, surface, 1.5);
+    assert_eq!(speed_index(&folio, surface), 4);
+    assert!(
+        !folio.runtime().popups_up().holds(Popup::VideoRate),
+        "a pick puts the list away"
+    );
+
+    // The button that raised it puts it away, and the press goes no further.
+    let button = speed_button(&mut folio, surface);
+    click(&mut folio, centre(button));
+    assert!(folio.runtime().popups_up().holds(Popup::VideoRate));
+    click(&mut folio, centre(button));
+    assert!(
+        !folio.runtime().popups_up().holds(Popup::VideoRate),
+        "a second press on the button puts the list away and does not raise it again"
+    );
+    assert_eq!(speed_index(&folio, surface), 4, "and picks nothing");
+
+    // Esc puts it away; from the speed in force (`1.5×`), `↑` `↑` `↑` Enter picks `0.75×`.
+    click(&mut folio, centre(button));
+    picture_key(
+        &mut folio,
+        winit::keyboard::ModifiersState::empty(),
+        Key::Named(NamedKey::Escape),
+        KeyCode::Escape,
+        None,
+    );
+    assert!(!folio.runtime().popups_up().holds(Popup::VideoRate));
+    click(&mut folio, centre(button));
+    for _ in 0..3 {
+        arrow(&mut folio, NamedKey::ArrowUp, KeyCode::ArrowUp);
+    }
+    picture_key(
+        &mut folio,
+        winit::keyboard::ModifiersState::empty(),
+        Key::Named(NamedKey::Enter),
+        KeyCode::Enter,
+        Some("\r"),
+    );
+    runs_at(&folio, surface, 0.75);
+    assert!(!folio.runtime().popups_up().holds(Popup::VideoRate));
+
+    // A press outside puts the list away and goes on being the press it was: on the picture,
+    // a play or a pause. Far enough along not to pair with the test's first click on the picture.
+    click(&mut folio, centre(button));
+    assert!(folio.runtime().popups_up().holds(Popup::VideoRate));
+    let was_playing = played(&folio, surface, |_| true).playing;
+    let stage = stage_of(&mut folio, surface);
+    click(&mut folio, on_the_picture(stage, 140.0));
+    assert!(
+        !folio.runtime().popups_up().holds(Popup::VideoRate),
+        "a press outside the list puts it away"
+    );
+    let after = played(&folio, surface, |state| state.playing != was_playing);
+    assert_ne!(
+        after.playing, was_playing,
+        "and the press is still the picture's: {after:?}"
+    );
+    folio.window.video.shutdown_all();
+    crate::test_support::engines_settling_to(before);
+}
+
+/// RED (T-VIDEO-SPEED-LIST, row 23's review S4) — **a speed list whose button leaves the bar goes
+/// with it**: a window narrowed until the bar sheds its speed button closes the open list, the
+/// way a second press on the button would, so the bar is not held up over nothing and the list
+/// does not come back unasked when the window widens again.
+///
+/// MUTATION: drop the `settle_video_rate_menu` call from the chrome rebuild (`plant-k23-P3.py`) —
+/// the seat's list stays open under a bar with no button, and the first assertion goes red.
+#[test]
+fn a_speed_list_whose_button_leaves_the_bar_is_put_away() {
+    let _ledger = crate::test_support::ledger_gate();
+    let before = bt_platform::video::engine::engines_outstanding();
+    let (mut folio, surface) = a_recording_beside_a_shell("video-speed-list-narrowed");
+    let stage = stage_of(&mut folio, surface);
+    click(&mut folio, on_the_picture(stage, 20.0));
+    loaded(&folio, surface);
+    let wide = folio.window.window.size;
+    let button = speed_button(&mut folio, surface);
+    click(&mut folio, centre(button));
+    assert!(folio.runtime().popups_up().holds(Popup::VideoRate));
+
+    // The window narrowed through its own resize door, a step at a time, until the bar sheds the
+    // speed button.
+    let mut narrow = wide;
+    while narrow.width > 200
+        && folio
+            .runtime()
+            .video_bar_layout_of(surface)
+            .is_some_and(|layout| layout.rate.is_some())
+    {
+        narrow.width -= 40;
+        folio.window.window.size = narrow;
+        folio
+            .runtime()
+            .resized(narrow)
+            .expect("the window takes its new rectangle");
+    }
+    assert!(
+        folio
+            .runtime()
+            .video_bar_layout_of(surface)
+            .is_some_and(|layout| layout.rate.is_none()),
+        "the fixture's own precondition: narrowed until the bar is up with no speed button"
+    );
+    assert_eq!(
+        folio
+            .window
+            .video
+            .get(surface)
+            .and_then(|seat| seat.rate_list()),
+        None,
+        "the list went with its button"
+    );
+    assert!(!folio.runtime().popups_up().holds(Popup::VideoRate));
+
+    folio.window.window.size = wide;
+    folio
+        .runtime()
+        .resized(wide)
+        .expect("the window takes its old rectangle back");
+    assert!(
+        speed_button(&mut folio, surface)[2] > 0.0,
+        "the button is back on the bar"
+    );
+    assert!(
+        !folio.runtime().popups_up().holds(Popup::VideoRate),
+        "and the list does not come back with it"
+    );
+    folio.window.video.shutdown_all();
+    crate::test_support::engines_settling_to(before);
+}
+
+/// RED (T-VIDEO-SPEED-LIST, row 23) — **a wheel notch over the speed button is one speed, up
+/// faster and down slower; it stops at `2×` and at `0.5×` and never goes round; half a notch is
+/// carried; and with `Ctrl` held the notch keeps its window-wide meaning.**
+///
+/// MUTATION: wrap the wheel round the list (`plant-k23-P1.py`) — the notch past `2×` lands on
+/// `0.5×` and the clamp assertion goes red.
+#[test]
+fn a_wheel_notch_over_the_speed_button_steps_one_speed_and_stops_at_either_end() {
+    let _ledger = crate::test_support::ledger_gate();
+    let before = bt_platform::video::engine::engines_outstanding();
+    let (mut folio, surface) = a_recording_beside_a_shell("video-speed-wheel");
+    let stage = stage_of(&mut folio, surface);
+    click(&mut folio, on_the_picture(stage, 20.0));
+    loaded(&folio, surface);
+    let notch = |folio: &mut HeadlessFolio, lines: f32| {
+        let at = centre(speed_button(folio, surface));
+        folio.move_to(at);
+        let mut runtime = folio.runtime();
+        runtime
+            .queue_wheel(
+                winit::event::MouseScrollDelta::LineDelta(0.0, lines),
+                crate::WheelHand::Device,
+            )
+            .expect("a notch is taken");
+        runtime.flush_wheel().expect("and spent");
+    };
+
+    notch(&mut folio, 1.0);
+    runs_at(&folio, surface, 1.25);
+    for _ in 0..3 {
+        notch(&mut folio, 1.0);
+    }
+    runs_at(&folio, surface, 2.0);
+    notch(&mut folio, 1.0);
+    assert_eq!(
+        speed_index(&folio, surface),
+        video_seat::VIDEO_RATES.len() - 1,
+        "a notch past 2× is 2×, and never 0.5×"
+    );
+    notch(&mut folio, -1.0);
+    runs_at(&folio, surface, 1.5);
+    for _ in 0..video_seat::VIDEO_RATES.len() {
+        notch(&mut folio, -1.0);
+    }
+    runs_at(&folio, surface, 0.5);
+    assert_eq!(
+        speed_index(&folio, surface),
+        0,
+        "a notch under 0.5× is 0.5×"
+    );
+    // Half a notch is carried, and the second half is the step.
+    notch(&mut folio, 0.5);
+    assert_eq!(speed_index(&folio, surface), 0);
+    notch(&mut folio, 0.5);
+    runs_at(&folio, surface, 0.75);
+    // `Ctrl`-wheel over the button is the window's.
+    folio.window.modifiers = winit::keyboard::ModifiersState::CONTROL;
+    notch(&mut folio, 1.0);
+    folio.window.modifiers = winit::keyboard::ModifiersState::empty();
+    assert_eq!(
+        speed_index(&folio, surface),
+        1,
+        "with Ctrl held it is not a speed"
+    );
+    folio.window.video.shutdown_all();
+    crate::test_support::engines_settling_to(before);
+}
+
+/// RED (T-VIDEO-SPEED-LIST, row 23) — **`Shift+.` / `Shift+,` step the speed and `Shift+0`
+/// returns to 1×, through the whole keyboard ladder, only while the recording's pane holds the
+/// keyboard**: with the shell focused beside it the same keys are the shell's and the speed
+/// does not move.
+///
+/// MUTATION: answer the speed keys in `Runtime::keyboard_input` for every recording rather than
+/// the focused pane's — the shell's `Shift+.` moves the speed and the first assertion goes red.
+#[test]
+fn the_speed_keys_step_and_reset_only_while_the_recording_holds_the_keyboard() {
+    use winit::keyboard::ModifiersState;
+    let _ledger = crate::test_support::ledger_gate();
+    let before = bt_platform::video::engine::engines_outstanding();
+    let (mut folio, surface) = a_recording_beside_a_shell("video-speed-keys");
+    let shell = folio.window.tabs[0].seats.focus();
+    let PreviewSurface::Seat(leaf) = surface else {
+        panic!("the fixture's recording is in a pane")
+    };
+    let stage = stage_of(&mut folio, surface);
+    click(&mut folio, on_the_picture(stage, 20.0));
+    loaded(&folio, surface);
+
+    // The shell holds the keyboard: the keys are its own.
+    assert!(
+        folio.window.tabs[0].seats.set_focus(shell),
+        "the shell takes the focus"
+    );
+    speed_key(&mut folio, ModifiersState::SHIFT, ">", ".", KeyCode::Period);
+    speed_key(&mut folio, ModifiersState::SHIFT, ")", "0", KeyCode::Digit0);
+    assert_eq!(
+        speed_index(&folio, surface),
+        video_seat::VIDEO_NORMAL_RATE_INDEX,
+        "with the shell focused, Shift+. is the shell's"
+    );
+
+    // The pane holds it: faster, clamped at 2×, slower, clamped at 0.5×, and back to 1×.
+    assert!(
+        folio.window.tabs[0].seats.set_focus(leaf.seat),
+        "the pane takes the focus"
+    );
+    speed_key(&mut folio, ModifiersState::SHIFT, ">", ".", KeyCode::Period);
+    runs_at(&folio, surface, 1.25);
+    for _ in 0..video_seat::VIDEO_RATES.len() {
+        speed_key(&mut folio, ModifiersState::SHIFT, ">", ".", KeyCode::Period);
+    }
+    runs_at(&folio, surface, 2.0);
+    for _ in 0..video_seat::VIDEO_RATES.len() + 1 {
+        speed_key(&mut folio, ModifiersState::SHIFT, "<", ",", KeyCode::Comma);
+    }
+    runs_at(&folio, surface, 0.5);
+    assert_eq!(speed_index(&folio, surface), 0, "Shift+, stops at 0.5×");
+    speed_key(&mut folio, ModifiersState::SHIFT, ")", "0", KeyCode::Digit0);
+    runs_at(&folio, surface, 1.0);
+    // `Ctrl+Shift+.` is a chord of the window's, never the player's (the AltGr rule).
+    speed_key(
+        &mut folio,
+        ModifiersState::SHIFT | ModifiersState::CONTROL,
+        ">",
+        ".",
+        KeyCode::Period,
+    );
+    assert_eq!(
+        speed_index(&folio, surface),
+        video_seat::VIDEO_NORMAL_RATE_INDEX
+    );
+    folio.window.video.shutdown_all();
+    crate::test_support::engines_settling_to(before);
+}
+
 /// RED (T-VIDEO-POINTER-AND-KEYS, rows 42 and 43) — **`End` takes a recording to its end, and
 /// every play door then plays it from the start**: the bar's button, Space, and a click on the
 /// picture. `Home` is the start.

@@ -19,6 +19,7 @@ mod release;
 mod router;
 mod row_middle;
 pub(crate) mod touch;
+mod video_rate;
 
 pub(crate) use capture::{ButtonSet, CaptureOwner, PointerCapture};
 #[cfg(test)]
@@ -321,6 +322,7 @@ impl<B: Backend> Runtime<'_, B> {
         } else {
             None
         };
+        facts.video_rate_menu = self.video_rate_menu_layout();
         facts.preview_menu_items.clear();
         facts.preview_menu = match self.preview_menu_seat() {
             Some(seat) => {

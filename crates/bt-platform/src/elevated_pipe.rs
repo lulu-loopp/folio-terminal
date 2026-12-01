@@ -236,7 +236,10 @@ pub struct ParentConnection {
         not(test),
         expect(
             dead_code,
-            reason = "T-ADMIN-4 until 2026-11-30: the resident's relay reads and writes this pipe"
+            reason = "T-ADMIN-4 until 2027-02-28: the resident's relay reads and writes this pipe, \
+                      re-dated 2026-12-01: the administrator terminal series (T-ADMIN-3…9) is \
+                      carried from the 0.4.10 plan's row 24 into the 0.4.11 plan's row 24, \
+                      owner-gated"
         )
     )]
     pipe: OwnedHandle,
@@ -245,8 +248,11 @@ pub struct ParentConnection {
         not(test),
         expect(
             dead_code,
-            reason = "T-ADMIN-4 until 2026-11-30: the resident's relay continues the \
-                      authenticated session from this state"
+            reason = "T-ADMIN-4 until 2027-02-28: the resident's relay continues the \
+                      authenticated session from this state, \
+                      re-dated 2026-12-01: the administrator terminal series (T-ADMIN-3…9) is \
+                      carried from the 0.4.10 plan's row 24 into the 0.4.11 plan's row 24, \
+                      owner-gated"
         )
     )]
     state: ParentState,
@@ -264,13 +270,17 @@ impl ParentConnection {
 pub struct HostConnection {
     #[expect(
         dead_code,
-        reason = "T-ADMIN-4 until 2026-11-30: the host's relay reads and writes this pipe"
+        reason = "T-ADMIN-4 until 2027-02-28: the host's relay reads and writes this pipe, \
+                  re-dated 2026-12-01: the administrator terminal series (T-ADMIN-3…9) is carried \
+                  from the 0.4.10 plan's row 24 into the 0.4.11 plan's row 24, owner-gated"
     )]
     pipe: OwnedHandle,
     #[expect(
         dead_code,
-        reason = "T-ADMIN-4 until 2026-11-30: the host's relay continues the authenticated \
-                  session from this state"
+        reason = "T-ADMIN-4 until 2027-02-28: the host's relay continues the authenticated \
+                  session from this state, \
+                  re-dated 2026-12-01: the administrator terminal series (T-ADMIN-3…9) is carried \
+                  from the 0.4.10 plan's row 24 into the 0.4.11 plan's row 24, owner-gated"
     )]
     state: HostState,
 }

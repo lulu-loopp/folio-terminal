@@ -59,6 +59,7 @@ impl<B: Backend> Runtime<'_, B> {
         // body — the bracket is exact.
         let leaving_station = hang_watch::enter(hang_watch::Station::Chrome);
         self.request_preview_neighbours();
+        self.settle_video_rate_menu();
         let scale = self.window.renderer.scale_factor() as f32;
         let (width, _) = self.window.renderer.presentation_geometry().swapchain_size;
         // **The window's own drag handler is told what the bar is wearing now**
@@ -1116,9 +1117,13 @@ impl<B: Backend> Runtime<'_, B> {
             Popup::TermMenu => self.term_menu_layer(),
             Popup::Tab => self.tab_menu_layer(),
             Popup::Palette => self.palette_layer(),
-            // The other four are drawn by the modal chain, which passes them
+            // The other five are drawn by the modal chain, which passes them
             // itself: see [`ModalBand`].
-            Popup::Profile | Popup::Root | Popup::GraphFilter | Popup::Preview => MenuPaint::none(),
+            Popup::Profile
+            | Popup::Root
+            | Popup::GraphFilter
+            | Popup::Preview
+            | Popup::VideoRate => MenuPaint::none(),
         };
         let mut layers = self.stage(
             Layered::Popup(popup),
@@ -1233,6 +1238,13 @@ impl<B: Backend> Runtime<'_, B> {
                 self.window.palette_layout = None;
                 self.window.drawn_fields.palette = None;
             }
+            // The list is the seat's, so it goes with every seat's list put away.
+            Popup::VideoRate => {
+                let now = Instant::now();
+                for (_, seat) in self.window.video.iter_mut() {
+                    seat.close_rate_list(now);
+                }
+            }
         }
         // **And the rail is asked again, because its answer just changed under a
         // pointer that did not move** (§7.1.6e″ ②). A popup the sidebar grew
@@ -1329,6 +1341,11 @@ impl<B: Backend> Runtime<'_, B> {
             // verb in it already answers "that tab is gone" by doing nothing.
             tab_menu: self.window.tab_menu.is_some(),
             palette: self.window.palette.is_some(),
+            // The fourth whose anchor lives inside a pane — on a bar, on a window's picture —
+            // and asked the same way: the button its layout folds on.
+            video_rate: self
+                .video_rate_menu_surface()
+                .is_some_and(|surface| self.video_rate_menu_stand(surface).is_some()),
         }
     }
 
@@ -2154,6 +2171,12 @@ impl<B: Backend> Runtime<'_, B> {
         &mut self,
         position: PhysicalPosition<f64>,
     ) -> Option<PopoverTrigger> {
+        // **A recording's speed button** (row 23), on a pane's bar or a window's: a bar is drawn
+        // over its body and answers ahead of the chrome ladder ([`Self::press_video_at`]), so it
+        // is asked ahead of the walk the ladder's targets come from.
+        if let Some(surface) = self.video_rate_button_at([position.x as f32, position.y as f32]) {
+            return Some(PopoverTrigger::VideoRate(surface));
+        }
         match self.pointer_target_at(position)? {
             PointerTarget::Float(id, part) => {
                 let surface = PreviewSurface::Float(id);
@@ -2231,6 +2254,10 @@ impl<B: Backend> Runtime<'_, B> {
                 control: PopoverTrigger::Chrome(seats::ChromeTarget::PreviewName(seat)),
                 keeps_the_press: true,
             }),
+            Popup::VideoRate => self
+                .video_rate_menu_surface()
+                .map(PopoverTrigger::VideoRate)
+                .and_then(button),
             // Raised by a gesture or by a chord, and therefore by no button.
             Popup::GitMenu | Popup::TermMenu | Popup::Tab | Popup::Palette => None,
         }
@@ -2261,7 +2288,8 @@ impl<B: Backend> Runtime<'_, B> {
             | Popup::GitMenu
             | Popup::TermMenu
             | Popup::Tab
-            | Popup::Palette => false,
+            | Popup::Palette
+            | Popup::VideoRate => false,
         };
         if up {
             self.window.chevrons.gate(popup)

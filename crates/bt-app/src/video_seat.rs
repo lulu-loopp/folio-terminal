@@ -136,9 +136,18 @@ const BAR_TRACK_REACH_LOGICAL_PX: f32 = 9.0;
 /// too narrow clips the last digit of an hour-long recording.
 const BAR_FIGURE_ADVANCE_EM: f32 = 0.62;
 
-/// **The speeds, in the order they come round** (user ruling 2026-08-27, §7.23
-/// ⑪, unchanged by this slice).
-pub const VIDEO_RATES: [f64; 4] = [1.0, 1.25, 1.5, 2.0];
+/// **The speeds, slowest first: the speed list's rows, top to bottom** (owner's ruling
+/// 2026-12-01, 0.4.11 plan row 23, superseding the 2026-08-27 cycle of four of §7.23 ⑪).
+///
+/// A click on the speed button lists all six and marks the one in force; the wheel over the
+/// button and `Shift+.` / `Shift+,` step one along the list and stop at either end; `Shift+0`
+/// comes back to [`VIDEO_NORMAL_RATE_INDEX`]. The two under `1×` are what the cycle could never
+/// reach: a recording slowed down to be read.
+pub const VIDEO_RATES: [f64; 6] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
+
+/// **Where `1×` stands in [`VIDEO_RATES`]**: the speed every seat starts at, and the one
+/// `Shift+0` returns to.
+pub const VIDEO_NORMAL_RATE_INDEX: usize = 2;
 
 /// How far `←` and `→` move the playhead.
 const VIDEO_STEP_SECONDS: f64 = 5.0;
@@ -327,6 +336,17 @@ impl BarMeta<'_> {
     }
 }
 
+/// **What the surface drawing a recording's bar hands it**: the facts about its file
+/// ([`BarMeta`]), and whether this host's bar carries the speed button at all
+/// ([`bar_layout`]'s `speed`: a pane's and a floating window's do, the glance card's does
+/// not — owner's ruling 2026-12-01, row 23's review S2). Both are the host's to say and
+/// neither is the engine's, so they travel together from the one place that knows the host.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct BarHost<'a> {
+    pub meta: BarMeta<'a>,
+    pub speed: bool,
+}
+
 /// **The bar, laid out in a body** — or `None` where there is no room for one.
 ///
 /// # What gives way, and in what order
@@ -348,8 +368,21 @@ impl BarMeta<'_> {
 ///
 /// `None` when even play plus a minimum scrubber will not fit, which is a box
 /// too small to be a player and is drawn as a picture with no bar.
+///
+/// **`speed` is whether this host's bar carries the speed button at all**
+/// (owner's ruling 2026-12-01, row 23's review S2): a pane's and a floating
+/// window's do; the glance card's does not, because the button opens a list, a
+/// list is a popup, and every popup puts the card away — so on the card the
+/// button could only ever show `1×` and do nothing. The card is a peek; the
+/// pane has the list.
 #[must_use]
-fn bar_layout(body: [f32; 4], scale: f32, clock_figures: usize, meta_px: f32) -> Option<BarLayout> {
+fn bar_layout(
+    body: [f32; 4],
+    scale: f32,
+    clock_figures: usize,
+    meta_px: f32,
+    speed: bool,
+) -> Option<BarLayout> {
     let px = |logical: f32| logical * scale;
     let height = px(VIDEO_BAR_HEIGHT_LOGICAL_PX).round().max(1.0);
     let body_width = body[2] - body[0];
@@ -377,7 +410,7 @@ fn bar_layout(body: [f32; 4], scale: f32, clock_figures: usize, meta_px: f32) ->
     let mut wants_duration = true;
     let mut wants_mute = true;
     let mut wants_volume = true;
-    let mut wants_rate = true;
+    let mut wants_rate = speed;
     let mut wants_meta = meta_px > 0.0;
     // Widths of everything that is not the scrubber, plus one gap for each of
     // them, plus the two paddings, plus the scrubber's floor.
@@ -528,16 +561,18 @@ fn bar_layout(body: [f32; 4], scale: f32, clock_figures: usize, meta_px: f32) ->
 ///
 /// The clocks are reserved for the wider of the two readings
 /// ([`clock_figures`]), and a recording that has loaded and declares no length
-/// ([`Length::Unknown`]) has no scrubber to take hold of.
+/// ([`Length::Unknown`]) has no scrubber to take hold of. `speed` is
+/// [`bar_layout`]'s: whether this host's bar carries the speed button.
 #[must_use]
 pub fn bar_layout_of(
     state: &EngineState,
     body: [f32; 4],
     scale: f32,
     meta_px: f32,
+    speed: bool,
 ) -> Option<BarLayout> {
     let figures = clock_figures(state.position_secs, state.duration_secs);
-    bar_layout(body, scale, figures, meta_px).map(|layout| BarLayout {
+    bar_layout(body, scale, figures, meta_px, speed).map(|layout| BarLayout {
         seekable: state.length() != Length::Unknown,
         ..layout
     })
@@ -603,6 +638,9 @@ struct BarSituation {
     grabbing: bool,
     /// The video is not running. A paused player has no second way to say so.
     paused: bool,
+    /// **The speed list is open over the bar** (row 23): the button it hangs from must not
+    /// fade from under it, and a list over a bar that has gone would be a list over nothing.
+    listing: bool,
 }
 
 impl BarSituation {
@@ -610,7 +648,7 @@ impl BarSituation {
     /// clock — the three states the ruling named, plus "the reader just did
     /// something".
     fn held(self) -> bool {
-        self.over_bar || self.grabbing || self.paused
+        self.over_bar || self.grabbing || self.paused || self.listing
     }
 
     /// **Whether the bar has finished leaving** — the dwell run out *and* the
@@ -753,8 +791,14 @@ pub struct VideoSeat {
     /// frame itself (review round 1, 2026-10-23).
     bar_drawn: Option<(u8, bool)>,
     /// Which of [`VIDEO_RATES`] is in force. An index and not a number, because
-    /// the button cycles and a float that had drifted would never match.
+    /// the list marks one row and the steps walk along it, and a float that had
+    /// drifted would match no row.
     rate_index: usize,
+    /// **The speed list, while it is open over this bar** (owner's ruling 2026-12-01, row 23),
+    /// or `None`. Kept on the seat rather than beside it, so that the bar it hangs from and the
+    /// list are one fact: the bar holds while the list is open ([`BarSituation::listing`]), and
+    /// a seat that is closed or handed to another surface takes its list with it.
+    rate_list: Option<RateList>,
     /// **When this seat's engine was found late and given one more
     /// `OPEN_BUDGET`**, or `None` while it is not late (plan row 189) — the
     /// seat's own `Unanswered { asked_again: true }`: the instant the sweep was
@@ -819,7 +863,8 @@ impl VideoSeat {
             hover: None,
             gain_flash_at: None,
             bar_drawn: None,
-            rate_index: 0,
+            rate_index: VIDEO_NORMAL_RATE_INDEX,
+            rate_list: None,
             late_since: None,
             paused_while_away: false,
         }
@@ -1123,34 +1168,116 @@ impl VideoSeat {
         self.acted(now);
     }
 
-    /// The next speed round, out of [`VIDEO_RATES`].
-    pub fn cycle_rate(&mut self, now: Instant) {
-        self.rate_index = (self.rate_index + 1) % VIDEO_RATES.len();
+    /// Which of [`VIDEO_RATES`] is in force — the row the speed list marks.
+    #[must_use]
+    pub fn rate_index(&self) -> usize {
+        self.rate_index
+    }
+
+    /// **The speed at one of [`VIDEO_RATES`]** — what a row of the speed list does (owner's
+    /// ruling 2026-12-01, row 23). An index past the list is its last speed.
+    pub fn set_rate_index(&mut self, index: usize, now: Instant) {
+        self.rate_index = index.min(VIDEO_RATES.len() - 1);
         self.engine.set_rate(VIDEO_RATES[self.rate_index]);
         self.acted(now);
     }
 
+    /// **`steps` speeds faster, or slower when negative, stopping at either end** — what the
+    /// wheel over the speed button and `Shift+.` / `Shift+,` do. No wrap: a step past `2×` is
+    /// `2×`, and slowing down never goes round through the fastest speed, which is what the
+    /// cycle this replaced made of it.
+    pub fn step_rate(&mut self, steps: i32, now: Instant) {
+        let by = usize::try_from(steps.unsigned_abs()).unwrap_or(usize::MAX);
+        let index = if steps < 0 {
+            self.rate_index.saturating_sub(by)
+        } else {
+            self.rate_index.saturating_add(by)
+        };
+        self.set_rate_index(index, now);
+    }
+
+    /// The speed list over this bar, if it is open.
+    #[must_use]
+    pub fn rate_list(&self) -> Option<RateList> {
+        self.rate_list
+    }
+
+    /// **Open the speed list over this bar**, with no row lit. The bar holds while it is open.
+    pub fn open_rate_list(&mut self, now: Instant) {
+        self.rate_list = Some(RateList::default());
+        self.acted(now);
+    }
+
+    /// **Put the speed list away** — `true` when it was open. The bar's rest starts again
+    /// here, so it stands its two seconds before it fades.
+    pub fn close_rate_list(&mut self, now: Instant) -> bool {
+        let open = self.rate_list.take().is_some();
+        if open {
+            self.acted(now);
+        }
+        open
+    }
+
+    /// **Light one row of the open list, or none** — `true` when that changed what is lit.
+    pub fn light_rate_row(&mut self, row: Option<usize>) -> bool {
+        let Some(list) = self.rate_list.as_mut() else {
+            return false;
+        };
+        let changed = list.lit != row;
+        list.lit = row;
+        changed
+    }
+
+    /// **`↓` or `↑` over the open list**: the next row in that direction, stopping at the
+    /// ends. With no row lit the walk starts from **the speed in force** (row 23's review N3):
+    /// the list is a radio of six with one row marked, so `↓` lights the row under the mark (one
+    /// speed faster) and `↑` the row above it (one speed slower), never a far end of the list.
+    pub fn walk_rate_list(&mut self, forwards: bool) {
+        let current = self.rate_index;
+        let Some(list) = self.rate_list.as_mut() else {
+            return;
+        };
+        let last = VIDEO_RATES.len() - 1;
+        let from = list.lit.unwrap_or(current);
+        list.lit = Some(if forwards {
+            (from + 1).min(last)
+        } else {
+            from.saturating_sub(1)
+        });
+    }
+
+    /// **A row of the speed list, picked**: the list goes and that speed is in force.
+    pub fn pick_rate_row(&mut self, index: usize, now: Instant) {
+        self.rate_list = None;
+        self.set_rate_index(index, now);
+    }
+
     /// **The player's keys** — the five the 2026-08-28 ruling named
-    /// (Space, Shift+`←`/`→`, `↑`/`↓`, `M`) and row 42's Home/End and `,`/`.`
-    /// — answered only by the surface that is holding the keyboard. `true` when the key was one of them.
+    /// (Space, Shift+`←`/`→`, `↑`/`↓`, `M`), row 42's Home/End and `,`/`.`, and
+    /// the speed's `Shift+.` / `Shift+,` / `Shift+0` (owner's ruling 2026-12-01,
+    /// row 23) — answered only by the surface that is holding the keyboard.
+    /// `true` when the key was one of them.
     ///
-    /// A modified key is never one of these: `Ctrl`, `Alt` and `Win` chords are
-    /// the window's, and a player that swallowed `Ctrl+←` would be eating one of
-    /// them.
+    /// A key with `Ctrl`, `Alt` or `Win` held is never one of these: those chords
+    /// are the window's, and a player that swallowed `Ctrl+←` would be eating one
+    /// of them. That also keeps every AltGr character out, which Windows reports
+    /// as `Ctrl+Alt`. `Shift` is the one modifier a player key may wear.
     ///
-    /// `physical` is the key's place on the keyboard, which the mute's letter
-    /// falls back to on a layout that prints another script ([`player_key`]).
+    /// `unmodified` is the key with no modifier applied and `physical` its place
+    /// on the keyboard — what the speed keys and the mute's letter are read by
+    /// ([`player_key`]).
     pub fn key_press(
         &mut self,
         key: &winit::keyboard::Key,
+        unmodified: &winit::keyboard::Key,
         physical: winit::keyboard::PhysicalKey,
-        modified: bool,
+        modifiers: winit::keyboard::ModifiersState,
         now: Instant,
     ) -> bool {
-        if modified {
+        if modifiers.control_key() || modifiers.alt_key() || modifiers.super_key() {
             return false;
         }
-        let Some(verb) = player_key(key, physical) else {
+        let Some(verb) = player_key(key, unmodified, physical, modifiers.shift_key()) else {
             return false;
         };
         match verb {
@@ -1166,6 +1293,9 @@ impl VideoSeat {
             PlayerKey::Louder => self.nudge_volume(VIDEO_GAIN_STEP, now),
             PlayerKey::Quieter => self.nudge_volume(-VIDEO_GAIN_STEP, now),
             PlayerKey::Mute => self.toggle_mute(now),
+            PlayerKey::Faster => self.step_rate(1, now),
+            PlayerKey::Slower => self.step_rate(-1, now),
+            PlayerKey::NormalSpeed => self.set_rate_index(VIDEO_NORMAL_RATE_INDEX, now),
         }
         true
     }
@@ -1290,6 +1420,7 @@ impl VideoSeat {
             over_bar: self.over_bar,
             grabbing: self.grab.is_some(),
             paused: !self.engine.state().playing,
+            listing: self.rate_list.is_some(),
         }
     }
 
@@ -1432,7 +1563,7 @@ impl VideoSeat {
         now: Instant,
         motion: crate::Motion,
         palette: &ChromePalette,
-        meta: BarMeta<'_>,
+        host: BarHost<'_>,
     ) -> Band {
         paint_bar(
             &self.engine.state(),
@@ -1445,7 +1576,7 @@ impl VideoSeat {
             body,
             scale,
             palette,
-            meta,
+            host,
         )
     }
 }
@@ -1559,14 +1690,15 @@ fn paint_bar(
     body: [f32; 4],
     scale: f32,
     palette: &ChromePalette,
-    meta: BarMeta<'_>,
+    host: BarHost<'_>,
 ) -> Band {
+    let meta = host.meta;
     if presence <= 0.0 {
         return Band::default();
     }
     let elapsed = clock_text(state.position_secs);
     let whole = clock_text(state.duration_secs.unwrap_or(0.0));
-    let Some(layout) = bar_layout_of(state, body, scale, meta.width) else {
+    let Some(layout) = bar_layout_of(state, body, scale, meta.width, host.speed) else {
         return Band::default();
     };
     let grab = hand.grab;
@@ -2183,21 +2315,47 @@ pub(crate) enum PlayerKey {
     Louder,
     Quieter,
     Mute,
+    /// `Shift+.`: one speed faster, stopping at the fastest.
+    Faster,
+    /// `Shift+,`: one speed slower, stopping at the slowest.
+    Slower,
+    /// `Shift+0`: back to `1×`.
+    NormalSpeed,
 }
 
-/// Which of the player's keys one unmodified press is: Space, the four arrows,
-/// `Home` and `End`, `,` and `.`, and `M` — the mute's letter read by
-/// [`crate::input::verb_letter`], so on a layout that prints another script it
-/// is the key at `M` (owner ruling 2026-10-11 on H2 Q6).
+/// Which of the player's keys one press is, `shift` saying whether Shift is
+/// held: Space, the four arrows, `Home` and `End`, `,` and `.`, `M` — the
+/// mute's letter read by [`crate::input::verb_letter`], so on a layout that
+/// prints another script it is the key at `M` (owner ruling 2026-10-11 on H2
+/// Q6) — and the three speed keys.
 ///
 /// **`,` and `.` are read by the character they type** (owner's ruling
 /// 2026-10-23, row 42), not by `verb_letter`: they are punctuation, which every
 /// layout prints, and AZERTY prints `,` on the key a US keyboard calls `M`.
+///
+/// **The speed keys are Shift with `.`, `,` and `0`, read the way the shortcut
+/// table reads a Shift chord** (owner's ruling 2026-12-01, row 23;
+/// `shortcuts::ChordKey`): Shift held, and the character either typed or on the
+/// key without its modifiers (`unmodified`). So a US keyboard's `Shift+.`,
+/// which types `>`, is the faster key, and so is a German one's, which types
+/// `:`; and on AZERTY, whose digits sit behind Shift, `Shift` with the key that
+/// types `0` is `1×`. **The frame step is asked first and keeps the character
+/// it types**: AZERTY types `.` with Shift, and that key went on stepping a
+/// frame, so there the faster key is the wheel or the list, never a second
+/// meaning for the only key that types `.` (the speed keys are accelerators,
+/// never the only way).
 pub(crate) fn player_key(
     key: &winit::keyboard::Key,
+    unmodified: &winit::keyboard::Key,
     physical: winit::keyboard::PhysicalKey,
+    shift: bool,
 ) -> Option<PlayerKey> {
     use winit::keyboard::{Key, NamedKey};
+    let typed_or_on_the_key = |wanted: &str| {
+        [key, unmodified]
+            .into_iter()
+            .any(|key| matches!(key, Key::Character(text) if text.as_str() == wanted))
+    };
     match key {
         Key::Named(NamedKey::Space) => Some(PlayerKey::Toggle),
         Key::Named(NamedKey::ArrowLeft) => Some(PlayerKey::Back),
@@ -2208,11 +2366,30 @@ pub(crate) fn player_key(
         Key::Named(NamedKey::End) => Some(PlayerKey::End),
         Key::Character(text) if text.as_str() == "," => Some(PlayerKey::FrameBack),
         Key::Character(text) if text.as_str() == "." => Some(PlayerKey::FrameForward),
+        Key::Character(_) if shift && typed_or_on_the_key(".") => Some(PlayerKey::Faster),
+        Key::Character(_) if shift && typed_or_on_the_key(",") => Some(PlayerKey::Slower),
+        Key::Character(_) if shift && typed_or_on_the_key("0") => Some(PlayerKey::NormalSpeed),
         Key::Character(_) => {
             (crate::input::verb_letter(key, physical) == Some('m')).then_some(PlayerKey::Mute)
         }
         _ => None,
     }
+}
+
+/// **The speed list while it is open over a bar** (owner's ruling 2026-12-01, row 23): which of
+/// its rows is lit, by the pointer or by `↑`/`↓`, if one is. Its rows are [`VIDEO_RATES`], top
+/// to bottom, and what it marks is the seat's own [`VideoSeat::rate_index`]: the list holds no
+/// copy of the speed.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct RateList {
+    pub lit: Option<usize>,
+}
+
+/// **What the speed list's row `index` says** — the figure the speed button shows at that
+/// speed, `0.5×` to `2×`: a figure and not a sentence, so nothing is added to `Text::ALL`.
+#[must_use]
+pub fn rate_row_text(index: usize) -> String {
+    rate_text(VIDEO_RATES[index])
 }
 
 #[cfg(test)]
@@ -2261,8 +2438,10 @@ mod tests {
     #[test]
     fn the_mute_is_the_key_at_m_on_a_non_latin_layout() {
         use winit::keyboard::{Key, KeyCode, PhysicalKey};
-        let at =
-            |text: &str, code| player_key(&Key::Character(text.into()), PhysicalKey::Code(code));
+        let at = |text: &str, code| {
+            let key = Key::Character(text.into());
+            player_key(&key, &key, PhysicalKey::Code(code), false)
+        };
         for (layout, m) in [("Russian", "ь"), ("Greek", "μ"), ("Hebrew", "צ")] {
             assert_eq!(at(m, KeyCode::KeyM), Some(PlayerKey::Mute), "{layout}");
             assert_eq!(
@@ -2332,6 +2511,7 @@ mod tests {
             over_bar: false,
             grabbing: false,
             paused: false,
+            listing: false,
         };
         assert_eq!(situation.presence(start, crate::Motion::Full).opacity, 0.0);
         situation.revealed_at = Some(start);
@@ -2364,6 +2544,7 @@ mod tests {
                 over_bar,
                 grabbing,
                 paused,
+                listing: false,
             };
             assert_eq!(
                 held.presence(gone + VIDEO_BAR_IDLE_REST, crate::Motion::Full)
@@ -2409,6 +2590,7 @@ mod tests {
             over_bar: false,
             grabbing: false,
             paused: false,
+            listing: false,
         };
         let moving = |at: Instant| situation.presence(at, crate::Motion::Full).moving;
         let woken = |at: Instant| {
@@ -2450,6 +2632,7 @@ mod tests {
                 over_bar,
                 grabbing,
                 paused,
+                listing: false,
             };
             assert!(
                 !held.presence(gone, crate::Motion::Full).moving,
@@ -2484,7 +2667,7 @@ mod tests {
     fn the_video_bar_is_flush_with_the_stage_bottom_and_leaves_nothing_when_hidden() {
         let scale = 1.0;
         let body = a_body();
-        let layout = bar_layout(body, scale, 4, 90.0).expect("a pane fits the whole bar");
+        let layout = bar_layout(body, scale, 4, 90.0, true).expect("a pane fits the whole bar");
         // ① Flush on the bottom edge, spanning it: there is no rectangle here
         // that is neither picture nor bar, so a bar that has faded leaves the
         // picture running to the floor.
@@ -2517,7 +2700,8 @@ mod tests {
         // on this row that is a fact rather than a verb.
         let mut narrow = body;
         narrow[2] = body[0] + 320.0;
-        let squeezed = bar_layout(narrow, scale, 4, 90.0).expect("a narrow pane is still a player");
+        let squeezed =
+            bar_layout(narrow, scale, 4, 90.0, true).expect("a narrow pane is still a player");
         assert_eq!(
             squeezed.meta, None,
             "the speed was dropped before the facts were"
@@ -2525,7 +2709,10 @@ mod tests {
         assert!(squeezed.rate.is_some(), "and the speed went with them");
         // A recording whose facts have not been measured yet reserves nothing
         // for them, which is the honest answer on the first frame.
-        assert_eq!(bar_layout(body, scale, 4, 0.0).expect("a bar").meta, None);
+        assert_eq!(
+            bar_layout(body, scale, 4, 0.0, true).expect("a bar").meta,
+            None
+        );
     }
 
     /// RED — **the bar keeps play and the scrubber and gives up the rest from
@@ -2542,7 +2729,7 @@ mod tests {
     #[test]
     fn the_bar_sheds_its_controls_from_the_right_and_never_its_player() {
         let scale = 1.0;
-        let wide = bar_layout(a_body(), scale, 4, 0.0).expect("a pane fits the whole bar");
+        let wide = bar_layout(a_body(), scale, 4, 0.0, true).expect("a pane fits the whole bar");
         assert!(wide.at.is_some() && wide.duration.is_some());
         assert!(wide.mute.is_some() && wide.volume.is_some() && wide.rate.is_some());
         // The scrubber took the leftover, and every box is inside the bar.
@@ -2558,7 +2745,7 @@ mod tests {
         while width > 1.0 {
             width -= 4.0;
             let body = [100.0, 40.0, 100.0 + width, 640.0];
-            let Some(layout) = bar_layout(body, scale, 4, 0.0) else {
+            let Some(layout) = bar_layout(body, scale, 4, 0.0, true) else {
                 break;
             };
             for (name, was, now) in [
@@ -2585,8 +2772,46 @@ mod tests {
 
         // A box with no room for a bar has none, rather than a bar drawn off its
         // own edge.
-        assert!(bar_layout([0.0, 0.0, 40.0, 400.0], scale, 4, 0.0).is_none());
-        assert!(bar_layout([0.0, 0.0, 900.0, 4.0], scale, 4, 0.0).is_none());
+        assert!(bar_layout([0.0, 0.0, 40.0, 400.0], scale, 4, 0.0, true).is_none());
+        assert!(bar_layout([0.0, 0.0, 900.0, 4.0], scale, 4, 0.0, true).is_none());
+    }
+
+    /// RED (T-VIDEO-SPEED-LIST, row 23's review S2, owner's ruling 2026-12-01) — **the glance
+    /// card's bar carries no speed button, and the room goes to the controls that do something
+    /// there**: at the card's own width a pane's bar would draw the speed, and the card's does not.
+    ///
+    /// MUTATION: ignore `speed` in [`bar_layout`] (`wants_rate = true`) — the card's bar draws a
+    /// `1×` that does nothing, and the first assertion goes red.
+    #[test]
+    fn the_glance_cards_bar_carries_no_speed_button() {
+        let scale = 1.0;
+        let card = [
+            0.0,
+            0.0,
+            crate::file_peek::PEEK_WIDTH_LOGICAL_PX,
+            crate::file_peek::PEEK_MAX_HEIGHT_LOGICAL_PX,
+        ];
+        let on_the_card = bar_layout(card, scale, 4, 0.0, false).expect("the card is a player");
+        assert_eq!(on_the_card.rate, None, "no speed button on the card");
+        assert!(
+            on_the_card.volume.is_some() && on_the_card.mute.is_some(),
+            "the card keeps its volume and its mute"
+        );
+        assert!(on_the_card.at.is_some() && on_the_card.duration.is_some());
+        let in_a_pane =
+            bar_layout(card, scale, 4, 0.0, true).expect("a pane as narrow as the card");
+        let pane_button = in_a_pane.rate.expect(
+            "a pane as narrow as the card still carries the speed, so the card's lack is the rule",
+        );
+        let middle = [
+            f32::midpoint(pane_button[0], pane_button[2]),
+            f32::midpoint(pane_button[1], pane_button[3]),
+        ];
+        assert_ne!(
+            on_the_card.slot_at(middle),
+            Some(BarSlot::Rate),
+            "and nothing on the card's bar answers as the speed where a pane's button stands"
+        );
     }
 
     /// RED — **a bar that has just been asked for is not forgotten on the tick
@@ -2622,6 +2847,7 @@ mod tests {
             over_bar: false,
             grabbing: false,
             paused: false,
+            listing: false,
         };
         // ① the rise, from its first instant to its last.
         assert_eq!(fresh.presence(start, crate::Motion::Full).opacity, 0.0);
@@ -2637,20 +2863,24 @@ mod tests {
         assert!(!fresh.has_finished_leaving(start + over - Duration::from_millis(1)));
         assert!(fresh.has_finished_leaving(start + over));
         // ③ and never while anything is holding it up.
-        for (over_bar, grabbing, paused) in [
-            (true, false, false),
-            (false, true, false),
-            (false, false, true),
+        for (over_bar, grabbing, paused, listing) in [
+            (true, false, false, false),
+            (false, true, false, false),
+            (false, false, true, false),
+            // The speed list hangs from the bar (row 23): a bar that faded under it would
+            // leave the list over nothing.
+            (false, false, false, true),
         ] {
             let held = BarSituation {
                 over_bar,
                 grabbing,
                 paused,
+                listing,
                 ..fresh
             };
             assert!(
                 !held.has_finished_leaving(start + over + VIDEO_BAR_IDLE_REST),
-                "over_bar={over_bar} grabbing={grabbing} paused={paused}"
+                "over_bar={over_bar} grabbing={grabbing} paused={paused} listing={listing}"
             );
         }
     }
@@ -2663,7 +2893,7 @@ mod tests {
     /// control and at one point that is on the bar and on nothing.
     #[test]
     fn every_control_answers_where_it_is_drawn() {
-        let layout = bar_layout(a_body(), 1.0, 4, 0.0).expect("a bar");
+        let layout = bar_layout(a_body(), 1.0, 4, 0.0, true).expect("a bar");
         let centre = |rect: [f32; 4]| [(rect[0] + rect[2]) / 2.0, (rect[1] + rect[3]) / 2.0];
         assert_eq!(
             layout.slot_at(centre(layout.play)),
@@ -2728,7 +2958,10 @@ mod tests {
         assert_eq!(rate_text(1.25), "1.25\u{d7}");
         assert_eq!(rate_text(1.5), "1.5\u{d7}");
         assert_eq!(rate_text(2.0), "2\u{d7}");
-        assert_eq!(VIDEO_RATES, [1.0, 1.25, 1.5, 2.0]);
+        assert_eq!(VIDEO_RATES, [0.5, 0.75, 1.0, 1.25, 1.5, 2.0]);
+        assert_eq!(VIDEO_RATES[VIDEO_NORMAL_RATE_INDEX], 1.0);
+        assert_eq!(rate_text(0.5), "0.5\u{d7}");
+        assert_eq!(rate_text(0.75), "0.75\u{d7}");
     }
 
     /// RED (46) — **the docked bar's clock fades with its panel, because the
@@ -2767,7 +3000,10 @@ mod tests {
             [0.0, 0.0, 900.0, 500.0],
             1.0,
             &palette,
-            BarMeta::none(),
+            BarHost {
+                meta: BarMeta::none(),
+                speed: true,
+            },
         );
         assert_eq!(
             bar.layers.len(),
@@ -2806,7 +3042,10 @@ mod tests {
                 [0.0, 0.0, 900.0, 500.0],
                 1.0,
                 &palette,
-                BarMeta::none()
+                BarHost {
+                    meta: BarMeta::none(),
+                    speed: true,
+                }
             )
             .is_empty(),
             "a bar that is not there is no surface"
@@ -2847,7 +3086,8 @@ mod tests {
         };
         let no_length = crate::i18n::Text::VideoNoLength.text();
         let painted = |state: &EngineState| {
-            let layout = bar_layout_of(state, body, 1.0, 0.0).expect("a pane fits the whole bar");
+            let layout =
+                bar_layout_of(state, body, 1.0, 0.0, true).expect("a pane fits the whole bar");
             let bar = paint_bar(
                 state,
                 BarHand::default(),
@@ -2855,7 +3095,10 @@ mod tests {
                 body,
                 1.0,
                 &palette,
-                BarMeta::none(),
+                BarHost {
+                    meta: BarMeta::none(),
+                    speed: true,
+                },
             );
             (layout, bar.layers[0].clone())
         };
@@ -3162,7 +3405,7 @@ mod tests {
     #[test]
     fn home_end_and_the_two_frame_keys_are_the_players() {
         use winit::keyboard::{Key, KeyCode, NamedKey, PhysicalKey};
-        let at = |key: Key, code| player_key(&key, PhysicalKey::Code(code));
+        let at = |key: Key, code| player_key(&key, &key, PhysicalKey::Code(code), false);
         let typed = |text: &str| Key::Character(text.into());
         assert_eq!(at(typed(","), KeyCode::Comma), Some(PlayerKey::FrameBack));
         assert_eq!(
@@ -3186,6 +3429,197 @@ mod tests {
             at(Key::Named(NamedKey::End), KeyCode::End),
             Some(PlayerKey::End)
         );
+    }
+
+    /// RED (T-VIDEO-SPEED-LIST, 0.4.11 plan row 23) — **`Shift+.` is faster, `Shift+,` slower
+    /// and `Shift+0` back to 1×, by the key whatever the layout prints on it shifted**, and a
+    /// layout whose `.` is itself shifted keeps it a frame step.
+    ///
+    /// The key is matched by what it types or by what it would type unshifted
+    /// (`key_without_modifiers`), with `Shift` held: a US keyboard's `Shift+.` types `>`, a
+    /// German one's `:`, and both are the key with `.` on it.
+    ///
+    /// MUTATION: match the speed keys by the typed character alone — the US and German `Shift+.`
+    /// type `>` and `:`, answer nothing, and the first assertion goes red.
+    #[test]
+    fn the_speed_keys_are_shift_on_the_period_comma_and_zero_keys() {
+        use winit::keyboard::{Key, KeyCode, PhysicalKey};
+        let typed = |text: &str| Key::Character(text.into());
+        let shifted = |key: Key, unmodified: Key, code| {
+            player_key(&key, &unmodified, PhysicalKey::Code(code), true)
+        };
+        // US: `>` `<` `)` on the `.` `,` `0` keys.
+        assert_eq!(
+            shifted(typed(">"), typed("."), KeyCode::Period),
+            Some(PlayerKey::Faster)
+        );
+        assert_eq!(
+            shifted(typed("<"), typed(","), KeyCode::Comma),
+            Some(PlayerKey::Slower)
+        );
+        assert_eq!(
+            shifted(typed(")"), typed("0"), KeyCode::Digit0),
+            Some(PlayerKey::NormalSpeed)
+        );
+        // German: `:` `;` `=` on the same keys.
+        assert_eq!(
+            shifted(typed(":"), typed("."), KeyCode::Period),
+            Some(PlayerKey::Faster)
+        );
+        assert_eq!(
+            shifted(typed(";"), typed(","), KeyCode::Comma),
+            Some(PlayerKey::Slower)
+        );
+        assert_eq!(
+            shifted(typed("="), typed("0"), KeyCode::Digit0),
+            Some(PlayerKey::NormalSpeed)
+        );
+        // AZERTY: `.` is `Shift+;` and stays the frame step it was (row 42); the digits are
+        // shifted there, so `Shift+à` types the `0` it is read by.
+        assert_eq!(
+            shifted(typed("."), typed(";"), KeyCode::Comma),
+            Some(PlayerKey::FrameForward)
+        );
+        assert_eq!(
+            shifted(typed("0"), typed("à"), KeyCode::Digit0),
+            Some(PlayerKey::NormalSpeed)
+        );
+        // AZERTY's `Shift+,` types `?` on the key with `,` on it: slower. There is no faster key
+        // there (its `.` is the frame step), so the faster step is the wheel or the list.
+        assert_eq!(
+            shifted(typed("?"), typed(","), KeyCode::KeyM),
+            Some(PlayerKey::Slower)
+        );
+        // Without `Shift` the three keys are what they were: two frame steps and nothing.
+        let bare = |key: Key, code| player_key(&key, &key, PhysicalKey::Code(code), false);
+        assert_eq!(bare(typed("0"), KeyCode::Digit0), None);
+        assert_eq!(
+            bare(typed("."), KeyCode::Period),
+            Some(PlayerKey::FrameForward)
+        );
+    }
+
+    /// RED (T-VIDEO-SPEED-LIST, row 23, and its review N3) — **`↓`/`↑` over the open speed list
+    /// walk its six rows from the speed in force and stop at either end**; a pick puts the list
+    /// away.
+    ///
+    /// MUTATION: start the walk at the first row (`None if forwards => 0`) — the first `↓` at 1×
+    /// lights `0.5×` and the first assertion goes red. MUTATION: wrap the walk
+    /// (`(at + 1) % len`) — the walk past the last row lights the first and the clamp assertion
+    /// goes red.
+    #[test]
+    fn the_speed_lists_arrows_stop_at_either_end() {
+        let _ledger = crate::test_support::ledger_gate();
+        let before = bt_platform::video::engine::engines_outstanding();
+        let mut seat = a_playing_seat();
+        let now = Instant::now();
+        seat.walk_rate_list(true);
+        assert_eq!(seat.rate_list(), None, "no list, nothing to walk");
+        seat.open_rate_list(now);
+        assert_eq!(
+            seat.rate_list().and_then(|list| list.lit),
+            None,
+            "nothing lit on opening"
+        );
+        seat.walk_rate_list(true);
+        assert_eq!(
+            seat.rate_list().and_then(|list| list.lit),
+            Some(VIDEO_NORMAL_RATE_INDEX + 1),
+            "at 1×, `↓` lights `1.25×`, the row under the mark"
+        );
+        for _ in 0..VIDEO_RATES.len() + 2 {
+            seat.walk_rate_list(true);
+        }
+        assert_eq!(
+            seat.rate_list().and_then(|list| list.lit),
+            Some(VIDEO_RATES.len() - 1),
+            "the walk stops on the last row"
+        );
+        for _ in 0..VIDEO_RATES.len() + 2 {
+            seat.walk_rate_list(false);
+        }
+        assert_eq!(seat.rate_list().and_then(|list| list.lit), Some(0));
+        assert!(seat.close_rate_list(now));
+        seat.open_rate_list(now);
+        seat.walk_rate_list(false);
+        assert_eq!(
+            seat.rate_list().and_then(|list| list.lit),
+            Some(VIDEO_NORMAL_RATE_INDEX - 1),
+            "at 1×, `↑` lights `0.75×`, the row above the mark"
+        );
+        assert!(seat.situation().listing, "an open list holds the bar");
+        seat.pick_rate_row(1, now);
+        assert_eq!(seat.rate_list(), None, "a pick puts the list away");
+        assert!(
+            !seat.close_rate_list(now),
+            "and there is none left to close"
+        );
+        assert_eq!(seat.rate_index(), 1);
+        drop(seat);
+        crate::test_support::engines_settling_to(before);
+    }
+
+    /// RED (T-VIDEO-SPEED-LIST, row 23) — **on a real engine, a step is one speed, the steps stop
+    /// at `0.5×` and `2×` and never go round, and `Shift+0` is 1×**, each one the engine's rate.
+    ///
+    /// MUTATION: wrap [`VideoSeat::step_rate`] round the list — the step past `2×` lands on
+    /// `0.5×` and the clamp assertion goes red.
+    #[test]
+    fn a_speed_step_is_one_speed_and_stops_at_either_end() {
+        use winit::keyboard::{Key, KeyCode, ModifiersState, PhysicalKey};
+        let _ledger = crate::test_support::ledger_gate();
+        let before = bt_platform::video::engine::engines_outstanding();
+        let mut seat = a_playing_seat();
+        let rate_now = |seat: &VideoSeat, rate: f64| {
+            let state = seat.state_reaching(|state| (state.rate - rate).abs() < 1e-9);
+            assert!(
+                (state.rate - rate).abs() < 1e-9,
+                "the engine runs at {rate}: {state:?}"
+            );
+        };
+        assert_eq!(
+            seat.rate_index(),
+            VIDEO_NORMAL_RATE_INDEX,
+            "a seat opens at 1×"
+        );
+        seat.step_rate(1, Instant::now());
+        rate_now(&seat, 1.25);
+        seat.step_rate(9, Instant::now());
+        assert_eq!(seat.rate_index(), VIDEO_RATES.len() - 1);
+        rate_now(&seat, 2.0);
+        seat.step_rate(1, Instant::now());
+        assert_eq!(
+            seat.rate_index(),
+            VIDEO_RATES.len() - 1,
+            "a step past 2× is 2×"
+        );
+        rate_now(&seat, 2.0);
+        seat.step_rate(-1, Instant::now());
+        rate_now(&seat, 1.5);
+        seat.step_rate(-9, Instant::now());
+        assert_eq!(seat.rate_index(), 0);
+        rate_now(&seat, 0.5);
+        seat.step_rate(-1, Instant::now());
+        assert_eq!(seat.rate_index(), 0, "a step under 0.5× is 0.5×");
+        assert!(seat.key_press(
+            &Key::Character(")".into()),
+            &Key::Character("0".into()),
+            PhysicalKey::Code(KeyCode::Digit0),
+            ModifiersState::SHIFT,
+            Instant::now()
+        ));
+        rate_now(&seat, 1.0);
+        // A chord with `Ctrl` held is the window's, never the player's.
+        assert!(!seat.key_press(
+            &Key::Character(">".into()),
+            &Key::Character(".".into()),
+            PhysicalKey::Code(KeyCode::Period),
+            ModifiersState::SHIFT | ModifiersState::CONTROL,
+            Instant::now()
+        ));
+        assert_eq!(seat.rate_index(), VIDEO_NORMAL_RATE_INDEX);
+        drop(seat);
+        crate::test_support::engines_settling_to(before);
     }
 
     /// RED (row 42) — **a frame is the engine's declared rate's, else a
@@ -3275,7 +3709,13 @@ mod tests {
     fn press(seat: &mut VideoSeat, key: winit::keyboard::Key, code: winit::keyboard::KeyCode) {
         let physical = winit::keyboard::PhysicalKey::Code(code);
         assert!(
-            seat.key_press(&key, physical, false, Instant::now()),
+            seat.key_press(
+                &key,
+                &key,
+                physical,
+                winit::keyboard::ModifiersState::empty(),
+                Instant::now()
+            ),
             "{key:?}"
         );
     }
@@ -3464,7 +3904,7 @@ mod tests {
         let mut seat = a_playing_seat();
         let state = seat.state_reaching(|state| state.duration_secs.is_some());
         let body = [0.0, 0.0, 900.0, 500.0];
-        let layout = bar_layout_of(&state, body, 1.0, 0.0).expect("a pane fits the bar");
+        let layout = bar_layout_of(&state, body, 1.0, 0.0, true).expect("a pane fits the bar");
         let now = Instant::now();
         let row = |rect: [f32; 4]| (rect[1] + rect[3]) / 2.0;
         let along = |fraction: f32| {
@@ -3525,7 +3965,7 @@ mod tests {
     fn the_scrubber_says_the_time_under_the_pointer() {
         let body = [0.0, 0.0, 900.0, 500.0];
         let state = a_paused_recording(Some(100.0), 30.0);
-        let layout = bar_layout_of(&state, body, 1.0, 0.0).expect("a pane fits the bar");
+        let layout = bar_layout_of(&state, body, 1.0, 0.0, true).expect("a pane fits the bar");
         let track = layout.seek;
         let row = (track[1] + track[3]) / 2.0;
         let x_at = |fraction: f32| track[0] + (track[2] - track[0]) * fraction;
@@ -3560,7 +4000,10 @@ mod tests {
             body,
             1.0,
             &palette,
-            BarMeta::none(),
+            BarHost {
+                meta: BarMeta::none(),
+                speed: true,
+            },
         );
         assert!(
             band.layers[0]
@@ -3577,7 +4020,10 @@ mod tests {
             body,
             1.0,
             &palette,
-            BarMeta::none(),
+            BarHost {
+                meta: BarMeta::none(),
+                speed: true,
+            },
         );
         assert!(
             band.layers[0].quads.len() > bare.layers[0].quads.len(),
@@ -3586,7 +4032,7 @@ mod tests {
 
         // Past an hour, the hours.
         let long = a_paused_recording(Some(2.0 * 3_600.0), 0.0);
-        let long_layout = bar_layout_of(&long, body, 1.0, 0.0).expect("a pane fits the bar");
+        let long_layout = bar_layout_of(&long, body, 1.0, 0.0, true).expect("a pane fits the bar");
         let long_track = long_layout.seek;
         let three_quarters = [
             long_track[0] + (long_track[2] - long_track[0]) * 0.75,
@@ -3626,7 +4072,7 @@ mod tests {
         // No length: nothing to take a fraction of.
         let lengthless = a_paused_recording(None, 30.0);
         let lengthless_layout =
-            bar_layout_of(&lengthless, body, 1.0, 0.0).expect("a pane fits the bar");
+            bar_layout_of(&lengthless, body, 1.0, 0.0, true).expect("a pane fits the bar");
         let middle = [
             (lengthless_layout.seek[0] + lengthless_layout.seek[2]) / 2.0,
             row,
@@ -3648,12 +4094,23 @@ mod tests {
         let body = [0.0, 0.0, 900.0, 500.0];
         let palette = bt_render::chrome_palette();
         let state = a_paused_recording(Some(100.0), 0.0);
-        let layout = bar_layout_of(&state, body, 1.0, 0.0).expect("a pane fits the bar");
+        let layout = bar_layout_of(&state, body, 1.0, 0.0, true).expect("a pane fits the bar");
         let flashing = BarHand {
             gain_flash: true,
             ..BarHand::default()
         };
-        let band = paint_bar(&state, flashing, 1.0, body, 1.0, &palette, BarMeta::none());
+        let band = paint_bar(
+            &state,
+            flashing,
+            1.0,
+            body,
+            1.0,
+            &palette,
+            BarHost {
+                meta: BarMeta::none(),
+                speed: true,
+            },
+        );
         let label = band.layers[0]
             .labels
             .iter()
@@ -3673,7 +4130,10 @@ mod tests {
             body,
             1.0,
             &palette,
-            BarMeta::none(),
+            BarHost {
+                meta: BarMeta::none(),
+                speed: true,
+            },
         );
         assert!(
             quiet.layers[0]
@@ -3684,7 +4144,7 @@ mod tests {
         );
         // A bar that has shed its volume track says it over the mute.
         let narrow = [0.0, 0.0, 240.0, 200.0];
-        if let Some(narrow_layout) = bar_layout_of(&state, narrow, 1.0, 0.0)
+        if let Some(narrow_layout) = bar_layout_of(&state, narrow, 1.0, 0.0, true)
             && narrow_layout.volume.is_none()
         {
             let (_, rect) = gain_label(&narrow_layout, 0.5, 1.0);

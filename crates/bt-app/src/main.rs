@@ -7136,7 +7136,8 @@ impl ChevronGates {
             | Popup::GitMenu
             | Popup::TermMenu
             | Popup::Tab
-            | Popup::Palette => None,
+            | Popup::Palette
+            | Popup::VideoRate => None,
         }
     }
 
@@ -11375,6 +11376,9 @@ struct WindowRuntime<B: Backend = Native> {
     /// The pane the three forwarding remainders above were turned over (ticket 37): they are
     /// fractions of that pane's row, and start again from nothing over another pane.
     forward_wheel_target: Option<LeafId>,
+    /// **The speed button's wheel carry** (row 23) — see [`RateCarry`]. Taken out of the window
+    /// at the top of every notch and put back only by the notch the speed button spends.
+    video_rate_carry: Option<RateCarry>,
     /// **The text-size rung's carry** (ticket 37) — see [`TextSizeAim`]. A gesture's remainder,
     /// not a size: the pane's rung lives on the pane.
     text_size_aim: Option<TextSizeAim>,
@@ -21717,23 +21721,35 @@ impl CardAim {
     /// This notch, plus whatever the same seat has already been turned in the
     /// same direction, **in whole detents** — the remainder stays in `slot`.
     fn spend(slot: &mut Option<Self>, at: LeafId, delta: MouseScrollDelta) -> i32 {
-        let arriving = wheel_zoom_notches(delta);
-        let total = (*slot)
-            .filter(|aim| {
-                aim.at == at && (wheel_zoom_notches(aim.carried.delta()) > 0.0) == (arriving > 0.0)
-            })
-            .and_then(|aim| aim.carried.plus(delta))
-            .unwrap_or_else(|| WheelBurst::of(delta));
-        // `trunc` and not `round`: a half detent is half a row, and half a row
-        // is not a row. Rounding here is what made a 60-pixel nudge move a whole
-        // one while six 20-pixel nudges moved none.
-        let steps = wheel_zoom_notches(total.delta()).trunc() as i32;
-        *slot = Some(Self {
+        let (steps, carried) = whole_detents(
+            (*slot).map(|aim| (aim.at, aim.carried)),
             at,
-            carried: total.less_notches(steps),
-        });
+            WheelBurst::of(delta),
+        );
+        *slot = Some(Self { at, carried });
         steps
     }
+}
+
+/// **This notch, `arriving`, plus what `carry` holds when it was turned over the same `at` in the
+/// same direction, in whole detents** — and the remainder in the driver's own currency. The one
+/// arithmetic [`CardAim`], [`TextSizeAim`] and [`RateCarry`] spend a wheel with: a carry turned
+/// over something else, or the other way, is dropped and the notch starts from nothing.
+fn whole_detents<K: PartialEq>(
+    carry: Option<(K, WheelBurst)>,
+    at: K,
+    arriving: WheelBurst,
+) -> (i32, WheelBurst) {
+    let up = wheel_zoom_notches(arriving.delta()) > 0.0;
+    let total = carry
+        .filter(|(was, carried)| *was == at && (wheel_zoom_notches(carried.delta()) > 0.0) == up)
+        .and_then(|(_, carried)| carried.plus(arriving.delta()))
+        .unwrap_or(arriving);
+    // `trunc` and not `round`: a half detent is half a row, and half a row
+    // is not a row. Rounding here is what made a 60-pixel nudge move a whole
+    // one while six 20-pixel nudges moved none.
+    let steps = wheel_zoom_notches(total.delta()).trunc() as i32;
+    (steps, total.less_notches(steps))
 }
 
 /// **The text-size rung's carry** (ticket 37): what one hand has turned over one terminal pane
@@ -21777,18 +21793,12 @@ impl TextSizeAim {
         at: LeafId,
         delta: MouseScrollDelta,
     ) -> i32 {
-        let arriving = wheel_zoom_notches(delta);
-        let total = carry
-            .filter(|aim| {
-                aim.at == at && (wheel_zoom_notches(aim.carried.delta()) > 0.0) == (arriving > 0.0)
-            })
-            .and_then(|aim| aim.carried.plus(delta))
-            .unwrap_or_else(|| WheelBurst::of(delta));
-        let steps = wheel_zoom_notches(total.delta()).trunc() as i32;
-        *slot = Some(Self {
+        let (steps, carried) = whole_detents(
+            carry.map(|aim| (aim.at, aim.carried)),
             at,
-            carried: total.less_notches(steps),
-        });
+            WheelBurst::of(delta),
+        );
+        *slot = Some(Self { at, carried });
         steps
     }
 
@@ -21818,6 +21828,52 @@ impl TextSizeAim {
             *slot = None;
         }
         (step, count)
+    }
+}
+
+/// **The speed button's wheel carry** (owner's ruling 2026-12-01, row 23): what one hand has
+/// turned over one recording's speed button and not yet spent, in the driver's own currency.
+///
+/// [`TextSizeAim`]'s rules, one surface over: one detent is one speed, whatever the driver's idea
+/// of a detent's shape ([`whole_detents`]); the carry is dropped on a change of direction, of
+/// surface, or of route (`Runtime::mouse_wheel` takes it out of the window on every notch and only
+/// the speed button puts it back); and a notch that reaches or passes either end of
+/// [`video_seat::VIDEO_RATES`] clears it, so a turn past `2×` is spent on nothing and the first
+/// notch back down is a whole detent. No wrap — that was the cycle this replaced.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct RateCarry {
+    /// The surface whose speed button this fraction was turned over.
+    at: PreviewSurface,
+    /// What has been turned and not yet spent, in the driver's own currency.
+    carried: WheelBurst,
+}
+
+impl RateCarry {
+    /// **One notch, `arriving`, over the speed button of the recording at `at`, whose speed is
+    /// `index`** — how many speeds to step, signed, already clamped to the list; `0` is a fraction
+    /// carried, or a turn past an end. `carry` is what the window held before the notch arrived,
+    /// taken out by the caller.
+    fn notch(
+        carry: Option<Self>,
+        slot: &mut Option<Self>,
+        at: PreviewSurface,
+        arriving: WheelBurst,
+        index: usize,
+    ) -> i32 {
+        let (steps, carried) = whole_detents(carry.map(|aim| (aim.at, aim.carried)), at, arriving);
+        *slot = Some(Self { at, carried });
+        let last = video_seat::VIDEO_RATES.len() - 1;
+        let by = usize::try_from(steps.unsigned_abs()).unwrap_or(usize::MAX);
+        let after = if steps < 0 {
+            index.saturating_sub(by)
+        } else {
+            index.saturating_add(by).min(last)
+        };
+        if (steps > 0 && after == last) || (steps < 0 && after == 0) {
+            *slot = None;
+        }
+        // Both within the six-row list, so neither difference can leave an `i32`.
+        i32::try_from(after).unwrap_or(i32::MAX) - i32::try_from(index).unwrap_or(i32::MAX)
     }
 }
 
@@ -30562,10 +30618,18 @@ enum Popup {
     /// under it, or it opening under a menu, is exactly the collision the
     /// register exists to make impossible.
     Palette,
+    /// **A recording's speed list** (owner's ruling 2026-12-01, 0.4.11 plan
+    /// row 23), raised by a press on the speed button of a video's bar in a
+    /// pane or a floating window. The eleventh name, and in the modal chain
+    /// beside the branch filter for that menu's reason: it hangs from a
+    /// control on a preview surface. Its state is the seat's
+    /// ([`video_seat::VideoSeat::rate_list`]), so the bar it hangs from holds
+    /// while it is open.
+    VideoRate,
 }
 
 impl Popup {
-    const ALL: [Self; 10] = [
+    const ALL: [Self; 11] = [
         Self::Profile,
         Self::Root,
         Self::File,
@@ -30576,6 +30640,7 @@ impl Popup {
         Self::TermMenu,
         Self::Tab,
         Self::Palette,
+        Self::VideoRate,
     ];
 
     /// What one opener has to put away: **every other popup, always.**
@@ -30631,6 +30696,10 @@ enum PopoverTrigger {
     /// `All branches` is the one of the four that raises a popover, and a graph
     /// is drawn in a float as readily as in a pane.
     GraphTool(PreviewSurface, git_graph::GraphTool),
+    /// **The speed button on a recording's bar, on whichever host drew it**
+    /// (row 23) — a pane's or a floating window's; the glance card's bar has no
+    /// speed button.
+    VideoRate(PreviewSurface),
 }
 
 /// **What one raised popup hangs from, and whether that control is asked the
@@ -30749,7 +30818,7 @@ impl Layered {
     /// arrangement `GitFilterMenuLayout::rows` keeps, and for its reason: a list
     /// the product walked would be a second way of deciding what is on the glass.
     #[cfg(test)]
-    const ALL: [Self; 19] = [
+    const ALL: [Self; 20] = [
         Self::Popup(Popup::Profile),
         Self::Popup(Popup::Root),
         Self::Popup(Popup::File),
@@ -30760,6 +30829,7 @@ impl Layered {
         Self::Popup(Popup::TermMenu),
         Self::Popup(Popup::Tab),
         Self::Popup(Popup::Palette),
+        Self::Popup(Popup::VideoRate),
         Self::Submenu(Popup::Pane),
         Self::Submenu(Popup::TermMenu),
         Self::Submenu(Popup::Tab),
@@ -30779,11 +30849,12 @@ impl Layered {
     /// list: [`arrival::Passages::stage`] sees the emptiness and begins the
     /// departure. These five are the exception, and this is the list that keeps
     /// a menu the chain has stopped drawing from disappearing in one frame.
-    const MODAL_BANDS: [Self; 6] = [
+    const MODAL_BANDS: [Self; 7] = [
         Self::Popup(Popup::Profile),
         Self::Popup(Popup::Root),
         Self::Popup(Popup::GraphFilter),
         Self::Popup(Popup::Preview),
+        Self::Popup(Popup::VideoRate),
         Self::SettingsScrim,
         Self::SettingsDialog,
     ];
@@ -31214,8 +31285,8 @@ mod arrival_wiring_tests {
         }
         assert_eq!(
             Layered::ALL.len(),
-            19,
-            "nine menus and the command palette, three submenus, a scrim, a dialog, \
+            20,
+            "ten menus and the command palette, three submenus, a scrim, a dialog, \
              a notice, a tip, the card a held modifier raises and the bubble Cards \
              raises on a first visit"
         );
@@ -31244,6 +31315,7 @@ mod arrival_wiring_tests {
             "ModalBand::Menu(Popup::Root",
             "ModalBand::Menu(Popup::GraphFilter",
             "ModalBand::Menu(Popup::Preview",
+            "ModalBand::Menu(Popup::VideoRate",
             "ModalBand::Settings",
             "self.stage_menu(Popup::File",
             "self.stage_menu(Popup::Pane",
@@ -31494,6 +31566,7 @@ struct PopupsUp {
     term_menu: bool,
     tab_menu: bool,
     palette: bool,
+    video_rate: bool,
 }
 
 impl PopupsUp {
@@ -31514,6 +31587,7 @@ impl PopupsUp {
             Popup::TermMenu => up.term_menu = true,
             Popup::Tab => up.tab_menu = true,
             Popup::Palette => up.palette = true,
+            Popup::VideoRate => up.video_rate = true,
         }
         up
     }
@@ -31530,6 +31604,7 @@ impl PopupsUp {
             Popup::TermMenu => self.term_menu,
             Popup::Tab => self.tab_menu,
             Popup::Palette => self.palette,
+            Popup::VideoRate => self.video_rate,
         }
     }
 
@@ -35441,6 +35516,7 @@ fn new_window_runtime<B: Backend>(parts: NewWindowParts<B>) -> WindowRuntime<B> 
         notch_wheel_remainder: 0.0,
         forward_wheel_target: None,
         text_size_aim: None,
+        video_rate_carry: None,
         local_wheel_subpixel_remainder: 0.0,
         local_wheel_column_remainder: 0.0,
         hyperlink_hover: HyperlinkHover::default(),
@@ -38929,6 +39005,7 @@ mod popover_trigger_tests {
             ("preview_menu_layout", "preview_menu_stand"),
             ("root_menu_layout", "root_menu_stand"),
             ("graph_filter_menu_layout", "graph_filter_menu_stand"),
+            ("video_rate_menu_layout", "video_rate_menu_stand"),
         ] {
             assert!(
                 method_body("Runtime", layout).contains(stand),
@@ -39859,8 +39936,10 @@ mod mouse_trace_station_tests {
         // at=video-volume` line above it. 29 → 31 on 2026-10-30 (row 117): a
         // finger's pan over a recording does nothing, with its own
         // `wheel_route taken=pane at=video-finger` line, and over a picture it
-        // carries the picture, with its own `at=image-pan` line.
-        assert_every_exit_is_traced("mouse_wheel", 31);
+        // carries the picture, with its own `at=image-pan` line. 31 → 32 on
+        // 2026-12-01 (T-VIDEO-SPEED-LIST, row 23): a notch over a recording's speed
+        // button is its speed, with its own `wheel_route taken=pane at=video-rate` line.
+        assert_every_exit_is_traced("mouse_wheel", 32);
         assert_every_exit_is_traced("scroll_rail", 3);
         assert_every_exit_is_traced("aim_focus_card_window", 10);
     }

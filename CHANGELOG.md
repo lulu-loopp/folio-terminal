@@ -9,6 +9,7 @@ All notable changes to Folio are recorded here. The format follows
 ### Changed
 
 - The install notes now say that Scoop needs git to add Folio's bucket, so on a Scoop without it `scoop install git` comes first. <!-- zh: 安装说明现在写明 Scoop 添加 Folio 的 bucket 需要 git，没有 git 时先运行 `scoop install git`。 -->
+- The speed button on a video's control bar opens a list of six speeds, 0.5× to 2×, with the current one marked. The mouse wheel over the button and Shift+, / Shift+. step one speed slower or faster, and Shift+0 returns to 1×. <!-- zh: 视频控制条上的倍速按钮改为点开一个列表，列出 0.5× 到 2× 六档速度，并标出当前一档。在按钮上滚动鼠标滚轮或按 Shift+, / Shift+. 可以慢一档或快一档，按 Shift+0 回到 1×。 -->
 
 ### Fixed
 
