@@ -39936,8 +39936,10 @@ mod mouse_trace_station_tests {
         // at=video-volume` line above it. 29 → 31 on 2026-10-30 (row 117): a
         // finger's pan over a recording does nothing, with its own
         // `wheel_route taken=pane at=video-finger` line, and over a picture it
-        // carries the picture, with its own `at=image-pan` line.
-        assert_every_exit_is_traced("mouse_wheel", 31);
+        // carries the picture, with its own `at=image-pan` line. 31 → 32 on
+        // 2026-12-01 (T-VIDEO-SPEED-LIST, row 23): a notch over a recording's speed
+        // button is its speed, with its own `wheel_route taken=pane at=video-rate` line.
+        assert_every_exit_is_traced("mouse_wheel", 32);
         assert_every_exit_is_traced("scroll_rail", 3);
         assert_every_exit_is_traced("aim_focus_card_window", 10);
     }
