@@ -25,6 +25,16 @@ change §2 (what the server inherits), §7 (the paths confirmed, the environment
 each agent passes, how each file is written and checked, what the agent asks
 the person), §9 and §11. S-1 to S-3 are the browser note's.
 
+**Revised 2026-12-01 with the owner's ruling on how the connectors connect**
+(plan revision (k)): mail over IMAP and SMTP with an app password, calendar
+reads from the private ICS address, calendar writes through Folio's own OAuth
+client in Google's unverified *In production* state; no Gmail API, so no
+restricted scope, no restricted-scope verification and no security
+assessment; Outlook through Microsoft's OAuth later; the plan's Q32 closed as
+moot. Google's pages were read again the same day. It changes §1, §6.1 (the
+roads, the pieces, what Google's pages say, the accounts), §6.2, §8, §9, §10,
+§11 and §12.
+
 ## 1. What is asked
 
 The owner, 2026-11-30: agents drive Folio — panes, browser panes, cards —
@@ -46,7 +56,12 @@ The same day he ruled the shape:
 Why at Folio's level: claude.ai's hosted connectors belong to the claude.ai
 account and must be reconnected after an account switch
 (mem:browser-05-multi-instance-1103, 2026-11-03). Services behind Folio's door
-do not depend on which account the agent is signed into.
+do not depend on which account the agent is signed into. The owner restated it
+on 2026-12-01: one sign-in in Folio, held by Folio alone, used by every agent
+of every account — Claude Code under any account, Codex, Kimi Code and the
+rest — through Folio's one entry, so a change of account or agent needs no
+reconnection. The same day he ruled how Folio connects, so that no Google
+review is needed (§6.1).
 
 This replaces the brief's first framing — a machine-level list of local MCP
 servers written into each agent's configuration. That framing is withdrawn; no
@@ -210,67 +225,147 @@ agent's own permission prompts, which Folio cannot answer (plan §3 row 27).
 
 ### 6.1 Built-in connectors
 
-**First: Gmail and Google Calendar**, through their HTTPS APIs. IMAP, SMTP and
-CalDAV come after; Canvas later. The first tools:
+**First: mail and calendar, connected so that no Google review is needed**
+(the owner's ruling of 2026-12-01, plan revision (k)). The purpose is the
+one §1 states, unchanged: one sign-in in Folio, held by Folio alone, used by
+every agent of every account through the one entry. The roads:
+
+| service | how Folio connects | what the person gives once | review |
+|---|---|---|---|
+| mail, read and send | **IMAP and SMTP with an app password**: Gmail's app passwords (the account needs 2-Step Verification), or any IMAP and SMTP provider's own password | the address, the servers (filled in for known providers) and the app password, pasted | none: no Gmail API, no OAuth client for mail |
+| calendar, read | **the calendar's private ICS address** (Google's *Secret address in iCal format*, or any provider's ICS feed), read-only | the address, pasted | none: no OAuth |
+| calendar, write (create or change an event, answer an invitation) | **the Google Calendar API through Folio's own OAuth client in Google's unverified *In production* state** | a sign-in to Google in the system browser, past the unverified-app screen | the calendar scopes' sensitive-scope verification, submitted only when the preview approaches the user cap |
+
+Later: CalDAV for other providers' calendar writes, **Microsoft's OAuth for
+Outlook**, Canvas. Outlook.com has refused Basic authentication — a password
+over IMAP included — since 2024-09-16
+(<https://support.microsoft.com/en-us/topic/c5d65390-9676-4763-b41f-d7986499a90d>),
+so Outlook has no road in 0.5.0; its road is an app registration of Folio's
+with Microsoft, a later point release, whose terms are read when it is
+planned.
+
+The first tools:
 
 | tool | class | card |
 |---|---|---|
-| `mail_search` (a query; returns id, from, subject, date, a snippet) | read | once per agent and account |
-| `mail_read` (one message as text, bounded, attachments named not opened) | read | as above |
-| `mail_send`, `mail_reply` (plain text) | write | every time, unless *Always allow* for this agent and account |
-| `calendar_list` (a range) | read | once per agent and account |
-| `calendar_create`, `calendar_respond` | write | as for a send |
+| `mail_search` (a query; returns id, from, subject, date, a snippet), over IMAP `SEARCH` | read | once per agent and account |
+| `mail_read` (one message as text, bounded, attachments named not opened), over IMAP `FETCH` | read | as above |
+| `mail_send`, `mail_reply` (plain text), over SMTP | write | every time, unless *Always allow* for this agent and account |
+| `calendar_list` (a range), from the ICS feed | read | once per agent and calendar |
+| `calendar_create`, `calendar_change`, `calendar_respond`, through the Calendar API | write | as for a send; refused with a line naming the sign-in when the calendar has none |
 
 **The pieces, all in Rust and none a new package:**
 
+- **TLS over a socket**, which Folio does not have yet and the mail road
+  needs: the system's own TLS, Schannel on Windows (through the `windows`
+  crate's security and socket features, which add no line to the lock file)
+  and Network.framework on macOS (by an `extern` block if no crate in the lock
+  file binds it). The certificate check is the system's, as for HTTP. A
+  socket does not follow WinHTTP's proxy settings: a machine that reaches mail
+  only through a proxy is a known limit, stated in Settings when the connection
+  fails.
+- **IMAP** (RFC 9051, and RFC 3501 servers) and **SMTP** with implicit TLS
+  (ports 993 and 465) and STARTTLS (587): `LOGIN` or `AUTHENTICATE PLAIN` over
+  TLS only, never in the clear; on a provider whose SMTP server files no copy,
+  the sent mail is appended to the Sent folder over IMAP.
 - **HTTP**: the system's own stacks, WinHTTP and NSURLSession, which today
-  carry one GET (`http.rs:1`–`25`). They grow the methods, headers and bodies
-  an API needs; the reasons that chose them for the update check — no package,
-  the machine's own proxy and certificate configuration — hold here too.
-- **OAuth's desktop flow**: the system browser opens the provider's sign-in
-  (never a Folio web pane: providers refuse sign-in in embedded views), with
-  PKCE and a `state`, and the provider redirects to a one-shot listener on the
-  loopback address that Folio opens for that sign-in and closes after it. The
-  code verifier's hash is SHA-256, which the workspace already has once
-  (`bt_winres::digest`, `crates/bt-app/Cargo.toml:58`–`62`); the random bits are
-  the attention pipe's (`attention_pipe.rs:1500`).
+  carry one GET (`http.rs:1`–`25`). The ICS feed is that GET; the Calendar API
+  grows the methods, headers and bodies it needs. The reasons that chose them
+  for the update check — no package, the machine's own proxy and certificate
+  configuration — hold here too.
+- **An ICS reader** (RFC 5545): events, their recurrence rules, exceptions
+  and cancellations expanded within the asked range, times converted by their
+  `TZID`. How fresh Google's feed is, no Google page states: measured at the
+  ticket, and `calendar_list`'s reply says when the feed was fetched.
+- **OAuth's desktop flow**, for calendar writes only: the system browser opens
+  Google's sign-in (never a Folio web pane: providers refuse sign-in in
+  embedded views), with PKCE and a `state`, and Google redirects to a one-shot
+  listener on the loopback address that Folio opens for that sign-in and
+  closes after it. The code verifier's hash is SHA-256, which the workspace
+  already has once (`bt_winres::digest`, `crates/bt-app/Cargo.toml:58`–`62`);
+  the random bits are the attention pipe's (`attention_pipe.rs:1500`).
 - **JSON** through `serde_json`, **base64** through the crate `bt-app` already
   uses (`crates/bt-app/Cargo.toml:43`), and a small message writer for a plain
   text mail (UTF-8 headers encoded as the mail standards say).
 - **The secret store**: DPAPI on Windows, through `Win32_Security_Cryptography`,
   a feature already on (`crates/bt-platform/Cargo.toml:1070`); the Keychain on
   macOS, through Security.framework, by an `extern` block if no crate in the
-  lock file binds it.
-- **IMAP** needs a TLS stream, which neither system HTTP stack gives; it waits
-  for its own design (Schannel and Network.framework are the system's), and
-  is why Q32's option (c) is not 0.5.0.
+  lock file binds it. It holds the app password, the ICS address (whoever has
+  it reads the calendar) and the calendar's tokens, with §6.2's caveat.
 
-**Google's review** (Q32, ruled 2026-11-30, with a verify item). The preview
-runs Folio's own OAuth client in Google's *Testing* publishing status: up to
-100 listed test users, a refresh token that expires seven days after consent
-(so a tester signs in again weekly), and a warning screen. The unverified
-*In production* state would cap the project at 100 new users for its lifetime.
-Calendar and `gmail.send` are *sensitive* and are submitted for verification
-when this connector's ticket starts; `gmail.readonly` and `gmail.modify` are
-*restricted* — a verification of about six weeks, plus a security assessment at
-least every twelve months for an app with "the ability to access data from or
-through a third-party server" — and are submitted when the preview nears the
-cap. **Verify first:** Folio hands a mail's text to an agent whose model runs on
-its vendor's servers, and whether Google counts that as "through a third-party
-server" is asked of Google before anyone says the assessment does not apply;
-that the tokens stay on the machine proves nothing by itself. Google's pages,
-read 2026-11-30: <https://support.google.com/cloud/answer/15549945> (*Manage App
-Audience*), <https://developers.google.com/workspace/gmail/api/auth/scopes>,
-<https://developers.google.com/identity/protocols/oauth2/production-readiness/restricted-scope-verification>
-and the FAQ <https://support.google.com/cloud/answer/13463817>.
+**What Google's pages say** (read 2026-12-01; where they say less than the
+ruling's words, this is what they say):
+
+- **The unverified *In production* state**: 100 new users in total, each after
+  the unverified-app screen, and the cap "applies over the entire lifetime of
+  the project, and it cannot be reset or changed" (*Manage App Audience*,
+  <https://support.google.com/cloud/answer/15549945>; the verification FAQ,
+  <https://support.google.com/cloud/answer/13463817>). No page gives its
+  refresh tokens a fixed expiry; *Using OAuth 2.0*
+  (<https://developers.google.com/identity/protocols/oauth2>, "Refresh token
+  expiration") lists what still ends one: a revoke, six months unused, more
+  than 100 live tokens per account and client (the oldest is dropped), a
+  Workspace administrator restricting the service. A calendar that loses its
+  token shows *Sign in again* on its row.
+- **The *Testing* state**, which this road does not use: up to 100 listed test
+  users, and an authorization that expires seven days after consent unless
+  only name, e-mail and profile are asked (the same two pages).
+- **The calendar scopes' class**: "Examples of sensitive scopes include
+  reading events stored in Google Calendar" (sensitive-scope verification,
+  <https://developers.google.com/identity/protocols/oauth2/production-readiness/sensitive-scope-verification>).
+  Neither the Calendar API's scopes page
+  (<https://developers.google.com/workspace/calendar/api/auth>) nor any other
+  page read lists each Calendar scope's class, so the class is read in
+  Google's console when the scopes are added at the ticket. The scopes asked
+  are the narrowest that create, change and answer the person's events:
+  `calendar.events.owned`, and `calendar.events` only if answering an
+  invitation needs it. A sensitive verification takes about ten business days
+  (the FAQ; "up to 10 days", the sensitive-scope page) and asks no security
+  assessment. It is submitted only when the preview approaches the cap.
+- **What is no longer asked.** The Gmail API's scopes page
+  (<https://developers.google.com/workspace/gmail/api/auth/scopes>) marks
+  `gmail.readonly`, `gmail.modify` and `https://mail.google.com/` restricted,
+  and restricted scopes bring a verification with a security assessment at
+  least every twelve months
+  (<https://developers.google.com/identity/protocols/oauth2/production-readiness/restricted-scope-verification>).
+  Folio asks none of them, so neither applies, and the question of the plan's
+  Q32 — whether handing a mail's text to an agent's cloud model is access
+  "through a third-party server" — is closed as moot. It would return only if
+  Folio ever asked for a restricted scope.
+- **App passwords** (<https://support.google.com/accounts/answer/185833>):
+  they need 2-Step Verification; the option may be missing on a work, school
+  or other organisation's account, with Advanced Protection, or when 2-Step
+  Verification uses security keys only; every app password is revoked when the
+  account's password changes; Google calls them "not recommended". Gmail keeps
+  IMAP always on (<https://support.google.com/mail/answer/7126229>). The
+  secret ICS address is under the calendar's *Integrate calendar* settings and
+  can be reset there (<https://support.google.com/calendar/answer/37648>).
+
+**What the mail row in Settings says, in the connector's own words**: that an
+organisation's account may offer no app password and then cannot be added
+here; that changing the account's password ends the app password, after which
+Folio asks for a new one; nothing that calls the road safer than it is.
+
+**History.** The first form of this section (2026-11-30, plan revision (i))
+used the Gmail and Google Calendar APIs, with the preview's client in Google's
+*Testing* state, calendar and `gmail.send` submitted when this connector's
+ticket started, `gmail.readonly` and `gmail.modify` when the preview neared the
+cap, and IMAP waiting for a TLS socket. The ruling of 2026-12-01 replaced it.
 
 **Accounts.** A connector may hold several accounts. Settings ▸ Agents
-(V9b) adds one (the sign-in above), signs one out (the tokens deleted and
-revoked at the provider), and sets which is current. A tool takes an optional
-account; without it, the current one is used. Switching the current account is
-one change in one place, for every agent.
+(V9b) adds one (mail: the address, the servers and an app password, pasted;
+a calendar: its ICS address, pasted, and a sign-in to Google if its events are
+to be written), removes one (its secrets deleted from the store; the
+calendar's tokens revoked at Google; an app password can be revoked only at the
+provider, which the row says, with the provider's page named), and sets which
+is current. A tool takes an optional account; without it, the current one is
+used. Switching the current account is one change in one place, for every
+agent.
 
 ### 6.2 Where the tokens are, and what an agent can reach
+
+Here a *token* is every secret a connector holds: an app password, an ICS
+address, the calendar's OAuth tokens, a hosted server's secret values.
 
 The tokens are held only by Folio. They are never written into an agent's
 configuration, an agent's environment, a tool's result, a log line or a file an
@@ -470,7 +565,7 @@ Three kinds of account, and what a switch of each does:
 |---|---|---|
 | the agent's own sign-in (claude.ai, ChatGPT) | in the agent | nothing: Folio's entry lives in the configuration folder, not in the sign-in. This is the switch after which claude.ai's hosted connectors must be reconnected, and Folio's need not be |
 | a different configuration folder per account | the person's environment (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, or a wrapper that sets them) | the entry must be in each folder's user scope; the card of §7 offers it the first time a hook reports the folder (Q36); grants are keyed by the configuration root (§5), so *Always allow* under one folder does not carry to another |
-| a connector's account (which mailbox) | Settings ▸ Agents, once | every agent uses the new current account at its next call; grants are per account, so *Always allow* for one mailbox does not carry to another; a card already shown keeps the account it named (§5) |
+| a connector's account (which mailbox or calendar: an app password or an ICS address pasted, a Google sign-in for calendar writes, §6.1) | Settings ▸ Agents, once | every agent uses the new current account at its next call; grants are per account, so *Always allow* for one mailbox does not carry to another; a card already shown keeps the account it named (§5) |
 
 ## 9. Uninstall
 
@@ -482,9 +577,11 @@ Three kinds of account, and what a switch of each does:
   outside Folio's table kept. The marks live in the uninstall table, never as a
   comment inside an agent's file (§7).
 - **The secrets go on every uninstall**, with or without `--purge`: the DPAPI
-  blobs, the Keychain items, and a revocation at each provider tried once and
-  reported in the uninstall's log. A token left behind is worse than a sign-in
-  lost.
+  blobs, the Keychain items, and a revocation of each calendar's OAuth tokens
+  at Google tried once and reported in the uninstall's log. An app password
+  can be revoked only at its provider: the uninstall's log names each mail
+  account whose app password the person may want to revoke there. A token left
+  behind is worse than a sign-in lost.
 - **`grants.json` and `mcp-servers.json`** go with the secrets; a hosted
   server's own files are the server's.
 
@@ -494,7 +591,8 @@ Three kinds of account, and what a switch of each does:
   `folio mcp` runs, and the client the hosting uses; no Win32, so it joins the
   portable core's list (`docs/ARCHITECTURE.md` §3.3's layering).
 - **`bt-platform`**: the tool endpoint (the pipe family), the secret store,
-  the loopback listener for a sign-in, the HTTP methods.
+  the loopback listener for a sign-in, the HTTP methods, and the TLS socket
+  over Schannel and Network.framework (§6.1).
 - **`bt-app`**: the domain API's tool verbs (T1), the grant records (C5), the
   connectors, the hosting, and the Settings rows. Out of `Runtime`, as AR §12.3
   asks: the window reads the grant and account tables, it does not own them.
@@ -532,11 +630,22 @@ Three kinds of account, and what a switch of each does:
   by operand; a person's own `folio` entry left alone.
 - **The environment**: `folio mcp` under Codex with `env_vars` missing or
   short answers with the missing variable named, and no tools.
-- **Connectors**: against a local fake of each API (the house's test loopback
-  server, `crates/bt-platform/src/loopback_server.rs:1`–`2`): sign-in with
-  PKCE and `state`, refresh, sign-out with revocation, a send blocked until the
-  card's answer, results in the untrusted envelope, no token in any log,
-  result or file but the store.
+- **Connectors**: against local fakes (the house's test loopback server,
+  `crates/bt-platform/src/loopback_server.rs:1`–`2`, and a fake IMAP and SMTP
+  server over TLS with a test certificate): login over TLS only and never in
+  the clear, a refused app password reported as one that no longer works,
+  search, fetch, send and the Sent copy; an ICS corpus with recurrence rules,
+  exceptions, cancellations and several `TZID`s, expanded over a range; the
+  Calendar API's sign-in with PKCE and `state`, refresh, a lost token shown as
+  *Sign in again*, sign-out with revocation; a send or an event write blocked
+  until the card's answer; results in the untrusted envelope; no secret in
+  any log, result or file but the store.
+- **The acceptance run** (plan MC2, revision (k)): mail searched, read and
+  sent over IMAP and SMTP against a real Gmail account with an app password,
+  and against one other IMAP provider; a real calendar's events read from its
+  ICS address, a recurring event and its exceptions included; an event created
+  and changed, and an invitation answered, through the unverified client after
+  its warning page.
 - **Hosting**: a fake stdio server started on first call, its tools prefixed,
   a write class raising the card, its process tree gone when the session ends.
 - **Uninstall**: both marks and all secrets removed; the evidence run on a
@@ -553,8 +662,15 @@ In the plan, §6: **Q32** (Google's review of the mail scopes), **Q35** (how far
 (the foundations inside 0.5.0). All four were ruled on 2026-11-30, after
 Codex's review: Q36 and Q37 as recommended, Q32 as recommended with a fact to
 verify with Google first (§6.1), Q35 with the review's additions (§5, §6.2,
-§6.3). One thing stays open: Google's answer on "through a third-party server"
-(§6.1).
+§6.3). **Q32 was closed on 2026-12-01** (plan revision (k)): Folio does not use
+the Gmail API, so Google's answer on "through a third-party server" is no
+longer needed; the question would return only if Folio ever asked for a
+restricted scope.
+
+**Open items from the ruling of 2026-12-01** (answered at MC2's ticket): the
+calendar scopes asked and their class as Google's console shows it; how fresh
+Google's ICS feed is; the TLS socket's bindings on both systems; Outlook's
+road through Microsoft's OAuth, read when that release is planned.
 
 **Open items from the spikes** (revision (j); answered at T6's ticket): Claude
 Code's scope and precedence wording, re-read from the full page; when an
