@@ -634,6 +634,7 @@ fn both_chevrons_are_driven_by_one_policy_and_one_pair_of_constants() {
         Popup::TermMenu,
         Popup::Tab,
         Popup::Palette,
+        Popup::VideoRate,
     ] {
         assert!(
             pinned.gate(popup).is_none(),
@@ -756,8 +757,8 @@ fn the_rails_open_pill_rests_open_on_the_chevrons_own_clock() {
 fn opening_any_popup_closes_every_other_one() {
     assert_eq!(
         Popup::ALL.len(),
-        10,
-        "nine popups and the command palette, and this list is the rule"
+        11,
+        "ten popups and the command palette, and this list is the rule"
     );
     for keep in Popup::ALL {
         let closed: Vec<Popup> = keep.others().collect();

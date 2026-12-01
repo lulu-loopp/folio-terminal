@@ -1577,6 +1577,45 @@ impl<B: Backend> Runtime<'_, B> {
             }
             return Ok(());
         }
+        // **A recording's speed list owns the keyboard on the file menu's four
+        // rules** (row 23): Esc puts it away, `↑`/`↓` walk its six rows and stop
+        // at the ends, Enter or Space picks the lit one, and everything else is
+        // swallowed — the player's own keys included, since the list is in front
+        // of the recording they would reach.
+        if self.popups_up().holds(Popup::VideoRate)
+            && let Some(surface) = self.video_rate_menu_surface()
+        {
+            match &event.logical_key {
+                Key::Named(NamedKey::Escape) => {
+                    if !event.repeat {
+                        self.close_video_rate_menu()?;
+                    }
+                }
+                Key::Named(NamedKey::ArrowDown) | Key::Named(NamedKey::ArrowUp) => {
+                    let forwards = matches!(event.logical_key, Key::Named(NamedKey::ArrowDown));
+                    if let Some(seat) = self.window.video.get_mut(surface) {
+                        seat.walk_rate_list(forwards);
+                    }
+                    if self.refresh_overlay() {
+                        self.present_chrome_change()?;
+                    }
+                }
+                Key::Named(NamedKey::Enter) | Key::Named(NamedKey::Space) => {
+                    if !event.repeat
+                        && let Some(index) = self
+                            .window
+                            .video
+                            .get(surface)
+                            .and_then(|seat| seat.rate_list())
+                            .and_then(|list| list.lit)
+                    {
+                        self.run_video_rate_row(index)?;
+                    }
+                }
+                _ => {}
+            }
+            return Ok(());
+        }
         // The pane head's menu owns the keyboard on the same terms and by the
         // same four rules, plus the two its picker and its submenu add: `←→`
         // aim the picker's compass and open and shut the child, and Esc unwinds
@@ -2938,6 +2977,7 @@ impl<B: Backend> Runtime<'_, B> {
                 Some(Popup::TermMenu) => "terminal_popup",
                 Some(Popup::Tab) => "tab_popup",
                 Some(Popup::Palette) => "palette_popup",
+                Some(Popup::VideoRate) => "video_rate_popup",
                 // Under every popup, as its rung is (0.4.5 ticket 57).
                 None if self.restore_card_is_up() => "restore_card",
                 None => "modal",

@@ -552,6 +552,28 @@ impl<B: Backend> Runtime<'_, B> {
                 profiles::preview_menu_build(&layout, &items, hover, &favicons),
                 ModalBand::Menu(Popup::Preview, travel),
             )
+        } else if let Some(surface) = self.video_rate_menu_surface()
+            && let Some(layout) = self.video_rate_menu_layout()
+        {
+            // **A recording's speed list** (row 23), in the chain beside the branch filter for
+            // E61's reason: one popup is up at a time, and a chain cannot draw two however the
+            // state is set.
+            let travel = layout.travel();
+            let (current, lit) = self
+                .window
+                .video
+                .get(surface)
+                .map(|seat| {
+                    (
+                        seat.rate_index(),
+                        seat.rate_list().and_then(|list| list.lit),
+                    )
+                })
+                .unwrap_or((crate::video_seat::VIDEO_NORMAL_RATE_INDEX, None));
+            (
+                profiles::rate_list_build(&layout, current, lit),
+                ModalBand::Menu(Popup::VideoRate, travel),
+            )
         } else {
             (Vec::new(), ModalBand::Fixed)
         };

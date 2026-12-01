@@ -5145,12 +5145,20 @@ impl<B: Backend> Runtime<'_, B> {
             let Some(seat) = self.window.video.get_mut(surface) else {
                 continue;
             };
+            let mut lists = false;
             match slot {
                 Some(video_seat::BarSlot::PlayPause) => {
                     seat.toggle(now);
                 }
                 Some(video_seat::BarSlot::Mute) => seat.toggle_mute(now),
-                Some(video_seat::BarSlot::Rate) => seat.cycle_rate(now),
+                // **The speed button lists the speeds** (owner's ruling 2026-12-01, row 23), on
+                // a pane's bar and a window's. The glance card's button says the speed and lists
+                // nothing: a list is a popup, every popup puts the glance card away (user report,
+                // 2026-08-19), and the card would take the bar the list hangs from with it.
+                Some(video_seat::BarSlot::Rate) => {
+                    lists = surface != PreviewSurface::Peek;
+                    seat.acted(now);
+                }
                 Some(slot @ (video_seat::BarSlot::Seek | video_seat::BarSlot::Volume)) => {
                     seat.grab(slot, &layout, at, now);
                     self.latch_video_bar_drag(surface);
@@ -5160,11 +5168,113 @@ impl<B: Backend> Runtime<'_, B> {
                 // and the picture's own gesture is a play.
                 None => seat.acted(now),
             }
+            if lists {
+                self.open_video_rate_menu(surface, now);
+            }
             self.refresh_chrome();
             self.present_chrome_change()?;
             return Ok(true);
         }
         Ok(false)
+    }
+
+    /// **Which surface's speed list is open**, if one is (owner's ruling 2026-12-01, row 23) —
+    /// the seat that holds it ([`video_seat::VideoSeat::rate_list`]).
+    pub(in crate::runtime) fn video_rate_menu_surface(&self) -> Option<PreviewSurface> {
+        self.window
+            .video
+            .iter()
+            .find(|(_, seat)| seat.rate_list().is_some())
+            .map(|(surface, _)| surface)
+    }
+
+    /// **The speed button the list hangs from**, or `None` when the bar that carries it is not
+    /// on the glass. The one question [`Self::video_rate_menu_layout`] folds on and
+    /// [`Self::popups_up`] asks, so a list is up exactly while it would draw.
+    pub(in crate::runtime) fn video_rate_menu_stand(
+        &self,
+        surface: PreviewSurface,
+    ) -> Option<[f32; 4]> {
+        self.video_bar_layout_of(surface)?.rate
+    }
+
+    /// Where the speed list hangs, or nothing when it is not up.
+    pub(in crate::runtime) fn video_rate_menu_layout(
+        &mut self,
+    ) -> Option<profiles::RateListLayout> {
+        let surface = self.video_rate_menu_surface()?;
+        let anchor = self.video_rate_menu_stand(surface)?;
+        let scale = self.window.renderer.scale_factor() as f32;
+        let (width, height) = self.window.renderer.presentation_geometry().swapchain_size;
+        let (gpu, renderer) = (&mut self.app.gpu, &mut self.window.renderer);
+        let mut measure = |text: &str, size: f32| renderer.measure_chrome_text(gpu, text, size);
+        Some(profiles::rate_list_layout(
+            anchor,
+            (width as f32, height as f32),
+            scale,
+            &mut measure,
+        ))
+    }
+
+    /// **Raise the speed list over `surface`'s bar** — E61's rule first: the opener closes
+    /// every other popup, and every other seat's list, so one list is up at a time. A press on
+    /// the button while the list is up never reaches here: it is spent closing the list
+    /// ([`Self::press_video_rate_menu`]).
+    fn open_video_rate_menu(&mut self, surface: PreviewSurface, now: Instant) {
+        self.close_popups_except(Popup::VideoRate);
+        for (_, seat) in self.window.video.iter_mut() {
+            seat.close_rate_list(now);
+        }
+        if let Some(seat) = self.window.video.get_mut(surface) {
+            seat.open_rate_list(now);
+        }
+    }
+
+    /// **Put the speed list away**, wherever it is — `true` when one was open.
+    pub(in crate::runtime) fn close_video_rate_menu(&mut self) -> Result<bool> {
+        let now = Instant::now();
+        let mut closed = false;
+        for (_, seat) in self.window.video.iter_mut() {
+            closed |= seat.close_rate_list(now);
+        }
+        if closed && self.refresh_chrome() {
+            self.present_chrome_change()?;
+        }
+        Ok(closed)
+    }
+
+    /// **One row of the speed list, picked**: that speed goes to the engine and the list goes —
+    /// a list of one choice is done when the choice is made, unlike the branch filter's list of
+    /// settings.
+    pub(in crate::runtime) fn run_video_rate_row(&mut self, index: usize) -> Result<()> {
+        let Some(surface) = self.video_rate_menu_surface() else {
+            return Ok(());
+        };
+        if let Some(seat) = self.window.video.get_mut(surface) {
+            seat.pick_rate_row(index, Instant::now());
+        }
+        if self.refresh_chrome() {
+            self.present_chrome_change()?;
+        }
+        Ok(())
+    }
+
+    /// **The speed button under `at`**, as the surface whose bar it is on — `None` off every
+    /// speed button, and on the glance card's, which raises no list.
+    ///
+    /// The bars are asked in [`Self::press_video_at`]'s order and the first bar that holds the
+    /// point answers, so the button a press would land on and the button this names are one.
+    pub(in crate::runtime) fn video_rate_button_at(&self, at: [f32; 2]) -> Option<PreviewSurface> {
+        let (surface, layout) = self
+            .video_pointer_surfaces()
+            .into_iter()
+            .find_map(|surface| {
+                self.video_bar_layout_of(surface)
+                    .filter(|layout| layout.holds(at))
+                    .map(|layout| (surface, layout))
+            })?;
+        (surface != PreviewSurface::Peek && layout.slot_at(at) == Some(video_seat::BarSlot::Rate))
+            .then_some(surface)
     }
 
     /// **A double click on the glance card's recording** (user ruling
@@ -5386,6 +5496,45 @@ impl<B: Backend> Runtime<'_, B> {
             return Ok(false);
         };
         seat.picture(video_seat::PictureGesture::Wheel(notches), now);
+        self.refresh_chrome();
+        self.present_chrome_change()?;
+        Ok(true)
+    }
+
+    /// **The wheel over a recording's speed button steps its speed** (owner's ruling 2026-12-01,
+    /// row 23): one speed a detent, up faster and down slower, stopping at `0.5×` and at `2×` and
+    /// never going round. `surface` is the one the pointer is over and `at` the point; `carry` is
+    /// what the window held of the hand's last turn, taken out by the caller ([`crate::RateCarry`]).
+    /// `true` when the notch was the button's — a fraction carried, or a turn past an end, is
+    /// still the button's and goes nowhere else.
+    pub(in crate::runtime) fn wheel_video_rate(
+        &mut self,
+        surface: PreviewSurface,
+        at: [f32; 2],
+        carry: Option<crate::RateCarry>,
+        arriving: crate::WheelBurst,
+    ) -> Result<bool> {
+        if self.video_rate_button_at(at) != Some(surface) {
+            return Ok(false);
+        }
+        let Some(index) = self.window.video.get(surface).map(|seat| seat.rate_index()) else {
+            return Ok(false);
+        };
+        let steps = crate::RateCarry::notch(
+            carry,
+            &mut self.window.video_rate_carry,
+            surface,
+            arriving,
+            index,
+        );
+        let now = Instant::now();
+        if let Some(seat) = self.window.video.get_mut(surface) {
+            if steps == 0 {
+                seat.acted(now);
+            } else {
+                seat.step_rate(steps, now);
+            }
+        }
         self.refresh_chrome();
         self.present_chrome_change()?;
         Ok(true)
@@ -7177,8 +7326,9 @@ impl<B: Backend> Runtime<'_, B> {
         // **A player's keys, after file travel** (user ruling 2026-08-28;
         // §7.44 ②; T-VIDEO-POINTER-AND-KEYS row 42).
         //
-        // Space, Shift+`←`/`→`, `↑`/`↓`, `M`, Home/End and `,`/`.` reach the
-        // player before document scrolling. Plain horizontal arrows were consumed above,
+        // Space, Shift+`←`/`→`, `↑`/`↓`, `M`, Home/End, `,`/`.` and the speed's
+        // `Shift+.`/`Shift+,`/`Shift+0` (row 23) reach the player before document
+        // scrolling. Plain horizontal arrows were consumed above,
         // including at the ends and while the folder listing is pending.
         //
         // **On whichever surface holds the keyboard**, which is the whole of
@@ -7194,9 +7344,14 @@ impl<B: Backend> Runtime<'_, B> {
             && !self.window.modifiers.super_key()
         {
             let now = Instant::now();
-            let modified = false;
             if let Some(seat) = self.window.video.get_mut(surface)
-                && seat.key_press(&event.logical_key, event.physical_key, modified, now)
+                && seat.key_press(
+                    &event.logical_key,
+                    &event.unmodified_key,
+                    event.physical_key,
+                    self.window.modifiers,
+                    now,
+                )
             {
                 // A key the player took changed playback after any click: a
                 // second press now has nothing of that click's to put back.

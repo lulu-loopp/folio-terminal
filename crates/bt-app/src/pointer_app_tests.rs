@@ -848,7 +848,7 @@ fn a_capture(
 
 /// The layers that took a release before it reached the gesture that owned it
 /// (§3.1 column a), each by the door its press arm calls in `mouse_input`.
-const LAYERS_THAT_ATE_RELEASES: [(&str, &str); 23] = [
+const LAYERS_THAT_ATE_RELEASES: [(&str, &str); 24] = [
     ("the quit card", "self.quit_card_layout()"),
     ("the dirty gate", "self.dirty_gate_layout()"),
     ("the first-run card", "self.first_run_layout()"),
@@ -868,6 +868,7 @@ const LAYERS_THAT_ATE_RELEASES: [(&str, &str); 23] = [
     ("the tab menu", "self.tab_menu_layout()"),
     ("the palette", "self.window.palette_layout.clone()"),
     ("the graph-filter menu", "self.graph_filter_menu_layout()"),
+    ("the speed list", "self.press_video_rate_menu(state,button)"),
     ("the glance card's head", "self.press_file_peek(button)"),
     ("a floating window", "self.press_float(position)"),
     ("the profile menu", "self.profile_menu_layout()"),

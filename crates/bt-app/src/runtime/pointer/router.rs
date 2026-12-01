@@ -200,6 +200,9 @@ pub(crate) enum MenuHit {
     Root(Option<profiles::RootMenuHit>),
     GraphFilter(Option<profiles::GitFilterRow>),
     Preview(Option<profiles::PreviewMenuHit>),
+    /// A recording's speed list, and the row under the point — an index into
+    /// [`crate::video_seat::VIDEO_RATES`].
+    VideoRate(Option<usize>),
 }
 
 /// A surface inside a pane, and its part.
@@ -242,6 +245,7 @@ pub(crate) struct PointerFacts {
     pub(crate) profile_menu: Option<profiles::ProfileMenuLayout>,
     pub(crate) root_menu: Option<profiles::RootMenuLayout>,
     pub(crate) graph_filter_menu: Option<profiles::GitFilterMenuLayout>,
+    pub(crate) video_rate_menu: Option<profiles::RateListLayout>,
     pub(crate) preview_menu: Option<profiles::PreviewMenuLayout>,
     pub(crate) preview_menu_items: Vec<profiles::PreviewMenuItem>,
     /// Every live floating window, **front first** — the order the walk asks
@@ -487,6 +491,13 @@ fn modal_at(
         .and_then(|layout| profiles::git_filter_menu_hit(layout, x, y))
     {
         return menu(MenuHit::GraphFilter(row));
+    }
+    if let Some(row) = facts
+        .video_rate_menu
+        .as_ref()
+        .and_then(|layout| profiles::rate_list_hit(layout, x, y))
+    {
+        return menu(MenuHit::VideoRate(row));
     }
     facts
         .preview_menu
