@@ -1,5 +1,115 @@
 # Releasing
 
+## Two release tiers: quick and full
+
+**From 0.4.12 a release takes one of two tiers** (owner ruling, 2026-12-02:
+fewer tests now and faster iteration, the full gates at key versions, and our
+own copy updated first). Up to 0.4.11 every release ran the whole gate phase —
+the 0.4.10 run-book's G1–G11, which 0.4.11 ran again — and that phase is days
+of guest and Mac time for a release whose changes may be a handful of fixes.
+What made it affordable to cut is that every landing already passes the Mac
+gate and CI before it reaches `main`, so the tree a release is cut from is green
+on both systems; the tiers differ only in what is run on the packaged candidate.
+
+**The tier is decided at the version commit and written at the top of the
+release's run-book, in one line with its reason**, for instance *Tier: quick —
+no change to the updater, the install and uninstall roads, the release tooling
+or the statement format since 0.4.11; macOS package: yes, the put-away fix
+reaches the macOS build*. A release fix landed after the version commit that touches one of
+the full tier's triggers makes the release full, and the line is rewritten.
+
+### The full tier
+
+**Taken by every key version** — 0.5.0, 0.6.0, every version whose minor or
+major number moves — **and by any version that changed, since the last published
+release**: the updater (the check, the Prepare, the applier, the trial and the
+hand-over, on either system); the install and uninstall roads (`uninstall.cmd`,
+`folio --uninstall`, the scoop hooks, the cask's marker and zap); the release
+tooling (`scripts/release/` and the release workflows); or the format of the
+release statement.
+
+It runs the gate phase as 0.4.10 and 0.4.11 ran it, G1–G11: the smoke on both
+clean guests; the update roads — the candidate's own updater into a rehearsal
+successor with the statement's refusal rows, and the published releases into
+the candidate; the release's checklist of what is new; the lockdown,
+load and scoop rows; the once-per-release ignored probes on the build machine;
+the Mac signing; the Mac rehearsal; the clean-user pass; and the gate report,
+every row with its verdict and the evidence that decided it.
+
+### The quick tier
+
+**The default from 0.4.12.** Its rows have stable names, so that a run-book cites
+them rather than describing them again:
+
+| row | what | where | time |
+| --- | --- | --- | --- |
+| **Q1** archive smoke | `smoke.ps1 -ArchiveOnly` over the packaged candidate: the archive's entries against the release manifest its own `folio.exe` carries; nothing is started | the release machine | about 10 min |
+| **Q2** update road | on one clean Windows guest, the previous published release installed from its published bytes (`install-candidate.ps1`); the candidate offered to it through a local feed carrying the candidate's signed statement (`--update-feed`); downloaded, the statement verified, applied, restarted, the trial committed and handed over (`run-row.ps1`, row `happy`); then the rollback road once (row `rollback`): the trial ended, the previous release back with its card | a clean guest | about 1 h |
+| **Q3** publish | **Making the release page** and **the release order**, below, unchanged | the release machine | — |
+
+**Q2 is never skipped.** A release whose updater cannot take the next one
+cannot be repaired from outside: 0.4.8's copies, whose signing certificate was
+revoked after publication, refuse every update, nothing published since can
+change that, and their readers move only by downloading by hand. The full tier
+runs the same road too, before publication.
+
+Nothing else of G1–G11 runs in the quick tier: no release checklist, no second
+guest, no lockdown, load or scoop rows, no Mac rehearsal.
+
+**The Mac package is built, signed and notarised only when it is needed**: at a
+key version, or when the changes since the last release that carried a Mac
+package reach the macOS build — code only macOS compiles, or shared code whose
+change a Mac copy would see. A change confined to Windows-only code does not.
+Otherwise the release ships Windows only and the Mac stays on the last Mac
+package: the page carries the Windows lane's four files and the statement pair,
+six in all, with no `SHA256SUMS-macos.txt`; the statement lists the
+`windows-x64` asset and its members alone, which its grammar accepts (it is what
+`release-statement.ps1 -WindowsOnly` writes for a rehearsal feed today); and the
+cask in the tap keeps naming the last Mac package.
+
+**That is not yet what the shipped copies and the release tools do, so until
+0.4.12's plan has settled the following, every release carries a Mac package**:
+
+1. **The update check offers by tag alone.** It reads the newest `tag_name` from
+   the releases list, and a Mac copy's eligibility asks nothing about the
+   release's files. A Windows-only version would be offered to every Mac copy
+   that updates itself: from 0.4.10 the Prepare stops on *The update is not
+   vouched for.* (the statement lists no `macos-arm64` file), and earlier copies,
+   which name the image and `SHA256SUMS-macos.txt` from the tag, stop at the
+   download. The check has to offer only a release that carries this
+   platform's file; and the Mac copies that predate that change will still be
+   offered a Windows-only release and fail, which nothing published can change.
+2. **`/releases/latest/download/Folio-macos-arm64.dmg` resolves on the release
+   GitHub calls latest**, so a Windows-only latest answers 404 there, and the
+   product page, which takes the newest release, loses its Mac download the
+   same way.
+3. **The tools assume both halves.** `release-statement.ps1` refuses a page
+   without the image unless given `-WindowsOnly`, which is documented as a
+   rehearsal switch; `update-manifests.ps1 -FromRelease` reads
+   `SHA256SUMS-macos.txt` and renders the cask with the bucket, so it cannot run
+   over a page without one; and **Release note shape** puts both assets on the
+   download line.
+
+Two more items are open for the same plan. **Q2's feed**: `make-feed.ps1`
+refuses a successor whose patch number is below 1000, the mark of a rehearsal
+version, so the candidate itself needs a road into a local feed — for instance
+a feed made from the signed release directory, whose statement is the one the
+page will carry. **What Q2 covers**: the previous release's Prepare, and the
+candidate's trial, commit, hand-over and rollback; the candidate's own Prepare
+is first used by the next release's Q2, after it has shipped, where the full
+tier's G3 runs it before.
+
+### Our own copy first, in both tiers
+
+**Once the candidate is packaged and its statement signed, it is installed on
+the owner's own machine and used for a day or two before it is published.** A
+one-command script backs up the copy that is there and copies the archive's
+members over it; the owner runs it after quitting Folio. The gates run
+meanwhile, and publication waits for both: the gates' verdict, and the owner's
+word after those days. A fault found in them is a release fix — a new candidate,
+which runs its tier's rows again. The script is not in the repository yet; it
+is owed by 0.4.12's plan.
+
 ## The tag
 
 `v<version>` or `v<version>-preview`, and the version is the one in
