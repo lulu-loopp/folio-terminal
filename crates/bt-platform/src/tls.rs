@@ -239,15 +239,24 @@ impl fmt::Display for TlsError {
 
 impl std::error::Error for TlsError {}
 
-impl From<TlsError> for io::Error {
-    fn from(error: TlsError) -> Self {
-        let kind = match error {
+impl TlsError {
+    /// **The error as `std::io` reads it**: a timeout keeps `TimedOut`, a closed
+    /// connection is `UnexpectedEof`, no TLS is `Unsupported`, the rest `Other`, and
+    /// the `TlsError` rides inside with its words.
+    ///
+    /// A method rather than `From<TlsError> for io::Error`: an impl of a foreign trait
+    /// on `io::Error` belongs, to the native-labels guard, to every body that names an
+    /// `Error` — every menu and dialog's among them — and would carry this error's
+    /// words into their reach (`docs/ARCHITECTURE-GUARDS.md`, "Native labels").
+    #[must_use]
+    pub fn into_io_error(self) -> io::Error {
+        let kind = match self {
             TlsError::TimedOut(_) => io::ErrorKind::TimedOut,
             TlsError::Closed(_) => io::ErrorKind::UnexpectedEof,
             TlsError::Unsupported => io::ErrorKind::Unsupported,
             _ => io::ErrorKind::Other,
         };
-        Self::new(kind, error)
+        io::Error::new(kind, self)
     }
 }
 
@@ -285,7 +294,7 @@ impl io::Read for TlsPlaintext {
 impl io::BufRead for TlsPlaintext {
     fn fill_buf(&mut self) -> io::Result<&[u8]> {
         if let Some(error) = &self.broken {
-            return Err(error.clone().into());
+            return Err(error.clone().into_io_error());
         }
         if self.start == self.buffer.len() {
             self.buffer.clear();
@@ -293,7 +302,7 @@ impl io::BufRead for TlsPlaintext {
             let mut chunk = vec![0u8; PLAINTEXT_CEILING];
             match self.plain.read(&mut chunk) {
                 Ok(count) => self.buffer.extend_from_slice(&chunk[..count]),
-                Err(error) => return Err(self.fail(error).into()),
+                Err(error) => return Err(self.fail(error).into_io_error()),
             }
         }
         Ok(&self.buffer[self.start..])
@@ -307,11 +316,11 @@ impl io::BufRead for TlsPlaintext {
 impl io::Write for TlsPlaintext {
     fn write(&mut self, data: &[u8]) -> io::Result<usize> {
         if let Some(error) = &self.broken {
-            return Err(error.clone().into());
+            return Err(error.clone().into_io_error());
         }
         match self.plain.write_all(data) {
             Ok(()) => Ok(data.len()),
-            Err(error) => Err(self.fail(error).into()),
+            Err(error) => Err(self.fail(error).into_io_error()),
         }
     }
 
@@ -452,13 +461,13 @@ impl TlsStream {
 
 impl io::Read for TlsStream {
     fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
-        Ok(Self::read(self, out)?)
+        Self::read(self, out).map_err(TlsError::into_io_error)
     }
 }
 
 impl io::Write for TlsStream {
     fn write(&mut self, data: &[u8]) -> io::Result<usize> {
-        self.write_all(data)?;
+        self.write_all(data).map_err(TlsError::into_io_error)?;
         Ok(data.len())
     }
 
@@ -476,7 +485,7 @@ pub(crate) struct TlsDeadline {
 }
 
 impl TlsDeadline {
-    pub(crate) fn after(length: Duration, phase: TlsPhase) -> Self {
+    pub(crate) fn ending_after(length: Duration, phase: TlsPhase) -> Self {
         Self {
             at: std::time::Instant::now() + length,
             phase,

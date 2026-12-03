@@ -403,7 +403,7 @@ impl Plain {
         if self.upgrade {
             self.refuse_early_bytes()?;
         }
-        let deadline = TlsDeadline::after(self.timeouts.handshake, TlsPhase::Handshake);
+        let deadline = TlsDeadline::ending_after(self.timeouts.handshake, TlsPhase::Handshake);
         let host = wide(&self.host);
         let credentials = acquire(SECPKG_CRED_OUTBOUND, &mut [])?;
         let (context, leftover) =
@@ -1171,7 +1171,7 @@ pub(crate) mod server {
         wait: Duration,
     ) -> Result<Accepted, TlsError> {
         let credentials = acquire(SECPKG_CRED_INBOUND, &mut [certificate])?;
-        let deadline = TlsDeadline::after(wait, TlsPhase::Handshake);
+        let deadline = TlsDeadline::ending_after(wait, TlsPhase::Handshake);
         let mut context = Context::default();
         let mut inbound = Vec::new();
         let mut first = true;

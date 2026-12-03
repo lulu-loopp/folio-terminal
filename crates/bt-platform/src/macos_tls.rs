@@ -862,7 +862,7 @@ impl Plain {
     /// **Let TLS start** (an upgrade's framer passes through, unless the server spoke
     /// out of turn), then wait for the handshake and the certificate check.
     pub(crate) fn secure(self) -> Result<Session, TlsError> {
-        let deadline = TlsDeadline::after(self.timeouts.handshake, TlsPhase::Handshake);
+        let deadline = TlsDeadline::ending_after(self.timeouts.handshake, TlsPhase::Handshake);
         let upgrading = self.shared.state().framer.is_some();
         if upgrading {
             let framer = self.framer()?;

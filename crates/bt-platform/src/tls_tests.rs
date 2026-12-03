@@ -13,14 +13,14 @@ use super::{TlsError, TlsPeer, TlsPhase, TlsStream, TlsTimeouts, TlsTrust};
 /// The error a socket's failure becomes when it is read through `std::io`.
 #[test]
 fn an_error_read_through_std_io_keeps_its_kind_and_its_words() {
-    let timed_out: std::io::Error = TlsError::TimedOut(TlsPhase::Read).into();
+    let timed_out = TlsError::TimedOut(TlsPhase::Read).into_io_error();
     assert_eq!(timed_out.kind(), std::io::ErrorKind::TimedOut);
-    let closed: std::io::Error = TlsError::Closed(TlsPhase::Read).into();
+    let closed = TlsError::Closed(TlsPhase::Read).into_io_error();
     assert_eq!(closed.kind(), std::io::ErrorKind::UnexpectedEof);
-    let refused: std::io::Error = TlsError::CertificateRefused {
+    let refused = TlsError::CertificateRefused {
         reason: "untrusted".to_owned(),
     }
-    .into();
+    .into_io_error();
     assert_eq!(refused.kind(), std::io::ErrorKind::Other);
     assert_eq!(
         refused.to_string(),
