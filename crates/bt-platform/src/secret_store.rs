@@ -56,6 +56,7 @@ mod arm;
 mod arm {
     //! No secret store off Windows and macOS: every call is refused by name.
     use super::{SecretError, SecretKey, SecretValue, SecretsCleared};
+    use crate::admission::WorkerCtx;
     use std::path::Path;
 
     pub(super) struct Place;
@@ -67,26 +68,38 @@ mod arm {
 
         pub(super) fn store(
             &self,
+            _worker: &WorkerCtx,
             _key: &SecretKey,
             _value: &SecretValue,
         ) -> Result<(), SecretError> {
             Err(SecretError::Unsupported)
         }
 
-        pub(super) fn fetch(&self, _key: &SecretKey) -> Result<Option<SecretValue>, SecretError> {
+        pub(super) fn fetch(
+            &self,
+            _worker: &WorkerCtx,
+            _key: &SecretKey,
+        ) -> Result<Option<SecretValue>, SecretError> {
             Err(SecretError::Unsupported)
         }
 
-        pub(super) fn delete(&self, _key: &SecretKey) -> Result<bool, SecretError> {
+        pub(super) fn delete(
+            &self,
+            _worker: &WorkerCtx,
+            _key: &SecretKey,
+        ) -> Result<bool, SecretError> {
             Err(SecretError::Unsupported)
         }
 
-        pub(super) fn stored_keys(&self) -> Result<Vec<SecretKey>, SecretError> {
+        pub(super) fn stored_keys(
+            &self,
+            _worker: &WorkerCtx,
+        ) -> Result<Vec<SecretKey>, SecretError> {
             Err(SecretError::Unsupported)
         }
 
         /// Nothing was ever stored here, so nothing is left to remove.
-        pub(super) fn clear(&self) -> Result<SecretsCleared, SecretError> {
+        pub(super) fn clear(&self, _worker: &WorkerCtx) -> Result<SecretsCleared, SecretError> {
             Ok(SecretsCleared::default())
         }
     }
@@ -426,7 +439,7 @@ impl SecretStore {
     /// Windows and macOS; [`SecretError::Refused`] with the system's reason.
     pub fn store_secret(
         &self,
-        _worker: &WorkerCtx,
+        worker: &WorkerCtx,
         key: &SecretKey,
         value: &SecretValue,
     ) -> Result<(), SecretError> {
@@ -436,7 +449,7 @@ impl SecretStore {
                 bytes: value.len(),
             });
         }
-        self.place.store(key, value)
+        self.place.store(worker, key, value)
     }
 
     /// The value stored under `key`, or `None` when there is none.
@@ -447,26 +460,26 @@ impl SecretStore {
     /// key, on macOS a person who declined the system's prompt.
     pub fn fetch_secret(
         &self,
-        _worker: &WorkerCtx,
+        worker: &WorkerCtx,
         key: &SecretKey,
     ) -> Result<Option<SecretValue>, SecretError> {
-        self.place.fetch(key)
+        self.place.fetch(worker, key)
     }
 
     /// Delete the value stored under `key`: `true` when there was one.
     ///
     /// # Errors
     /// As [`Self::fetch_secret`].
-    pub fn delete_secret(&self, _worker: &WorkerCtx, key: &SecretKey) -> Result<bool, SecretError> {
-        self.place.delete(key)
+    pub fn delete_secret(&self, worker: &WorkerCtx, key: &SecretKey) -> Result<bool, SecretError> {
+        self.place.delete(worker, key)
     }
 
     /// Every key a value is stored under, sorted.
     ///
     /// # Errors
     /// As [`Self::fetch_secret`].
-    pub fn secret_keys(&self, _worker: &WorkerCtx) -> Result<Vec<SecretKey>, SecretError> {
-        let mut keys = self.place.stored_keys()?;
+    pub fn secret_keys(&self, worker: &WorkerCtx) -> Result<Vec<SecretKey>, SecretError> {
+        let mut keys = self.place.stored_keys(worker)?;
         keys.sort();
         Ok(keys)
     }
@@ -480,7 +493,7 @@ impl SecretStore {
     /// [`SecretError::Refused`] when the store cannot be listed (on Windows, a `secrets` that is
     /// a link or not a folder is refused rather than followed); each value's own refusal is its
     /// entry's.
-    pub fn clear_secrets(&self, _worker: &WorkerCtx) -> Result<SecretsCleared, SecretError> {
-        self.place.clear()
+    pub fn clear_secrets(&self, worker: &WorkerCtx) -> Result<SecretsCleared, SecretError> {
+        self.place.clear(worker)
     }
 }

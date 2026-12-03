@@ -9,6 +9,7 @@
 use super::{
     SECRETS_FOLDER, STAGING_KIND, SecretError, SecretKey, SecretStep, SecretValue, SecretsCleared,
 };
+use crate::admission::WorkerCtx;
 use std::{
     fs, io,
     io::Write,
@@ -39,7 +40,12 @@ impl Place {
         self.folder.join(key.file_name())
     }
 
-    pub(super) fn store(&self, key: &SecretKey, value: &SecretValue) -> Result<(), SecretError> {
+    pub(super) fn store(
+        &self,
+        worker: &WorkerCtx,
+        key: &SecretKey,
+        value: &SecretValue,
+    ) -> Result<(), SecretError> {
         let refused = |reason: &dyn std::fmt::Display| {
             SecretError::refused(Some(key), SecretStep::Store, reason)
         };
@@ -49,7 +55,8 @@ impl Place {
         let target = self.blob_path(key);
         let staging = crate::file_replace::sibling_path(&target, STAGING_KIND)
             .map_err(|error| refused(&on(&target, &error)))?;
-        let written = write_new(&staging, &blob).and_then(|()| fs::rename(&staging, &target));
+        let written =
+            write_new(worker, &staging, &blob).and_then(|()| fs::rename(&staging, &target));
         if let Err(error) = written {
             let _ = fs::remove_file(&staging);
             return Err(refused(&on(&target, &error)));
@@ -57,7 +64,11 @@ impl Place {
         Ok(())
     }
 
-    pub(super) fn fetch(&self, key: &SecretKey) -> Result<Option<SecretValue>, SecretError> {
+    pub(super) fn fetch(
+        &self,
+        _worker: &WorkerCtx,
+        key: &SecretKey,
+    ) -> Result<Option<SecretValue>, SecretError> {
         let path = self.blob_path(key);
         let blob = match fs::read(&path) {
             Ok(blob) => blob,
@@ -75,7 +86,7 @@ impl Place {
             .map_err(|reason| SecretError::refused(Some(key), SecretStep::Fetch, reason))
     }
 
-    pub(super) fn delete(&self, key: &SecretKey) -> Result<bool, SecretError> {
+    pub(super) fn delete(&self, _worker: &WorkerCtx, key: &SecretKey) -> Result<bool, SecretError> {
         let path = self.blob_path(key);
         match fs::remove_file(&path) {
             Ok(()) => Ok(true),
@@ -88,18 +99,18 @@ impl Place {
         }
     }
 
-    pub(super) fn stored_keys(&self) -> Result<Vec<SecretKey>, SecretError> {
+    pub(super) fn stored_keys(&self, worker: &WorkerCtx) -> Result<Vec<SecretKey>, SecretError> {
         Ok(self
-            .entries(SecretStep::List)?
+            .entries(worker, SecretStep::List)?
             .into_iter()
             .filter(|(_, _, file)| *file)
             .filter_map(|(name, _, _)| SecretKey::of_file_name(&name))
             .collect())
     }
 
-    pub(super) fn clear(&self) -> Result<SecretsCleared, SecretError> {
+    pub(super) fn clear(&self, worker: &WorkerCtx) -> Result<SecretsCleared, SecretError> {
         let mut cleared = SecretsCleared::default();
-        for (name, path, file) in self.entries(SecretStep::Clear)? {
+        for (name, path, file) in self.entries(worker, SecretStep::Clear)? {
             let key = SecretKey::of_file_name(&name);
             if !file || (key.is_none() && !SecretKey::is_staging_name(&name)) {
                 cleared.left.push(path);
@@ -131,7 +142,11 @@ impl Place {
 
     /// The folder's entries — name, path, and whether it is a plain file (not a folder, not a
     /// link) — or none when the folder is not there.
-    fn entries(&self, step: SecretStep) -> Result<Vec<(String, PathBuf, bool)>, SecretError> {
+    fn entries(
+        &self,
+        _worker: &WorkerCtx,
+        step: SecretStep,
+    ) -> Result<Vec<(String, PathBuf, bool)>, SecretError> {
         let refused =
             |error: &io::Error, path: &Path| SecretError::refused(None, step, on(path, error));
         if !self.refuse_a_linked_folder(None, step)? {
@@ -176,7 +191,7 @@ fn on(path: &Path, error: &io::Error) -> String {
 
 /// Write `bytes` to a new file at `path`, flushed to the disk before the rename that puts it in
 /// place.
-fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
+fn write_new(_worker: &WorkerCtx, path: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut file = fs::OpenOptions::new()
         .write(true)
         .create_new(true)

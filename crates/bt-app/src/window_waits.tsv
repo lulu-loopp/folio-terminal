@@ -74,6 +74,9 @@
 ## here is refused, and so is a listed one that is gone; counts taken from the code (A1e).
 ## Windows's undocumented `MessageBoxTimeoutW` has no `windows` 0.62.2 binding, so
 ## `windows_impl::message_box` owns its one narrow declaration and link attribute.
+## 2026-12-03, 0.5.0 ticket T-05-SECRET-STORE: `secret_store::arm` (the macOS arm, `macos_keychain.rs`)
+## declares Security.framework's `SecItem*`/`SecAccessCreate` and CoreFoundation's dictionary, array,
+## data and string calls in its own two `extern` blocks, because no package in the lock file binds them.
 ## 2026-11-04, 0.4.10 plan row 17: `macos_app::the_quit_events_reason` sends the one
 ## `attributeDescriptorForKeyword:` by name, because `objc2-foundation` 0.3.2 types it only behind
 ## `objc2-core-services`, a package no other item needs; its other three calls are typed.
@@ -294,6 +297,9 @@ bt-platform	[unix]	crate::instance::sweep_stale_claims_in	std::fs::read_dir 1	wo
 bt-platform	[windows]	crate::windows_impl::program_path_directory	std::fs::metadata 1, windows::Win32::Storage::FileSystem::GetDriveTypeW 1	worker-door-body	WorkerCtx	
 bt-platform	[windows]	crate::windows_impl::DirWatchSet::enlist	std::sync::mpsc::Receiver::recv 1	worker-door-body	WorkerCtx	
 bt-platform	[windows]	crate::windows_impl::DirWatchSet::retire_within	std::thread::JoinHandle::join 1	worker-door-body	WorkerCtx	
+bt-platform	[windows]	crate::secret_store::arm::Place::store	std::fs::create_dir_all 1, std::fs::rename 1	worker-door-body	WorkerCtx	
+bt-platform	[windows]	crate::secret_store::arm::write_new	std::fs::File::sync_all 1	worker-door-body	WorkerCtx	
+bt-platform	[windows]	crate::secret_store::arm::Place::entries	std::fs::read_dir 1	worker-door-body	WorkerCtx	
 bt-platform	[windows]	crate::video::shutdown_media_session	std::sync::Condvar::wait_timeout 1	owner-door-body	WaitToken	MediaQuiet
 bt-platform	[target_os = "macos"]	crate::macos_impl::program_path_directory_in	std::fs::metadata 1	worker-door-body	WorkerCtx	
 bt-platform	[target_os = "macos"]	crate::macos_watch::DirWatchSet::enlist	std::sync::mpsc::Receiver::recv 1	worker-door-body	WorkerCtx	
@@ -326,6 +332,7 @@ construct	owner	count
 #[link]	bt-platform crate::macos_dialogs	1
 #[link]	bt-platform crate::macos_impl	1
 #[link]	bt-platform crate::macos_watch	1
+#[link]	bt-platform crate::secret_store::arm	2
 #[link]	bt-platform crate::windows_impl::message_box	1
 extern block	bt-platform crate::hotkey::macos_hotkey	1
 extern block	bt-platform crate::launch_pipe::peer_executable	1
@@ -334,6 +341,7 @@ extern block	bt-platform crate::macos_app	1
 extern block	bt-platform crate::macos_dialogs	1
 extern block	bt-platform crate::macos_impl	1
 extern block	bt-platform crate::macos_watch	1
+extern block	bt-platform crate::secret_store::arm	2
 extern block	bt-platform crate::windows_impl::message_box	1
 msg_send!	bt-platform crate::http::DownloadTransport::new	1
 msg_send!	bt-platform crate::http::Transport::new	1

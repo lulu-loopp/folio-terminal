@@ -10,6 +10,7 @@
 //! the lock file binds them.
 
 use super::{KEYCHAIN_SERVICE, SecretError, SecretKey, SecretStep, SecretValue, SecretsCleared};
+use crate::admission::WorkerCtx;
 use std::{
     ffi::{c_char, c_void},
     path::Path,
@@ -262,7 +263,12 @@ impl Place {
         })
     }
 
-    pub(super) fn store(&self, key: &SecretKey, value: &SecretValue) -> Result<(), SecretError> {
+    pub(super) fn store(
+        &self,
+        _worker: &WorkerCtx,
+        key: &SecretKey,
+        value: &SecretValue,
+    ) -> Result<(), SecretError> {
         let refused =
             |status| SecretError::refused(Some(key), SecretStep::Store, status_words(status));
         let service = keychain_string(KEYCHAIN_SERVICE);
@@ -324,7 +330,11 @@ impl Place {
         }
     }
 
-    pub(super) fn fetch(&self, key: &SecretKey) -> Result<Option<SecretValue>, SecretError> {
+    pub(super) fn fetch(
+        &self,
+        _worker: &WorkerCtx,
+        key: &SecretKey,
+    ) -> Result<Option<SecretValue>, SecretError> {
         let service = keychain_string(KEYCHAIN_SERVICE);
         let account = keychain_string(&key.to_string());
         let list = self.search_list();
@@ -370,7 +380,7 @@ impl Place {
         }
     }
 
-    pub(super) fn delete(&self, key: &SecretKey) -> Result<bool, SecretError> {
+    pub(super) fn delete(&self, _worker: &WorkerCtx, key: &SecretKey) -> Result<bool, SecretError> {
         self.delete_account(&key.to_string()).map_err(|status| {
             SecretError::refused(Some(key), SecretStep::Delete, status_words(status))
         })
@@ -434,7 +444,7 @@ impl Place {
         Ok(accounts)
     }
 
-    pub(super) fn stored_keys(&self) -> Result<Vec<SecretKey>, SecretError> {
+    pub(super) fn stored_keys(&self, _worker: &WorkerCtx) -> Result<Vec<SecretKey>, SecretError> {
         Ok(self
             .accounts(SecretStep::List)?
             .iter()
@@ -443,7 +453,7 @@ impl Place {
     }
 
     /// Every item under the service, whatever its account: the service is Folio's alone.
-    pub(super) fn clear(&self) -> Result<SecretsCleared, SecretError> {
+    pub(super) fn clear(&self, _worker: &WorkerCtx) -> Result<SecretsCleared, SecretError> {
         let mut cleared = SecretsCleared::default();
         let mut accounts = self.accounts(SecretStep::Clear)?;
         accounts.sort();
