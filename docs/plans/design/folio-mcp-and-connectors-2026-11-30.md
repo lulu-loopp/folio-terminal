@@ -851,7 +851,10 @@ project scope, user scope, then plugins and claude.ai connectors, with the
 whole entry taken from one source and no fields merged across scopes; so a
 local-scope (project-private) entry named `folio` wins over Folio's
 user-scope one, which is the shadowing case V9b reports. That wording came
-from a summary of a truncated page and is re-read at T6's ticket. Pinned again
+from a summary of a truncated page; it was re-read from the whole page on
+2026-12-03 and stands (`docs/plans/agents/mcp-registration-survey-2026-12-03.md`
+§1, which also records what an *always* answer in Codex writes into Folio's
+table, §2). Pinned again
 at T6's ticket, per vendor release: these facts, and when an added entry is
 read by an agent already running (both spikes saw the server started at
 session start; neither tested a reload).
@@ -1150,3 +1153,9 @@ Code's scope and precedence wording, re-read from the full page; when an
 agent already running reads an added entry; whether Codex's interactive screen
 asks anything at first use; each fact pinned again for the releases T6 ships
 against (§7).
+**2026-12-03**: the registration survey
+(`docs/plans/agents/mcp-registration-survey-2026-12-03.md`) re-read the scope
+wording (unchanged), found that Codex asks no question about the server and
+asks per tool call by the tool's annotations, and set the oldest releases
+(Claude Code 1.0.6, Codex 0.47.0); when a running agent reads an added entry
+is still unknown for both and is measured by T6's evidence run.

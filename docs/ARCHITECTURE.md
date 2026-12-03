@@ -2439,7 +2439,7 @@ generator plus a diff gate.
 ## 9. Configuration entrances
 
 Three today, each individually documented and with no cross-reference between
-them. **A configuration fact declares which entrance it uses.** They are
+them, and a fourth, the tool face, designed for 0.5.0 (its row is the table's last). **A configuration fact declares which entrance it uses.** They are
 different kinds of input, and a universal "CLI beats environment beats file"
 ladder would be wrong.
 
@@ -2448,6 +2448,7 @@ ladder would be wrong.
 | `settings.json`, `profiles.json`, `keybindings.json`, `pins` — `bt-app::persist::SettingsStore`, `SettingsV1`, `SETTINGS_MIGRATIONS`, `ProfilesStore`, `PinsStore` | the person using Folio | durable preferences | yes, with forward-only migrations | **one discipline for all four** (design note `settings-reread-2026-10-11.md`; owner ruling Q3, 2026-10-11): the named storage watch stamps a document, `advance_storage_watch` asks the storage worker to re-read it behind the folder's one quiet window, its bytes are compared with the store's revision, every write is conditional on that revision, and a file that changed is merged three ways against it. `settings.json` merges field by field (`settings_merge`) and each value the file gave goes through its row's own apply function; `keybindings.json` merges by action, then by chord (`keybindings_merge`), and the one shortcut table is rebuilt from this build's defaults and the merged departures by the two-pass reader; `profiles.json` merges by row in force, by field and by a total order (`profiles_merge`), reading each side as the installer does, and its merged table is installed after the fold (the installer, which follows the editor by its id and re-points no pane); the pins merge by identity and by key (`pins_merge`), the menus derived from them after (`table_merge`) |
 | CLI flags — `bt-app::cli::parse`, `CliRequest` | whoever launches this run, including Explorer and another Folio | per-launch placement and the six doors of §2.1 | no | none; consumed once |
 | `BT_*` environment variables — `docs/BT-ENVIRONMENT.md` | someone diagnosing this build | diagnostics only | no | read where used |
+| the tool face (0.5.0) — `folio <verb>` from a pane's shell and `folio mcp`, which an agent starts from Folio's entry in its configuration; both adapters of one domain API (plan rows T1, MC1) | an agent, or a script, running in a Folio pane and presenting that pane's tool credential (T2) | domain queries and commands, each answered against current state; **never a preference**, and never a flag that changes how Folio runs | **nothing from a call's own input.** What the tool face leads to is recorded only by the person's own answer: an *Always allow* in `grants.json` (C5), Folio's entry in each agent's own configuration file (T6, from Settings ▸ Agents or a card), and the connectors' accounts and hosted servers (MC2); an *Allow* for one call or one run is held in memory and ends with it | none: every call is answered against the state at that call, so a revoke or a removed entry holds from the next call Folio admits |
 
 **The export is not a fourth entrance.** `Settings > About > Export…` writes
 `settings.json`, `profiles.json`, `keybindings.json` and the reader's scheme files
@@ -2473,6 +2474,40 @@ its first flag. An outward interface that accumulates flags by accretion will
 drift from the in-app settings: the four hand-editable documents drifted into two
 reload disciplines, and bringing them back under the one in this table took a
 design note and its tickets (`settings-reread-2026-10-11.md`).
+
+**The fourth row** (2026-12-03; plan row A6, ledger row D-9). It is the tool
+face's design note's draft (TF §5, the coordinator's records), changed in one
+cell: TF §5 said grants live in memory, after its Q3 ("no persistent grants");
+the grant door's *Always allow* (C5; the owner's rulings of 2026-11-03 and
+2026-11-30, Q35) records an answer in `grants.json` until it is revoked, so the
+row says what is recorded and by whom. A call still persists nothing of its
+own: the agent asks, and only the person's answer, on a card or in Settings ▸
+Agents, writes a record. `grants.json` and the connectors' records are
+therefore Folio's records, not a fifth entrance: nobody edits them by hand, and
+no flag or variable sets them. Settings ▸ Agents' own switches (the master
+switch *Signed-in profiles are always allowed*, which hosted servers the person
+trusts) are the person's preferences, so they take the first row's reload
+discipline wherever V9b stores them, and the tool face never sets them. The
+variables a pane carries for the tool face (`FOLIO_TOOL_CAP`,
+`FOLIO_TOOL_PIPE`) are the credential and the address the pane was given, read
+by `folio` itself, not a configuration a person sets; they are not `BT_*`
+diagnostics either.
+
+**The preference "allow external programs to control Folio" is not in
+0.5.0.** TF §5 named it as the tool face's one related preference, a
+`settings.json` row. 0.5.0 does not add it, for three reasons. Registration is
+per agent and removable (V9b), so the agents the person has not given Folio's
+entry have no MCP route to Folio at all. What a registered agent can reach
+beyond its own tab is asked on a card and listed under *Authorised* with
+Revoke (C5), so a global switch would be a third way to say what those two
+already say. And its words promise a boundary Folio does not keep: the
+credential is a bearer, and any program of the same user running in a Folio
+pane reaches the tool face as that pane does (the MCP note §2, §5), so "allow
+external programs" would read as a barrier it is not (WB §6). What it would
+still add is one switch that stops the `folio <verb>` calls of every pane at
+once; if the owner wants that, it is a `settings.json` row with the first
+row's discipline, read by the tool endpoint at each call and named for what it
+does ("Agents can use Folio's tools"), not for a barrier.
 
 ---
 

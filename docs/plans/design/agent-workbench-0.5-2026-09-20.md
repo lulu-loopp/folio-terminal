@@ -541,7 +541,7 @@ Also ruled by the owner and folded in without further argument: Claude's orange 
 
 ## 13. Revision 4 — two more reviews, a survey, and the owner's rulings (this section rules over §12 and §11 where they differ)
 
-Sources, all in the repository: Codex's and Kimi's adversarial reviews of revision 3 (`docs/plans/review/agent-workbench-0.5-review3-{codex,kimi}-2026-09-20.md`, 22 findings each), their triage against the code (`…-review3-triage-2026-09-20.md`: 44 findings → 27 issues → 7 rules; its §B lists where the reviewers were wrong), and the survey of terminal agents (`docs/plans/agents/agent-survey-2026-09-20.md`).
+Sources, all in the repository: Codex's and Kimi's adversarial reviews of revision 3 (`docs/plans/review/agent-workbench-0.5-review3-{codex,kimi}-2026-09-20.md`, 22 findings each), their triage against the code (`…-review3-triage-2026-09-20.md`: 44 findings → 27 issues → 7 rules; its §B lists where the reviewers were wrong), and the survey of terminal agents (`docs/plans/agents/agent-survey-2026-09-20.md`, replaced on 2026-12-03 by `docs/plans/agents/agent-coverage-survey-2026-09-22.md` and kept in the history).
 
 ### 13.1 Corrections of fact
 
