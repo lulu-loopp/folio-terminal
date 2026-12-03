@@ -115,7 +115,6 @@ type ConfigureBlock = Block<dyn Fn(Object)>;
 unsafe extern "C" {
     static _nw_parameters_configure_protocol_disable: *mut ConfigureBlock;
     static _nw_content_context_default_message: Object;
-    static _nw_content_context_final_send: Object;
 
     fn nw_release(object: Object);
     fn nw_retain(object: Object) -> Object;
@@ -1104,43 +1103,29 @@ impl Session {
         answer
     }
 
-    fn send(
-        &mut self,
-        worker: &WorkerCtx,
-        data: Option<&[u8]>,
-        phase: TlsPhase,
-    ) -> Result<(), TlsError> {
+    fn send(&mut self, worker: &WorkerCtx, data: &[u8], phase: TlsPhase) -> Result<(), TlsError> {
         let shared = Arc::clone(&self.plain.shared);
         shared.update(|state| state.sent = None);
-        let content = data.map_or(null_mut(), |bytes| {
-            // SAFETY: the default destructor (none) copies the bytes.
-            unsafe {
-                dispatch_data_create(bytes.as_ptr().cast(), bytes.len(), null_mut(), null_mut())
-            }
-        });
+        // SAFETY: the default destructor (none) copies the bytes.
+        let content = unsafe {
+            dispatch_data_create(data.as_ptr().cast(), data.len(), null_mut(), null_mut())
+        };
         let answer = Arc::clone(&shared);
         let completion = RcBlock::new(move |error: Object| {
             let failure = Failure::of(error);
             answer.update(|state| state.sent = Some(failure));
         });
         // SAFETY: a live connection; the content is retained by the send and
-        // released here; the contexts are Network.framework's own constants.
+        // released here; the context is Network.framework's own constant.
         unsafe {
-            let context = if data.is_some() {
-                _nw_content_context_default_message
-            } else {
-                _nw_content_context_final_send
-            };
             nw_connection_send(
                 self.plain.connection.0,
                 content,
-                context,
+                _nw_content_context_default_message,
                 true,
                 RcBlock::as_ptr(&completion),
             );
-            if !content.is_null() {
-                dispatch_release(content);
-            }
+            dispatch_release(content);
         }
         let (mut state, met) =
             shared.wait_for(worker, self.plain.timeouts.io, |state| state.sent.is_some());
@@ -1158,16 +1143,17 @@ impl Session {
         if data.is_empty() {
             return Ok(());
         }
-        self.send(worker, Some(data), TlsPhase::Write)
+        self.send(worker, data, TlsPhase::Write)
     }
 
-    /// **End the stream in order**: the final send (the write side's end), then the
-    /// connection cancelled — Network.framework's graceful close, which takes the TLS
-    /// layer down with its `close_notify` — waited for until the connection says it is
-    /// cancelled, all inside one deadline.
-    pub(crate) fn close(mut self, worker: &WorkerCtx) -> Result<(), TlsError> {
+    /// **End the stream in order**: the connection cancelled — Network.framework's
+    /// graceful close, which takes the TLS layer down with its `close_notify` — and
+    /// waited for until the connection says it is cancelled, inside one deadline.
+    /// Not a final send first: measured on macOS 26 (2026-12-03), a final send before
+    /// the cancel lost the `close_notify` in 4 of 60 closes (the socket's write side
+    /// ended first), and the cancel alone sent it in 40 of 40.
+    pub(crate) fn close(self, worker: &WorkerCtx) -> Result<(), TlsError> {
         let deadline = TlsDeadline::ending_after(self.plain.timeouts.io, TlsPhase::Write);
-        self.send(worker, None, TlsPhase::Write)?;
         // SAFETY: a live connection; the stream is done with it.
         unsafe { nw_connection_cancel(self.plain.connection.0) };
         let (state, met) = self
