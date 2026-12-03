@@ -344,6 +344,14 @@ The fold:
     and a new occurrence opens. Any later start before the next boundary is a
     restatement if it names X, and foreign otherwise.
   - With `s` ambiguous against `t`, X is foreign: the conservative answer.
+  - **Competing starts.** Two or more starts of different conversations that
+    could each become current (no current conversation, or the first starts after
+    a `Moved`) and lie within two ticks of each other are *competing*. They are
+    all held as candidates. None becomes current, and with no run open none opens
+    one, until a later line stamped outside the window names exactly one of them:
+    a turn or a Stop naming one id. That one becomes current, from its own start's
+    stamp, and the others are foreign. If the scope ends first, they all go to
+    pane level and nothing is recorded.
 - **An end of conversation X** at `t` closes the current occurrence if X is
   current and its occurrence started before `t`. Otherwise it closes the newest
   open occurrence of foreign X, or does nothing. `Moved` closes the occurrence
@@ -694,6 +702,9 @@ the asker on the card; A15 moves the mechanics.
     is held, opens nothing in command 1, and opens command 2's run when the drain
     parses mark 2; with a mark 3 parsed and no mark 2, it goes to pane-level.
 18b. **Ambiguous stamps**: a start one tick after a `Moved` is foreign.
+18c. **Competing starts**: starts of X and Y stamped the same tick in one scope
+    open no run. A later turn naming Y makes Y current and X foreign. In a second
+    run, the scope ends first, both go to pane level and no record is written.
 19. **One drain, notification, end, next start** (`bt-app`): an OSC row, its
     command's end and the next command's start in one drain — the row belongs to
     the first command, already retired, and opens nothing in the second; an
@@ -778,6 +789,12 @@ does not prove an old path is gone, so the A3b brief lists the deleted items.
 19. Stamps under two ticks apart are ambiguous and resolved conservatively
     (§2.6).
 20. Child ends leave one pending effect, taken once (§2.3).
+21. Competing starts within the ambiguity window wait, as candidates, for a later
+    line naming one of them; if the scope ends first they go to pane level (§2.6).
+22. For the builder (A3c): cmd.exe panes never carry a command number. They have
+    no pre-execution moment, so their hook lines open no run. The shell-integration
+    scripts' numbering is A3c's work, with its own tests in
+    `scripts/shell-integration/tests`.
 
 ## 8. Architecture impact
 
