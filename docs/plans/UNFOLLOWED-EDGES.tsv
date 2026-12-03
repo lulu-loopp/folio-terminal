@@ -4,7 +4,7 @@
 # name) with the number of calls behind it. Held equal to the tree by bt-source's call_graph test;
 # shrink-only against the merge base by scripts/ci/check-unfollowed-edges.ps1 - a key added or grown
 # carries a reason 'YYYY-MM-DD: <why>'. Never edit a key or a count by hand.
-# Ambiguous calls with exactly one candidate, not listed by site above or below (bt_source::call_graph::Unresolved::sole_candidate; a guard naming a callee's callers counts each as a call of its one candidate): 1845. A call whose name is renamed to one only one item declares leaves the list and is counted here.
+# Ambiguous calls with exactly one candidate, not listed by site above or below (bt_source::call_graph::Unresolved::sole_candidate; a guard naming a callee's callers counts each as a call of its one candidate): 1846. A call whose name is renamed to one only one item declares leaves the list and is counted here.
 file	item	kind	name	sites	reason
 crates/bt-app/src/agent_hooks_step.rs	bt-app crate::agent_hooks_step::AgentHooksStep::say_changed	Ambiguous	as_deref	1	2026-11-08: T-UPDATE-CARRIES-EVERYTHING-FOLIO-WROTE (0.4.10 plan row 68a, R-D); a family's line compared with the last one said for it in this process, under the memory's lock (Option::as_deref, String::as_str, clone, iter_mut, zip, the lock's unwrap_or_else for a poisoned lock); in-memory, no wait
 crates/bt-app/src/agent_hooks_step.rs	bt-app crate::agent_hooks_step::AgentHooksStep::say_changed	Ambiguous	as_str	1	2026-11-08: T-UPDATE-CARRIES-EVERYTHING-FOLIO-WROTE (0.4.10 plan row 68a, R-D); a family's line compared with the last one said for it in this process, under the memory's lock (Option::as_deref, String::as_str, clone, iter_mut, zip, the lock's unwrap_or_else for a poisoned lock); in-memory, no wait
@@ -6709,6 +6709,12 @@ crates/bt-app/src/uninstall.rs	bt-app crate::uninstall::run_within	Ambiguous	and
 crates/bt-app/src/uninstall.rs	bt-app crate::uninstall::run_within	Ambiguous	as_bytes	1	
 crates/bt-app/src/uninstall.rs	bt-app crate::uninstall::run_within	Dynamic	system	2	
 crates/bt-app/src/uninstall.rs	bt-app crate::uninstall::said_of	Dynamic	to_string	1	
+crates/bt-app/src/uninstall.rs	bt-app crate::uninstall::secret_entries	Ambiguous	collect	1	
+crates/bt-app/src/uninstall.rs	bt-app crate::uninstall::secret_entries	Ambiguous	into_iter	1	
+crates/bt-app/src/uninstall.rs	bt-app crate::uninstall::secret_entries	Ambiguous	is_empty	1	
+crates/bt-app/src/uninstall.rs	bt-app crate::uninstall::secret_entries	Ambiguous	map	1	
+crates/bt-app/src/uninstall.rs	bt-app crate::uninstall::secret_entries	Ambiguous	map_or_else	1	
+crates/bt-app/src/uninstall.rs	bt-app crate::uninstall::secret_entries	Ambiguous	to_string	1	
 crates/bt-app/src/uninstall.rs	bt-app crate::uninstall::sign_in_entries	Dynamic	remove	1	2026-11-11: T-START-AT-LOGON-SWITCH (0.4.10 plan row 22a); the uninstall's sign-in row asks its remover (FnOnce() -> SignInRemoval: start_at_sign_in::uninstall_sign_in in the product, which reads and removes the account's entry on the uninstall's own run, never on a window thread)
 crates/bt-app/src/uninstall.rs	bt-app crate::uninstall::system_remove	Ambiguous	collect	1	
 crates/bt-app/src/uninstall.rs	bt-app crate::uninstall::system_remove	Ambiguous	in_lang	2	
@@ -10180,6 +10186,18 @@ crates/bt-platform/src/macos_impl.rs	bt-platform crate::macos_impl::watch_dispat
 crates/bt-platform/src/macos_impl.rs	bt-platform crate::macos_impl::watch_dispatched_events	Ambiguous	set	1	2026-11-18: T-CLOSE-REQUEST-SAYS-WHICH-WINDOW-AND-HOW (0.4.10 plan row 103, review fold P1-1/P2-2/N4); the local NSEvent monitor and the run-loop observer installed once and kept in a thread_local (LocalKey::with, OnceCell get/set, RefCell borrow_mut, std; objc2-core-foundation CFRunLoop::add_observer)
 crates/bt-platform/src/macos_impl.rs	bt-platform crate::macos_impl::watch_dispatched_events	Ambiguous	with	3	2026-11-18: T-CLOSE-REQUEST-SAYS-WHICH-WINDOW-AND-HOW (0.4.10 plan row 103, review fold P1-1/P2-2/N4); the local NSEvent monitor and the run-loop observer installed once and kept in a thread_local (LocalKey::with, OnceCell get/set, RefCell borrow_mut, std; objc2-core-foundation CFRunLoop::add_observer)
 crates/bt-platform/src/macos_impl.rs	bt-platform crate::macos_impl::window_is_exposed	Ambiguous	contains	1	
+crates/bt-platform/src/macos_keychain.rs	bt-platform crate::secret_store::arm::Place::accounts	Ambiguous	is_null	2	
+crates/bt-platform/src/macos_keychain.rs	bt-platform crate::secret_store::arm::Place::clear	Ambiguous	map_err	1	
+crates/bt-platform/src/macos_keychain.rs	bt-platform crate::secret_store::arm::Place::query	Ambiguous	push	2	
+crates/bt-platform/src/macos_keychain.rs	bt-platform crate::secret_store::arm::Place::search_list	Ambiguous	cast	1	
+crates/bt-platform/src/macos_keychain.rs	bt-platform crate::secret_store::arm::dictionary	Ambiguous	cast	2	
+crates/bt-platform/src/macos_keychain.rs	bt-platform crate::secret_store::arm::text_of	Ambiguous	as_mut_ptr	1	
+crates/bt-platform/src/macos_keychain.rs	bt-platform crate::secret_store::arm::text_of	Ambiguous	cast	1	
+crates/bt-platform/src/macos_keychain.rs	bt-platform crate::secret_store::arm::text_of	Ambiguous	is_null	1	
+crates/bt-platform/src/macos_keychain.rs	bt-platform crate::secret_store::arm::text_of	Ambiguous	iter	1	
+crates/bt-platform/src/macos_keychain.rs	bt-platform crate::secret_store::arm::text_of	Ambiguous	ok	2	
+crates/bt-platform/src/macos_keychain.rs	bt-platform crate::secret_store::arm::text_of	Ambiguous	position	1	
+crates/bt-platform/src/macos_keychain.rs	bt-platform crate::secret_store::arm::text_of	Ambiguous	truncate	1	
 crates/bt-platform/src/macos_menu.rs	bt-platform crate::macos_menu::build	Ambiguous	setMainMenu	1	
 crates/bt-platform/src/macos_menu.rs	bt-platform crate::macos_menu::build	Ambiguous	setServicesMenu	1	
 crates/bt-platform/src/macos_menu.rs	bt-platform crate::macos_menu::build	Ambiguous	setWindowsMenu	1	
@@ -10657,6 +10675,26 @@ crates/bt-platform/src/pump.rs	bt-platform crate::pump::windows_pump::timed_disp
 crates/bt-platform/src/pump.rs	bt-platform crate::pump::windows_pump::timed_dispatch	Ambiguous	is_null	1	
 crates/bt-platform/src/pump.rs	bt-platform crate::pump::windows_pump::timed_dispatch	Dynamic	(value)	2	
 crates/bt-platform/src/pump.rs	bt-platform crate::pump::windows_pump::timed_dispatch	Dynamic	inner	1	
+crates/bt-platform/src/secret_store.rs	bt-platform crate::secret_store::SecretError::refused	Dynamic	to_string	1	
+crates/bt-platform/src/secret_store.rs	bt-platform crate::secret_store::SecretKey::is_staging_name	Ambiguous	is_some_and	1	
+crates/bt-platform/src/secret_store.rs	bt-platform crate::secret_store::SecretKey::new	Ambiguous	all	1	
+crates/bt-platform/src/secret_store.rs	bt-platform crate::secret_store::SecretKey::new	Ambiguous	contains	1	
+crates/bt-platform/src/secret_store.rs	bt-platform crate::secret_store::SecretKey::of_file_name	Ambiguous	split_once	1	
+crates/bt-platform/src/secret_store.rs	bt-platform crate::secret_store::SecretKey::parse_written	Ambiguous	ok_or	1	
+crates/bt-platform/src/secret_store.rs	bt-platform crate::secret_store::SecretKind::of_word	Ambiguous	find	1	
+crates/bt-platform/src/secret_store.rs	bt-platform crate::secret_store::SecretKind::of_word	Ambiguous	into_iter	1	
+crates/bt-platform/src/secret_store.rs	bt-platform crate::secret_store::SecretKind::of_word	Ambiguous	word	1	
+crates/bt-platform/src/secret_store_windows.rs	bt-platform crate::secret_store::arm::Place::clear	Ambiguous	kind	1	
+crates/bt-platform/src/secret_store_windows.rs	bt-platform crate::secret_store::arm::Place::clear	Ambiguous	map_err	1	
+crates/bt-platform/src/secret_store_windows.rs	bt-platform crate::secret_store::arm::Place::clear	Ambiguous	to_string	1	
+crates/bt-platform/src/secret_store_windows.rs	bt-platform crate::secret_store::arm::Place::entries	Ambiguous	file_name	1	
+crates/bt-platform/src/secret_store_windows.rs	bt-platform crate::secret_store::arm::Place::entries	Ambiguous	into_owned	1	
+crates/bt-platform/src/secret_store_windows.rs	bt-platform crate::secret_store::arm::Place::entries	Ambiguous	is_file	1	
+crates/bt-platform/src/secret_store_windows.rs	bt-platform crate::secret_store::arm::Place::entries	Ambiguous	map_err	3	
+crates/bt-platform/src/secret_store_windows.rs	bt-platform crate::secret_store::arm::Place::entries	Ambiguous	path	1	
+crates/bt-platform/src/secret_store_windows.rs	bt-platform crate::secret_store::arm::Place::entries	Ambiguous	to_string_lossy	1	
+crates/bt-platform/src/secret_store_windows.rs	bt-platform crate::secret_store::arm::Place::entries	Dynamic	refused	3	
+crates/bt-platform/src/secret_store_windows.rs	bt-platform crate::secret_store::arm::Place::refuse_a_linked_folder	Ambiguous	kind	1	
 crates/bt-platform/src/session_end.rs	bt-platform crate::session_end::answer	Dynamic	hear	1	
 crates/bt-platform/src/session_end.rs	bt-platform crate::session_end::answer_outside_quit	Dynamic	hear	2	2026-11-18: T-TRAY-87A-WINDOWS-PUT-AWAY (0.4.10 plan row 87, part 87a); the session-end hearer handed in (bt-app's session_end::hear, the subclass's own), called for the question and then the close of Folio's quit from outside (R9); it queues the SessionEnd and returns, no wait
 crates/bt-platform/src/session_end.rs	bt-platform crate::session_end::answer_outside_quit	Dynamic	note	1	2026-11-18: T-TRAY-87A-WINDOWS-PUT-AWAY (0.4.10 plan row 87, part 87a; the VM's M1 and M3): the window's note door handed in through the session-end hook (bt-app's diagnostics::note): one offer onto the log's queue and, on a console run, the trace sink's bounded queue, each of which drops rather than waits; no wait
