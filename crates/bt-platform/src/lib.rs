@@ -30605,3 +30605,8 @@ mod full_screen_failure_notice_tests {
         }
     }
 }
+
+/// **Text in GBK, GB2312 or GB18030, decoded by the system** (0.5.0 T-05-MAIL-CLIENTS): the
+/// mail model's one charset the workspace has no table for, read by `MultiByteToWideChar` on
+/// Windows and `NSString` on macOS, strictly, and refused elsewhere.
+pub mod legacy_charsets;

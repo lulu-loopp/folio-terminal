@@ -129,6 +129,7 @@ mod launch_wire;
 mod layout_tables;
 mod linebreak;
 mod locale_declaration;
+mod mail_connector;
 mod marks;
 mod menubar;
 mod mouse_trace;

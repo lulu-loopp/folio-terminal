@@ -7,4 +7,3 @@
 # this list only shrinks (side-effects contract 2026-10-11, S-1).
 body	ticket	reason
 bt-platform [windows] crate::elevated_pipe::shell_execute_runas	the admin terminal's parent side (design note admin-terminal-2026-10-04)	the elevated host's launch (`launch_elevated_host`) has no product caller yet
-bt-platform [target_os = "macos"] crate::tls::arm::Shared::wait_for	0.5.0 T-05-MAIL-CLIENTS (plan ticket 12, IMAP and SMTP)	the TLS socket (T-05-TLS-SOCKET, plan ticket 7) lands before the mail clients that open it on their worker
