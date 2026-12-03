@@ -133,17 +133,34 @@ incarnation in the wrong state changes nothing and answers `Stale`.
 | transition | when | effect |
 |---|---|---|
 | `reserve_child(session, launch, purpose)` | the construction that composes a spawn command (§2.4); `purpose` is `Spawn`, `HandBack` (an ended agent's shell, `hand_back_shell`) or `Fallback` | the next number, burnt for good; the incarnation's attention capability and (T2) tool credential minted, resolvable **as reserved**: lines naming them are parked (below), calls are answered `starting` and admit nothing |
-| `commit_child(token, landing)` | the landing; `landing` is `Child { alive }` after the adapter probes the new child once through `PtySession::try_wait` (the existing and only exit probe), or `NotStarted` for a birth that produced no child (below) | the reservation becomes `Current`; the previous incarnation becomes `Superseded` — its run ends, its credentials and grants are refused, its cards read *No longer asked*; then the parked lines are replayed in order. **If the probe found the child dead**, the incarnation is committed **and exited in the same transition** (`alive: false`): no parked line can open a run, and the reaper's birth-death reading proceeds as today |
+| `commit_child(token, landing)` | the landing; `landing` is `Child { alive }` after the adapter probes the new child once through `PtySession::try_wait` (the existing and only exit probe), or `NotStarted` for a birth that produced no child (below) | the reservation becomes `Current`; the previous incarnation becomes `Superseded` — its run ends, its credentials and grants are refused, its cards read *No longer asked*; then the parked lines are replayed in order. **If the probe found the child dead**, the incarnation is committed **and exited in the same transition** (`alive: false`): no parked line can open a run, the transition computes the child's end outcome itself (as `child_exited` would) and leaves it as the incarnation's **pending effect** (below), and the reaper's birth-death reading proceeds as today |
 | `abort_child(token, why)` | the spawn is refused; the landing errors; the pane or session ends while the reservation stands; the successor is abandoned (today's `take_successor` with a refusal, `runtime/panes.rs:7429`) | the reservation goes, its credentials are unmapped, its parked lines dropped and counted; the number stays burnt; a new `reserve_child` is allowed (retry) |
 | `child_exited(session, incarnation, code)` | the reaper sees an exit (`runtime/tabs.rs:3706`) | only for the `Current` incarnation: it becomes `Exited`, its run ends, credentials and grants refused. For a `Superseded` one — **a late predecessor exit** — `Stale`, nothing changes |
 | `end(session)` | the road that ends the pane (`runtime::panes::end_leaves_of`, `main.rs`'s close roads) | aborts any reservation, ends the current incarnation, leaves a tombstone |
 
+**Effects are consumed once.** Today the end of a pane's child is a consuming
+mutation: `take_not_started` (`agent_resume.rs:1254`) calls `child_ended`, which
+takes `record` and `resumed` (`:1447`–`1450`), so no later reaper pass can ask for
+the same hand-back again. The registry keeps that one-shot property explicitly.
+The transitions that end a child — `child_exited`, `commit_child` with
+`Child { alive: false }`, `commit_child` with `NotStarted` — compute the end's
+outcome (`Unchanged`, `Cleared`, `HandBack { profile, cwd, failed }`, as
+`agent_resume::Ended` today) **once**, consuming the record and the resume state
+as `child_ended` does, and store it as the incarnation's single **pending
+effect**. `take_effect(session, incarnation)` moves it out; a second call answers
+`None`. The reaper (adapter 4) calls `take_effect` after it has reported an exit,
+and for an incarnation already exited at its commit, `child_exited` answers
+`AlreadyExited` — not `Stale`, and changing nothing — and `take_effect` still
+yields the outcome exactly once. A hand-back refused later (`abort_child` of the
+`HandBack` reservation) finds the effect already taken, so nothing asks again and
+the pane ends as an exited pane.
+
 **A birth that produces no child.** A resume whose folder is gone answers with no
 `PtySession` (`runtime/panes.rs:6838`, where the account is marked
 `not_started` today). It commits as `NotStarted`: the incarnation is current and
-exited at once with `exit` "not started", no run opens, and **its run state is
-kept** — the resume record and its `not_started` mark — so the reaper's next turn
-reads it through `take_not_started` (§2.7) and reserves the hand-back. A refused
+exited at once with `exit` "not started", no run opens, and the commit leaves the
+pending effect `HandBack { failed: CouldNotResume }`, which the reaper's next turn
+takes once (§2.7) and answers with the hand-back. A refused
 spawn (an error, no child) is an abort, as today's refusal leaves the pane as it
 was.
 
@@ -225,37 +242,64 @@ be running when the line is delivered. A scope is *retired* when it ends (the
 command's mark finishes; the child exits) and never opens a run again; command
 mark ids are never reused.
 
-**The evidence, and who produces it.** Two event-time stamps are added, because
-the facts the adapter has today cannot place a late event:
+**The evidence, and who produces it.** The adapter cannot place a late hook line
+from what it has today, and arrival order proves nothing. The hook pipe can
+overtake the PTY stream: `AppEvent::AttentionSpoke` calls `deliver_attention`
+directly (`main.rs:54199`, `:54230`) without draining the pane, and the drain is
+bounded per turn (`runtime/terminal.rs:1063`, `:1125`). So command 2's first
+hook can arrive while the parsed marks still show command 1 running, and a
+command 1 hook can arrive after command 2's start was parsed. A time stamp
+compared with a mark's drain time bounds only one of those two orders. A3c adds
+three pieces of evidence:
 
-- **Hook lines carry a send stamp.** `folio attention` adds one key, `sent`: the
-  system's monotonic clock read just before the send, from a new
-  `bt_platform::system_ticks()` (QueryPerformanceCounter on Windows,
-  `CLOCK_UPTIME_RAW` on macOS: one clock for every process of the machine). A key
-  of its own beside `resume` and `launch`, so an older window reads past it, as
-  row 74 did for `launch` (`attention_wire.rs:36`–`45`). The window stamps each
-  command's start the same way, when its drain first sees the command executed
-  (`drain_leaf_pty`), and hands the stamp to the registry with the scope
-  (adapter 8 below). **Rule**: a hook line belongs to the running command `c`
-  only if `sent` is later than `c`'s start stamp. That is sound: a line of the
-  previous command's agent was sent before that agent exited, which is before the
-  previous command's end was written, which is before `c`'s start was written,
-  which is no later than its stamp. A line that fails the test belongs to no
-  scope: it is pane-level attention (§2.9) and touches no run. **Limitation**: a
-  genuine line of `c`'s agent sent between `c`'s start and the drain that saw it
-  is pane-level too; the agent's next line recognises. A line with no `sent` (a
-  `folio.exe` older than A3c) opens no run and ends none.
+- **Hook lines name their command.** Folio's own shell integration
+  (`shell_integration.rs`'s scripts, the same ones that write `OSC 133`) numbers
+  each command it runs. It exports the number as `FOLIO_COMMAND` into the
+  environment of that command before the command starts: in the prompt function
+  or `preexec` hook that already writes the marks. It also writes the same
+  number on that command's `OSC 133;C` mark, as an option (`OSC 133;C;folio=<n>`).
+  Readers that do not know the option ignore it. An agent inherits the variable,
+  and so do the hooks it runs, exactly as `FOLIO_ATTENTION` reaches them today.
+  `folio attention` sends it as a key of its own, `command`, beside `resume` and
+  `launch`, so an older window reads past it, as it did for `launch` (row 74,
+  `attention_wire.rs:36`–`45`). `bt-term` records the number on the parsed mark.
+  **Rule**: a hook line belongs to the command whose mark carries its number,
+  **whatever order the pipe and the PTY delivered them in**. A line naming a
+  number whose mark has not been parsed yet is **held, unresolved**, on its
+  incarnation (at most 64 lines; the oldest goes to pane-level when the limit is
+  hit). It is resolved when that mark is parsed. It goes to pane-level when a mark
+  with a higher number is parsed without its own having appeared, or when the
+  incarnation ends. A held line opens no run, binds no connection and clears no
+  wait until it is resolved. A line naming a command that has already finished
+  belongs to a retired scope: it is pane-level and opens nothing. A line with no
+  `command` opens no run and ends none. That covers a `folio.exe` older than A3c,
+  a shell without Folio's integration or without a pre-execution moment
+(cmd writes no `OSC 133;C`, `profiles.rs:731`), and an agent that dropped the variable
+  from its hooks' environment. In an agent pane the scope is the child, and the
+  incarnation's capability alone places the line.
+- **Hook lines carry a send stamp**, the key `sent`, read just before the send
+  from a new `bt_platform::system_ticks()`. That is QueryPerformanceCounter on
+  Windows and `CLOCK_UPTIME_RAW` on macOS: one clock for every process of the
+  machine. It orders the lines **within one scope** (below), never across
+  scopes; the command number does that. **Equal and ambiguous stamps**: Windows
+  documents a one-tick ordering uncertainty between processes. Two stamps less
+  than two ticks apart are *ambiguous*, and each rule below says its conservative
+  answer for that case.
 - **OSC rows carry their command.** `bt_term::session::TerminalNotification`
-  (`crates/bt-term/src/session.rs:1288`) holds only title, body and source, and
-  notifications are taken after the drain (`runtime/terminal.rs:2324`) and
+  (`crates/bt-term/src/session.rs:1288`) holds only title, body and source.
+  Notifications are taken after the drain (`runtime/terminal.rs:2324`) and
   delivered later in the turn (`deliver_osc_attention`, `:1150`), when the marks
   show the drain's final state, not the state at the row. A3c adds to
-  `TerminalNotification` the id of the command that was running when the row was
-  parsed (`running_command` at parse time, inside `bt-term`, which already orders
-  the row and the marks in one stream). **Owner of the change: A3c**, in `bt-term`
-  and its one consumer. At delivery, a row stamped with a command that has since
-  finished belongs to a retired scope: it is pane-level and opens nothing — an
-  OSC-only run that has already ended by delivery is never opened.
+  `TerminalNotification` the mark of the command that was running when the row
+  was parsed. `bt-term` already processes the row and the marks in stream order.
+  **Owner of the change: A3c**, in `bt-term` and its one consumer. At delivery, a
+  row stamped with a command that has since finished belongs to a retired scope:
+  it is pane-level and opens nothing. An OSC-only run that had already ended by
+  delivery is never opened.
+
+**Owner of all three: A3c.** That means the shell-integration scripts for each
+shell that has them, `bt-term`'s mark and notification, the hook verb's two keys,
+and `bt-platform`'s clock read.
 
 **What recognises** (L4, the recognition floor: a hook credential or an OSC row,
 nothing else): a hook line, placed in a scope by the rule above, that the mapping
@@ -274,34 +318,77 @@ absorbs a later OSC row in its scope. An OSC-opened run is anonymous (no vendor,
 no program); the first hook in its scope naming a conversation **adopts** it, and
 no second run opens.
 
-**Conversations inside a run, and late ends.** The run keeps today's
-`open_starts` (`agent_resume.rs:1133`): the starts heard whose end is not, each
-`{vendor, id, scope}`, so a late end of an earlier instance of conversation X is
-told from the end of a newer one, as `AgentAccount::ended` does today
-(`:1375`–`1429`: an end removes the oldest open start of its conversation and
-clears the record only when none of that conversation remains open). With
-stamps, an end of X is matched to the newest open start of X whose scope's start
-stamp is earlier than the end's `sent`, so the end of X's run in command 1
-cannot match X's new run in command 2. **A→B→A inside one agent process**: `Moved`
-of A, start of B, `Moved` of B, start of A — one run throughout; each start is a
-new open start, each `Moved` closes the oldest open start of its conversation;
-nothing is banned, and a delayed first `Moved` of A closes the first A, not the
-second.
+**Conversations inside a run: one log, folded in stamp order.** All of a run's
+lines come from processes of one scope that share the machine's clock, so their
+send stamps give their true order, whatever order the pipe delivered them in.
+The run keeps a **conversation log**. Each entry is a conversation event placed
+in the run's scope: a start or restatement, an implicit start (a turn that names
+a conversation), or an end `Moved`, `Left` or unsaid. Each entry carries
+`{vendor, id, sent}`, except an unsaid end, which has no `id`.
 
-**A switch whose lines arrive out of order.** `/clear` sends the end of A
-(`Moved`) and then the start of B, from separate hook processes. The run holds
-**switch candidates**: starts of another conversation of the run's vendor heard
-while the run's conversation is still open, at most four, the oldest dropped.
-When `Moved` of the run's conversation arrives with stamp `t`, the run adopts the
-candidate with the **smallest `sent` later than `t`** (the agent's own next
-start); every candidate with `sent` before `t` was started while the
-conversation was still open and is **foreign** from then on; with no candidate
-after `t`, the run keeps the conversation's record until a start arrives within
-the run, which is then adopted. A run's end or its scope's end drops its
-candidates. A `Moved` that never arrives leaves the candidates unadopted and the
-record on the old conversation; the run is unaffected and its scope's end still
-ends it (**limitation**: the resume record can name the conversation before a
-lost `/clear` until the run's next `Moved` or its end).
+The log is kept sorted by `sent`. The run's conversation state is **a pure
+function of the log, folded from the start**, and is recomputed on every arrival.
+This is the **one authoritative rule**; nothing is decided in arrival order.
+The fold:
+
+- **State**: the *current* conversation, which starts empty; a set of *foreign*
+  conversations; and the occurrences, each one `{vendor, id, started_at,
+  closed: Option<(how, at)>}`.
+- **A start, or a turn naming a conversation X**, at `sent = s`:
+  - With no current conversation, X becomes current and a new occurrence opens.
+  - With X already current and open, it is a **restatement**: a compaction start,
+    a resume start of the same id, or a repeated turn. No new occurrence opens.
+  - With another conversation Y current and open, X is foreign from then on.
+  - With the current occurrence closed `Moved` at `t` and `s` later than `t` by
+    two ticks or more, X becomes current, as the first start after the boundary,
+    and a new occurrence opens. Any later start before the next boundary is a
+    restatement if it names X, and foreign otherwise.
+  - With `s` ambiguous against `t`, X is foreign: the conservative answer.
+- **An end of conversation X** at `t` closes the current occurrence if X is
+  current and its occurrence started before `t`. Otherwise it closes the newest
+  open occurrence of foreign X, or does nothing. `Moved` closes the occurrence
+  and leaves the run open. `Left` closes the occurrence and **ends the run**.
+- **An unsaid end** closes nothing (it names no conversation) and ends no run.
+
+The resume record is the current conversation **after** the fold, so the same
+lines give the same persisted record in any arrival order. The log keeps its
+last 32 entries. When it would grow past that, the oldest entries are folded
+into a checkpoint state. A line stamped earlier than the checkpoint can no longer
+be placed: it is pane-level for run state (§2.9), and it is counted.
+
+**What is kept from today, and what is replaced.**
+
+Kept:
+- Vendor mismatch in an agent pane is refused (`take`, `agent_resume.rs:1334`).
+- `Moved` keeps the run.
+- A late end of an older run cannot clear a newer one (`ended`, `:1375`). Across
+  commands this now comes from command numbers; within a scope it comes from the
+  stamp order.
+- A repeated start is not a new run.
+
+Replaced:
+- `started()` dropping every other conversation's open starts and deduplicating
+  `{family, id, command}` (`agent_resume.rs:1325`–`1328`).
+- `open_starts` as an arrival-ordered list.
+- Matching an end to the oldest open start in arrival order.
+
+None of today's same-scope accounting is claimed to survive unchanged; the fold
+replaces it.
+
+**The two crossed orders, followed through the fold.** In both, stamps run
+`A` start at 1, `Moved(A)` at 10, `B` start at 12.
+
+- **`/clear`, delivered as start of B (12), then `Moved(A)` (10).** Folded:
+  A current; Moved at 10; B at 12 is the first start after the boundary, so B is
+  current.
+- **A pre-boundary start delivered after the boundary**: a foreign start at 5,
+  delivered after `Moved(A)` (10). Folded: the start at 5 meets A current and
+  open, so its conversation is foreign. It is never adopted, whatever its arrival
+  order.
+- **`Moved` never arrives.** A stays current, and later starts of other
+  conversations are foreign. **Limitation**: the resume record names A until a
+  `Moved` or `Left` arrives or the run ends. The run itself is unaffected, and its
+  scope's end still ends it.
 
 **Foreign agents.** A start of another conversation that is not adopted — a
 nested agent started from another's tool shell, a second same-program agent —
@@ -312,7 +399,9 @@ run-scoped (I4).
 
 **Which end wins** — the first of: an identified end (`SessionStep::Ended`,
 which carries `{how, id}`, `attention_wire.rs:127`) of the run's own open
-conversation, matched as above, with `how = Left`; the scope's end (the command's
+conversation, as the fold places it (`Left`; a `Left` folded when entries
+stamped after it are already in the log ends the run there, and those entries'
+effects stay where they were taken); the scope's end (the command's
 mark finishing, the reaper's `settle_command` road; for an agent pane, the
 child's exit); the child's exit; the next commit. **An unidentified end
 (`EndedUnsaid`)**, which `asks_of` produces exactly when the line carries no
@@ -325,11 +414,16 @@ not a process, at a five-second cadence, and its answers are checked only agains
 the incarnation (`crates/bt-platform/src/foreground_program.rs:3`;
 `foreground_program.rs:132`).
 
-**What this does not claim.** Retired scopes, matched ends and send stamps stop
-the late events described above. They do not stop a line whose `sent` is
-genuinely inside a newer command's life from a process of an older one that
-outlived its command (a background job the agent left running); such a line is
-the newer scope's. Folio has no evidence to tell them apart.
+**What this does not claim.** Command numbers place every hook line that carries
+one, in either transport order, and a process that outlives its command (a
+background job) carries its own command's number and is placed there. A line
+without one — an agent that strips its hooks' environment, a shell without
+Folio's integration, an older `folio.exe` — gets no run and no attribution:
+that is the stated cost, not a guess. The fold settles the run's *record* and
+*occurrences* in stamp order; **effects already taken when a line arrived** — a
+wait's owner (§2.9), a card's asker — are decided by the fold as it stood then
+and are not rewritten by a later refold. Stamps order lines only within one
+scope.
 
 **The ingress adapters** — the only callers of the run transitions:
 
@@ -345,7 +439,8 @@ the newer scope's. Folio has no evidence to tell them apart.
    `main.rs:34317`);
 6. the successor landing's refusal — `abort_child` (`runtime/panes.rs:196`);
 7. the hand-back — `reserve_child(…, HandBack)` (`runtime/terminal.rs:841`);
-8. the PTY drain — a command's start stamp, and its end (`drain_leaf_pty`, `runtime/terminal.rs:2107`).
+8. the PTY drain — a command's mark with its number, its end, and the release
+   of held lines it resolves (`drain_leaf_pty`, `runtime/terminal.rs:2107`).
 
 `folio mcp` is not one.
 
@@ -363,8 +458,8 @@ run, is such a program: a stale reconnect gets nothing of the ended run.
 ### 2.7 The run state and the vendor record: one aggregate
 
 `AgentAccount` moves **whole** into the registry as the incarnation's
-`AgentState` (§4 A3c): the run (scope, `agent_epoch`, open starts, switch
-candidates), the record (vendor family, resume id, folder, home, launch words, in
+`AgentState` (§4 A3c): the run (scope, `agent_epoch`, the conversation
+log and its checkpoint, §2.6; the lines held for an unparsed command), the record (vendor family, resume id, folder, home, launch words, in
 `bt-workbench`'s own plain types), the resume's state (heard, not started,
 hand-back profile and folder, title). The `handing_back` flag goes: it is the
 `HandBack` reservation (§2.3). The vendor tables (`agent_resume::vendor`, titles,
@@ -380,8 +475,8 @@ facts.
 | `started`, `hear` (`:1316`, `:1303`) | `deliver_attention` (`main.rs:23590`, `:23592`) | `recognise` with the line's scope and stamp | 1 |
 | `ended` (`:1375`) | `deliver_attention` (`main.rs:23601`) | `conversation_ended`, matched as §2.6 | 1 |
 | `settle_command` (`:1431`) | the reaper (`runtime/tabs.rs:3677`) | `scope_ended` | 3, 8 |
-| `take_not_started` (`:1254`) | the reaper (`runtime/tabs.rs:3683`) | read of the `NotStarted` incarnation's kept state, answering the hand-back | 4 |
-| `child_ended` (`:1447`) | the reaper (`runtime/tabs.rs:3749`) | `child_exited`, answering `Unchanged`, `Cleared` or `HandBack` as today | 4 |
+| `take_not_started` (`:1254`), consuming | the reaper (`runtime/tabs.rs:3683`) | `take_effect` on the `NotStarted` incarnation: the hand-back, once | 4 |
+| `child_ended` (`:1447`), consuming | the reaper (`runtime/tabs.rs:3749`) | `child_exited` (computes and stores the outcome once), then `take_effect` | 4 |
 | `not_started` (`:1246`) | `land_shell_birth` (`runtime/panes.rs:6838`) | `commit_child(…, NotStarted)` | 5 |
 | reset to `default` | `finish_leaf_birth` (`main.rs:34317`), a stand-in ran in a resume's place | `commit_child` with `stood_in`: the run state is emptied | 5 |
 | `begin_hand_back` (`:1278`) | `hand_back_shell` (`runtime/terminal.rs:841`) | `reserve_child(…, HandBack)` | 7 |
@@ -393,9 +488,9 @@ the layout writer (`main.rs:15113`) builds `AgentRecordV1` from the registry, an
 nothing else reads or writes it.
 
 **The no-child resume, end to end**: a `Restore` reservation seeded with the
-record → the birth answers no child → `commit_child(NotStarted)` keeps the record
-and `not_started` → the reaper's `take_not_started` reads them and answers
-`HandBack { failed: CouldNotResume }` → `hand_back_shell` reserves a `HandBack`
+record → the birth answers no child → `commit_child(NotStarted)` consumes the
+record and leaves the effect `HandBack { failed: CouldNotResume }` → the reaper's
+`take_effect` takes it once → `hand_back_shell` reserves a `HandBack`
 child seeded `CouldNotResume`, not a resume → its commit supersedes the
 not-started incarnation; a refusal aborts it and the pane ends as an exited pane.
 
@@ -529,7 +624,7 @@ hold or look up the same fact.
 |---|---|---|
 | **A3a** | `bt_workbench::session`: the ids, counters, tokens, the record and its state machine (§2.3), tombstones (§2.5), the two credential maps, the run state with its transitions (§2.6, §2.7, unused); pure tests. No caller | unchanged |
 | **A3b** | `App` holds the registry and `boot`; `TerminalPane` holds a `SessionId` and its reservation; the construction purposes (§2.4) and the launch/view split (§2.1); every road reserves, commits, aborts and reports exits (§2.3); **the attention capability is minted by `reserve_child`, injected from the reservation, held only in the registry and looked up only through `by_attention` — `AttentionAccount::capability` and `mint_capability`'s call in `create_leaf_session` go**; parked lines; the fallback seam in `bt-pty` (§2.4); `next_incarnation` and `ShellSession::incarnation` deleted, and `PasteTarget`, the formula menu's origin and `foreground_program`'s request name `{session, incarnation}` | the registry: `session`, `incarnation`, the attention capability |
-| **A3c** | `AgentAccount` moves whole into the registry's run state (§2.7) with `agent_epoch` numbering, open starts and switch candidates; the eight ingress adapters (§2.6) call its transitions, and every writer in §2.7's table is replaced in this commit; `handing_back` becomes the `HandBack` reservation; the evidence: `bt_platform::system_ticks()`, the hook verb's `sent` key, command start stamps from the drain, and the running command on `bt_term::session::TerminalNotification`; the layout writer composes `AgentRecordV1` from the registry | the registry: `agent_epoch`, `vendor_session` and the rest of the run state |
+| **A3c** | `AgentAccount` moves whole into the registry's run state (§2.7) with `agent_epoch` numbering, the conversation log (replacing `open_starts`), the held lines and the pending effect; the eight ingress adapters (§2.6) call its transitions, and every writer in §2.7's table is replaced in this commit; `handing_back` becomes the `HandBack` reservation; the evidence: the shell integration's command number (`FOLIO_COMMAND` and the `OSC 133;C` option), `bt_platform::system_ticks()`, the hook verb's `command` and `sent` keys, and the running command's mark on `bt_term::session::TerminalNotification`; the layout writer composes `AgentRecordV1` from the registry | the registry: `agent_epoch`, `vendor_session` and the rest of the run state |
 | **A3d** | `TermLeafV1.session`, schema 18, the migration step and degradation (§2.7); restore through `Registry::restore` with tombstones (§2.5) | the registry supplies; `SessionStore` stays the transaction owner |
 | **A4** | `Site { session, incarnation }`; the attention ledger and its `WaitClock` leave `AttentionAccount` for the incarnation's record, and every strong wait and deadline gains its owner (§2.9), each clear and expiry filtered by it; every reader and mutator moves in the same commit — `deliver_attention` (`main.rs:23514`), `attention_delivery` (`:23472`), `settle_attention`, `deliver_osc_attention`, `answer_attention_in` (`runtime/attention.rs:1365`, `:1554`, `:1731`), `expire_leaf_attention` (`:1500`), the transfer's place surrender (`main.rs:47746`), and the readers in `runtime/frame.rs` and `runtime/palette.rs` (on `20e522be8`: 8 sites in `main.rs`, 7 in `runtime/attention.rs`, one each in the other two; the census is the authority). `Places` stays the window's. `bt-workbench` drops `bt-layout`; trace lines name `{session, incarnation}`, with the `boot=` line | the registry's record: the ledger |
 
@@ -583,23 +678,31 @@ the asker on the card; A15 moves the mechanics.
     and the reverse, resolve to nothing.
 15. **Same conversation, next command**: run X in command 1, exit to the shell,
     `claude --resume X` in command 2 — a new run opens; command 1's delayed end of
-    X (stamped before command 2's start) ends nothing.
-16. **A → B → A in one agent process**, with the first `Moved` of A delayed past
-    the second start of A: one run; the delayed `Moved` closes the first open
-    start of A only.
+    X (carrying command 1's number) ends nothing.
+16. **A → B → A in one agent process, fully delayed**: stamps A start 1,
+    `Moved(A)` 10, B start 12, `Moved(B)` 20, A start 22, delivered as 12, 20, 22,
+    10. Before the last line the fold reads B foreign and the A at 22 a
+    restatement; after it, the fold reads A (closed 10), B (12–20), A (a second
+    occurrence from 22): one run, current A, two occurrences of A, the record A.
 17. **An unidentified end during a newer run**: an `EndedUnsaid` line arrives
     while a run is open — the run stands; its scope's end then ends it.
 18. **An unseen start after a command boundary**: command 1's agent's first
-    `SessionStart`, stamped inside command 1, is delivered while command 2 runs —
-    it opens no run in command 2 and is pane-level.
+    `SessionStart`, carrying command 1's number, is delivered while command 2
+    runs — it opens no run in command 2 and is pane-level.
+18a. **The hook overtakes the PTY** (`bt-app`): command 2's first hook, carrying
+    number 2, arrives before command 1's end and command 2's mark are parsed — it
+    is held, opens nothing in command 1, and opens command 2's run when the drain
+    parses mark 2; with a mark 3 parsed and no mark 2, it goes to pane-level.
+18b. **Ambiguous stamps**: a start one tick after a `Moved` is foreign.
 19. **One drain, notification, end, next start** (`bt-app`): an OSC row, its
     command's end and the next command's start in one drain — the row belongs to
     the first command, already retired, and opens nothing in the second; an
     OSC-only run that ended before delivery is never opened.
-20. **Crossed `/clear`**, with several candidates: the start of B (after the
-    `Moved`'s stamp) is adopted; a foreign start stamped before it stays foreign;
-    a `Moved` that never comes leaves the record on A and the run open; a scope end
-    between drops the candidates.
+20. **Crossed `/clear`**: B's start (12) delivered before `Moved(A)` (10) — B
+    current after the fold; a foreign start stamped 5 and delivered after
+    `Moved(A)` stays foreign; a `Moved` that never comes leaves the record on A
+    and the run open; compaction and resume restatements of A open no occurrence;
+    a turn naming X with no start heard opens X's occurrence.
 21. **A rejected foreign end cannot clear the run's wait** (`bt-app`, A4): a
     foreign agent's `SessionEnd` (`ClearScope::All`) clears only `Pane` waits.
 22. **A run's end removes exactly its waits** (A4): its own waits and
@@ -609,6 +712,13 @@ the asker on the card; A15 moves the mechanics.
 24. **Hand-back reservation, and a refused hand-back** (`bt-app`): while it is
     held the exited pane keeps its tab; a refusal aborts it and the pane ends as
     an exited pane.
+25. **Repeated reaper passes** (`bt-app`): before the hand-back is reserved, a
+    second pass gets no second effect; after a refused hand-back, further passes
+    ask for nothing.
+26. **A resumed child dead before its landing**: `commit_child(Child { alive:
+    false })` leaves `HandBack` as the pending effect; the reaper's
+    `child_exited` answers `AlreadyExited`, `take_effect` yields the hand-back
+    once, and a second pass yields nothing.
 
 "One writer of `incarnation`" is checked by the ownership census's proven-writer
 count (OC (b)2) at A3b, and by the absence of `next_incarnation`; a count alone
@@ -660,9 +770,14 @@ does not prove an old path is gone, so the A3b brief lists the deleted items.
 14. A send stamp on hook lines from a machine-wide monotonic clock, and the
     running command on OSC rows, both owned by A3c (§2.6).
 15. An unidentified end ends no run; the scope's end is the backstop (§2.6).
-16. Switch candidates for a crossed `/clear`, at most four, settled by stamps
-    (§2.6).
+16. A run's conversations are a log folded in stamp order — one rule for
+    starts, restatements, switches and ends (§2.6).
 17. Waits owned by a run or by the pane, from A4 (§2.9).
+18. Hook lines carry their command's number from Folio's shell integration;
+    lines whose command is not parsed yet are held (§2.6).
+19. Stamps under two ticks apart are ambiguous and resolved conservatively
+    (§2.6).
+20. Child ends leave one pending effect, taken once (§2.3).
 
 ## 8. Architecture impact
 
@@ -716,3 +831,20 @@ does not prove an old path is gone, so the A3b brief lists the deleted items.
 6. **Crossed `/clear`**: switch candidates, bounded, chosen by stamp, with the
    missing-`Moved` and scope-end rules (§2.6); case 20.
 7. **The roadmap's A4 reference**: the A4 row now points at §4's one A4 step.
+
+## 11. Codex's third review: where each item went
+
+This was the last rework round (the review-loop stop rule); what a later review
+raises goes to the A3 builder as decisions in §7.
+
+1. **(P1) Occurrence state and one matching rule**: the conversation log folded
+   in stamp order (§2.6), with what is kept from today and what is replaced, and
+   the claim about `open_starts` withdrawn; case 16 follows the fold.
+2. **(P2) The hook pipe overtaking the PTY**: hook lines carry their command's
+   number from Folio's shell integration, placed in either order; unparsed
+   numbers are held; ambiguous stamps conservative (§2.6); cases 18a, 18b.
+3. **(P2) Switches after a processed boundary**: settled by the same fold — a
+   start counts only if stamped after the boundary; the delayed A→B→A sequence
+   is folded, not held as candidates (§2.6); cases 16, 20.
+4. **(P2) One-shot effects**: a pending effect computed once and taken once,
+   including a child dead before its landing (§2.3, §2.7); cases 25, 26.
