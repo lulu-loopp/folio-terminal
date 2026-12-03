@@ -78,6 +78,7 @@ use windows::Win32::Security::Cryptography::{
 use windows::core::{HRESULT, PCWSTR, PSTR, PWSTR};
 
 use super::{TlsDeadline, TlsError, TlsPeer, TlsPhase, TlsTimeouts, TlsTrust};
+use crate::admission::WorkerCtx;
 
 /// **The most one flight of handshake messages may be** before it is refused: a
 /// server's certificate chain is the large part, and a few kilobytes is usual.
@@ -337,6 +338,7 @@ pub(crate) struct Plain {
 
 impl Plain {
     pub(crate) fn open(
+        _worker: &WorkerCtx,
         peer: TlsPeer<'_>,
         trust: &TlsTrust,
         timeouts: TlsTimeouts,
@@ -385,11 +387,11 @@ impl Plain {
         }))
     }
 
-    pub(crate) fn read(&mut self, out: &mut [u8]) -> Result<usize, TlsError> {
+    pub(crate) fn read(&mut self, _worker: &WorkerCtx, out: &mut [u8]) -> Result<usize, TlsError> {
         read_some(&mut self.socket, out, self.timeouts.io, TlsPhase::Plaintext)
     }
 
-    pub(crate) fn write_all(&mut self, data: &[u8]) -> Result<(), TlsError> {
+    pub(crate) fn write_all(&mut self, _worker: &WorkerCtx, data: &[u8]) -> Result<(), TlsError> {
         send_all(
             &mut self.socket,
             data,
@@ -399,7 +401,7 @@ impl Plain {
     }
 
     /// **Hand shake, then check the certificate**, and only then answer a session.
-    pub(crate) fn secure(mut self) -> Result<Session, TlsError> {
+    pub(crate) fn secure(mut self, _worker: &WorkerCtx) -> Result<Session, TlsError> {
         if self.upgrade {
             self.refuse_early_bytes()?;
         }
@@ -1089,7 +1091,7 @@ pub(crate) struct Session {
 }
 
 impl Session {
-    pub(crate) fn read(&mut self, out: &mut [u8]) -> Result<usize, TlsError> {
+    pub(crate) fn read(&mut self, _worker: &WorkerCtx, out: &mut [u8]) -> Result<usize, TlsError> {
         let credentials = &self.credentials;
         let host = &self.host;
         self.records.read(out, &mut |records| {
@@ -1107,11 +1109,11 @@ impl Session {
         })
     }
 
-    pub(crate) fn write_all(&mut self, data: &[u8]) -> Result<(), TlsError> {
+    pub(crate) fn write_all(&mut self, _worker: &WorkerCtx, data: &[u8]) -> Result<(), TlsError> {
         self.records.write_all(data)
     }
 
-    pub(crate) fn close(mut self) -> Result<(), TlsError> {
+    pub(crate) fn close(mut self, _worker: &WorkerCtx) -> Result<(), TlsError> {
         self.records.begin_shutdown()?;
         match client_continue(&mut self.records, &self.credentials, &self.host, false)? {
             SEC_E_OK | SEC_I_CONTEXT_EXPIRED => Ok(()),

@@ -61,6 +61,7 @@ use block2::{Block, RcBlock};
 use objc2::runtime::Bool;
 
 use super::{PLAINTEXT_CEILING, TlsDeadline, TlsError, TlsPeer, TlsPhase, TlsTimeouts, TlsTrust};
+use crate::admission::WorkerCtx;
 
 // ── the C interface ─────────────────────────────────────────────────────────
 
@@ -465,9 +466,12 @@ impl Shared {
         self.changed.notify_all();
     }
 
-    /// **Wait until `done` says so**, at most `wait`; answers whether it did.
+    /// **Wait until `done` says so**, at most `wait`; answers whether it did. The
+    /// arm's one wait, on the worker `_worker` lends (`window_waits.tsv`, `# effects`,
+    /// a `worker-door-body`).
     fn wait_for(
         &self,
+        _worker: &WorkerCtx,
         wait: Duration,
         done: impl Fn(&State) -> bool,
     ) -> (MutexGuard<'_, State>, bool) {
@@ -639,6 +643,7 @@ pub(crate) struct Plain {
 
 impl Plain {
     pub(crate) fn open(
+        worker: &WorkerCtx,
         peer: TlsPeer<'_>,
         trust: &TlsTrust,
         timeouts: TlsTimeouts,
@@ -764,16 +769,18 @@ impl Plain {
             _queues: [queue, verify_queue],
         };
         if upgrade {
-            plain.wait_connected()?;
+            plain.wait_connected(worker)?;
         }
         Ok(plain)
     }
 
     /// Wait for TCP: the framer's start, or the connection's failure.
-    fn wait_connected(&self) -> Result<(), TlsError> {
-        let (state, _) = self.shared.wait_for(self.timeouts.connect, |state| {
-            state.connected || state.failed.is_some()
-        });
+    fn wait_connected(&self, worker: &WorkerCtx) -> Result<(), TlsError> {
+        let (state, _) = self
+            .shared
+            .wait_for(worker, self.timeouts.connect, |state| {
+                state.connected || state.failed.is_some()
+            });
         if state.connected {
             return Ok(());
         }
@@ -801,8 +808,8 @@ impl Plain {
         }
     }
 
-    pub(crate) fn read(&mut self, out: &mut [u8]) -> Result<usize, TlsError> {
-        let (mut state, met) = self.shared.wait_for(self.timeouts.io, |state| {
+    pub(crate) fn read(&mut self, worker: &WorkerCtx, out: &mut [u8]) -> Result<usize, TlsError> {
+        let (mut state, met) = self.shared.wait_for(worker, self.timeouts.io, |state| {
             !state.plaintext.is_empty() || state.plaintext_ended || state.failed.is_some()
         });
         if !met {
@@ -824,7 +831,7 @@ impl Plain {
         Ok(count)
     }
 
-    pub(crate) fn write_all(&mut self, data: &[u8]) -> Result<(), TlsError> {
+    pub(crate) fn write_all(&mut self, worker: &WorkerCtx, data: &[u8]) -> Result<(), TlsError> {
         let framer = self.framer()?;
         let bytes = data.to_vec();
         let shared = Arc::clone(&self.shared);
@@ -837,7 +844,7 @@ impl Plain {
         });
         // SAFETY: the framer is held by the shared state; the block is copied.
         unsafe { nw_framer_async(framer, RcBlock::as_ptr(&write)) };
-        let (state, met) = self.shared.wait_for(self.timeouts.io, |state| {
+        let (state, met) = self.shared.wait_for(worker, self.timeouts.io, |state| {
             state.written || state.failed.is_some()
         });
         if met && state.written {
@@ -861,7 +868,7 @@ impl Plain {
 
     /// **Let TLS start** (an upgrade's framer passes through, unless the server spoke
     /// out of turn), then wait for the handshake and the certificate check.
-    pub(crate) fn secure(self) -> Result<Session, TlsError> {
+    pub(crate) fn secure(self, worker: &WorkerCtx) -> Result<Session, TlsError> {
         let deadline = TlsDeadline::ending_after(self.timeouts.handshake, TlsPhase::Handshake);
         let upgrading = self.shared.state().framer.is_some();
         if upgrading {
@@ -887,9 +894,11 @@ impl Plain {
             // SAFETY: the framer is held by the shared state; the block is copied.
             unsafe { nw_framer_async(framer, RcBlock::as_ptr(&release)) };
         }
-        let (mut state, _) = self.shared.wait_for(deadline.remaining()?, |state| {
-            state.ready || state.failed.is_some() || state.spoke_out_of_turn
-        });
+        let (mut state, _) = self
+            .shared
+            .wait_for(worker, deadline.remaining()?, |state| {
+                state.ready || state.failed.is_some() || state.spoke_out_of_turn
+            });
         // The framer is no longer the dialogue's.
         drop(state.framer.take());
         if state.spoke_out_of_turn {
@@ -967,7 +976,7 @@ impl Session {
         TlsError::TimedOut(phase)
     }
 
-    pub(crate) fn read(&mut self, out: &mut [u8]) -> Result<usize, TlsError> {
+    pub(crate) fn read(&mut self, worker: &WorkerCtx, out: &mut [u8]) -> Result<usize, TlsError> {
         if self.ended {
             return Ok(0);
         }
@@ -1000,8 +1009,9 @@ impl Session {
                 RcBlock::as_ptr(&completion),
             );
         }
-        let (mut state, met) =
-            shared.wait_for(self.plain.timeouts.io, |state| state.received.is_some());
+        let (mut state, met) = shared.wait_for(worker, self.plain.timeouts.io, |state| {
+            state.received.is_some()
+        });
         if !met {
             drop(state);
             return Err(self.cancel_on_timeout(TlsPhase::Read));
@@ -1021,7 +1031,12 @@ impl Session {
         Ok(count)
     }
 
-    fn send(&mut self, data: Option<&[u8]>, phase: TlsPhase) -> Result<(), TlsError> {
+    fn send(
+        &mut self,
+        worker: &WorkerCtx,
+        data: Option<&[u8]>,
+        phase: TlsPhase,
+    ) -> Result<(), TlsError> {
         let shared = Arc::clone(&self.plain.shared);
         shared.update(|state| state.sent = None);
         let content = data.map_or(null_mut(), |bytes| {
@@ -1055,7 +1070,7 @@ impl Session {
             }
         }
         let (mut state, met) =
-            shared.wait_for(self.plain.timeouts.io, |state| state.sent.is_some());
+            shared.wait_for(worker, self.plain.timeouts.io, |state| state.sent.is_some());
         if !met {
             drop(state);
             return Err(self.cancel_on_timeout(phase));
@@ -1066,14 +1081,14 @@ impl Session {
         }
     }
 
-    pub(crate) fn write_all(&mut self, data: &[u8]) -> Result<(), TlsError> {
+    pub(crate) fn write_all(&mut self, worker: &WorkerCtx, data: &[u8]) -> Result<(), TlsError> {
         if data.is_empty() {
             return Ok(());
         }
-        self.send(Some(data), TlsPhase::Write)
+        self.send(worker, Some(data), TlsPhase::Write)
     }
 
-    pub(crate) fn close(mut self) -> Result<(), TlsError> {
-        self.send(None, TlsPhase::Write)
+    pub(crate) fn close(mut self, worker: &WorkerCtx) -> Result<(), TlsError> {
+        self.send(worker, None, TlsPhase::Write)
     }
 }

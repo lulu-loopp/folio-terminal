@@ -40,6 +40,12 @@
 //!   the named constants below), a read hands back at most the caller's buffer, and the
 //!   plaintext phase holds at most [`PLAINTEXT_CEILING`] bytes unread. A stream that
 //!   timed out or failed is done: every later call answers the same error.
+//! - **On a worker.** Every call that can wait — the resolution, the connection, the
+//!   handshake, a read, a write, the close — takes the [`WorkerCtx`] a worker body is
+//!   lent (`crate::spawn_at_priority`), and a stream borrows it for its life, so no
+//!   window thread can open one or wait on one (`window_waits.tsv`, `# effects`: the
+//!   macOS arm's one wait is a `worker-door-body`). The stream is not `Send`: it lives
+//!   and ends inside the worker body that opened it.
 //! - **Closed in order.** [`TlsStream::close`] sends `close_notify` before the socket
 //!   goes. On Windows [`TlsStream::read`] answers `Ok(0)` only after the peer's
 //!   `close_notify`, and a peer that drops the connection without one is
@@ -58,6 +64,8 @@
 use std::fmt;
 use std::io;
 use std::time::Duration;
+
+use crate::admission::WorkerCtx;
 
 /// **How long connecting may take**, per address the host resolves to.
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
@@ -266,7 +274,8 @@ impl TlsError {
 ///
 /// Whatever is read into its buffer and not consumed when the dialogue returns is a
 /// server that spoke out of turn: [`TlsError::PlaintextBeforeHandshake`].
-pub struct TlsPlaintext {
+pub struct TlsPlaintext<'w> {
+    worker: &'w WorkerCtx,
     plain: arm::Plain,
     /// Read from the socket and not yet consumed: `buffer[start..]`.
     buffer: Vec<u8>,
@@ -275,13 +284,13 @@ pub struct TlsPlaintext {
     broken: Option<TlsError>,
 }
 
-impl TlsPlaintext {
+impl TlsPlaintext<'_> {
     fn fail(&mut self, error: TlsError) -> TlsError {
         self.broken.get_or_insert(error).clone()
     }
 }
 
-impl io::Read for TlsPlaintext {
+impl io::Read for TlsPlaintext<'_> {
     fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
         let available = io::BufRead::fill_buf(self)?;
         let count = available.len().min(out.len());
@@ -291,7 +300,7 @@ impl io::Read for TlsPlaintext {
     }
 }
 
-impl io::BufRead for TlsPlaintext {
+impl io::BufRead for TlsPlaintext<'_> {
     fn fill_buf(&mut self) -> io::Result<&[u8]> {
         if let Some(error) = &self.broken {
             return Err(error.clone().into_io_error());
@@ -300,7 +309,7 @@ impl io::BufRead for TlsPlaintext {
             self.buffer.clear();
             self.start = 0;
             let mut chunk = vec![0u8; PLAINTEXT_CEILING];
-            match self.plain.read(&mut chunk) {
+            match self.plain.read(self.worker, &mut chunk) {
                 Ok(count) => self.buffer.extend_from_slice(&chunk[..count]),
                 Err(error) => return Err(self.fail(error).into_io_error()),
             }
@@ -313,12 +322,12 @@ impl io::BufRead for TlsPlaintext {
     }
 }
 
-impl io::Write for TlsPlaintext {
+impl io::Write for TlsPlaintext<'_> {
     fn write(&mut self, data: &[u8]) -> io::Result<usize> {
         if let Some(error) = &self.broken {
             return Err(error.clone().into_io_error());
         }
-        match self.plain.write_all(data) {
+        match self.plain.write_all(self.worker, data) {
             Ok(()) => Ok(data.len()),
             Err(error) => Err(self.fail(error).into_io_error()),
         }
@@ -331,7 +340,8 @@ impl io::Write for TlsPlaintext {
 
 /// **A TLS stream** whose handshake finished and whose server's certificate the
 /// system accepted for the host it was asked for.
-pub struct TlsStream {
+pub struct TlsStream<'w> {
+    worker: &'w WorkerCtx,
     session: arm::Session,
     /// The first failure, answered again by every later call.
     broken: Option<TlsError>,
@@ -339,7 +349,7 @@ pub struct TlsStream {
     ended: bool,
 }
 
-impl fmt::Debug for TlsStream {
+impl fmt::Debug for TlsStream<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("TlsStream")
             .field("broken", &self.broken)
@@ -348,19 +358,20 @@ impl fmt::Debug for TlsStream {
     }
 }
 
-impl TlsStream {
+impl<'w> TlsStream<'w> {
     /// **Implicit TLS**: connect to `peer` directly and hand shake at once.
     ///
     /// # Errors
     ///
     /// Every [`TlsError`] but [`TlsError::Refused`] and the plaintext ones.
     pub fn connect(
+        worker: &'w WorkerCtx,
         peer: TlsPeer<'_>,
         trust: &TlsTrust,
         timeouts: TlsTimeouts,
     ) -> Result<Self, TlsError> {
-        let plain = arm::Plain::open(peer, trust, timeouts, arm::Start::Handshake)?;
-        Ok(Self::secured(plain.secure()?))
+        let plain = arm::Plain::open(worker, peer, trust, timeouts, arm::Start::Handshake)?;
+        Ok(Self::secured(worker, plain.secure(worker)?))
     }
 
     /// **An upgrade**: connect to `peer` directly, let `dialogue` speak in the clear,
@@ -371,13 +382,15 @@ impl TlsStream {
     /// The dialogue's own error, unchanged (the connection is closed with it), or a
     /// [`TlsError`] of the connection.
     pub fn connect_upgrading(
+        worker: &'w WorkerCtx,
         peer: TlsPeer<'_>,
         trust: &TlsTrust,
         timeouts: TlsTimeouts,
-        dialogue: impl FnOnce(&mut TlsPlaintext) -> Result<(), TlsError>,
+        dialogue: impl FnOnce(&mut TlsPlaintext<'w>) -> Result<(), TlsError>,
     ) -> Result<Self, TlsError> {
-        let plain = arm::Plain::open(peer, trust, timeouts, arm::Start::Plaintext)?;
+        let plain = arm::Plain::open(worker, peer, trust, timeouts, arm::Start::Plaintext)?;
         let mut plaintext = TlsPlaintext {
+            worker,
             plain,
             buffer: Vec::new(),
             start: 0,
@@ -390,11 +403,12 @@ impl TlsStream {
         if plaintext.start != plaintext.buffer.len() {
             return Err(TlsError::PlaintextBeforeHandshake);
         }
-        Ok(Self::secured(plaintext.plain.secure()?))
+        Ok(Self::secured(worker, plaintext.plain.secure(worker)?))
     }
 
-    const fn secured(session: arm::Session) -> Self {
+    const fn secured(worker: &'w WorkerCtx, session: arm::Session) -> Self {
         Self {
+            worker,
             session,
             broken: None,
             ended: false,
@@ -421,7 +435,7 @@ impl TlsStream {
         if self.ended || out.is_empty() {
             return Ok(0);
         }
-        match self.session.read(out) {
+        match self.session.read(self.worker, out) {
             Ok(0) => {
                 self.ended = true;
                 Ok(0)
@@ -442,7 +456,7 @@ impl TlsStream {
             return Err(error.clone());
         }
         self.session
-            .write_all(data)
+            .write_all(self.worker, data)
             .map_err(|error| self.fail(error))
     }
 
@@ -455,17 +469,17 @@ impl TlsStream {
         if let Some(error) = self.broken {
             return Err(error);
         }
-        self.session.close()
+        self.session.close(self.worker)
     }
 }
 
-impl io::Read for TlsStream {
+impl io::Read for TlsStream<'_> {
     fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
         Self::read(self, out).map_err(TlsError::into_io_error)
     }
 }
 
-impl io::Write for TlsStream {
+impl io::Write for TlsStream<'_> {
     fn write(&mut self, data: &[u8]) -> io::Result<usize> {
         self.write_all(data).map_err(TlsError::into_io_error)?;
         Ok(data.len())
@@ -516,6 +530,7 @@ pub(crate) mod arm;
 #[cfg(all(not(windows), not(target_os = "macos")))]
 pub(crate) mod arm {
     use super::{TlsError, TlsPeer, TlsTimeouts, TlsTrust};
+    use crate::admission::WorkerCtx;
 
     /// How a connection starts.
     pub(crate) enum Start {
@@ -531,6 +546,7 @@ pub(crate) mod arm {
 
     impl Plain {
         pub(crate) fn open(
+            _worker: &WorkerCtx,
             _peer: TlsPeer<'_>,
             _trust: &TlsTrust,
             _timeouts: TlsTimeouts,
@@ -539,29 +555,45 @@ pub(crate) mod arm {
             Err(TlsError::Unsupported)
         }
 
-        pub(crate) fn read(&mut self, _out: &mut [u8]) -> Result<usize, TlsError> {
+        pub(crate) fn read(
+            &mut self,
+            _worker: &WorkerCtx,
+            _out: &mut [u8],
+        ) -> Result<usize, TlsError> {
             match *self {}
         }
 
-        pub(crate) fn write_all(&mut self, _data: &[u8]) -> Result<(), TlsError> {
+        pub(crate) fn write_all(
+            &mut self,
+            _worker: &WorkerCtx,
+            _data: &[u8],
+        ) -> Result<(), TlsError> {
             match *self {}
         }
 
-        pub(crate) fn secure(self) -> Result<Session, TlsError> {
+        pub(crate) fn secure(self, _worker: &WorkerCtx) -> Result<Session, TlsError> {
             match self {}
         }
     }
 
     impl Session {
-        pub(crate) fn read(&mut self, _out: &mut [u8]) -> Result<usize, TlsError> {
+        pub(crate) fn read(
+            &mut self,
+            _worker: &WorkerCtx,
+            _out: &mut [u8],
+        ) -> Result<usize, TlsError> {
             match *self {}
         }
 
-        pub(crate) fn write_all(&mut self, _data: &[u8]) -> Result<(), TlsError> {
+        pub(crate) fn write_all(
+            &mut self,
+            _worker: &WorkerCtx,
+            _data: &[u8],
+        ) -> Result<(), TlsError> {
             match *self {}
         }
 
-        pub(crate) fn close(self) -> Result<(), TlsError> {
+        pub(crate) fn close(self, _worker: &WorkerCtx) -> Result<(), TlsError> {
             match self {}
         }
     }

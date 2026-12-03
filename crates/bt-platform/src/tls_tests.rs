@@ -10,6 +10,19 @@
 
 use super::{TlsError, TlsPeer, TlsPhase, TlsStream, TlsTimeouts, TlsTrust};
 
+/// **Run `body` on a thread the thread door starts**, with its capability, and hand
+/// its answer (or its panic) back: a TLS stream is opened on a worker or not at all.
+fn on_a_worker<T: Send + 'static>(
+    body: impl FnOnce(&crate::admission::WorkerCtx) -> T + Send + 'static,
+) -> T {
+    let worker = crate::spawn_at_priority("tls-test-client", crate::ThreadPriority::Normal, body)
+        .expect("the thread door starts a thread");
+    match worker.join() {
+        Ok(answer) => answer,
+        Err(panic) => std::panic::resume_unwind(panic),
+    }
+}
+
 /// The error a socket's failure becomes when it is read through `std::io`.
 #[test]
 fn an_error_read_through_std_io_keeps_its_kind_and_its_words() {
@@ -53,15 +66,18 @@ fn an_unreachable_server_is_named_as_reached_directly() {
 #[cfg(all(not(windows), not(target_os = "macos")))]
 #[test]
 fn a_platform_without_system_tls_refuses_by_name() {
-    let outcome = TlsStream::connect(
-        TlsPeer {
-            host: "localhost",
-            port: 993,
-        },
-        &TlsTrust::System,
-        TlsTimeouts::STANDARD,
-    );
-    assert_eq!(outcome.unwrap_err(), TlsError::Unsupported);
+    on_a_worker(|worker| {
+        let outcome = TlsStream::connect(
+            worker,
+            TlsPeer {
+                host: "localhost",
+                port: 993,
+            },
+            &TlsTrust::System,
+            TlsTimeouts::STANDARD,
+        );
+        assert_eq!(outcome.unwrap_err(), TlsError::Unsupported);
+    });
 }
 
 #[cfg(any(windows, target_os = "macos"))]
@@ -71,7 +87,7 @@ mod against_a_loopback_server {
     use std::sync::Arc;
     use std::time::Duration;
 
-    use super::{TlsError, TlsPeer, TlsPhase, TlsStream, TlsTimeouts, TlsTrust};
+    use super::{TlsError, TlsPeer, TlsPhase, TlsStream, TlsTimeouts, TlsTrust, on_a_worker};
     use crate::ThreadPriority;
     use crate::loopback_server::tls::{TestIdentity, accept, drain};
     use crate::loopback_server::{Entry, Server, Stop};
@@ -105,7 +121,7 @@ mod against_a_loopback_server {
     }
 
     /// Read a stream until the peer ends it, answering what came and how it ended.
-    fn read_to_end(stream: &mut TlsStream) -> (Vec<u8>, Result<(), TlsError>) {
+    fn read_to_end(stream: &mut TlsStream<'_>) -> (Vec<u8>, Result<(), TlsError>) {
         let mut out = Vec::new();
         let mut chunk = [0u8; 1000];
         loop {
@@ -140,30 +156,33 @@ mod against_a_loopback_server {
     /// layer's splitting and its bounded reads are both on the path.
     #[test]
     fn a_handshake_with_a_trusted_root_carries_bytes_both_ways_and_ends_in_order() {
-        let identity = Arc::new(TestIdentity::for_host(HOST));
-        let message: Vec<u8> = (0..100_000u32).map(|index| (index % 251) as u8).collect();
-        let length = message.len();
-        let script = Arc::clone(&identity);
-        let server = server(move |connection, _| echo(connection, &script, length));
-        let mut stream = TlsStream::connect(
-            peer(HOST, server.port()),
-            &identity.trust(),
-            TlsTimeouts::STANDARD,
-        )
-        .expect("a handshake under the test root");
-        stream.write_all(&message).expect("the message sent");
-        let (echoed, ended) = read_to_end(&mut stream);
-        assert_eq!(ended, Ok(()), "the stream ended on close_notify");
-        assert_eq!(echoed, message, "the server's echo, byte for byte");
-        assert_eq!(
-            stream.read(&mut [0u8; 8]),
-            Ok(0),
-            "an ended stream stays ended"
-        );
-        drop(stream);
-        let served = served(server.stop());
-        assert_eq!(served.len(), 1);
-        assert_eq!(served[0].as_ref().map(Vec::len), Ok(length));
+        on_a_worker(|worker| {
+            let identity = Arc::new(TestIdentity::for_host(HOST));
+            let message: Vec<u8> = (0..100_000u32).map(|index| (index % 251) as u8).collect();
+            let length = message.len();
+            let script = Arc::clone(&identity);
+            let server = server(move |connection, _| echo(connection, &script, length));
+            let mut stream = TlsStream::connect(
+                worker,
+                peer(HOST, server.port()),
+                &identity.trust(),
+                TlsTimeouts::STANDARD,
+            )
+            .expect("a handshake under the test root");
+            stream.write_all(&message).expect("the message sent");
+            let (echoed, ended) = read_to_end(&mut stream);
+            assert_eq!(ended, Ok(()), "the stream ended on close_notify");
+            assert_eq!(echoed, message, "the server's echo, byte for byte");
+            assert_eq!(
+                stream.read(&mut [0u8; 8]),
+                Ok(0),
+                "an ended stream stays ended"
+            );
+            drop(stream);
+            let served = served(server.stop());
+            assert_eq!(served.len(), 1);
+            assert_eq!(served[0].as_ref().map(Vec::len), Ok(length));
+        });
     }
 
     /// RED — **a certificate the system does not trust is refused, with the system's
@@ -173,33 +192,36 @@ mod against_a_loopback_server {
     /// MUTATION: skip the certificate check (the plant).
     #[test]
     fn a_certificate_the_system_does_not_trust_is_refused_with_its_reason() {
-        let identity = Arc::new(TestIdentity::for_host(HOST));
-        let script = Arc::clone(&identity);
-        let server = server(move |connection, _| {
-            let mut session = accept(connection, &script)?;
-            let mut chunk = [0u8; 64];
-            session.read(&mut chunk)
+        on_a_worker(|worker| {
+            let identity = Arc::new(TestIdentity::for_host(HOST));
+            let script = Arc::clone(&identity);
+            let server = server(move |connection, _| {
+                let mut session = accept(connection, &script)?;
+                let mut chunk = [0u8; 64];
+                session.read(&mut chunk)
+            });
+            let outcome = TlsStream::connect(
+                worker,
+                peer(HOST, server.port()),
+                &TlsTrust::System,
+                TlsTimeouts::STANDARD,
+            )
+            .map(|mut stream| stream.write_all(b"a secret"));
+            let Err(TlsError::CertificateRefused { reason }) = outcome else {
+                panic!("an untrusted root is a refused certificate, not {outcome:?}");
+            };
+            assert!(
+                !reason.trim().is_empty(),
+                "the refusal carries the system's reason"
+            );
+            let served = served(server.stop());
+            assert_eq!(served.len(), 1);
+            assert!(
+                !matches!(served[0], Ok(count) if count > 0),
+                "the server read nothing under the refused certificate: {:?}",
+                served[0]
+            );
         });
-        let outcome = TlsStream::connect(
-            peer(HOST, server.port()),
-            &TlsTrust::System,
-            TlsTimeouts::STANDARD,
-        )
-        .map(|mut stream| stream.write_all(b"a secret"));
-        let Err(TlsError::CertificateRefused { reason }) = outcome else {
-            panic!("an untrusted root is a refused certificate, not {outcome:?}");
-        };
-        assert!(
-            !reason.trim().is_empty(),
-            "the refusal carries the system's reason"
-        );
-        let served = served(server.stop());
-        assert_eq!(served.len(), 1);
-        assert!(
-            !matches!(served[0], Ok(count) if count > 0),
-            "the server read nothing under the refused certificate: {:?}",
-            served[0]
-        );
     }
 
     /// RED — **a certificate for another name is refused**: the test root is trusted
@@ -208,22 +230,25 @@ mod against_a_loopback_server {
     /// MUTATION: skip the certificate check (the plant).
     #[test]
     fn a_certificate_for_another_name_is_refused_with_its_reason() {
-        let identity = Arc::new(TestIdentity::for_host(HOST));
-        let script = Arc::clone(&identity);
-        let server = server(move |connection, _| accept(connection, &script).map(|_| ()));
-        let outcome = TlsStream::connect(
-            peer("127.0.0.1", server.port()),
-            &identity.trust(),
-            TlsTimeouts::STANDARD,
-        );
-        let Err(TlsError::CertificateRefused { reason }) = outcome else {
-            panic!("a leaf for another name is a refused certificate, not {outcome:?}");
-        };
-        assert!(
-            !reason.trim().is_empty(),
-            "the refusal carries the system's reason"
-        );
-        drop(server.stop());
+        on_a_worker(|worker| {
+            let identity = Arc::new(TestIdentity::for_host(HOST));
+            let script = Arc::clone(&identity);
+            let server = server(move |connection, _| accept(connection, &script).map(|_| ()));
+            let outcome = TlsStream::connect(
+                worker,
+                peer("127.0.0.1", server.port()),
+                &identity.trust(),
+                TlsTimeouts::STANDARD,
+            );
+            let Err(TlsError::CertificateRefused { reason }) = outcome else {
+                panic!("a leaf for another name is a refused certificate, not {outcome:?}");
+            };
+            assert!(
+                !reason.trim().is_empty(),
+                "the refusal carries the system's reason"
+            );
+            drop(server.stop());
+        });
     }
 
     /// The server half of `STARTTLS`: a greeting, the command, a go-ahead (and, when
@@ -252,7 +277,7 @@ mod against_a_loopback_server {
     }
 
     /// The client half of `STARTTLS`: read the greeting, ask, read the go-ahead.
-    fn ask_for_tls(plaintext: &mut super::super::TlsPlaintext) -> Result<(), TlsError> {
+    fn ask_for_tls(plaintext: &mut super::super::TlsPlaintext<'_>) -> Result<(), TlsError> {
         let mut greeting = String::new();
         plaintext
             .read_line(&mut greeting)
@@ -282,22 +307,25 @@ mod against_a_loopback_server {
     /// connection**, and what follows is the encrypted stream.
     #[test]
     fn an_upgrade_speaks_in_the_clear_then_hands_shake() {
-        let identity = Arc::new(TestIdentity::for_host(HOST));
-        let script = Arc::clone(&identity);
-        let server = server(move |connection, _| starttls(connection, &script, b""));
-        let mut stream = TlsStream::connect_upgrading(
-            peer(HOST, server.port()),
-            &identity.trust(),
-            TlsTimeouts::STANDARD,
-            ask_for_tls,
-        )
-        .expect("STARTTLS, then a handshake under the test root");
-        stream.write_all(b"hello").expect("sent under TLS");
-        let (echoed, ended) = read_to_end(&mut stream);
-        assert_eq!((echoed.as_slice(), ended), (&b"hello"[..], Ok(())));
-        drop(stream);
-        let served = served(server.stop());
-        assert_eq!(served, vec![Ok(b"hello".to_vec())]);
+        on_a_worker(|worker| {
+            let identity = Arc::new(TestIdentity::for_host(HOST));
+            let script = Arc::clone(&identity);
+            let server = server(move |connection, _| starttls(connection, &script, b""));
+            let mut stream = TlsStream::connect_upgrading(
+                worker,
+                peer(HOST, server.port()),
+                &identity.trust(),
+                TlsTimeouts::STANDARD,
+                ask_for_tls,
+            )
+            .expect("STARTTLS, then a handshake under the test root");
+            stream.write_all(b"hello").expect("sent under TLS");
+            let (echoed, ended) = read_to_end(&mut stream);
+            assert_eq!((echoed.as_slice(), ended), (&b"hello"[..], Ok(())));
+            drop(stream);
+            let served = served(server.stop());
+            assert_eq!(served, vec![Ok(b"hello".to_vec())]);
+        });
     }
 
     /// RED — **bytes the server sends after its go-ahead and before the handshake are
@@ -308,67 +336,76 @@ mod against_a_loopback_server {
     /// MUTATION: drop the check of what the dialogue left unread (the plant).
     #[test]
     fn plaintext_sent_before_the_handshake_is_refused() {
-        let identity = Arc::new(TestIdentity::for_host(HOST));
-        let script = Arc::clone(&identity);
-        let server = server(move |connection, _| {
-            let outcome = starttls(connection, &script, b"250 injected\r\n");
-            drain(connection);
-            outcome
+        on_a_worker(|worker| {
+            let identity = Arc::new(TestIdentity::for_host(HOST));
+            let script = Arc::clone(&identity);
+            let server = server(move |connection, _| {
+                let outcome = starttls(connection, &script, b"250 injected\r\n");
+                drain(connection);
+                outcome
+            });
+            let outcome = TlsStream::connect_upgrading(
+                worker,
+                peer(HOST, server.port()),
+                &identity.trust(),
+                TlsTimeouts::STANDARD,
+                ask_for_tls,
+            );
+            assert_eq!(outcome.unwrap_err(), TlsError::PlaintextBeforeHandshake);
+            drop(server.stop());
         });
-        let outcome = TlsStream::connect_upgrading(
-            peer(HOST, server.port()),
-            &identity.trust(),
-            TlsTimeouts::STANDARD,
-            ask_for_tls,
-        );
-        assert_eq!(outcome.unwrap_err(), TlsError::PlaintextBeforeHandshake);
-        drop(server.stop());
     }
 
     /// RED — **a dialogue that does not get its go-ahead ends the connection with
     /// its own error**, and no stream exists to carry on in the clear.
     #[test]
     fn a_refused_upgrade_is_the_dialogues_error_and_no_stream() {
-        let server = server(|connection, _| {
-            let _ = connection.write_all(b"220 ready\r\n");
-            let mut line = String::new();
-            let _ = std::io::BufReader::new(&mut *connection).read_line(&mut line);
-            let _ = connection.write_all(b"454 TLS not available\r\n");
-            drain(connection)
+        on_a_worker(|worker| {
+            let server = server(|connection, _| {
+                let _ = connection.write_all(b"220 ready\r\n");
+                let mut line = String::new();
+                let _ = std::io::BufReader::new(&mut *connection).read_line(&mut line);
+                let _ = connection.write_all(b"454 TLS not available\r\n");
+                drain(connection)
+            });
+            let outcome = TlsStream::connect_upgrading(
+                worker,
+                peer(HOST, server.port()),
+                &TlsTrust::System,
+                TlsTimeouts::STANDARD,
+                ask_for_tls,
+            );
+            assert_eq!(
+                outcome.unwrap_err(),
+                TlsError::Refused {
+                    reason: "454 TLS not available\r\n".to_owned()
+                }
+            );
+            drop(server.stop());
         });
-        let outcome = TlsStream::connect_upgrading(
-            peer(HOST, server.port()),
-            &TlsTrust::System,
-            TlsTimeouts::STANDARD,
-            ask_for_tls,
-        );
-        assert_eq!(
-            outcome.unwrap_err(),
-            TlsError::Refused {
-                reason: "454 TLS not available\r\n".to_owned()
-            }
-        );
-        drop(server.stop());
     }
 
     /// RED — **a peer that closes before the handshake is done is a closed
     /// connection**, named in its phase.
     #[test]
     fn a_peer_that_closes_during_the_handshake_is_closed() {
-        let server = server(|_, _| ());
-        let outcome = TlsStream::connect(
-            peer(HOST, server.port()),
-            &TlsTrust::System,
-            TlsTimeouts::STANDARD,
-        );
-        assert!(
-            matches!(
-                outcome,
-                Err(TlsError::Closed(TlsPhase::Handshake) | TlsError::Handshake { .. })
-            ),
-            "{outcome:?}"
-        );
-        drop(server.stop());
+        on_a_worker(|worker| {
+            let server = server(|_, _| ());
+            let outcome = TlsStream::connect(
+                worker,
+                peer(HOST, server.port()),
+                &TlsTrust::System,
+                TlsTimeouts::STANDARD,
+            );
+            assert!(
+                matches!(
+                    outcome,
+                    Err(TlsError::Closed(TlsPhase::Handshake) | TlsError::Handshake { .. })
+                ),
+                "{outcome:?}"
+            );
+            drop(server.stop());
+        });
     }
 
     /// RED — **a stream the peer drops without `close_notify`**: the bytes that came
@@ -379,104 +416,116 @@ mod against_a_loopback_server {
     /// tagged `LOGOUT`, a `221`) is what ticket 12 reads as the end of a session.
     #[test]
     fn a_stream_dropped_without_close_notify_ends_as_the_platform_reads_it() {
-        let identity = Arc::new(TestIdentity::for_host(HOST));
-        let script = Arc::clone(&identity);
-        let server = server(move |connection, _| {
-            let mut session = accept(connection, &script)?;
-            session.write_all(b"partial")
-            // The answer returns and the server ends the socket with no alert.
+        on_a_worker(|worker| {
+            let identity = Arc::new(TestIdentity::for_host(HOST));
+            let script = Arc::clone(&identity);
+            let server = server(move |connection, _| {
+                let mut session = accept(connection, &script)?;
+                session.write_all(b"partial")
+                // The answer returns and the server ends the socket with no alert.
+            });
+            let mut stream = TlsStream::connect(
+                worker,
+                peer(HOST, server.port()),
+                &identity.trust(),
+                TlsTimeouts::STANDARD,
+            )
+            .expect("a handshake under the test root");
+            let (came, ended) = read_to_end(&mut stream);
+            assert_eq!(came, b"partial");
+            let platform_reading = if cfg!(target_os = "macos") {
+                Ok(())
+            } else {
+                Err(TlsError::Closed(TlsPhase::Read))
+            };
+            assert_eq!(ended, platform_reading);
+            assert_eq!(
+                stream.read(&mut [0u8; 8]),
+                platform_reading.map(|()| 0),
+                "the stream's end is answered again"
+            );
+            drop(stream);
+            drop(server.stop());
         });
-        let mut stream = TlsStream::connect(
-            peer(HOST, server.port()),
-            &identity.trust(),
-            TlsTimeouts::STANDARD,
-        )
-        .expect("a handshake under the test root");
-        let (came, ended) = read_to_end(&mut stream);
-        assert_eq!(came, b"partial");
-        let platform_reading = if cfg!(target_os = "macos") {
-            Ok(())
-        } else {
-            Err(TlsError::Closed(TlsPhase::Read))
-        };
-        assert_eq!(ended, platform_reading);
-        assert_eq!(
-            stream.read(&mut [0u8; 8]),
-            platform_reading.map(|()| 0),
-            "the stream's end is answered again"
-        );
-        drop(stream);
-        drop(server.stop());
     }
 
     /// RED — **a server that never answers the hello times the handshake out.**
     #[test]
     fn a_silent_server_times_the_handshake_out() {
-        let server = server(|connection, _| drain(connection));
-        let outcome = TlsStream::connect(
-            peer(HOST, server.port()),
-            &TlsTrust::System,
-            TlsTimeouts {
-                handshake: SHORT,
-                ..TlsTimeouts::STANDARD
-            },
-        );
-        assert_eq!(
-            outcome.unwrap_err(),
-            TlsError::TimedOut(TlsPhase::Handshake)
-        );
-        drop(server.stop());
+        on_a_worker(|worker| {
+            let server = server(|connection, _| drain(connection));
+            let outcome = TlsStream::connect(
+                worker,
+                peer(HOST, server.port()),
+                &TlsTrust::System,
+                TlsTimeouts {
+                    handshake: SHORT,
+                    ..TlsTimeouts::STANDARD
+                },
+            );
+            assert_eq!(
+                outcome.unwrap_err(),
+                TlsError::TimedOut(TlsPhase::Handshake)
+            );
+            drop(server.stop());
+        });
     }
 
     /// RED — **a stream that goes silent times a read out**, and the stream is done.
     #[test]
     fn a_silent_stream_times_a_read_out() {
-        let identity = Arc::new(TestIdentity::for_host(HOST));
-        let script = Arc::clone(&identity);
-        let server = server(move |connection, _| {
-            let session = accept(connection, &script);
-            drain(connection);
-            session.map(|_| ())
+        on_a_worker(|worker| {
+            let identity = Arc::new(TestIdentity::for_host(HOST));
+            let script = Arc::clone(&identity);
+            let server = server(move |connection, _| {
+                let session = accept(connection, &script);
+                drain(connection);
+                session.map(|_| ())
+            });
+            let mut stream = TlsStream::connect(
+                worker,
+                peer(HOST, server.port()),
+                &identity.trust(),
+                TlsTimeouts {
+                    io: SHORT,
+                    ..TlsTimeouts::STANDARD
+                },
+            )
+            .expect("a handshake under the test root");
+            assert_eq!(
+                stream.read(&mut [0u8; 8]),
+                Err(TlsError::TimedOut(TlsPhase::Read))
+            );
+            assert_eq!(
+                stream.write_all(b"late"),
+                Err(TlsError::TimedOut(TlsPhase::Read)),
+                "a timed-out stream answers its failure again"
+            );
+            drop(stream);
+            let served = served(server.stop());
+            assert_eq!(served, vec![Ok(())]);
         });
-        let mut stream = TlsStream::connect(
-            peer(HOST, server.port()),
-            &identity.trust(),
-            TlsTimeouts {
-                io: SHORT,
-                ..TlsTimeouts::STANDARD
-            },
-        )
-        .expect("a handshake under the test root");
-        assert_eq!(
-            stream.read(&mut [0u8; 8]),
-            Err(TlsError::TimedOut(TlsPhase::Read))
-        );
-        assert_eq!(
-            stream.write_all(b"late"),
-            Err(TlsError::TimedOut(TlsPhase::Read)),
-            "a timed-out stream answers its failure again"
-        );
-        drop(stream);
-        let served = served(server.stop());
-        assert_eq!(served, vec![Ok(())]);
     }
 
     /// RED — **a port nobody listens on is unreachable**, and the error says the
     /// connection was a direct one.
     #[test]
     fn a_port_nobody_listens_on_is_unreachable() {
-        let port = std::net::TcpListener::bind("127.0.0.1:0")
-            .and_then(|listener| listener.local_addr())
-            .expect("a free port")
-            .port();
-        let outcome = TlsStream::connect(
-            peer("127.0.0.1", port),
-            &TlsTrust::System,
-            TlsTimeouts::STANDARD,
-        );
-        let Err(error @ TlsError::Unreachable { .. }) = outcome else {
-            panic!("a refused connection is unreachable, not {outcome:?}");
-        };
-        assert!(error.to_string().contains("without a proxy"), "{error}");
+        on_a_worker(|worker| {
+            let port = std::net::TcpListener::bind("127.0.0.1:0")
+                .and_then(|listener| listener.local_addr())
+                .expect("a free port")
+                .port();
+            let outcome = TlsStream::connect(
+                worker,
+                peer("127.0.0.1", port),
+                &TlsTrust::System,
+                TlsTimeouts::STANDARD,
+            );
+            let Err(error @ TlsError::Unreachable { .. }) = outcome else {
+                panic!("a refused connection is unreachable, not {outcome:?}");
+            };
+            assert!(error.to_string().contains("without a proxy"), "{error}");
+        });
     }
 }

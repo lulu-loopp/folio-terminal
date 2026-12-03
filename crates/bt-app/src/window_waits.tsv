@@ -77,6 +77,9 @@
 ## 2026-11-04, 0.4.10 plan row 17: `macos_app::the_quit_events_reason` sends the one
 ## `attributeDescriptorForKeyword:` by name, because `objc2-foundation` 0.3.2 types it only behind
 ## `objc2-core-services`, a package no other item needs; its other three calls are typed.
+## 2026-12-03, 0.5.0 T-05-TLS-SOCKET: the macOS TLS socket (`tls::arm`, `macos_tls.rs`) declares
+## Network.framework, Security, Core Foundation and libdispatch in its own four `extern` blocks,
+## because no package the workspace carries binds them and the ticket adds none (§4.6).
 ##
 ## `# completions` — the side-effects contract's ledger (design note 2026-10-11, §3.1, revisions
 ## (b)1 and (c)1; ticket S-1): one line per request protocol — the item a request enters by
@@ -299,6 +302,7 @@ bt-platform	[target_os = "macos"]	crate::macos_impl::program_path_directory_in	s
 bt-platform	[target_os = "macos"]	crate::macos_watch::DirWatchSet::enlist	std::sync::mpsc::Receiver::recv 1	worker-door-body	WorkerCtx	
 bt-platform	[target_os = "macos"]	crate::macos_watch::DirWatchSet::open	std::sync::mpsc::Receiver::recv 1, std::thread::JoinHandle::join 2	worker-door-body	WorkerCtx	
 bt-platform	[target_os = "macos"]	crate::macos_watch::DirWatchSet::retire_within	std::thread::JoinHandle::join 1	worker-door-body	WorkerCtx	
+bt-platform	[target_os = "macos"]	crate::tls::arm::Shared::wait_for	std::sync::Condvar::wait_timeout_while 1	worker-door-body	WorkerCtx	
 bt-platform	[target_os = "macos"]	crate::macos_watch::resolve	std::fs::canonicalize 1, std::fs::metadata 1	worker-door-body	WorkerCtx	
 bt-platform	[target_os = "macos"]	crate::webview::macos::WebHost::request_environment	std::fs::create_dir_all 1	owner-door-body	WaitToken	WebEnvironment
 bt-render	-	crate::WindowRenderer::compose_frame	wgpu::Queue::present 1, wgpu::Queue::submit 1	owner-door-body	WaitToken	PresentFrame
@@ -326,6 +330,7 @@ construct	owner	count
 #[link]	bt-platform crate::macos_dialogs	1
 #[link]	bt-platform crate::macos_impl	1
 #[link]	bt-platform crate::macos_watch	1
+#[link]	bt-platform crate::tls::arm	3
 #[link]	bt-platform crate::windows_impl::message_box	1
 extern block	bt-platform crate::hotkey::macos_hotkey	1
 extern block	bt-platform crate::launch_pipe::peer_executable	1
@@ -334,6 +339,7 @@ extern block	bt-platform crate::macos_app	1
 extern block	bt-platform crate::macos_dialogs	1
 extern block	bt-platform crate::macos_impl	1
 extern block	bt-platform crate::macos_watch	1
+extern block	bt-platform crate::tls::arm	4
 extern block	bt-platform crate::windows_impl::message_box	1
 msg_send!	bt-platform crate::http::DownloadTransport::new	1
 msg_send!	bt-platform crate::http::Transport::new	1
