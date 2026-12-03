@@ -10100,6 +10100,12 @@ pub mod explorer_command;
 pub mod cleanup;
 pub mod instance;
 
+/// **The secret store** — a connector account's app password, ICS address and tokens, a hosted
+/// server's secret values, one record per typed key: DPAPI blobs on Windows, Keychain items on
+/// macOS (0.5.0 ticket T-05-SECRET-STORE). A broker's store, not an OS boundary: the system
+/// protects it per OS user.
+pub mod secret_store;
+
 /// **Who owns an install folder, and the macOS install marker attribute** — the
 /// two reads of `bt-app`'s `install_channel` that are not file content (ticket
 /// U-1; `docs/plans/design/self-update-2026-09-16.md` revision (b), F-2, F-10).
