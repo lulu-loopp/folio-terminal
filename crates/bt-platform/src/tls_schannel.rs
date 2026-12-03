@@ -437,11 +437,12 @@ impl Plain {
         send_all(&mut self.socket, data, deadline)
     }
 
+    /// Tests only: a peek, which returns when a byte is there (bounded by the read
+    /// deadline the dialogue's last read left on the socket).
     #[cfg(test)]
     pub(crate) fn input_has_arrived(&mut self, _worker: &WorkerCtx) -> bool {
         let mut probe = [0u8; 1];
-        self.socket.set_read_timeout(Some(self.timeouts.io)).is_ok()
-            && matches!(self.socket.peek(&mut probe), Ok(count) if count > 0)
+        matches!(self.socket.peek(&mut probe), Ok(count) if count > 0)
     }
 
     /// **Hand shake, then check the certificate**, and only then answer a session.
