@@ -110,9 +110,11 @@ pub const SECRET_VALUE_LIMIT: usize = 64 * 1024;
 const KEY_ID_LIMIT: usize = 64;
 
 /// The extension of a Windows blob's file.
+#[cfg(any(windows, test))]
 const BLOB_EXTENSION: &str = ".secret";
 
 /// The kind a staging sibling of a blob is named with (`file_replace::sibling_path`).
+#[cfg(any(windows, test))]
 const STAGING_KIND: &str = "staging";
 
 /// **What a secret belongs to** — the first half of its key (MCN §5, typed resource ids).
@@ -206,11 +208,13 @@ impl SecretKey {
     }
 
     /// The Windows blob's file name: `<kind>.<id>.secret`.
+    #[cfg(any(windows, test))]
     fn file_name(&self) -> String {
         format!("{}.{}{BLOB_EXTENSION}", self.kind.word(), self.id)
     }
 
     /// The key a Windows blob's file name spells, if it is one.
+    #[cfg(any(windows, test))]
     fn of_file_name(name: &str) -> Option<Self> {
         let (word, id) = name.strip_suffix(BLOB_EXTENSION)?.split_once('.')?;
         Self::new(SecretKind::of_word(word)?, id).ok()
@@ -218,6 +222,7 @@ impl SecretKey {
 
     /// Whether `name` is a staging sibling of a blob this store writes: a blob's file name, then
     /// `.staging-` (`file_replace::sibling_path`). An unfinished write leaves one.
+    #[cfg(any(windows, test))]
     fn is_staging_name(name: &str) -> bool {
         name.split_once(&format!("{BLOB_EXTENSION}.{STAGING_KIND}-"))
             .is_some_and(|(stem, _)| {
