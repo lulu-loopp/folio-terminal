@@ -83,9 +83,11 @@ pub fn wide(text: &std::ffi::OsStr) -> Vec<u16> {
 
 // ── keys ────────────────────────────────────────────────────────────────────
 
-/// An ephemeral RSA-2048 key: created with no name, so the key storage
-/// provider persists nothing, and freed on drop.
-pub struct Key(NCRYPT_KEY_HANDLE);
+/// An RSA-2048 key, freed on drop: ephemeral ([`Key::new`]: created with no
+/// name, so the key storage provider persists nothing), or named
+/// ([`Key::named`]) for the one consumer that cannot use an ephemeral key, and
+/// deleted from the provider on drop.
+pub struct Key(NCRYPT_KEY_HANDLE, Option<Vec<u16>>);
 
 impl Key {
     #[expect(
@@ -93,18 +95,45 @@ impl Key {
         reason = "a key is made, never defaulted: each one is a new key pair"
     )]
     pub fn new() -> Self {
+        Self::made(None)
+    }
+
+    /// **A key the provider keeps under `name` until this key is dropped.**
+    ///
+    /// Schannel's accepting side signs in the system's security process, which
+    /// reaches a key by its name in the user's key storage provider and cannot
+    /// reach one that lives only in this process (the loopback TLS server,
+    /// `loopback_server::tls`). The drop deletes it.
+    pub fn named(name: &str) -> Self {
+        Self::made(Some(wide(std::ffi::OsStr::new(name))))
+    }
+
+    /// The name a [`Key::named`] key is kept under, NUL-terminated.
+    pub fn name(&self) -> Option<&[u16]> {
+        self.1.as_deref()
+    }
+
+    fn made(name: Option<Vec<u16>>) -> Self {
         let mut provider = NCRYPT_PROV_HANDLE::default();
         let mut key = NCRYPT_KEY_HANDLE::default();
-        // SAFETY: outputs are live; no name means an ephemeral key.
+        let (pointer, flags) = match &name {
+            Some(name) => (
+                PCWSTR(name.as_ptr()),
+                windows::Win32::Security::Cryptography::NCRYPT_OVERWRITE_KEY_FLAG,
+            ),
+            None => (PCWSTR::null(), NCRYPT_FLAGS(0)),
+        };
+        // SAFETY: outputs are live; no name means an ephemeral key, a name is
+        // NUL-terminated and lives across the call.
         unsafe {
             NCryptOpenStorageProvider(&mut provider, MS_KEY_STORAGE_PROVIDER, 0).unwrap();
             NCryptCreatePersistedKey(
                 provider,
                 &mut key,
                 BCRYPT_RSA_ALGORITHM,
-                PCWSTR::null(),
+                pointer,
                 windows::Win32::Security::Cryptography::CERT_KEY_SPEC(0),
-                NCRYPT_FLAGS(0),
+                flags,
             )
             .unwrap();
             NCryptSetProperty(
@@ -117,7 +146,7 @@ impl Key {
             NCryptFinalizeKey(key, NCRYPT_FLAGS(0)).unwrap();
             NCryptFreeObject(NCRYPT_HANDLE(provider.0)).unwrap();
         }
-        Self(key)
+        Self(key, name)
     }
 
     fn handle(&self) -> HCRYPTPROV_OR_NCRYPT_KEY_HANDLE {
@@ -148,9 +177,14 @@ impl Key {
 
 impl Drop for Key {
     fn drop(&mut self) {
-        // SAFETY: made above and freed once.
+        // SAFETY: made above and freed once; a named key is deleted, which frees
+        // its handle too.
         unsafe {
-            let _ = NCryptFreeObject(NCRYPT_HANDLE(self.0.0));
+            if self.1.is_some() {
+                let _ = windows::Win32::Security::Cryptography::NCryptDeleteKey(self.0, 0);
+            } else {
+                let _ = NCryptFreeObject(NCRYPT_HANDLE(self.0.0));
+            }
         }
     }
 }
@@ -310,7 +344,17 @@ fn sign_structure(kind: PCSTR, info: *const c_void, signer: &Key) -> Vec<u8> {
 /// **A certificate for `spec`**, issued by `issuer` (subject and key), or
 /// self-signed when there is none.
 pub fn issue(spec: &Spec<'_>, issuer: Option<&Made>) -> Made {
-    let key = Key::new();
+    issue_keyed(spec, issuer, Key::new(), &[])
+}
+
+/// [`issue`] for `key`, with `more` extensions (OID, DER value, never critical)
+/// after the ones `spec` asks for.
+pub fn issue_keyed(
+    spec: &Spec<'_>,
+    issuer: Option<&Made>,
+    key: Key,
+    more: &[(&str, Vec<u8>)],
+) -> Made {
     let public = key.public_key_info();
     // SAFETY: `public` holds a `CERT_PUBLIC_KEY_INFO` and what it points at.
     let public_info = unsafe { *public.as_ptr().cast::<CERT_PUBLIC_KEY_INFO>() };
@@ -352,6 +396,18 @@ pub fn issue(spec: &Spec<'_>, issuer: Option<&Made>) -> Made {
             Value: CRYPT_INTEGER_BLOB {
                 cbData: points.len() as u32,
                 pbData: points.as_mut_ptr(),
+            },
+        });
+    }
+    let mut more_oids: Vec<Vec<u8>> = more.iter().map(|(oid, _)| cstr(oid)).collect();
+    let mut more_values: Vec<Vec<u8>> = more.iter().map(|(_, value)| value.clone()).collect();
+    for (oid, value) in more_oids.iter_mut().zip(more_values.iter_mut()) {
+        extensions.push(CERT_EXTENSION {
+            pszObjId: PSTR(oid.as_mut_ptr()),
+            fCritical: false.into(),
+            Value: CRYPT_INTEGER_BLOB {
+                cbData: value.len() as u32,
+                pbData: value.as_mut_ptr(),
             },
         });
     }
@@ -436,7 +492,7 @@ pub fn revocation_list(issuer: &Made, serials: &[u64]) -> Vec<u8> {
 
 // ── DER, as much as a time-stamp authority needs ────────────────────────────
 
-fn der(tag: u8, content: &[u8]) -> Vec<u8> {
+pub fn der(tag: u8, content: &[u8]) -> Vec<u8> {
     let mut out = vec![tag];
     let length = content.len();
     if length < 0x80 {

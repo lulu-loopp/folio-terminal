@@ -3,8 +3,9 @@
 //! A fifth unsafe boundary, against a fifth thing. `windows_impl` is Win32 for
 //! the window's sake, [`crate::webview`] is WebView2, [`crate::hang`] is Win32
 //! turned on this process, [`crate::attention_pipe`] is a channel other
-//! processes speak into — and this is the one place in the whole product where
-//! *this* program opens a socket.
+//! processes speak into — and this was the one place in the whole product where
+//! *this* program opens a socket, until 0.5.0 added the TLS socket the mail
+//! connectors stand on ([`crate::tls`]), the other.
 //!
 //! # Why WinHTTP and not a crate
 //!

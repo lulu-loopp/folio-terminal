@@ -10036,7 +10036,8 @@ pub mod video;
 pub mod video;
 
 /// One `GET`, over the operating system's own HTTP stack — the update check's
-/// only call, and the only socket this program opens (DESIGN §7.51).
+/// only call, and one of the two sockets this program opens (DESIGN §7.51; the
+/// other is [`tls`]).
 #[cfg(windows)]
 pub mod http;
 
@@ -10055,6 +10056,12 @@ pub mod http;
 #[cfg(all(not(windows), not(target_os = "macos")))]
 #[path = "http_portable.rs"]
 pub mod http;
+
+/// **A TLS client socket over the system's own TLS** (0.5.0 T-05-TLS-SOCKET): Schannel on
+/// Windows, Network.framework on macOS, refused by name elsewhere — implicit TLS and an
+/// upgrade after a plaintext dialogue, the system's certificate check, direct and never
+/// through a proxy. The mail connectors' socket (MCN §6.1).
+pub mod tls;
 
 /// **What a download is, apart from the stack that carries it** (U-7) — the
 /// ceiling, the temporary file and its rename, the deadlines, the stage
