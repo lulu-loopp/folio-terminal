@@ -544,7 +544,8 @@ First line\r\n.leading dot\r\nlast\r\n"
             "a@example.org\r\nRCPT TO:<b@example.org>",
             "\"quoted\"@example.org",
             "no-at-sign",
-            "a@-bad.example.org",
+            "a..b@example.org",
+            "a@bad_label.example.org",
         ] {
             let mut addressed = draft();
             addressed.to = vec![to(bad)];
