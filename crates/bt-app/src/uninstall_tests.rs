@@ -1078,7 +1078,13 @@ fn the_rows_outside_the_door_add_nothing_to_its_output() {
         .copied()
         .filter(|mark| mark.remover != Remover::OutsideTheDoor)
         .collect();
-    assert_eq!(before.len(), 29, "the inventory as row 68a found it");
+    // The inventory as row 68a found it, and the connectors' secrets' row since (0.5.0 ticket
+    // T-05-SECRET-STORE).
+    assert_eq!(
+        before.len(),
+        30,
+        "the inventory as row 68a found it, and the secrets' row"
+    );
     for purge in [false, true] {
         let transcript = |tag: String, inventory: &[Mark]| {
             let (root, scope) = sandbox(&tag);
@@ -1323,6 +1329,15 @@ fn uninstall_source_guard_pins_known_writers_and_inventory() {
             function("crate::deferred_removal", "schedule_by"),
             "schedule_by",
         ),
+        // The connectors' secrets (0.5.0 ticket T-05-SECRET-STORE): the store's one writer.
+        (
+            Remover::Secrets,
+            platform,
+            ItemQuery::method("SecretStore", "store_secret")
+                .in_module("crate::secret_store")
+                .one_per_variant(),
+            "secret_store.rs:SecretStore::store_secret",
+        ),
     ] {
         let found = index
             .find(&query)
@@ -1358,7 +1373,7 @@ fn uninstall_source_guard_pins_known_writers_and_inventory() {
             .unwrap(),
         Path::new("local/Folio")
     );
-    assert_eq!(INVENTORY.len(), 33);
+    assert_eq!(INVENTORY.len(), 34);
     // The two `Run` writers are in `bt-platform` and are asked for by their
     // identities through `bt-source`, not by a file (U-22, row 22a), each pinned
     // to its own value name: `logon_hook::arm_in` writes the update entrance
@@ -4696,4 +4711,177 @@ fn a_panicking_image_detach_is_the_steps_refusal() {
         "the hook's decision at the detach's panic is to let it unwind"
     );
     assert_eq!(answer, Err("the detach's worker stopped".to_owned()));
+}
+
+/// RED (0.5.0 ticket T-05-SECRET-STORE; MCN §9) — **the connectors' secrets go on every
+/// uninstall, with `--purge` or without**: both runs ask the store's remover, and the row says
+/// each secret by its key.
+///
+/// MUTATION: the row runs only with `--purge` (`plant-05-11-P2.py`).
+#[test]
+fn the_connector_secrets_go_on_every_uninstall_purge_or_not() {
+    use bt_platform::secret_store::SecretsCleared;
+    for purge in [false, true] {
+        let (root, scope) = sandbox(&format!("secrets-every-run-{purge}"));
+        fs::create_dir_all(&scope.data[0]).unwrap();
+        let mut asked = Vec::new();
+        let report = execute(&scope, purge, |remover| {
+            asked.push(remover);
+            if remover == Remover::Secrets {
+                secret_entries(
+                    Lang::English,
+                    Ok(SecretsCleared {
+                        items: vec![("mail:m1".to_owned(), Ok(()))],
+                        left: Vec::new(),
+                    }),
+                )
+            } else {
+                system_absent(remover)
+            }
+        });
+        assert!(
+            asked.contains(&Remover::Secrets),
+            "purge={purge}: the door did not ask the secret store"
+        );
+        let secrets: Vec<String> = report
+            .entries
+            .iter()
+            .map(|entry| entry.line(Lang::English))
+            .filter(|line| line.starts_with("Connector secrets"))
+            .collect();
+        assert_eq!(
+            secrets,
+            ["Connector secrets (per-account): mail:m1: removed\n"],
+            "purge={purge}"
+        );
+        let _ = fs::remove_dir_all(root);
+    }
+}
+
+/// **The secrets' row says what the store answered**: a refusal by its key, with the system's
+/// words, which holds the program's removal like every refused row; what is not the store's,
+/// left; nothing, `not present`; the store unreadable, one refused line.
+#[test]
+fn the_secrets_row_says_each_secret_by_its_key() {
+    use bt_platform::secret_store::{
+        SecretError, SecretKey, SecretKind, SecretStep, SecretsCleared,
+    };
+    let mail = SecretKey::new(SecretKind::Mail, "m1").unwrap();
+    let lines = |entries: Vec<Entry>| -> Vec<String> {
+        entries
+            .iter()
+            .map(|entry| entry.line(Lang::English))
+            .collect()
+    };
+    let refused = secret_entries(
+        Lang::English,
+        Ok(SecretsCleared {
+            items: vec![(
+                mail.to_string(),
+                Err(SecretError::Refused {
+                    key: Some(mail.clone()),
+                    step: SecretStep::Clear,
+                    reason: "User interaction is not allowed. (OSStatus -25308)".to_owned(),
+                }),
+            )],
+            left: vec![PathBuf::from("data/secrets/notes.txt")],
+        }),
+    );
+    assert!(matches!(refused[0].fate, Fate::Refused(_)));
+    assert!(matches!(refused[1].fate, Fate::LeftNotOurs(_)));
+    let said = lines(refused);
+    assert!(
+        said[0].starts_with("Connector secrets (per-account): mail:m1: ")
+            && said[0].contains("removing the secret mail:m1 was refused")
+            && said[0].contains("OSStatus -25308"),
+        "{said:?}"
+    );
+    assert!(said[1].contains("notes.txt"), "{said:?}");
+    assert_eq!(
+        lines(secret_entries(Lang::English, Ok(SecretsCleared::default()))),
+        ["Connector secrets (per-account): not present\n"]
+    );
+    let unreadable = secret_entries(
+        Lang::English,
+        Err(SecretError::Refused {
+            key: None,
+            step: SecretStep::Clear,
+            reason: "access denied".to_owned(),
+        }),
+    );
+    assert_eq!(unreadable.len(), 1);
+    assert!(matches!(unreadable[0].fate, Fate::Refused(_)));
+}
+
+/// RED (0.5.0 ticket T-05-SECRET-STORE) — **the uninstall's log names each secret and never its
+/// value**: two secrets stored in a sandboxed data folder's store (DPAPI, the real one: the
+/// folder is the sandbox's), the door run over them on a worker, as `run_within` runs it; every
+/// line the door prints is read for the value, both secrets are named and removed, the folder
+/// goes, and a second run says `not present`.
+///
+/// Windows only: the macOS store is the account's keychain, which no test touches; its lines are
+/// `bt_platform::secret_store`'s tests' (a throwaway keychain), and the row's are
+/// `the_secrets_row_says_each_secret_by_its_key`.
+///
+/// MUTATION: the row's line carries the value (`plant-05-11-P1.py`).
+#[cfg(windows)]
+#[test]
+fn the_uninstall_log_names_each_secret_and_never_its_value() {
+    use bt_platform::secret_store::{SecretKey, SecretKind, SecretStore, SecretValue};
+    const VALUE: &[u8] = b"imap-app-password-c9d2-not-for-a-log";
+    let (root, scope) = sandbox("secrets-log");
+    fs::create_dir_all(&scope.data[0]).unwrap();
+    let data = scope.data[0].clone();
+    let (first, second) = bt_platform::spawn_at_priority(
+        "uninstall-secrets-test",
+        bt_platform::ThreadPriority::Normal,
+        move |worker| {
+            let store = SecretStore::for_data_folder(&scope.data[0]);
+            for key in [
+                SecretKey::new(SecretKind::Mail, "m1").unwrap(),
+                SecretKey::new(SecretKind::Calendar, "c1").unwrap(),
+            ] {
+                store
+                    .store_secret(worker, &key, &SecretValue::new(VALUE.to_vec()))
+                    .unwrap();
+            }
+            let run = || {
+                let report = execute(&scope, false, |remover| {
+                    if remover == Remover::Secrets {
+                        secret_entries_in(worker, &scope.data[0], Lang::English)
+                    } else {
+                        system_absent(remover)
+                    }
+                });
+                format!("{}--\n{}", report.stdout(), report.stderr())
+            };
+            (run(), run())
+        },
+    )
+    .unwrap()
+    .join()
+    .unwrap();
+    let value = std::str::from_utf8(VALUE).unwrap();
+    for said in [&first, &second] {
+        assert!(
+            !said.contains(value) && !said.contains("c9d2-not"),
+            "the uninstall's log carries a secret's value:\n{said}"
+        );
+    }
+    assert!(
+        first.contains("Connector secrets (per-account): mail:m1: removed")
+            && first.contains("Connector secrets (per-account): calendar:c1: removed"),
+        "{first}"
+    );
+    assert!(
+        !data
+            .join(bt_platform::secret_store::SECRETS_FOLDER)
+            .exists(),
+        "the store's folder stayed"
+    );
+    assert!(
+        second.contains("Connector secrets (per-account): not present"),
+        "{second}"
+    );
+    let _ = fs::remove_dir_all(root);
 }
