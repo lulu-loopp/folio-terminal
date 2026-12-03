@@ -17,6 +17,15 @@ reservations, aborts and generation-checked exits (§2.3); `AgentAccount` moves
 whole, in one step (§2.7, §4 A3c); counters stay boot-scoped, and nothing keyed
 by them can repeat within a boot (§2.5, §3.2).
 
+**Revision (c), 2026-12-03, after Codex's second review** (REWORK, seven items;
+`trace/tickets-05/reviews/CODEX-REVIEW-C1-NOTE-2026-12-03-r2.md`). All adopted;
+§10 says where. A run is an instance, and no conversation id is ever banned
+(§2.6); late events are placed by two new event-time stamps — a send stamp on
+hook lines, the running command on OSC rows — with the limits stated (§2.6);
+an unidentified end ends no run (§2.6); waits get an owner (§2.9); every writer
+of `AgentAccount` is mapped, the no-child resume included (§2.3, §2.7); a
+`/clear` whose lines cross is settled by the stamps (§2.6).
+
 Field lists and the lifecycle table are the remote-seam note's
 (`docs/plans/design/remote-seam-2026-09-27.md`, "RS"): §4.1 and §4.2 are cited,
 not restated; this note pins what RS §10 left to "the C1 brief". Other short
@@ -38,7 +47,7 @@ agent's exit ends its run's access while its shell lives on. §5 names the tests
 |---|---|---|
 | **`session`** | **none.** `LeafId { tab, seat }` (`main.rs:1761`) and the pane value in `TabState::sessions` (`main.rs:8678`) stand in for it; a restart replaces the value (`take_the_seat`, `runtime/terminal.rs:2799`), and a pane made in birth is built a second time when its rows land (`land_pane_birth`, `runtime/panes.rs:236`, its `create_leaf_session` call at `:284`) | **the registry** (§2.1). Writers: `create`, `restore`, `end` (§2.3, §2.5). Readers: the pane's handle (`TerminalPane` holds a `SessionId`), the attention routing, the layout writer, C6's resolution. Never invalidated; it **ends** (RS §4.2) and is then a tombstone for the rest of the boot (§2.5) |
 | **`incarnation`** (child-process generation) | `ShellSession::incarnation` (`main.rs:7730`): a `u64` from the process-wide `next_incarnation` (`main.rs:1337`, `Relaxed` `fetch_add` from 1, no exhaustion rule), set once when the struct is built (`main.rs:34107`), never written after (SD D-54, J3). Readers: `PasteTarget` (`main.rs:1365`) and its users in `runtime/clipboard.rs`, the delayed formula menu, `foreground_program` (`foreground_program.rs:110`, `:137`), `test_support`. A restart and an agent's hand-back build a new pane (`bear_successor` → `create_leaf_session`), so they get a new number; a pane made in birth gets a second number at its landing (`runtime/panes.rs:284`); **the birth-death fallback starts a second child in the same struct and keeps its number** (`runtime/tabs.rs:3823`, landed by `land_birth_death_fallback`, `:178`) | **the registry**, per session (§2.2–§2.4). Writers: `reserve_child`, `commit_child`, `abort_child`, `child_exited` (§2.3). `next_incarnation` is deleted in the commit that adds them (§4 A3b), and every reader names `{session, incarnation}` |
-| **`agent_epoch`** (one agent run inside a child) | **No number, but runs are already told apart.** `agent_resume::AgentAccount` (`agent_resume.rs:1116`) keys its record to a *run scope*: the pane's own child for an agent pane, or the marked shell command (`CommandMarkId`) the agent was heard in for an agent typed into a shell (`take`, `:1334`). It keeps the session starts whose end is unheard (`OpenStart`, `:1133`; `started`, `:1316`, coalesces repeated starts of one conversation), so a late end of an older run of the same conversation does not clear a newer one (`ended`, `:1375`); a command's end clears its record (`settle_command`, `:1431`, called by the reaper at `runtime/tabs.rs:3677`); a hook of another vendor in an agent pane is refused (`take`). It has no notion of two concurrent agents in one scope: a second start of the same vendor in the same command overwrites the conversation id (`take`, the `kept` branch) | **the registry**, per incarnation, as the run state `AgentAccount` becomes (§2.6, §2.7). Writers: the run transitions of §2.6 only, called from five named ingress adapters (§2.6). Readers: C5, C6, the L2 line, V6a's frozen asker, the layout writer, later L1 |
+| **`agent_epoch`** (one agent run inside a child) | **No number, but runs are already told apart.** `agent_resume::AgentAccount` (`agent_resume.rs:1116`) keys its record to a *run scope*: the pane's own child for an agent pane, or the marked shell command (`CommandMarkId`) the agent was heard in for an agent typed into a shell (`take`, `:1334`). It keeps the session starts whose end is unheard (`OpenStart`, `:1133`; `started`, `:1316`, coalesces repeated starts of one conversation), so a late end of an older run of the same conversation does not clear a newer one (`ended`, `:1375`); a command's end clears its record (`settle_command`, `:1431`, called by the reaper at `runtime/tabs.rs:3677`); a hook of another vendor in an agent pane is refused (`take`). It has no notion of two concurrent agents in one scope: a second start of the same vendor in the same command overwrites the conversation id (`take`, the `kept` branch) | **the registry**, per incarnation, as the run state `AgentAccount` becomes (§2.6, §2.7). Writers: the run transitions of §2.6 only, called from eight named ingress adapters (§2.6). Readers: C5, C6, the L2 line, V6a's frozen asker, the layout writer, later L1 |
 | **`view`** `{window, tab, seat}` | the view side: `TabState::sessions`, the tab's place in `WindowRuntime::tabs`, the window; writers are pane creation, `take_the_seat`, `move_seat_content` and `pane_into_new_tab` (`runtime/tabs.rs:4404`, `:4244`), `FolioApp::transfer_tab` (`main.rs:47565`), the close roads. `bt_workbench::attention::Site { tab, seat }` (`crates/bt-workbench/src/attention.rs:103`) names a pane by **its tab's position** (built from the loop index, `main.rs:23543`) | **unchanged owner: the view side**, which binds a seat to a `SessionId`. A restart no longer rebinds. `Site` names `{session, incarnation}` (A4, §3.2). "Which view shows session S" is asked of the binding when needed (§3.3); no reverse index is stored. Never on a wire, in a grant or in the registry |
 | **`vendor_session`** `{vendor, id}` | inside `AgentAccount::record` (`Option<AgentRecordV1>`: vendor, resume id, folder, home, launch words; `crates/bt-persist/src/layout.rs:168`). **Writers**: restore seeds the whole record before any hook (`AgentAccount::born`, `agent_resume.rs:1180`, called at `main.rs:33926`); the attention routing's `started`, `hear`, `ended` (`main.rs:23590`, `:23592`, `:23601`); the reaper's `settle_command` (`runtime/tabs.rs:3677`) and `child_ended` (`agent_resume.rs:1447`, called at `runtime/tabs.rs:3749`); `take_not_started` (`:1254`, `runtime/tabs.rs:3683`); `finish_leaf_birth` resets the account when a stand-in shell ran in a resume's place (`main.rs:34317`). **Reader**: the layout writer (`main.rs:15113`) into `TermLeafV1::agent` (`layout.rs:165`, schema v16–17) | **the registry's run state** (§2.7): the whole `AgentAccount` moves in one step (§4 A3c), its writers become registry transitions, and the layout writer is its one persistence composition path. Observed resume metadata, **never an address and never authority** (RS §10.7) |
 
@@ -54,7 +63,8 @@ The verb reads its parent's command line; for Codex's Windows `Stop` hook, which
 runs through a shell, `agent_line` steps one generation up. It returns argument
 words only; the ancestor's identity is dropped, and the wire's `Message`
 (`:107`) carries no process identity. **This note does not add one**: runs are
-scoped by child and command (§2.6), which needs nothing new on the wire.
+scoped by child and command (§2.6); what it adds to the wire is a send stamp
+(§2.6), which needs no process to be found.
 
 ## 2. The pins
 
@@ -122,11 +132,28 @@ incarnation in the wrong state changes nothing and answers `Stale`.
 
 | transition | when | effect |
 |---|---|---|
-| `reserve_child(session, launch)` | the construction that composes a spawn command (§2.4) | the next number, burnt for good; the incarnation's attention capability and (T2) tool credential minted, resolvable **as reserved**: lines naming them are parked (below), calls are answered `starting` and admit nothing |
-| `commit_child(token, alive)` | the landing, after the adapter probes the new child once through `PtySession::try_wait` (the existing and only exit probe) | the reservation becomes `Current`; the previous incarnation becomes `Superseded` — its run ends, its credentials and grants are refused, its cards read *No longer asked*; then the parked lines are replayed in order. **If the probe found the child dead**, the incarnation is committed **and exited in the same transition** (`alive = false`): no parked line can open a run, and the reaper's birth-death reading proceeds as today |
+| `reserve_child(session, launch, purpose)` | the construction that composes a spawn command (§2.4); `purpose` is `Spawn`, `HandBack` (an ended agent's shell, `hand_back_shell`) or `Fallback` | the next number, burnt for good; the incarnation's attention capability and (T2) tool credential minted, resolvable **as reserved**: lines naming them are parked (below), calls are answered `starting` and admit nothing |
+| `commit_child(token, landing)` | the landing; `landing` is `Child { alive }` after the adapter probes the new child once through `PtySession::try_wait` (the existing and only exit probe), or `NotStarted` for a birth that produced no child (below) | the reservation becomes `Current`; the previous incarnation becomes `Superseded` — its run ends, its credentials and grants are refused, its cards read *No longer asked*; then the parked lines are replayed in order. **If the probe found the child dead**, the incarnation is committed **and exited in the same transition** (`alive: false`): no parked line can open a run, and the reaper's birth-death reading proceeds as today |
 | `abort_child(token, why)` | the spawn is refused; the landing errors; the pane or session ends while the reservation stands; the successor is abandoned (today's `take_successor` with a refusal, `runtime/panes.rs:7429`) | the reservation goes, its credentials are unmapped, its parked lines dropped and counted; the number stays burnt; a new `reserve_child` is allowed (retry) |
 | `child_exited(session, incarnation, code)` | the reaper sees an exit (`runtime/tabs.rs:3706`) | only for the `Current` incarnation: it becomes `Exited`, its run ends, credentials and grants refused. For a `Superseded` one — **a late predecessor exit** — `Stale`, nothing changes |
 | `end(session)` | the road that ends the pane (`runtime::panes::end_leaves_of`, `main.rs`'s close roads) | aborts any reservation, ends the current incarnation, leaves a tombstone |
+
+**A birth that produces no child.** A resume whose folder is gone answers with no
+`PtySession` (`runtime/panes.rs:6838`, where the account is marked
+`not_started` today). It commits as `NotStarted`: the incarnation is current and
+exited at once with `exit` "not started", no run opens, and **its run state is
+kept** — the resume record and its `not_started` mark — so the reaper's next turn
+reads it through `take_not_started` (§2.7) and reserves the hand-back. A refused
+spawn (an error, no child) is an abort, as today's refusal leaves the pane as it
+was.
+
+**The hand-back flag is the reservation.** Today `begin_hand_back`
+(`runtime/terminal.rs:841`) marks the old account while a hand-back's shell is
+born, so the reaper keeps the exited pane's tab (the `handing_back` arm beside
+`runtime/tabs.rs:3706`), and `end_hand_back` (`runtime/panes.rs:196`) unmarks it
+when that shell is refused. After A3c both are the registry's reservation:
+"handing back" is *a `HandBack` reservation is held*; a refused hand-back is
+`abort_child`, after which the pane ends as an exited pane ends, as today.
 
 **Parked lines.** An attention line whose capability names a `Reserved`
 incarnation (a child that spoke before its landing was handled) is held in that
@@ -184,86 +211,193 @@ built without a restored id, as a `New` one; there is no retry loop.
 
 ### 2.6 Agent runs (RS §10 items 4, 5; L4; MCN §3)
 
-**The run scope** is today's discriminator, kept: the child itself for an agent
-pane (a pane whose program is the agent); the marked shell command the event was
-heard in for an agent typed into a shell (`OSC 133` marks; `running_command`,
-`agent_resume.rs:1484`). An event with no attributable scope — a typed agent in a
-shell without integration, or a hook line that arrives while the shell is
-between commands — opens no run and is pane-level attention only, as today.
+**A run is an instance, not a conversation.** A run is one agent's life in one
+*scope*; a vendor conversation (`{vendor, id}`) is what the run is currently in,
+and it may change inside a run (`/clear`, `/resume`) or come back in a later run
+(`claude --resume X` in the next command). Nothing below ever bans a conversation
+id: what is retired is a **run instance** and a **scope**.
+
+**The scope** is today's discriminator, kept: the child itself for an agent pane
+(a pane whose program is the agent); for an agent typed into a shell, the marked
+shell command (`OSC 133`; `running_command`, `agent_resume.rs:1484`) the event
+**belongs to** — decided by the evidence below, not by which command happens to
+be running when the line is delivered. A scope is *retired* when it ends (the
+command's mark finishes; the child exits) and never opens a run again; command
+mark ids are never reused.
+
+**The evidence, and who produces it.** Two event-time stamps are added, because
+the facts the adapter has today cannot place a late event:
+
+- **Hook lines carry a send stamp.** `folio attention` adds one key, `sent`: the
+  system's monotonic clock read just before the send, from a new
+  `bt_platform::system_ticks()` (QueryPerformanceCounter on Windows,
+  `CLOCK_UPTIME_RAW` on macOS: one clock for every process of the machine). A key
+  of its own beside `resume` and `launch`, so an older window reads past it, as
+  row 74 did for `launch` (`attention_wire.rs:36`–`45`). The window stamps each
+  command's start the same way, when its drain first sees the command executed
+  (`drain_leaf_pty`), and hands the stamp to the registry with the scope
+  (adapter 8 below). **Rule**: a hook line belongs to the running command `c`
+  only if `sent` is later than `c`'s start stamp. That is sound: a line of the
+  previous command's agent was sent before that agent exited, which is before the
+  previous command's end was written, which is before `c`'s start was written,
+  which is no later than its stamp. A line that fails the test belongs to no
+  scope: it is pane-level attention (§2.9) and touches no run. **Limitation**: a
+  genuine line of `c`'s agent sent between `c`'s start and the drain that saw it
+  is pane-level too; the agent's next line recognises. A line with no `sent` (a
+  `folio.exe` older than A3c) opens no run and ends none.
+- **OSC rows carry their command.** `bt_term::session::TerminalNotification`
+  (`crates/bt-term/src/session.rs:1288`) holds only title, body and source, and
+  notifications are taken after the drain (`runtime/terminal.rs:2324`) and
+  delivered later in the turn (`deliver_osc_attention`, `:1150`), when the marks
+  show the drain's final state, not the state at the row. A3c adds to
+  `TerminalNotification` the id of the command that was running when the row was
+  parsed (`running_command` at parse time, inside `bt-term`, which already orders
+  the row and the marks in one stream). **Owner of the change: A3c**, in `bt-term`
+  and its one consumer. At delivery, a row stamped with a command that has since
+  finished belongs to a retired scope: it is pane-level and opens nothing — an
+  OSC-only run that has already ended by delivery is never opened.
 
 **What recognises** (L4, the recognition floor: a hook credential or an OSC row,
-nothing else): a hook line the mapping table maps to a session start, or to a
-turn that names its conversation; or an agent's OSC attention row on the pane's
-tty (`deliver_osc_attention`, `runtime/attention.rs:1554`). **`folio mcp`'s
-`initialize` recognises nothing**: holding the child's tool credential proves no
-agent program. A connection is bound, not recognised (below).
+nothing else): a hook line, placed in a scope by the rule above, that the mapping
+table maps to a session start or to a turn naming its conversation; or an agent's
+OSC attention row placed in a live scope. **`folio mcp`'s `initialize`
+recognises nothing**; holding the child's tool credential proves no agent
+program. A line in a scope with no open run opens one (the next `agent_epoch`);
+a line in a scope whose run is open joins it; a line in a retired scope opens
+nothing. A run that ended in a scope that lives on (an identified `Left` while the
+agent pane's child still runs) leaves its end's stamp: a line naming that run's
+conversation and sent before that stamp is the ended run's late line and opens
+nothing; one sent after it opens a new run.
 
-**Coalescing, both orders.** One run per scope. A hook-opened run absorbs a
-later anonymous OSC row in its scope. An OSC-opened run is anonymous (no vendor,
-no program); the first hook in its scope naming a conversation **adopts** it,
-giving it vendor and conversation, and opens no second run. OSC rows are in-band
-with the shell's marks, so their scope is exact; hook lines arrive on their own
-pipe and can lag (below).
+**Coalescing, both orders.** One run per scope at a time. A hook-opened run
+absorbs a later OSC row in its scope. An OSC-opened run is anonymous (no vendor,
+no program); the first hook in its scope naming a conversation **adopts** it, and
+no second run opens.
 
-**Two agents in one scope.** The run's conversation is the first one started in
-it. A start of another conversation while the run's own is open and not
-`Moved` — a nested agent started from inside another's tool shell, or a second
-same-program agent — is **foreign**: delivered to the pane's attention ledger as
-pane-level attention (as every line is today), but it writes neither the run's
-vendor record nor its state and cannot end it. A `Moved` end of the run's
-conversation (`/clear`, `/resume`; `SessionEnded::Moved`,
-`attention_map.rs:938`) keeps the run and adopts the next start of the same
-vendor in the scope, including one that arrived just before the `Moved` line.
-Folio cannot tell apart processes that share one credential inside one scope;
-what it guarantees is run-scoped (I4).
+**Conversations inside a run, and late ends.** The run keeps today's
+`open_starts` (`agent_resume.rs:1133`): the starts heard whose end is not, each
+`{vendor, id, scope}`, so a late end of an earlier instance of conversation X is
+told from the end of a newer one, as `AgentAccount::ended` does today
+(`:1375`–`1429`: an end removes the oldest open start of its conversation and
+clears the record only when none of that conversation remains open). With
+stamps, an end of X is matched to the newest open start of X whose scope's start
+stamp is earlier than the end's `sent`, so the end of X's run in command 1
+cannot match X's new run in command 2. **A→B→A inside one agent process**: `Moved`
+of A, start of B, `Moved` of B, start of A — one run throughout; each start is a
+new open start, each `Moved` closes the oldest open start of its conversation;
+nothing is banned, and a delayed first `Moved` of A closes the first A, not the
+second.
 
-**Which end wins** — the first of: a `Left` or unsaid end (`SessionStep::Ended`,
-`EndedUnsaid`) **of the run's own conversation**; the scope's end (the command's
-mark finishing — the reaper's `settle_command` road — or, for an agent pane, the
-child's exit); the child's exit; the next commit. The foreground-program
-reading is **not** an end source: it names an image, not a process, at a
-five-second cadence, and an answer about run A could end run B in the same child
-(`crates/bt-platform/src/foreground_program.rs:3`; `foreground_program.rs:132`
-checks only the incarnation).
+**A switch whose lines arrive out of order.** `/clear` sends the end of A
+(`Moved`) and then the start of B, from separate hook processes. The run holds
+**switch candidates**: starts of another conversation of the run's vendor heard
+while the run's conversation is still open, at most four, the oldest dropped.
+When `Moved` of the run's conversation arrives with stamp `t`, the run adopts the
+candidate with the **smallest `sent` later than `t`** (the agent's own next
+start); every candidate with `sent` before `t` was started while the
+conversation was still open and is **foreign** from then on; with no candidate
+after `t`, the run keeps the conversation's record until a start arrives within
+the run, which is then adopted. A run's end or its scope's end drops its
+candidates. A `Moved` that never arrives leaves the candidates unadopted and the
+record on the old conversation; the run is unaffected and its scope's end still
+ends it (**limitation**: the resume record can name the conversation before a
+lost `/clear` until the run's next `Moved` or its end).
 
-**No reopening.** Each incarnation keeps its retired scopes and retired
-conversations (`{vendor, id}` ended `Left`, unsaid or `Moved`). A line whose scope
-or conversation is retired never recognises; a late hook line of an ended run
-that lands after the next command started is dropped for run state by its
-retired conversation. A hook line that names no conversation never opens a run.
+**Foreign agents.** A start of another conversation that is not adopted — a
+nested agent started from another's tool shell, a second same-program agent —
+is **foreign**: its lines are pane-level attention (§2.9), they write neither the
+run's record nor its state, and its ends cannot end the run. Folio cannot tell
+processes apart that share one credential and one scope; what it guarantees is
+run-scoped (I4).
 
-**The ingress adapters** — the only callers of the run transitions: (1) the
-attention routing (hook lines); (2) `deliver_osc_attention` (OSC rows); (3) the
-reaper's command settle (`runtime/tabs.rs:3677`); (4) the reaper's child exit
-(`runtime/tabs.rs:3706`, `:3749`); (5) `commit_child`. `folio mcp` is not one.
+**Which end wins** — the first of: an identified end (`SessionStep::Ended`,
+which carries `{how, id}`, `attention_wire.rs:127`) of the run's own open
+conversation, matched as above, with `how = Left`; the scope's end (the command's
+mark finishing, the reaper's `settle_command` road; for an agent pane, the
+child's exit); the child's exit; the next commit. **An unidentified end
+(`EndedUnsaid`)**, which `asks_of` produces exactly when the line carries no
+`ended` (`attention_wire.rs:552`), **ends no run**: nothing in it says whose end
+it was. **Limitation**: a run whose agent ends with an unsaid end lives until its
+scope ends — for an agent pane, its child's exit; for a typed agent, its
+command's end, which follows the agent's exit. That backstop is what makes I4
+hold. The foreground-program reading is not an end source: it names an image,
+not a process, at a five-second cadence, and its answers are checked only against
+the incarnation (`crates/bt-platform/src/foreground_program.rs:3`;
+`foreground_program.rs:132`).
+
+**What this does not claim.** Retired scopes, matched ends and send stamps stop
+the late events described above. They do not stop a line whose `sent` is
+genuinely inside a newer command's life from a process of an older one that
+outlived its command (a background job the agent left running); such a line is
+the newer scope's. Folio has no evidence to tell them apart.
+
+**The ingress adapters** — the only callers of the run transitions:
+
+1. the attention routing — `started`, `hear`, `ended`, and `spoke` (any hook line
+   but an unsaid end marks a resume as heard, `main.rs:23577`, today's rule kept
+   pane-wide);
+2. `deliver_osc_attention` (OSC rows, with their command);
+3. the reaper's command settle (`runtime/tabs.rs:3677`);
+4. the reaper's child exit and its resume reading (`child_ended`,
+   `take_not_started`; `runtime/tabs.rs:3683`, `:3749`);
+5. the birth landings — `commit_child`, carrying `NotStarted`
+   (`runtime/panes.rs:6838`) and the stand-in reset (`finish_leaf_birth`,
+   `main.rs:34317`);
+6. the successor landing's refusal — `abort_child` (`runtime/panes.rs:196`);
+7. the hand-back — `reserve_child(…, HandBack)` (`runtime/terminal.rs:841`);
+8. the PTY drain — a command's start stamp, and its end (`drain_leaf_pty`, `runtime/terminal.rs:2107`).
+
+`folio mcp` is not one.
 
 **Connections and principals** (for C6 and MC1). A tool connection is the
 `folio mcp` process's session with Folio, named by an id the host issues at
-`initialize`. It resolves its credential to `{session, incarnation}`. While a run
-is open in that incarnation, a connection is **bound** to it — at `initialize`,
-or when a run opens after the connection did (the usual order: an agent starts its
+`initialize`; it resolves its credential to `{session, incarnation}`. While a run
+is open in that incarnation, a connection is **bound** to it — at `initialize`, or
+when a run opens after the connection did (the usual order: an agent starts its
 MCP servers before its first hook). A bound connection is refused `gone` once its
 run ends and **never rebinds**. A connection with no run is **a program in the
 pane** (MCN §3): it uses what needs no card, and a card it raises offers Allow and
-Deny but not *Always allow*, since there is no program to record it against.
-A connection made after a run ended, with no new run, is such a program — a
-stale reconnect gets nothing of the ended run.
+Deny but not *Always allow*. A connection made after a run ended, with no new
+run, is such a program: a stale reconnect gets nothing of the ended run.
 
 ### 2.7 The run state and the vendor record: one aggregate
 
 `AgentAccount` moves **whole** into the registry as the incarnation's
-`AgentState` (§4 A3c): run scope, open and retired conversations, the record
-(vendor family, resume id, folder, home, launch words, in plain types of
-`bt-workbench`'s own), the resume's state (heard, not started, hand-back profile
-and folder, title), the hand-back flag. Its methods become transitions keyed by
-`{session, incarnation}`: `born` → the seed given to `reserve_child` for a
-`Restore`; `started`, `hear`, `ended` → adapter (1); `settle_command` →
-adapter (3); `child_ended`, `take_not_started` → adapter (4); the stand-in reset
-at `finish_leaf_birth` (`main.rs:34317`) → `commit_child` with a `stood_in`
-fact. The vendor tables (`agent_resume::vendor`, titles, launch tables) stay in
-`bt-app`; the adapter passes the family and the scope as facts. **One persistence
-composition path**: the layout writer (`main.rs:15113`) builds `AgentRecordV1`
-from the registry's record, and nowhere else reads or writes it.
+`AgentState` (§4 A3c): the run (scope, `agent_epoch`, open starts, switch
+candidates), the record (vendor family, resume id, folder, home, launch words, in
+`bt-workbench`'s own plain types), the resume's state (heard, not started,
+hand-back profile and folder, title). The `handing_back` flag goes: it is the
+`HandBack` reservation (§2.3). The vendor tables (`agent_resume::vendor`, titles,
+launch tables) stay in `bt-app`; adapters pass families, scopes and stamps as
+facts.
+
+**Every writer today, and what it becomes** (`agent_resume.rs` unless named):
+
+| today | caller | becomes | adapter |
+|---|---|---|---|
+| `born` (`:1180`) | `create_leaf_session` (`main.rs:33926`) | the seed of `reserve_child` for a `Restore` | 5 |
+| `spoke` (`:1265`) | `deliver_attention` (`main.rs:23577`) | `heard_from(session, incarnation)` | 1 |
+| `started`, `hear` (`:1316`, `:1303`) | `deliver_attention` (`main.rs:23590`, `:23592`) | `recognise` with the line's scope and stamp | 1 |
+| `ended` (`:1375`) | `deliver_attention` (`main.rs:23601`) | `conversation_ended`, matched as §2.6 | 1 |
+| `settle_command` (`:1431`) | the reaper (`runtime/tabs.rs:3677`) | `scope_ended` | 3, 8 |
+| `take_not_started` (`:1254`) | the reaper (`runtime/tabs.rs:3683`) | read of the `NotStarted` incarnation's kept state, answering the hand-back | 4 |
+| `child_ended` (`:1447`) | the reaper (`runtime/tabs.rs:3749`) | `child_exited`, answering `Unchanged`, `Cleared` or `HandBack` as today | 4 |
+| `not_started` (`:1246`) | `land_shell_birth` (`runtime/panes.rs:6838`) | `commit_child(…, NotStarted)` | 5 |
+| reset to `default` | `finish_leaf_birth` (`main.rs:34317`), a stand-in ran in a resume's place | `commit_child` with `stood_in`: the run state is emptied | 5 |
+| `begin_hand_back` (`:1278`) | `hand_back_shell` (`runtime/terminal.rs:841`) | `reserve_child(…, HandBack)` | 7 |
+| `end_hand_back` (`:1283`) | the successor landing's refusal (`runtime/panes.rs:196`) | `abort_child` of that reservation | 6 |
+
+The readers (`record`, `saved_profile`, `is_resumed`, `resume_runs`, `child`,
+`handing_back`) become registry queries. **One persistence composition path**:
+the layout writer (`main.rs:15113`) builds `AgentRecordV1` from the registry, and
+nothing else reads or writes it.
+
+**The no-child resume, end to end**: a `Restore` reservation seeded with the
+record → the birth answers no child → `commit_child(NotStarted)` keeps the record
+and `not_started` → the reaper's `take_not_started` reads them and answers
+`HandBack { failed: CouldNotResume }` → `hand_back_shell` reserves a `HandBack`
+child seeded `CouldNotResume`, not a resume → its commit supersedes the
+not-started incarnation; a refusal aborts it and the pane ends as an exited pane.
 
 **Persistence and the schema** (through `SessionStore`'s door: `record` and
 `flush_if_due`, `persist.rs:2559`, `:2604`; the registry writes no file).
@@ -292,8 +426,28 @@ never by session or incarnation; it applies to a resumed run as a standing rule.
 | pending cards (V6a), frozen asker `{session, incarnation, agent_epoch}` | *No longer asked* | *No longer asked* | the run's | *No longer asked* | — |
 | calls in flight; bound connections | `gone` | `gone` | `gone` | `gone` | `starting` calls refused |
 | parked lines | replayed | — | — | dropped | dropped |
-| the attention ledger (per incarnation, §3.2) | a fresh one | as today | the run's waits end | gone | — |
-| C2's queue, command dedupe, seen watermark, subscriptions, push retractions | 0.5.1 and later (C2, L1, L3a, §5 of RS): each keys to the incarnation or the run and ends on the same columns | | | | |
+| the attention ledger (per incarnation, §3.2) | a fresh one | as today | exactly the run's waits and deadlines (§2.9), from A4 | gone | — |
+| C2's queue, command dedupe, seen watermark, subscriptions, push retractions | 0.5.1 and later (C2, L1, L3a, RS §5): each keys to the incarnation or the run and ends on the same columns | | | | |
+
+### 2.9 Who owns a wait
+
+Today a wait has no run: `WaitSlot` is a kind and an optional key
+(`crates/bt-workbench/src/attention.rs:415`), `WaitClock` keeps deadlines by slot
+(`attention/expiry.rs:31`), Claude Code's `SessionEnd` is a clear with
+`ClearScope::All` (`attention_map.rs:241`–`249`), and `deliver_attention`
+applies a line's ledger event whether or not `AgentAccount::ended` accepted the
+line (`main.rs:23601`, `:23613`). So a foreign agent's end clears the pane's every
+wait. **From A4** (when the ledger is the incarnation's), every strong wait and
+its deadline carry an **owner**: `Run(agent_epoch)` for a line placed in a run,
+`Pane` for every other line — foreign, unplaced, stamped too early, from an older
+`folio.exe`. A clear removes only waits of its own owner (`ClearScope::All` means
+all of *that owner's*); expiry is per owner and slot; a run's end removes exactly
+the waits and deadlines owned by that run; the incarnation's end removes all. A
+person's answer in the seat (`answer_attention_in`) answers every owner, as
+today. The weak lane (the terminal's own bell and `RequestAttention` level,
+`weak_gen`) is the pane's and has no owner. Between A3c and A4 the ledger keeps
+today's pane-wide clears; run-scoped invalidation of waits is promised from A4,
+and access (grants, connections) from A3c and C6.
 
 ## 3. Credentials, history, the view and the browser
 
@@ -375,9 +529,9 @@ hold or look up the same fact.
 |---|---|---|
 | **A3a** | `bt_workbench::session`: the ids, counters, tokens, the record and its state machine (§2.3), tombstones (§2.5), the two credential maps, the run state with its transitions (§2.6, §2.7, unused); pure tests. No caller | unchanged |
 | **A3b** | `App` holds the registry and `boot`; `TerminalPane` holds a `SessionId` and its reservation; the construction purposes (§2.4) and the launch/view split (§2.1); every road reserves, commits, aborts and reports exits (§2.3); **the attention capability is minted by `reserve_child`, injected from the reservation, held only in the registry and looked up only through `by_attention` — `AttentionAccount::capability` and `mint_capability`'s call in `create_leaf_session` go**; parked lines; the fallback seam in `bt-pty` (§2.4); `next_incarnation` and `ShellSession::incarnation` deleted, and `PasteTarget`, the formula menu's origin and `foreground_program`'s request name `{session, incarnation}` | the registry: `session`, `incarnation`, the attention capability |
-| **A3c** | `AgentAccount` moves whole into the registry's run state (§2.7) with `agent_epoch` numbering; the five ingress adapters (§2.6) call its transitions; the layout writer composes `AgentRecordV1` from it | the registry: `agent_epoch`, `vendor_session` and the rest of the run state |
+| **A3c** | `AgentAccount` moves whole into the registry's run state (§2.7) with `agent_epoch` numbering, open starts and switch candidates; the eight ingress adapters (§2.6) call its transitions, and every writer in §2.7's table is replaced in this commit; `handing_back` becomes the `HandBack` reservation; the evidence: `bt_platform::system_ticks()`, the hook verb's `sent` key, command start stamps from the drain, and the running command on `bt_term::session::TerminalNotification`; the layout writer composes `AgentRecordV1` from the registry | the registry: `agent_epoch`, `vendor_session` and the rest of the run state |
 | **A3d** | `TermLeafV1.session`, schema 18, the migration step and degradation (§2.7); restore through `Registry::restore` with tombstones (§2.5) | the registry supplies; `SessionStore` stays the transaction owner |
-| **A4** | `Site { session, incarnation }`; the attention ledger and its `WaitClock` leave `AttentionAccount` for the incarnation's record; every reader and mutator moves in the same commit — `deliver_attention` (`main.rs:23514`), `attention_delivery` (`:23472`), `settle_attention`, `deliver_osc_attention`, `answer_attention_in` (`runtime/attention.rs:1365`, `:1554`, `:1731`), `expire_leaf_attention` (`:1500`), the transfer's place surrender (`main.rs:47746`), and the readers in `runtime/frame.rs` and `runtime/palette.rs` (on `20e522be8`: 8 sites in `main.rs`, 7 in `runtime/attention.rs`, one each in the other two; the census is the authority). `Places` stays the window's. `bt-workbench` drops `bt-layout`; trace lines name `{session, incarnation}`, with the `boot=` line | the registry's record: the ledger |
+| **A4** | `Site { session, incarnation }`; the attention ledger and its `WaitClock` leave `AttentionAccount` for the incarnation's record, and every strong wait and deadline gains its owner (§2.9), each clear and expiry filtered by it; every reader and mutator moves in the same commit — `deliver_attention` (`main.rs:23514`), `attention_delivery` (`:23472`), `settle_attention`, `deliver_osc_attention`, `answer_attention_in` (`runtime/attention.rs:1365`, `:1554`, `:1731`), `expire_leaf_attention` (`:1500`), the transfer's place surrender (`main.rs:47746`), and the readers in `runtime/frame.rs` and `runtime/palette.rs` (on `20e522be8`: 8 sites in `main.rs`, 7 in `runtime/attention.rs`, one each in the other two; the census is the authority). `Places` stays the window's. `bt-workbench` drops `bt-layout`; trace lines name `{session, incarnation}`, with the `boot=` line | the registry's record: the ledger |
 
 The first revision's A4b (`vendor_session` alone) is folded into A3c: a partial
 move would have left two owners of one record. T2 fills the tool-credential slot;
@@ -427,6 +581,34 @@ the asker on the card; A15 moves the mechanics.
     the limit opens no run.
 14. **Credential types**: an attention capability presented to the tool lookup,
     and the reverse, resolve to nothing.
+15. **Same conversation, next command**: run X in command 1, exit to the shell,
+    `claude --resume X` in command 2 — a new run opens; command 1's delayed end of
+    X (stamped before command 2's start) ends nothing.
+16. **A → B → A in one agent process**, with the first `Moved` of A delayed past
+    the second start of A: one run; the delayed `Moved` closes the first open
+    start of A only.
+17. **An unidentified end during a newer run**: an `EndedUnsaid` line arrives
+    while a run is open — the run stands; its scope's end then ends it.
+18. **An unseen start after a command boundary**: command 1's agent's first
+    `SessionStart`, stamped inside command 1, is delivered while command 2 runs —
+    it opens no run in command 2 and is pane-level.
+19. **One drain, notification, end, next start** (`bt-app`): an OSC row, its
+    command's end and the next command's start in one drain — the row belongs to
+    the first command, already retired, and opens nothing in the second; an
+    OSC-only run that ended before delivery is never opened.
+20. **Crossed `/clear`**, with several candidates: the start of B (after the
+    `Moved`'s stamp) is adopted; a foreign start stamped before it stays foreign;
+    a `Moved` that never comes leaves the record on A and the run open; a scope end
+    between drops the candidates.
+21. **A rejected foreign end cannot clear the run's wait** (`bt-app`, A4): a
+    foreign agent's `SessionEnd` (`ClearScope::All`) clears only `Pane` waits.
+22. **A run's end removes exactly its waits** (A4): its own waits and
+    deadlines go; `Pane` waits and the weak lane stay.
+23. **Missing-folder resume**: no child, `NotStarted` committed, the record kept;
+    the reaper's next turn reserves a `HandBack` with *could not resume*.
+24. **Hand-back reservation, and a refused hand-back** (`bt-app`): while it is
+    held the exited pane keeps its tab; a refusal aborts it and the pane ends as
+    an exited pane.
 
 "One writer of `incarnation`" is checked by the ownership census's proven-writer
 count (OC (b)2) at A3b, and by the absence of `next_incarnation`; a count alone
@@ -466,11 +648,21 @@ does not prove an old path is gone, so the A3b brief lists the deleted items.
    agents; ends; no reopening (§2.6).
 8. Connections bind to a run and never rebind; `initialize` recognises nothing
    (§2.6).
-9. `AgentAccount` moves whole; one persistence path; schema 18 (§2.7).
+9. `AgentAccount` moves whole; one persistence path; schema 18; the hand-back
+   flag is the reservation; a no-child birth commits as `NotStarted` (§2.3,
+   §2.7).
 10. `Site` is `{session, incarnation}`; a `boot=` line in the trace (§3.2).
 11. The browser pane id and opener contract, proposed here, owned by the browser
     note (§3.5).
 12. No stored reverse index from session to view (§1, §3.3).
+13. Runs are instances; no conversation id is banned; ends matched to open
+    starts by stamp (§2.6).
+14. A send stamp on hook lines from a machine-wide monotonic clock, and the
+    running command on OSC rows, both owned by A3c (§2.6).
+15. An unidentified end ends no run; the scope's end is the backstop (§2.6).
+16. Switch candidates for a crossed `/clear`, at most four, settled by stamps
+    (§2.6).
+17. Waits owned by a run or by the pane, from A4 (§2.9).
 
 ## 8. Architecture impact
 
@@ -479,7 +671,8 @@ does not prove an old path is gone, so the A3b brief lists the deleted items.
   `TermLeafV1` (one key).
 - **Doors**: none added; `PtySession::try_wait`, `retire_session` and
   `SessionStore::record` / `flush_if_due` are used as they are; `bt-pty`'s
-  `spawn_last_resort` gains an argument, not a door.
+  `spawn_last_resort` gains an argument, not a door. `system_ticks()` is a pure
+  clock read, not a door; the hook verb's wire gains one key.
 - **Debt**: D-1, D-54 and D-57 narrowed (§6); none added.
 
 ## 9. Codex's first review: where each item went
@@ -504,3 +697,22 @@ does not prove an old path is gone, so the A3b brief lists the deleted items.
 8. **WebView2, the background exception, the browser contract**: §3.6, §3.7, and
    §3.5 marks the browser id and opener as new and names their owner. Adopted.
 9. **Acceptance cases**: §5's fourteen. Adopted.
+
+## 10. Codex's second review: where each item went
+
+1. **Run instances, never banned conversations**: §2.6 ("A run is an instance",
+   "Conversations inside a run"); today's `open_starts` kept; cases 15, 16.
+2. **Evidence for stale admission and hook ends**: the send stamp, its producer
+   and its soundness argument; `EndedUnsaid` ends no run, with the limitation
+   and the scope-end backstop; "What this does not claim" (§2.6); cases 17, 18.
+3. **OSC command attribution**: `TerminalNotification` carries the running
+   command at parse, owned by A3c (§2.6, §4); case 19.
+4. **Who owns a wait**: §2.9, with A3c/A4 sequencing stated; §2.8's ledger row;
+   cases 21, 22.
+5. **The whole-`AgentAccount` census**: §2.7's table (every writer, including
+   `spoke`, `not_started`, `begin_hand_back`, `end_hand_back` and the stand-in
+   reset); the no-child commit and the hand-back reservation (§2.3); eight
+   adapters (§2.6); cases 23, 24.
+6. **Crossed `/clear`**: switch candidates, bounded, chosen by stamp, with the
+   missing-`Moved` and scope-end rules (§2.6); case 20.
+7. **The roadmap's A4 reference**: the A4 row now points at §4's one A4 step.
