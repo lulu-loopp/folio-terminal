@@ -808,7 +808,11 @@ impl Plain {
         }
     }
 
-    pub(crate) fn read(&mut self, worker: &WorkerCtx, out: &mut [u8]) -> Result<usize, TlsError> {
+    pub(crate) fn read_in_the_clear(
+        &mut self,
+        worker: &WorkerCtx,
+        out: &mut [u8],
+    ) -> Result<usize, TlsError> {
         let (mut state, met) = self.shared.wait_for(worker, self.timeouts.io, |state| {
             !state.plaintext.is_empty() || state.plaintext_ended || state.failed.is_some()
         });
@@ -976,7 +980,11 @@ impl Session {
         TlsError::TimedOut(phase)
     }
 
-    pub(crate) fn read(&mut self, worker: &WorkerCtx, out: &mut [u8]) -> Result<usize, TlsError> {
+    pub(crate) fn read_decrypted(
+        &mut self,
+        worker: &WorkerCtx,
+        out: &mut [u8],
+    ) -> Result<usize, TlsError> {
         if self.ended {
             return Ok(0);
         }

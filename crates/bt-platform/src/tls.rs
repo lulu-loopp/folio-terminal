@@ -309,7 +309,7 @@ impl io::BufRead for TlsPlaintext<'_> {
             self.buffer.clear();
             self.start = 0;
             let mut chunk = vec![0u8; PLAINTEXT_CEILING];
-            match self.plain.read(self.worker, &mut chunk) {
+            match self.plain.read_in_the_clear(self.worker, &mut chunk) {
                 Ok(count) => self.buffer.extend_from_slice(&chunk[..count]),
                 Err(error) => return Err(self.fail(error).into_io_error()),
             }
@@ -435,7 +435,7 @@ impl<'w> TlsStream<'w> {
         if self.ended || out.is_empty() {
             return Ok(0);
         }
-        match self.session.read(self.worker, out) {
+        match self.session.read_decrypted(self.worker, out) {
             Ok(0) => {
                 self.ended = true;
                 Ok(0)
@@ -555,7 +555,7 @@ pub(crate) mod arm {
             Err(TlsError::Unsupported)
         }
 
-        pub(crate) fn read(
+        pub(crate) fn read_in_the_clear(
             &mut self,
             _worker: &WorkerCtx,
             _out: &mut [u8],
@@ -577,7 +577,7 @@ pub(crate) mod arm {
     }
 
     impl Session {
-        pub(crate) fn read(
+        pub(crate) fn read_decrypted(
             &mut self,
             _worker: &WorkerCtx,
             _out: &mut [u8],

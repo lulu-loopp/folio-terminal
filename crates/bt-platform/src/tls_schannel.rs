@@ -387,7 +387,11 @@ impl Plain {
         }))
     }
 
-    pub(crate) fn read(&mut self, _worker: &WorkerCtx, out: &mut [u8]) -> Result<usize, TlsError> {
+    pub(crate) fn read_in_the_clear(
+        &mut self,
+        _worker: &WorkerCtx,
+        out: &mut [u8],
+    ) -> Result<usize, TlsError> {
         read_some(&mut self.socket, out, self.timeouts.io, TlsPhase::Plaintext)
     }
 
@@ -1091,7 +1095,11 @@ pub(crate) struct Session {
 }
 
 impl Session {
-    pub(crate) fn read(&mut self, _worker: &WorkerCtx, out: &mut [u8]) -> Result<usize, TlsError> {
+    pub(crate) fn read_decrypted(
+        &mut self,
+        _worker: &WorkerCtx,
+        out: &mut [u8],
+    ) -> Result<usize, TlsError> {
         let credentials = &self.credentials;
         let host = &self.host;
         self.records.read(out, &mut |records| {
