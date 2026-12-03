@@ -14,7 +14,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use bt_platform::tls::{TlsError, TlsPhase, TlsPlaintext, TlsStream};
 
-use super::{LITERAL_CEILING, MailCredentials, MailError};
+use super::{MailCredentials, MailError};
 
 /// **The secrets of one errand, taken out of every server word** that may reach an error or
 /// the diagnostics log: the app password, the login, and the base64 forms a SASL exchange
@@ -196,9 +196,9 @@ impl Wire<'_, '_> {
         }
     }
 
-    /// **Exactly `length` bytes**: an IMAP literal whose length was checked against
-    /// [`LITERAL_CEILING`] before this is called, read in pieces as they come, never sized
-    /// up front by what the server announced.
+    /// **Exactly `length` bytes**: an IMAP literal whose length its one caller
+    /// (`mail_imap.rs`'s `read_response`) checked against [`super::LITERAL_CEILING`], read in
+    /// pieces as they come, never sized up front by what the server announced.
     ///
     /// # Errors
     ///
@@ -209,7 +209,6 @@ impl Wire<'_, '_> {
         step: &'static str,
         length: u64,
     ) -> Result<Vec<u8>, MailError> {
-        debug_assert!(length <= LITERAL_CEILING);
         let wanted = usize::try_from(length).map_err(|_| MailError::LiteralTooLong { length })?;
         let mut out = Vec::new();
         while out.len() < wanted {
