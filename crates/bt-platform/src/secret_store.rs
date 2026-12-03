@@ -81,7 +81,7 @@ mod arm {
             Err(SecretError::Unsupported)
         }
 
-        pub(super) fn keys(&self) -> Result<Vec<SecretKey>, SecretError> {
+        pub(super) fn stored_keys(&self) -> Result<Vec<SecretKey>, SecretError> {
             Err(SecretError::Unsupported)
         }
 
@@ -461,7 +461,7 @@ impl SecretStore {
     /// # Errors
     /// As [`Self::fetch_secret`].
     pub fn secret_keys(&self, _worker: &WorkerCtx) -> Result<Vec<SecretKey>, SecretError> {
-        let mut keys = self.place.keys()?;
+        let mut keys = self.place.stored_keys()?;
         keys.sort();
         Ok(keys)
     }

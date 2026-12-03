@@ -88,7 +88,7 @@ impl Place {
         }
     }
 
-    pub(super) fn keys(&self) -> Result<Vec<SecretKey>, SecretError> {
+    pub(super) fn stored_keys(&self) -> Result<Vec<SecretKey>, SecretError> {
         Ok(self
             .entries(SecretStep::List)?
             .into_iter()

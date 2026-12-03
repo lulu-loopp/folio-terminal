@@ -434,7 +434,7 @@ impl Place {
         Ok(accounts)
     }
 
-    pub(super) fn keys(&self) -> Result<Vec<SecretKey>, SecretError> {
+    pub(super) fn stored_keys(&self) -> Result<Vec<SecretKey>, SecretError> {
         Ok(self
             .accounts(SecretStep::List)?
             .iter()
