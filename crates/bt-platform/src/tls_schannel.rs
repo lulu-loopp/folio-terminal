@@ -87,6 +87,27 @@ const HANDSHAKE_CEILING: usize = 64 * 1024;
 /// How much one read of the socket asks for.
 const READ_CHUNK: usize = 16 * 1024;
 
+/// **What one read of the socket asks for**: [`READ_CHUNK`], or in a test what the
+/// test set on its own thread — a few bytes, to make every flight and record arrive
+/// in pieces.
+fn read_chunk() -> usize {
+    #[cfg(test)]
+    {
+        let asked = READ_CHUNK_FOR_TESTS.with(std::cell::Cell::get);
+        if asked > 0 {
+            return asked;
+        }
+    }
+    READ_CHUNK
+}
+
+#[cfg(test)]
+thread_local! {
+    /// A test's read size on this thread; zero is [`READ_CHUNK`].
+    pub(crate) static READ_CHUNK_FOR_TESTS: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
+}
+
 /// What the client asks of every `InitializeSecurityContextW`.
 const CLIENT_REQUEST: ISC_REQ_FLAGS = ISC_REQ_FLAGS(
     ISC_REQ_SEQUENCE_DETECT.0
@@ -170,19 +191,23 @@ fn read_some(
     }
 }
 
-/// **Send all of `data`**, each write waiting at most `wait`.
-fn send_all(
-    socket: &mut TcpStream,
-    data: &[u8],
-    wait: Duration,
-    phase: TlsPhase,
-) -> Result<(), TlsError> {
-    socket
-        .set_write_timeout(Some(wait))
-        .map_err(|error| socket_failure(&error, phase))?;
-    socket
-        .write_all(data)
-        .map_err(|error| socket_failure(&error, phase))
+/// **Send all of `data` before `deadline`**: each write waits only for what is left
+/// of it, so a peer that takes a little at a time cannot stretch the call.
+fn send_all(socket: &mut TcpStream, data: &[u8], deadline: TlsDeadline) -> Result<(), TlsError> {
+    let phase = deadline.phase;
+    let mut rest = data;
+    while !rest.is_empty() {
+        socket
+            .set_write_timeout(Some(deadline.remaining()?))
+            .map_err(|error| socket_failure(&error, phase))?;
+        match socket.write(rest) {
+            Ok(0) => return Err(TlsError::Closed(phase)),
+            Ok(count) => rest = &rest[count..],
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(socket_failure(&error, phase)),
+        }
+    }
+    Ok(())
 }
 
 // ── owned handles ───────────────────────────────────────────────────────────
@@ -344,6 +369,11 @@ impl Plain {
         timeouts: TlsTimeouts,
         start: Start,
     ) -> Result<Self, TlsError> {
+        // One deadline for the whole of connecting: the name's resolution, then every
+        // address in turn with what is left. The resolution itself is the system's
+        // (`getaddrinfo`), which takes no deadline: a resolver slower than the whole
+        // deadline is answered when it returns, as a timeout (the contract's limit).
+        let deadline = TlsDeadline::ending_after(timeouts.connect, TlsPhase::Connect);
         let addresses: Vec<_> = (peer.host, peer.port)
             .to_socket_addrs()
             .map_err(|error| TlsError::Unresolved {
@@ -353,7 +383,14 @@ impl Plain {
             .collect();
         let mut last = None;
         for address in &addresses {
-            match TcpStream::connect_timeout(address, timeouts.connect) {
+            let left = match deadline.remaining() {
+                Ok(left) => left,
+                Err(timed_out) => {
+                    last = Some(timed_out);
+                    break;
+                }
+            };
+            match TcpStream::connect_timeout(address, left) {
                 Ok(socket) => {
                     socket
                         .set_nodelay(true)
@@ -396,12 +433,15 @@ impl Plain {
     }
 
     pub(crate) fn write_all(&mut self, _worker: &WorkerCtx, data: &[u8]) -> Result<(), TlsError> {
-        send_all(
-            &mut self.socket,
-            data,
-            self.timeouts.io,
-            TlsPhase::Plaintext,
-        )
+        let deadline = TlsDeadline::ending_after(self.timeouts.io, TlsPhase::Plaintext);
+        send_all(&mut self.socket, data, deadline)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn input_has_arrived(&mut self, _worker: &WorkerCtx) -> bool {
+        let mut probe = [0u8; 1];
+        self.socket.set_read_timeout(Some(self.timeouts.io)).is_ok()
+            && matches!(self.socket.peek(&mut probe), Ok(count) if count > 0)
     }
 
     /// **Hand shake, then check the certificate**, and only then answer a session.
@@ -530,12 +570,7 @@ fn client_handshake(
         let token = Allocated(output[0]);
         let _alert = Allocated(output[1]);
         if !token.bytes().is_empty() {
-            send_all(
-                socket,
-                token.bytes(),
-                deadline.remaining()?,
-                TlsPhase::Handshake,
-            )?;
+            send_all(socket, token.bytes(), deadline)?;
         }
         match status {
             SEC_E_OK => return Ok((context, extra_of(&input[1], &inbound))),
@@ -576,7 +611,7 @@ fn receive_more(
             reason: format!("the server's handshake was larger than {HANDSHAKE_CEILING} bytes"),
         });
     }
-    let mut chunk = vec![0u8; READ_CHUNK];
+    let mut chunk = vec![0u8; read_chunk()];
     let count = read_some(
         socket,
         &mut chunk,
@@ -776,6 +811,10 @@ pub(crate) struct Records {
     /// The peer's `close_notify` has been decrypted: nothing more comes.
     ended: bool,
     io: Duration,
+    /// How many post-handshake messages a read handed to the context, for the tests
+    /// that must see one handled.
+    #[cfg(test)]
+    post_handshake_messages: usize,
 }
 
 impl Records {
@@ -816,6 +855,8 @@ impl Records {
             tls13: connection.dwProtocol & (SP_PROT_TLS1_3_CLIENT | SP_PROT_TLS1_3_SERVER) != 0,
             ended: false,
             io,
+            #[cfg(test)]
+            post_handshake_messages: 0,
         })
     }
 
@@ -869,9 +910,12 @@ impl Records {
                             buffer.cbBuffer as usize,
                         )
                     };
-                    // At `close_notify` the alert's record is handed back as it
-                    // came, still typed as data: it is not plaintext.
-                    if buffer.BufferType == SECBUFFER_DATA && status != SEC_I_CONTEXT_EXPIRED {
+                    // Only a record of application data decrypts to plaintext. At
+                    // `close_notify` the alert's record is handed back as it came,
+                    // still typed as data, and a post-handshake message's record
+                    // (`SEC_I_RENEGOTIATE`) holds the context's business, not the
+                    // caller's: neither is plaintext.
+                    if buffer.BufferType == SECBUFFER_DATA && status == SEC_E_OK {
                         self.plain.extend_from_slice(bytes);
                     } else if buffer.BufferType == SECBUFFER_EXTRA {
                         extra = bytes.to_vec();
@@ -901,12 +945,15 @@ impl Records {
         count
     }
 
-    /// **Read at most `out.len()` bytes**, `Ok(0)` at the peer's `close_notify`;
-    /// `post_handshake` is handed a renegotiation.
+    /// **Read at most `out.len()` bytes before `deadline`**, `Ok(0)` at the peer's
+    /// `close_notify`; `post_handshake` is handed a post-handshake message, under the
+    /// same deadline. The deadline is the call's, whole: records that bring nothing
+    /// (empty ones, post-handshake messages) do not extend it.
     fn read(
         &mut self,
         out: &mut [u8],
-        post_handshake: &mut dyn FnMut(&mut Self) -> Result<(), TlsError>,
+        deadline: TlsDeadline,
+        post_handshake: &mut dyn FnMut(&mut Self, TlsDeadline) -> Result<(), TlsError>,
     ) -> Result<usize, TlsError> {
         loop {
             let count = self.take_plain(out);
@@ -921,32 +968,59 @@ impl Records {
                         return Ok(self.take_plain(out));
                     }
                     Decrypted::Renegotiate => {
-                        post_handshake(self)?;
+                        #[cfg(test)]
+                        {
+                            self.post_handshake_messages += 1;
+                        }
+                        post_handshake(self, deadline)?;
                         continue;
                     }
                     Decrypted::Incomplete => {}
                 }
             }
-            if self.inbound.len() >= self.record_ceiling() {
-                return Err(TlsError::Transport {
-                    phase: TlsPhase::Read,
-                    reason: "the server sent a record larger than TLS allows".to_owned(),
-                });
-            }
-            let mut chunk = vec![0u8; READ_CHUNK];
-            let count = read_some(&mut self.socket, &mut chunk, self.io, TlsPhase::Read)?;
-            if count == 0 {
-                return Err(TlsError::Closed(TlsPhase::Read));
-            }
-            self.inbound.extend_from_slice(&chunk[..count]);
+            self.read_more_ciphertext(deadline)?;
         }
     }
 
-    /// **Encrypt and send all of `data`**, one record at a time.
-    fn write_all(&mut self, data: &[u8]) -> Result<(), TlsError> {
+    /// **Read more ciphertext into `inbound`** before `deadline`: what a record or a
+    /// post-handshake message still lacks. A socket that ends here is
+    /// [`TlsError::Closed`] in the deadline's phase.
+    fn read_more_ciphertext(&mut self, deadline: TlsDeadline) -> Result<(), TlsError> {
+        if self.inbound.len() >= self.record_ceiling() {
+            return Err(TlsError::Transport {
+                phase: deadline.phase,
+                reason: "the server sent a record larger than TLS allows".to_owned(),
+            });
+        }
+        let mut chunk = vec![0u8; read_chunk()];
+        let count = read_some(
+            &mut self.socket,
+            &mut chunk,
+            deadline.remaining()?,
+            deadline.phase,
+        )?;
+        if count == 0 {
+            return Err(TlsError::Closed(deadline.phase));
+        }
+        self.inbound.extend_from_slice(&chunk[..count]);
+        Ok(())
+    }
+
+    /// **Encrypt and send all of `data`** before `deadline`, one record at a time.
+    fn write_all(&mut self, data: &[u8], deadline: TlsDeadline) -> Result<(), TlsError> {
+        for piece in data.chunks(self.sizes.cbMaximumMessage as usize) {
+            let record = self.sealed_record(piece)?;
+            send_all(&mut self.socket, &record, deadline)?;
+        }
+        Ok(())
+    }
+
+    /// **One record of application data**, encrypted: `piece` is at most the
+    /// context's largest message (and may be empty).
+    fn sealed_record(&mut self, piece: &[u8]) -> Result<Vec<u8>, TlsError> {
         let header = self.sizes.cbHeader as usize;
         let trailer = self.sizes.cbTrailer as usize;
-        for piece in data.chunks(self.sizes.cbMaximumMessage as usize) {
+        {
             let mut record = vec![0u8; header + piece.len() + trailer];
             record[header..header + piece.len()].copy_from_slice(piece);
             let (head, rest) = record.split_at_mut(header);
@@ -987,14 +1061,9 @@ impl Records {
                 });
             }
             let length = (buffers[0].cbBuffer + buffers[1].cbBuffer + buffers[2].cbBuffer) as usize;
-            send_all(
-                &mut self.socket,
-                &record[..length],
-                self.io,
-                TlsPhase::Write,
-            )?;
+            record.truncate(length);
+            Ok(record)
         }
-        Ok(())
     }
 
     /// Tell the context the stream is ending, so that its next token is `close_notify`.
@@ -1020,13 +1089,18 @@ impl Records {
     }
 }
 
-/// **A client's call to the context after the handshake**: a TLS 1.3 post-handshake
-/// message in, or `close_notify` out (no input).
-fn client_continue(
+/// **One call to the client's context after the handshake**: a post-handshake message
+/// in (`with_input`: what `inbound` holds, which may be nothing), or `close_notify` out
+/// (no input). The token it answers is sent before `deadline`. `inbound` keeps what
+/// the context did not take: all of it when the message is incomplete, what
+/// `SECBUFFER_EXTRA` names otherwise (and nothing when it names nothing, which is the
+/// context having taken it all).
+fn client_step(
     records: &mut Records,
     credentials: &Credentials,
     host: &[u16],
     with_input: bool,
+    deadline: TlsDeadline,
 ) -> Result<HRESULT, TlsError> {
     let mut input = [
         SecBuffer {
@@ -1077,14 +1151,41 @@ fn client_continue(
         )
     };
     let token = Allocated(output[0]);
-    if with_input {
+    if with_input && status != SEC_E_INCOMPLETE_MESSAGE {
         records.inbound = extra_of(&input[1], &records.inbound);
     }
     if !token.bytes().is_empty() {
-        let io = records.io;
-        send_all(&mut records.socket, token.bytes(), io, TlsPhase::Write)?;
+        send_all(&mut records.socket, token.bytes(), deadline)?;
     }
     Ok(status)
+}
+
+/// **Hand a TLS 1.3 post-handshake message to the context** (a session ticket, a key
+/// update) and carry on until the context is done with it, before `deadline`: the
+/// first call with what `inbound` holds after the record that announced it (nothing,
+/// often), then more of the socket while the context says the message is incomplete
+/// or wants to go on. What follows the message stays in `inbound` for the reads after.
+fn continue_negotiation(
+    records: &mut Records,
+    credentials: &Credentials,
+    host: &[u16],
+    deadline: TlsDeadline,
+) -> Result<(), TlsError> {
+    loop {
+        match client_step(records, credentials, host, true, deadline)? {
+            SEC_E_OK => return Ok(()),
+            SEC_I_CONTINUE_NEEDED if !records.inbound.is_empty() => {}
+            SEC_I_CONTINUE_NEEDED | SEC_E_INCOMPLETE_MESSAGE => {
+                records.read_more_ciphertext(deadline)?
+            }
+            failure => {
+                return Err(TlsError::Transport {
+                    phase: deadline.phase,
+                    reason: described(failure),
+                });
+            }
+        }
+    }
 }
 
 /// **A connection after its handshake and its certificate check.**
@@ -1094,36 +1195,51 @@ pub(crate) struct Session {
     host: Vec<u16>,
 }
 
+#[cfg(test)]
+impl Session {
+    /// Whether the handshake settled on TLS 1.3.
+    pub(crate) fn negotiated_tls13(&self) -> bool {
+        self.records.tls13
+    }
+
+    /// How many post-handshake messages the reads handed to the context.
+    pub(crate) fn post_handshake_messages(&self) -> usize {
+        self.records.post_handshake_messages
+    }
+}
+
 impl Session {
     pub(crate) fn read_decrypted(
         &mut self,
         _worker: &WorkerCtx,
         out: &mut [u8],
     ) -> Result<usize, TlsError> {
+        let deadline = TlsDeadline::ending_after(self.records.io, TlsPhase::Read);
         let credentials = &self.credentials;
         let host = &self.host;
-        self.records.read(out, &mut |records| {
+        self.records.read(out, deadline, &mut |records, deadline| {
             if !records.tls13 {
                 return Err(TlsError::RenegotiationRefused);
             }
-            match client_continue(records, credentials, host, true)? {
-                SEC_E_OK => Ok(()),
-                SEC_I_CONTINUE_NEEDED => Err(TlsError::RenegotiationRefused),
-                failure => Err(TlsError::Transport {
-                    phase: TlsPhase::Read,
-                    reason: described(failure),
-                }),
-            }
+            continue_negotiation(records, credentials, host, deadline)
         })
     }
 
     pub(crate) fn write_all(&mut self, _worker: &WorkerCtx, data: &[u8]) -> Result<(), TlsError> {
-        self.records.write_all(data)
+        let deadline = TlsDeadline::ending_after(self.records.io, TlsPhase::Write);
+        self.records.write_all(data, deadline)
     }
 
     pub(crate) fn close(mut self, _worker: &WorkerCtx) -> Result<(), TlsError> {
+        let deadline = TlsDeadline::ending_after(self.records.io, TlsPhase::Write);
         self.records.begin_shutdown()?;
-        match client_continue(&mut self.records, &self.credentials, &self.host, false)? {
+        match client_step(
+            &mut self.records,
+            &self.credentials,
+            &self.host,
+            false,
+            deadline,
+        )? {
             SEC_E_OK | SEC_I_CONTEXT_EXPIRED => Ok(()),
             failure => Err(TlsError::Transport {
                 phase: TlsPhase::Write,
@@ -1171,14 +1287,21 @@ pub(crate) mod server {
     pub(crate) struct Accepted {
         records: Records,
         credentials: Credentials,
+        /// The handshake's last flight, when the server was asked to hold it: sent in
+        /// the same write as the first record of data.
+        held: Vec<u8>,
     }
 
     /// **Accept a TLS handshake** on `socket` with `certificate` (whose private key
-    /// the context's properties name), waiting at most `wait` in all.
+    /// the context's properties name), waiting at most `wait` in all. With
+    /// `hold_last_flight`, what the context answers on its last turn (a TLS 1.3
+    /// server's session tickets) is not sent until the first data goes with it, so a
+    /// test can make a client meet the two in one read.
     pub(crate) fn accept(
         mut socket: TcpStream,
         certificate: *mut CERT_CONTEXT,
         wait: Duration,
+        hold_last_flight: bool,
     ) -> Result<Accepted, TlsError> {
         let credentials = acquire(SECPKG_CRED_INBOUND, &mut [certificate])?;
         let deadline = TlsDeadline::ending_after(wait, TlsPhase::Handshake);
@@ -1252,21 +1375,23 @@ pub(crate) mod server {
             first = false;
             let token = Allocated(output[0]);
             let _alert = Allocated(output[1]);
-            if !token.bytes().is_empty() {
-                send_all(
-                    &mut socket,
-                    token.bytes(),
-                    deadline.remaining()?,
-                    TlsPhase::Handshake,
-                )?;
+            let hold = hold_last_flight && status == SEC_E_OK;
+            if !token.bytes().is_empty() && !hold {
+                send_all(&mut socket, token.bytes(), deadline)?;
             }
             match status {
                 SEC_E_OK => {
                     let leftover = extra_of(&input[1], &inbound);
+                    let held = if hold {
+                        token.bytes().to_vec()
+                    } else {
+                        Vec::new()
+                    };
                     let records = Records::new(socket, context, leftover, wait)?;
                     return Ok(Accepted {
                         records,
                         credentials,
+                        held,
                     });
                 }
                 SEC_I_CONTINUE_NEEDED => {
@@ -1286,12 +1411,38 @@ pub(crate) mod server {
     impl Accepted {
         /// Read at most `out.len()` bytes; `Ok(0)` at the client's `close_notify`.
         pub(crate) fn read(&mut self, out: &mut [u8]) -> Result<usize, TlsError> {
-            self.records
-                .read(out, &mut |_| Err(TlsError::RenegotiationRefused))
+            let deadline = TlsDeadline::ending_after(self.records.io, TlsPhase::Read);
+            self.records.read(out, deadline, &mut |_, _| {
+                Err(TlsError::RenegotiationRefused)
+            })
         }
 
+        /// Send all of `data` (after the held flight, in the same write, if one is
+        /// held).
         pub(crate) fn write_all(&mut self, data: &[u8]) -> Result<(), TlsError> {
-            self.records.write_all(data)
+            let deadline = TlsDeadline::ending_after(self.records.io, TlsPhase::Write);
+            if self.held.is_empty() {
+                return self.records.write_all(data, deadline);
+            }
+            let mut bytes = std::mem::take(&mut self.held);
+            for piece in data.chunks(self.records.sizes.cbMaximumMessage as usize) {
+                bytes.extend(self.records.sealed_record(piece)?);
+            }
+            send_all(&mut self.records.socket, &bytes, deadline)
+        }
+
+        /// **Send records of no data until the client goes**: a peer that keeps a
+        /// stream busy and never gives it a byte. Answers how many went.
+        pub(crate) fn send_empty_records(&mut self) -> usize {
+            let deadline = TlsDeadline::ending_after(self.records.io, TlsPhase::Write);
+            let mut sent = 0;
+            while let Ok(record) = self.records.sealed_record(&[]) {
+                if send_all(&mut self.records.socket, &record, deadline).is_err() {
+                    break;
+                }
+                sent += 1;
+            }
+            sent
         }
 
         /// **Send `close_notify`**, leaving the socket open.
@@ -1332,8 +1483,8 @@ pub(crate) mod server {
                     reason: described(status),
                 });
             }
-            let io = self.records.io;
-            send_all(&mut self.records.socket, token.bytes(), io, TlsPhase::Write)
+            let deadline = TlsDeadline::ending_after(self.records.io, TlsPhase::Write);
+            send_all(&mut self.records.socket, token.bytes(), deadline)
         }
     }
 }
