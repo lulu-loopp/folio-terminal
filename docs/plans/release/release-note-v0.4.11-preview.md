@@ -95,7 +95,7 @@ antivirus programs.
 
 | asset | what it is |
 | --- | --- |
-| `folio-0.4.11-windows-x64-unsigned.zip` | the ten files that belong together, in one folder — `sha256:<ZIP_SHA256>` |
+| `folio-0.4.11-windows-x64-unsigned.zip` | the ten files that belong together, in one folder — `sha256:a025e0533154eabc21f495b60443a0a425f2be2a0e3b53e2392cbb46be031c34` |
 | `folio-windows-x64.zip` | the same archive under a name that does not change from one release to the next — the same `sha256` |
 | `SHA256SUMS.txt` | the hash of the archive under each of its two names and of the bill of materials, in the format `sha256sum -c` reads |
 | `folio-0.4.11.cdx.json` | the CycloneDX bill of materials for what is in the build |
@@ -143,7 +143,7 @@ sha256sum -c SHA256SUMS.txt
 
 | asset | what it is |
 | --- | --- |
-| `Folio-0.4.11-macos-arm64.dmg` | the application, signed and notarized — `sha256:<DMG_SHA256>` |
+| `Folio-0.4.11-macos-arm64.dmg` | the application, signed and notarized — `sha256:84887269236e67d3e0c11e4f104a48d84662fd1b17aa40f264a05f14c29453d1` |
 | `Folio-macos-arm64.dmg` | the same image under a name that does not change from one release to the next — the same `sha256` |
 | `SHA256SUMS-macos.txt` | the hash of the image under each of its two names, in the format `shasum -c` reads |
 
