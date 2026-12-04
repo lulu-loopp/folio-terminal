@@ -7483,8 +7483,8 @@ mod macos;
 #[cfg(target_os = "macos")]
 pub use macos::{
     SpareParent, WebHost, forget_web_environment, may_remove_browser_profile,
-    pump_web_environments, spare_parent, warm_web_environment, web_environment_epoch,
-    webview2_runtime_version,
+    pump_web_environments, retire_browser_profile, spare_parent, warm_web_environment,
+    web_environment_epoch, webview2_runtime_version,
 };
 
 /// **The page host, on a platform whose engine has not been written yet.**
@@ -7503,8 +7503,8 @@ mod portable;
 #[cfg(all(not(windows), not(target_os = "macos")))]
 pub use portable::{
     SpareParent, WebHost, forget_web_environment, may_remove_browser_profile,
-    pump_web_environments, spare_parent, warm_web_environment, web_environment_epoch,
-    webview2_runtime_version,
+    pump_web_environments, retire_browser_profile, spare_parent, warm_web_environment,
+    web_environment_epoch, webview2_runtime_version,
 };
 
 /// A controller's own visibility where that is a platform fact.
