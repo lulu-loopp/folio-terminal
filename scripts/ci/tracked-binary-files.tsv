@@ -7,6 +7,7 @@ assets/fonts/NotoColorEmoji_WindowsCompatible.ttf	binary format contains NUL byt
 assets/readme/surfaces-dark.png	binary format contains NUL bytes
 assets/readme/surfaces-light.png	binary format contains NUL bytes
 assets/syntaxes/PowerShell.packdump	binary format contains NUL bytes
+crates/bt-app/tests/fixtures/ics/google-export.ics	an ICS export folded as Google folds, at 75 octets inside a UTF-8 sequence (RFC 5545 3.1); the reader unfolds the bytes before it decodes them, so the file is not UTF-8 line by line
 crates/bt-render/tests/fonts/Test-CJK400.ttf	binary format contains NUL bytes
 crates/bt-render/tests/fonts/Test-CJK700.ttf	binary format contains NUL bytes
 crates/bt-render/tests/fonts/Test-Escape700.ttf	binary format contains NUL bytes

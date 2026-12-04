@@ -31151,8 +31151,9 @@ mod tests {
                 SettingsRow::CopilotHooks,
                 SettingsRow::TurnEndNotifications,
                 SettingsRow::ResumeAgents,
-                // ── Connectors (0.5.0 T-05-CONNECTOR-ACCOUNTS) ──
+                // ── Connectors (0.5.0 T-05-CONNECTOR-ACCOUNTS, T-05-ICS-READER) ──
                 SettingsRow::MailAccounts,
+                SettingsRow::Calendars,
                 // ── About (GitHub issue #3) ──
                 //
                 // Last, because its page is last in the rail: the two facts a
@@ -31235,6 +31236,7 @@ mod tests {
                 SettingsRow::TurnEndNotifications,
                 SettingsRow::ResumeAgents,
                 SettingsRow::MailAccounts,
+                SettingsRow::Calendars,
                 SettingsRow::AboutVersion,
                 SettingsRow::AutoCheck,
                 SettingsRow::AboutPlatform,

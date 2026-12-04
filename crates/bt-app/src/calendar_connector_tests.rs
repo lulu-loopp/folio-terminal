@@ -54,7 +54,7 @@ fn a_feed_is_https_or_webcal_to_port_443_and_nothing_else() {
     for refused in [
         "http://calendar.example.com/basic.ics",
         "https://calendar.example.com:8443/basic.ics",
-        "https://someone:secret@calendar.example.com/basic.ics",
+        "https://someone:secret@example.com/basic.ics",
         "https://[2001:db8::1]/basic.ics",
         "calendar.example.com/basic.ics",
         "https://calendar.example.com/a b.ics",
@@ -167,7 +167,9 @@ impl TestCalendars {
         }
     }
 
-    /// Run one errand and wait for its answer.
+    /// Run one errand and wait for its answer, which its worker always sends: the errand's own
+    /// outcome, or `Panicked` from the worker's boundary. A blocking receive, not a deadline:
+    /// the test watchdog is the bound.
     fn run(
         &self,
         account: &CalendarAccount,
@@ -179,9 +181,7 @@ impl TestCalendars {
                 let _ = sent.send(outcome);
             })
             .expect("the door starts the errand");
-        answer
-            .recv_timeout(Duration::from_secs(30))
-            .expect("the errand answers")
+        answer.recv().expect("the errand answers")
     }
 
     /// Keep [`ADDRESS`] for `account`.

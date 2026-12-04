@@ -3643,8 +3643,21 @@ mod tests {
             before.as_object().expect("an object").len(),
             "no top-level key is added beside `connectors`"
         );
+        // And a whole v43 document the step carries reads at this build's version, its mail
+        // account kept and no calendar.
+        let mut whole = serde_json::to_value(crate::SettingsV1::default())
+            .expect("a settings document serialises");
+        let fields = whole
+            .as_object_mut()
+            .expect("a settings document is an object");
+        fields.insert("schema_version".to_owned(), json!(43));
+        fields.insert(
+            "connectors".to_owned(),
+            json!({ "mail": mail.clone(), "minted": 1 }),
+        );
+        let carried = migrate_value(whole, 43, 44, SETTINGS_MIGRATIONS).unwrap();
         let read: crate::SettingsV1 =
-            serde_json::from_value(migrated).expect("the migrated document reads");
+            serde_json::from_value(carried).expect("the migrated document reads");
         assert_eq!(read.connectors.mail.len(), 1);
         assert!(read.connectors.calendar.is_empty());
 

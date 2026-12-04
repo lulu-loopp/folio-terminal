@@ -102,11 +102,11 @@ mod hang_watch;
 #[cfg(test)]
 mod headless;
 mod hex_peek;
-mod ics_reader;
 mod highlight;
 mod host_answers;
 mod i18n;
 mod icons;
+mod ics_reader;
 mod ime_outbound;
 mod ime_report;
 mod index_ear;
@@ -36543,7 +36543,10 @@ impl Runtime<'_, Native> {
             let proxy = proxy.clone();
             connector_accounts::install_connector_door(connector_accounts::ConnectorDoor::new(
                 mail_connector::MailErrands::for_the_product(&persist::storage_dir(), &home),
-                calendar_connector::CalendarErrands::for_the_product(&persist::storage_dir(), &home),
+                calendar_connector::CalendarErrands::for_the_product(
+                    &persist::storage_dir(),
+                    &home,
+                ),
                 move || {
                     let _ = proxy.send_event(AppEvent::ConnectorAnswered);
                 },
