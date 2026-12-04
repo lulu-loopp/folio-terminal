@@ -670,7 +670,7 @@ impl<B: Backend> Runtime<'_, B> {
     /// the leaf that is leaving*: its `profile` (the seat's own, decided when it
     /// was created — never "the current default", so a seat restarted twice
     /// starts the same program both times), and
-    /// [`ShellSession::seed_place_for_a_new_shell`]: the **last trusted OSC 7 report**,
+    /// [`crate::session_domain::ShellSession::seed_place_for_a_new_shell`]: the **last trusted OSC 7 report**,
     /// else the live shell process's folder (T-CWD-FROM-PROCESS, superseding the
     /// contract's "not a reading of the live process" for this verb), else the folder
     /// the shell was put down in. The manual name is kept by not being touched: it is
@@ -2246,7 +2246,7 @@ pub(crate) fn apply_leaf_metrics(
 ///   `settings.default_profile` here would turn a Git Bash pane into a
 ///   PowerShell the first time somebody changed that setting.
 /// * **The directory is where the pane stands**, read by the caller through
-///   [`ShellSession::seed_place_for_a_new_shell`]: the last trusted OSC 7 report,
+///   [`crate::session_domain::ShellSession::seed_place_for_a_new_shell`]: the last trusted OSC 7 report,
 ///   else the shell process's current folder, else the seat's initial cwd.
 ///   Since T-CWD-FROM-PROCESS (2026-10-17) a `cd` the old shell performed
 ///   without announcing it *is* seen when its process can be read — that

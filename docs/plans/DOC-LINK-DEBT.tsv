@@ -1,6 +1,6 @@
 # DOC-LINK-DEBT - every broken intra-doc link in bt-app's documentation, one row per warning
 # (T-DOC-LINK-DEBT, 0.4.9 plan row 78).
-# measured at b889b118
+# measured at eae8e226
 #
 # Measured by scripts/ci/measure-doc-links.ps1: `cargo doc -p bt-app --no-deps --locked
 # --message-format=json` on Windows, every warning whose lint code is
@@ -58,10 +58,6 @@ crate::PaneDrawn	Runtime::last_drawn_offset	unresolved	crate	main.rs
 crate::PictureReach	markdown_picture_reach	unresolved	crate	main.rs
 crate::PreviewDocument::Markdown	PreviewDocumentKey::math_generation	unresolved	crate	main.rs
 crate::PreviewMathCache::generation	PreviewDocumentKey::math_generation	unresolved	crate	main.rs
-crate::ShellSession::place_for_a_new_shell	Self::spawn_place	unresolved	crate	main.rs
-crate::ShellSession::report_keyboard_focus	runtime::seat_holds_the_keyboard	unresolved	crate	main.rs
-crate::ShellSession::seed_place_for_a_new_shell	Self::born_named	unresolved	crate	main.rs
-crate::ShellSession::standing_in	bt_term::Session::reference_directory	unresolved	crate	main.rs
 crate::TabPressPromise::Slipped	TabPress::drag_begun	unresolved	crate	main.rs
 crate::TabRename::open_file	TabRename::select_all	unresolved	crate	main.rs
 crate::WebHeadVerb	KeyboardOwner::Rename	unresolved	crate	main.rs
@@ -310,6 +306,9 @@ crate::seats::hit_pane_ghost	hit_chrome	unresolved	crate::seats	seats.rs
 crate::seats::hit_preview_head	hit_chrome	unresolved	crate::seats	seats.rs
 crate::seats::hit_preview_rail	hit_chrome	unresolved	crate::seats	seats.rs
 crate::seats::hit_text_size	hit_chrome	unresolved	crate::seats	seats.rs
+crate::session_domain::ShellSession::place_for_a_new_shell	Self::spawn_place	unresolved	crate::session_domain	session_domain.rs
+crate::session_domain::ShellSession::seed_place_for_a_new_shell	Self::born_named	unresolved	crate::session_domain	session_domain.rs
+crate::session_domain::ShellSession::standing_in	bt_term::Session::reference_directory	unresolved	crate::session_domain	session_domain.rs
 crate::settings::SettingsRow::stated_value	about_version_line	unresolved	crate::settings	settings.rs
 crate::settings::wrapped_description	tests::a_chinese_settings_line_is_filled_before_it_breaks	unresolved	crate::settings	settings.rs
 crate::settings_merge (outside any item)	unit	ambiguous	crate::settings_merge	settings_merge.rs
