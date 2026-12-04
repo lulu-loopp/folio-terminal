@@ -3599,7 +3599,7 @@ text_entries! {
     MailNoteChecking,
     /// An account's line when an unfinished add turned out to have kept no password.
     MailNoteNotKept,
-    /// An account's line, or the password row's, when an errand's worker ended without an answer.
+    /// An account's line, or the password row's, when an errand's worker panicked.
     MailNoteUnfinished,
     /// The uninstall line under a mail account: its app password outlives Folio at the provider.
     CleanupMailRevoke,

@@ -650,44 +650,43 @@ fn a_record_follows_its_secret_in_and_out() {
     }
 }
 
-/// RED (Codex review of T-05-11b, P1) — **a worker that ends without answering leaves the record
-/// pending for the next start**: an errand whose worker panics answers `Lost` through the answer
-/// it owed; the add ends with its form saying it did not finish, the record keeps `Keeping`, and
-/// this run does not ask about it again. A door that refuses to start an errand owes nothing.
+/// RED (Codex review of T-05-11b, P1) — **an errand whose worker panicked leaves the record
+/// pending for the next start**: the worker contains the panic and answers `Panicked`, which is
+/// `Lost` whatever the errand was; the add ends with its form saying it did not finish, the
+/// record keeps `Keeping`, and this run does not ask about it again.
 ///
-/// MUTATION: drop the `Owed` guard — a panicking worker answers nothing, and the add waits
-/// forever.
+/// MUTATION: hand `Panicked` to the errand's own answer — a keep that panicked reads `NotKept`
+/// and its record goes while its password may be kept.
 #[test]
-fn a_worker_that_ends_without_answering_leaves_the_record_pending() {
-    let answers = Arc::new(Mutex::new(Vec::new()));
-    let owed = Owed {
-        answers: Arc::clone(&answers),
-        wake: Arc::new(|| {}),
-        id: Some("m1".to_owned()),
-    };
-    let worker = bt_platform::spawn_at_priority(
-        "connector-lost-test",
-        bt_platform::ThreadPriority::Normal,
-        move |_| {
-            let _owed = owed;
-            panic!("a worker that panics (planted by this test)");
+fn an_errand_whose_worker_panicked_leaves_the_record_pending() {
+    let kept = |outcome: Result<MailAnswer, MailError>| match outcome {
+        Ok(_) => ConnectorAnswer::Kept {
+            id: "m1".to_owned(),
         },
-    )
-    .expect("a thread");
-    let _ = worker.join();
-    let queued = std::mem::take(&mut *answers.lock().unwrap());
-    assert!(
-        matches!(queued.as_slice(), [ConnectorAnswer::Lost { id }] if id == "m1"),
-        "{queued:?}"
+        Err(_) => ConnectorAnswer::NotKept {
+            id: "m1".to_owned(),
+        },
+    };
+    assert!(matches!(
+        settled("m1".to_owned(), Err(MailError::Panicked), kept),
+        ConnectorAnswer::Lost { id } if id == "m1"
+    ));
+    assert!(matches!(
+        settled("m1".to_owned(), Err(MailError::NoPassword), kept),
+        ConnectorAnswer::NotKept { .. }
+    ));
+    assert!(matches!(
+        settled("m1".to_owned(), Ok(MailAnswer::PasswordKept), kept),
+        ConnectorAnswer::Kept { .. }
+    ));
+    assert_eq!(
+        MailTestOutcome::of(&Err(MailError::Panicked)),
+        MailTestOutcome::Refused
     );
-    drop(Owed {
-        answers: Arc::clone(&answers),
-        wake: Arc::new(|| {}),
-        id: Some("m2".to_owned()),
-    });
     assert!(
-        answers.lock().unwrap().is_empty(),
-        "a refused start owes nothing"
+        crate::contained_panic::contain(|| -> u8 { panic!("scripted: a mail worker's fault") })
+            .is_err(),
+        "the worker's boundary answers a panic"
     );
 
     let mut connectors = ConnectorsV1::default();

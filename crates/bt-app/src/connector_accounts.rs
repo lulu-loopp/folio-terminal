@@ -24,7 +24,7 @@
 //!   file never names an account as kept whose password is gone.
 //! - **A refused write of `settings.json`** ends the step before the secret moves: the add is
 //!   dropped and the form says so, the removal is put back and its row says so.
-//! - **A worker that ends without answering** ([`ConnectorAnswer::Lost`]) leaves the record in
+//! - **An errand whose worker panicked** ([`ConnectorAnswer::Lost`]) leaves the record in
 //!   its pending state, for the next start to settle.
 //! - **Test** runs [`MailErrand::Connect`], the login every other errand takes, on both servers,
 //!   and says one of four words ([`MailTestOutcome`]). No server's words reach the page.
@@ -103,7 +103,8 @@ impl MailTestOutcome {
             | MailError::NoSuchMessage { .. }
             | MailError::NoPassword
             | MailError::PasswordNotText
-            | MailError::SecretStore(_) => Self::Refused,
+            | MailError::SecretStore(_)
+            | MailError::Panicked => Self::Refused,
         }
     }
 
@@ -335,7 +336,7 @@ pub(crate) enum ConnectorAnswer {
         /// The word.
         outcome: MailTestOutcome,
     },
-    /// **The errand's worker ended without an answer** (it panicked): what it did is not known,
+    /// **The errand's worker panicked** ([`MailError::Panicked`]): what it did is not known,
     /// so the record keeps its pending state and the next start asks the store.
     Lost {
         /// The account's id.
@@ -371,7 +372,7 @@ pub(crate) enum AccountNote {
     NotRemoved,
     /// The store is being asked whether a pending add's password is kept.
     Checking,
-    /// An errand's worker ended without an answer.
+    /// An errand's worker panicked.
     Unfinished,
 }
 
@@ -405,7 +406,7 @@ pub(crate) enum AddRefusal {
     NotWritten,
     /// Every account number has been handed out.
     NoNumber,
-    /// The keep's worker ended without an answer.
+    /// The keep's worker panicked.
     Unfinished,
 }
 
@@ -795,38 +796,30 @@ pub(crate) fn advance_connectors(
     moved
 }
 
-/// **The answer an errand owes**, given once: dropped unanswered while its worker unwinds from a
-/// panic, it answers [`ConnectorAnswer::Lost`]. Dropped unanswered otherwise — the door refused
-/// to start the errand, which its caller hears — it answers nothing.
-struct Owed {
-    answers: Arc<Mutex<Vec<ConnectorAnswer>>>,
-    wake: Arc<dyn Fn() + Send + Sync>,
-    id: Option<String>,
+/// **Queue `answer` on `answers` and wake the window.**
+fn queue_answer(
+    answers: &Mutex<Vec<ConnectorAnswer>>,
+    wake: &(dyn Fn() + Send + Sync),
+    answer: ConnectorAnswer,
+) {
+    answers
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .push(answer);
+    wake();
 }
 
-impl Owed {
-    /// Queue `answer` and wake the window.
-    fn give(mut self, answer: ConnectorAnswer) {
-        self.id = None;
-        self.queue(answer);
-    }
-
-    fn queue(&self, answer: ConnectorAnswer) {
-        self.answers
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push(answer);
-        (self.wake)();
-    }
-}
-
-impl Drop for Owed {
-    fn drop(&mut self) {
-        if let Some(id) = self.id.take()
-            && std::thread::panicking()
-        {
-            self.queue(ConnectorAnswer::Lost { id });
-        }
+/// **The answer an errand's outcome makes**: [`ConnectorAnswer::Lost`] for an errand whose worker
+/// panicked ([`MailError::Panicked`]), whatever the errand was — what it did is not known —
+/// and `answer_of`'s answer otherwise.
+fn settled(
+    id: String,
+    outcome: Result<MailAnswer, MailError>,
+    answer_of: impl FnOnce(Result<MailAnswer, MailError>) -> ConnectorAnswer,
+) -> ConnectorAnswer {
+    match outcome {
+        Err(MailError::Panicked) => ConnectorAnswer::Lost { id },
+        outcome => answer_of(outcome),
     }
 }
 
@@ -848,28 +841,20 @@ impl ConnectorDoor {
         }
     }
 
-    /// What `account`'s errand owes, on this door's queue.
-    fn owed(&self, id: &str) -> Owed {
-        Owed {
-            answers: Arc::clone(&self.answers),
-            wake: Arc::clone(&self.wake),
-            id: Some(id.to_owned()),
-        }
-    }
-
     /// One errand for `account`, its outcome turned into an answer by `answer_of` on the worker;
-    /// a worker that panics answers [`ConnectorAnswer::Lost`] ([`Owed`]).
+    /// a worker that panics answers [`ConnectorAnswer::Lost`] ([`settled`]).
     fn begin(
         &self,
         account: MailAccount,
         errand: MailErrand,
         answer_of: impl FnOnce(Result<MailAnswer, MailError>) -> ConnectorAnswer + Send + 'static,
     ) -> Result<(), MailNotStarted> {
-        let owed = self.owed(&account.account.id);
+        let answers = Arc::clone(&self.answers);
+        let wake = Arc::clone(&self.wake);
+        let id = account.account.id.clone();
         self.errands
             .begin_mail_errand(account, errand, move |outcome| {
-                let answer = answer_of(outcome);
-                owed.give(answer);
+                queue_answer(&answers, &*wake, settled(id, outcome, answer_of));
             })
     }
 
@@ -973,12 +958,7 @@ impl ConnectorDoor {
 
     /// An answer that needs no errand, queued and woken as an errand's is.
     fn answer_now(&self, answer: ConnectorAnswer) {
-        Owed {
-            answers: Arc::clone(&self.answers),
-            wake: Arc::clone(&self.wake),
-            id: None,
-        }
-        .give(answer);
+        queue_answer(&self.answers, &*self.wake, answer);
     }
 
     /// **Every answer queued so far**, oldest first.

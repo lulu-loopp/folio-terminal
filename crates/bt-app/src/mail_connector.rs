@@ -492,6 +492,10 @@ pub(crate) enum MailError {
     PasswordNotText,
     /// **The secret store refused**: its error names the key and the step, never the value.
     SecretStore(SecretError),
+    /// **The errand's worker panicked** (Codex review of T-05-11b, P1): the panic is contained
+    /// at the worker's own boundary and answered as this, so an errand always answers; what the
+    /// errand did before it is not known.
+    Panicked,
 }
 
 impl fmt::Display for MailError {
@@ -543,6 +547,7 @@ impl fmt::Display for MailError {
                 f.write_str("what is kept for this account is not an app password")
             }
             Self::SecretStore(error) => write!(f, "the secret store refused: {error}"),
+            Self::Panicked => f.write_str("the errand ended in a fault of Folio's own"),
         }
     }
 }
@@ -585,6 +590,7 @@ impl MailError {
             Self::NoPassword => "no-password",
             Self::PasswordNotText => "password-not-text",
             Self::SecretStore(_) => "secret-store-refused",
+            Self::Panicked => "panicked",
         }
     }
 }
@@ -694,7 +700,14 @@ impl MailErrands {
                     | MailErrand::HasPassword => "the secret store".to_owned(),
                     _ => account.imap.host.clone(),
                 };
-                let outcome = run_mail_errand(worker, &road, &secrets, &account, errand);
+                // Contained (`contained_panic::contain`): a panic in the errand is its answer,
+                // `Panicked`, not the process's end — the window hears every errand it began.
+                let outcome = match crate::contained_panic::contain(|| {
+                    run_mail_errand(worker, &road, &secrets, &account, errand)
+                }) {
+                    Ok(outcome) => outcome,
+                    Err(_) => Err(MailError::Panicked),
+                };
                 note(&outcome_line(word, &host, &outcome));
                 // The store and the place go before the answer: an answered errand holds
                 // nothing of the door's.
