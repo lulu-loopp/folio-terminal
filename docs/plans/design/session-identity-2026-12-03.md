@@ -795,6 +795,27 @@ does not prove an old path is gone, so the A3b brief lists the deleted items.
     no pre-execution moment, so their hook lines open no run. The shell-integration
     scripts' numbering is A3c's work, with its own tests in
     `scripts/shell-integration/tests`.
+23. Decided by A3 (A3a): the registry is `Registry<L, E>`, generic over the line it
+    parks for a reserved child (`L`, the attention wire's message) and the effect a
+    child's end leaves (`E`, `agent_resume::Ended` until A3c makes the run state the
+    registry's own). The transitions that end a child take the outcome as a closure
+    and run it exactly once, when the transition is admitted; a stale or repeated
+    report runs nothing, so nothing is consumed by a refused transition.
+24. Decided by A3 (A3a): `abort_child(token)` takes no reason and `child_exited`
+    takes no exit code: neither is a fact the registry judges, and the adapter says
+    both where it says them today. The purpose travels on the token
+    (`Reservation::purpose`), which A3c reads when the hand-back flag becomes "a
+    `HandBack` reservation is held".
+25. Decided by A3 (A3a): fresh bits that name an id already issued (`create`,
+    `restore`) or a credential a live child holds (`reserve_child`) are refused,
+    never retried and never allowed to overwrite a mapping; the adapter treats the
+    refusal as a refused spawn. `PARKED_BOUND` is 256, the endpoint inbox's bound.
+26. Decided by A3 (A3a): the tool credential's slot is optional fresh bits
+    (`FreshCredentials::tool`). A3b passes none, so no child is told a tool
+    credential before T2 gives it a reader; `by_tool` and case 14 are tested now.
+27. Decided by A3 (A3a): only the current child and the standing reservation are
+    kept per session. A superseded child is forgotten at the commit, its untaken
+    effect with it; every later transition naming it answers `Stale`.
 
 ## 8. Architecture impact
 
