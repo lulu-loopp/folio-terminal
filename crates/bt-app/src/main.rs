@@ -8073,7 +8073,7 @@ struct AttentionAccount {
 
 /// **A terminal pane's shell, in the one phase it is in** — the ownership contract's M6
 /// (`docs/plans/design/ownership-contract-2026-10-11.md` §3.3), nested in [`ShellSession`] as
-/// [`ShellSession::shell_life`] with the leaf's own lifetime (ticket O-4b).
+/// its `life` with the leaf's own lifetime (ticket O-4b), read through the façade's observations.
 ///
 /// One fact in the census, and only its transitions write it. Each transition moves the phase
 /// along the edges its own doc names and changes nothing else: what goes with an edge — retiring
@@ -8200,7 +8200,7 @@ impl ShellLife {
     }
 
     /// **Shellless or Released → InBirth**: the pane is to be born ([`create_leaf_session`],
-    /// [`await_shell`]), or a birth whose shell has not answered goes back to it
+    /// [`ShellSession::await_shell`]), or a birth whose shell has not answered goes back to it
     /// ([`runtime::panes::land_shell_birth`]). A debug build refuses any other phase, whose caller would drop the
     /// birth.
     fn begin_birth(&mut self, birth: PaneBirth) {
@@ -34681,7 +34681,7 @@ struct DrainOutcome {
     arrived: bool,
     /// **A pane's ring still held bytes when its turn was over.**
     ///
-    /// The turn is bounded — [`runtime::terminal::drain_leaf_pty`] takes one
+    /// The turn is bounded — [`ShellSession::drain_shell_output`] takes one
     /// [`bt_pty::TERM_READ_SLICE`] out of a pane and returns, and
     /// [`Runtime::drain_pty`] stops going round at [`DRAIN_TURN_BUDGET`] or
     /// [`DRAIN_SLICES_PER_TURN`], whichever comes first — so the loop has to be
