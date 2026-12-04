@@ -952,9 +952,16 @@ fn a_restart_keeps_the_committed_predecessor_until_a_successor_takes_the_seat() 
 /// exited predecessor closes its tab and the successor with it.
 #[test]
 fn a_predecessor_that_exits_while_its_successor_is_born_ends_nothing_else() {
-    let mut folio = window_with("session-predecessor-exits", Name::Live);
+    // Two panes, so an exited one is a pane the reaper could close on its own.
+    let mut tab = test_support::ringing_tab(1, 2);
+    let seat = tab.seats.terminals()[0];
+    tab.sessions
+        .get_mut(&seat)
+        .expect("the first pane")
+        .session
+        .life = life_in(Name::Live);
+    let mut folio = HeadlessFolio::with_tabs("session-predecessor-exits", vec![tab], 0);
     let mut runtime = folio.runtime();
-    let seat = runtime.seats.identity();
     let tab = runtime.window.tabs[runtime.window.active_tab].id;
     let (old, capability) = {
         let (pane, registry) = pane_and_registry(&mut runtime, seat);
@@ -984,6 +991,10 @@ fn a_predecessor_that_exits_while_its_successor_is_born_ends_nothing_else() {
                 .collect::<Vec<_>>(),
             [tab],
             "pass {pass}: the tab stays"
+        );
+        assert!(
+            runtime.sessions.contains_key(&seat),
+            "pass {pass}: the pane is not closed"
         );
         let (pane, registry) = pane_and_registry(&mut runtime, seat);
         assert!(
@@ -1054,10 +1065,13 @@ fn a_child_dead_at_its_landing_replays_no_start_it_parked() {
             .expect("the pane's session takes its child");
         let capability = registry.attention_of(&token).expect("reserved");
         pane.child = crate::PaneChild::Reserved(token);
-        // The child is already dead when the worker answers (`fake`: exited, code 23).
+        // The child is already dead when the worker answers (`fake`: exited, code 23), and the
+        // birth started Claude Code, so a hook from it is the pane's agent's.
+        let mut started = landing(answered());
+        started.decision.program = Some(PathBuf::from("claude.exe"));
         pane.session
             .life
-            .begin_birth(birth(BirthWait::Shell(landing(answered()))));
+            .begin_birth(birth(BirthWait::Shell(started)));
         let start = crate::attention_wire::message_for(
             capability.to_string(),
             crate::attention_map::CLAUDE_CODE,
@@ -1076,17 +1090,48 @@ fn a_child_dead_at_its_landing_replays_no_start_it_parked() {
         );
         assert!(pane.session.agent.record().is_some(), "the resume's record");
     }
-    runtime.land_births().expect("the dead child lands");
-    let pane = &runtime.sessions[&seat];
-    assert!(
-        matches!(pane.child, crate::PaneChild::Committed(_)),
-        "committed, ended"
+    // The landing, and its replay delivered as `Runtime::replay_attention` delivers it — here with
+    // Claude Code's hook rows installed, as on a machine whose agent can speak.
+    let (pane, registry) = pane_and_registry(&mut runtime, seat);
+    let landed = crate::runtime::panes::land_shell_birth(pane, registry, |_| {})
+        .expect("the dead child lands");
+    let crate::PaneChild::Committed(incarnation) = pane.child else {
+        panic!("committed, ended: {:?}", pane.child_key());
+    };
+    let session = pane.identity;
+    let replayed = landed.replay.len();
+    let arrivals: Vec<crate::AttentionArrival> = landed
+        .replay
+        .into_iter()
+        .map(|message| crate::AttentionArrival {
+            session,
+            incarnation,
+            message,
+        })
+        .collect();
+    let active = runtime.window.active_tab;
+    crate::deliver_attention(
+        &mut runtime.window.tabs,
+        active,
+        test_support::on_a_screen(false),
+        test_support::BOTH_NOTIFICATION_ROWS_ON,
+        &mut crate::attention::Places::default(),
+        &arrivals,
+        &crate::attention_map::installed_rows(
+            crate::attention_map::ROWS,
+            crate::attention_map::CLAUDE_CODE,
+            |_| true,
+        ),
+        Instant::now(),
+        None,
+        &mut Vec::new(),
     );
     assert_eq!(
-        pane.session.agent.record(),
+        runtime.sessions[&seat].session.agent.record(),
         None,
         "the end cleared the record, and the parked start did not write it again"
     );
+    assert_eq!(replayed, 0, "a dead child replays nothing");
     for pass in 0..2 {
         runtime
             .reap_exited_tabs(Instant::now())
