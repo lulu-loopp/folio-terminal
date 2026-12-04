@@ -165,7 +165,7 @@ fn an_endpoint_is_told_only_while_its_claim_is_current() {
 fn the_endpoint_is_loopback_on_its_port() {
     let endpoint = DebuggingEndpoint::on_port(9333);
     assert_eq!(endpoint.port(), 9333);
-    assert_eq!(endpoint.url(), "http://127.0.0.1:9333");
+    assert_eq!(endpoint.http_url(), "http://127.0.0.1:9333");
 }
 
 // ── Folio's own connection ──────────────────────────────────────────────────

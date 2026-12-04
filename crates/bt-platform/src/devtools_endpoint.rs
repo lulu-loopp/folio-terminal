@@ -174,7 +174,7 @@ impl DebuggingEndpoint {
 
     /// `http://127.0.0.1:<port>`, what Playwright's `connectOverCDP` takes.
     #[must_use]
-    pub fn url(self) -> String {
+    pub fn http_url(self) -> String {
         format!("http://127.0.0.1:{}", self.port)
     }
 }
@@ -375,7 +375,7 @@ impl JsonValue {
             bytes: text.as_bytes(),
             at: 0,
         };
-        let value = reader.value(0)?;
+        let value = reader.next_value(0)?;
         reader.space();
         if reader.at != reader.bytes.len() {
             return Err(format!("text after the value at byte {}", reader.at));
@@ -502,7 +502,7 @@ impl JsonReader<'_> {
     }
 
     /// A value inside `depth` objects and arrays.
-    fn value(&mut self, depth: usize) -> Result<JsonValue, String> {
+    fn next_value(&mut self, depth: usize) -> Result<JsonValue, String> {
         self.space();
         match self.bytes.get(self.at) {
             Some(b'{' | b'[') if depth >= JSON_DEPTH => self.fail("nested too deep"),
@@ -531,7 +531,7 @@ impl JsonReader<'_> {
             let key = self.string()?;
             self.space();
             self.take(b':')?;
-            let value = self.value(depth + 1)?;
+            let value = self.next_value(depth + 1)?;
             members.push((key, value));
             self.space();
             match self.bytes.get(self.at) {
@@ -554,7 +554,7 @@ impl JsonReader<'_> {
             return Ok(JsonValue::Array(items));
         }
         loop {
-            items.push(self.value(depth + 1)?);
+            items.push(self.next_value(depth + 1)?);
             self.space();
             match self.bytes.get(self.at) {
                 Some(b',') => self.at += 1,
