@@ -108,6 +108,7 @@ fn settings_write_then_read_round_trips_a_non_default_value() {
                 used: 1_764_900_000,
                 ask_before_acting: true,
                 social: true,
+                state: bt_persist::BrowserProfileStateV1::Removing,
             }],
             minted: 1,
         },

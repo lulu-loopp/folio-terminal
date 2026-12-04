@@ -2046,6 +2046,27 @@ pub struct BrowserProfileV1 {
     /// turns *Ask before acting* on with it. The browser tools (ticket 25) read it.
     #[serde(default)]
     pub social: bool,
+    /// Where the record stands between the file and the profile's folder.
+    #[serde(default)]
+    pub state: BrowserProfileStateV1,
+}
+
+/// **Where a named browser profile stands between its record and its folder** (Codex review of
+/// T-05-BROWSER-PROFILES, P1): the record is written before the profile's folder is first opened
+/// and before it is removed, so a number is never opened on until the file holds it, and a start
+/// that finds a profile `Removing` removes its folder again before the record goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum BrowserProfileStateV1 {
+    /// In use: offered in a page's list. A record without the key is one: no build wrote another
+    /// state without writing the key.
+    #[default]
+    Ready,
+    /// Written, and not yet known to be in the file: its number is reserved, and nothing opens on
+    /// it until the file holds it.
+    Reserving,
+    /// The person deleted it: nothing opens on it, and its folder is being removed, or was. The
+    /// record goes once the folder has.
+    Removing,
 }
 
 impl BrowserProfileV1 {
@@ -2696,7 +2717,35 @@ mod tests {
             used: 0,
             ask_before_acting: false,
             social: false,
+            state: BrowserProfileStateV1::Ready,
         }
+    }
+
+    /// RED (Codex review of T-05-BROWSER-PROFILES, P1) — **a profile's state is written and read
+    /// back, and a record without one reads as `Ready`**: a reservation and a removal survive a
+    /// restart as what they were, so a start knows which step may not have finished.
+    ///
+    /// MUTATION: `#[serde(skip)]` on `state` — a `Removing` record reads back `Ready`, and its
+    /// folder is opened on again.
+    #[test]
+    fn a_browser_profiles_state_survives_the_file_and_defaults_to_ready() {
+        for state in [
+            BrowserProfileStateV1::Ready,
+            BrowserProfileStateV1::Reserving,
+            BrowserProfileStateV1::Removing,
+        ] {
+            let record = BrowserProfileV1 {
+                state,
+                ..browser_profile("p3", "work")
+            };
+            let read: BrowserProfileV1 =
+                serde_json::from_value(serde_json::to_value(&record).unwrap()).unwrap();
+            assert_eq!(read.state, state);
+        }
+        let mut value = serde_json::to_value(browser_profile("p3", "work")).unwrap();
+        value.as_object_mut().unwrap().remove("state");
+        let read: BrowserProfileV1 = serde_json::from_value(value).unwrap();
+        assert_eq!(read.state, BrowserProfileStateV1::Ready);
     }
 
     /// RED (0.5.0 T-05-BROWSER-PROFILES) — **a file's browser profiles are accepted well formed and
