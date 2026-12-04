@@ -3127,6 +3127,7 @@ pub(crate) fn seeded_tab(seed: &seed::Seed) -> TabV1 {
                 card_skip: 0,
                 last_command: String::new(),
                 agent: None,
+                session: None,
             })),
             None,
         ),

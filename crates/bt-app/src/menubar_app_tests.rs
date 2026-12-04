@@ -33,6 +33,7 @@ fn saved_split_tab(cwd: &Path, pinned: bool) -> TabV1 {
                     card_skip: 0,
                     last_command: String::new(),
                     agent: None,
+                    session: None,
                 }))),
             ],
         }),

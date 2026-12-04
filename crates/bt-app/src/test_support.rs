@@ -401,6 +401,7 @@ pub(crate) fn saved_tab(profile_id: &str, cwd: &str, name: Option<&str>, pinned:
             card_skip: 0,
             last_command: String::new(),
             agent: None,
+            session: None,
         })),
         pinned,
         focused_leaf: "leaf-0".to_owned(),
@@ -465,6 +466,7 @@ fn shells_tab(cwd: &Path, shells: usize) -> TabV1 {
             card_skip: 0,
             last_command: String::new(),
             agent: None,
+            session: None,
         })))
     };
     let root = if shells == 2 {
@@ -582,6 +584,7 @@ pub(crate) fn saved_row_of_two(left: &str, right: &str) -> TabV1 {
             card_skip: 0,
             last_command: String::new(),
             agent: None,
+            session: None,
         })))
     };
     TabV1 {
@@ -614,6 +617,7 @@ pub(crate) fn saved_files_and_terminal(files: bt_persist::FilesLeafV1) -> TabV1 
                     card_skip: 0,
                     last_command: String::new(),
                     agent: None,
+                    session: None,
                 }))),
             ],
         }),
@@ -1547,6 +1551,7 @@ pub(crate) fn solved_lopsided_split(
                 card_skip: 0,
                 last_command: String::new(),
                 agent: None,
+                session: None,
             }),
         ))
     };

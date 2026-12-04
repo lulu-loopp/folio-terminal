@@ -27209,6 +27209,7 @@ mod tests {
                     card_skip: 0,
                     last_command: String::new(),
                     agent: None,
+                    session: None,
                 }))),
             ],
         }));
@@ -27269,6 +27270,7 @@ mod tests {
                             card_skip: 0,
                             last_command: String::new(),
                             agent: None,
+                            session: None,
                         },
                         &|_| FilesLeafState::default(),
                     ),
@@ -27596,6 +27598,7 @@ mod tests {
                     card_skip: 0,
                     last_command: String::new(),
                     agent: None,
+                    session: None,
                 }))),
                 Box::new(LayoutNodeV1::Leaf(LeafNodeV1::Unknown)),
             ],
@@ -35576,6 +35579,7 @@ mod tests {
                     card_skip: 0,
                     last_command: String::new(),
                     agent: None,
+                    session: None,
                 }))),
                 Box::new(LayoutNodeV1::Leaf(LeafNodeV1::Files(
                     bt_persist::FilesLeafV1 {
@@ -35599,6 +35603,7 @@ mod tests {
             card_skip: 0,
             last_command: String::new(),
             agent: None,
+            session: None,
         })))
     }
 
@@ -40994,6 +40999,7 @@ mod tests {
                     card_skip: 0,
                     last_command: String::new(),
                     agent: None,
+                    session: None,
                 }))),
                 Box::new(LayoutNodeV1::Leaf(LeafNodeV1::Unknown)),
             ],
@@ -51099,6 +51105,7 @@ mod tests {
                 card_skip: 0,
                 last_command: String::new(),
                 agent: None,
+                session: None,
             },
             &|seat| FilesLeafState {
                 root: r"D:\repo".to_owned(),
@@ -51218,6 +51225,7 @@ mod tests {
                         card_skip: 0,
                         last_command: String::new(),
                         agent: None,
+                        session: None,
                     },
                 ))),
             ],
@@ -54200,6 +54208,7 @@ mod drop_plan_tests {
             card_skip: 0,
             last_command: String::new(),
             agent: None,
+            session: None,
         };
         let mut revived = Seats::from_persisted(
             &seats.to_persisted(&|_| seed.clone(), &|_| FilesLeafState::default()),

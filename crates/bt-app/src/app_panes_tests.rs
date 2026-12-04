@@ -70,6 +70,7 @@ fn each_saved_pane_comes_back_as_the_shell_it_was_saved_as() {
             card_skip: 0,
             last_command: String::new(),
             agent: None,
+            session: None,
         })))
     };
     // Two different shells this build ships.

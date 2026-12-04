@@ -267,6 +267,7 @@ fn two_panes_save_and_revive_their_own_two_folders() {
             card_skip: 0,
             last_command: String::new(),
             agent: None,
+            session: None,
         },
         &|seat| panic!("a tree of two terminals has no files leaf to ask about ({seat:?})"),
     );

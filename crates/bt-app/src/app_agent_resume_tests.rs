@@ -1398,7 +1398,10 @@ fn a_typed_agents_record_ends_with_the_command_it_was_typed_as() {
 
 /// **The record is written with the layout and read back as it was** (row 195): `term_leaf`
 /// writes the record the registry composes for the pane's child, and a pane whose agent was
-/// resumed in it is written as the shell it hands back.
+/// resumed in it is written as the shell it hands back. Since schema 18 the leaf also carries the
+/// pane's session id, as the registry spells it (the session-identity note's §2.7).
+///
+/// MUTATION: `term_leaf` writing `session: None`, and the last assertion goes red.
 #[test]
 fn the_layout_writes_a_panes_record_and_the_shell_it_was() {
     let resume = crate::agent_resume::Resume {
@@ -1417,6 +1420,18 @@ fn the_layout_writes_a_panes_record_and_the_shell_it_was() {
         crate::test_support::with_attended(|registry| tabs[0].term_leaf(registry, seat, false));
     assert_eq!(saved.agent, Some(claude_record()));
     assert_eq!(saved.profile_id, "gitbash");
+    let identity = tabs[0].sessions[&seat].identity;
+    assert_eq!(
+        saved.session.as_deref().and_then(SessionId::parse),
+        Some(identity),
+        "the pane's session id, written as the registry spells it"
+    );
+    assert!(
+        saved
+            .session
+            .as_deref()
+            .is_some_and(bt_persist::session_id_is_well_formed)
+    );
 }
 
 /// RED (row 195, review F1, F7) — **one run, one vendor, one folder**: a shell's command is bound

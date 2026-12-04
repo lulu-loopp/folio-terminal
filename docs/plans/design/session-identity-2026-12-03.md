@@ -942,6 +942,16 @@ does not prove an old path is gone, so the A3b brief lists the deleted items.
     never rebound; it is gone when its run ends, its child is superseded or
     exits, or its session ends. A connection made after a run ended is a
     program in the pane with none of that run's standing.
+47. Decided by A3c: the schema step the ticket asks of A3c is taken with it,
+    and only its writing half: `SESSION_SCHEMA_VERSION` 18, the number-only
+    step `migrate_session_v17_to_v18`, `TermLeafV1::session` (thirty-two
+    lowercase hex digits, `bt_persist::session_id_is_well_formed`, absent when
+    there is none), a malformed id dropped on the way in with its pane kept
+    (`DegradationReport::dropped_sessions`), the `DOCUMENT-KEYS.tsv` rows at
+    18, and the layout writer writing the pane's id. Reading it back — the
+    restore through `Registry::restore`, tombstones and reminting (§2.5) —
+    stays A3d's: until then a pane restored from a file is `New`, as §2.7
+    has a pane read without an id.
 
 ## 8. Architecture impact
 

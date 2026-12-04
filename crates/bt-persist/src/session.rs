@@ -59,7 +59,11 @@ use crate::layout::LayoutNodeV1;
 /// among them — inline `--settings`, `--mcp-config` or `--agents` JSON, and a Codex `-c` whose key
 /// is not on its stated list of keys that hold none, are dropped and only their flag named (row
 /// 74's R5 and review N2).
-pub const SESSION_SCHEMA_VERSION: u32 = 17;
+/// **v18 lets a pane keep its session id** ([`crate::TermLeafV1::session`], the session-identity
+/// note's §2.7): the id the application's session registry issued the pane, so a restore can ask
+/// the registry to readmit it. An identity and no secret: nothing a child is told to prove itself
+/// is written.
+pub const SESSION_SCHEMA_VERSION: u32 = 18;
 
 /// **What a preview row's string names** — schema v11.
 ///
@@ -426,6 +430,9 @@ pub struct DegradationReport {
     /// Agent launches no build could have written (`unread` beside words), kept as unread with the
     /// record and the pane kept (row 74): the resume runs without them and the pane says so.
     pub unread_launches: u32,
+    /// Pane session ids no build could have written (not thirty-two lowercase hex digits), dropped
+    /// with the pane kept (schema 18): the pane comes back as a new session.
+    pub dropped_sessions: u32,
 }
 
 impl DegradationReport {
@@ -439,6 +446,7 @@ impl DegradationReport {
             && self.dropped_commands == 0
             && self.dropped_agents == 0
             && self.unread_launches == 0
+            && self.dropped_sessions == 0
     }
 }
 
@@ -868,6 +876,7 @@ mod tests {
                         card_skip: 0,
                         last_command: String::new(),
                         agent: None,
+                        session: None,
                     },
                 )),
                 pinned: false,
@@ -938,6 +947,7 @@ mod tests {
             card_skip: 0,
             last_command: last_command.to_string(),
             agent: None,
+            session: None,
         }))
     }
 
@@ -1166,6 +1176,79 @@ mod tests {
         assert_eq!(session.windows[0].tabs.len(), 2, "both panes are kept");
     }
 
+    /// A one-pane terminal leaf whose session id is `session`.
+    fn session_leaf(session: Option<&str>) -> LayoutNodeV1 {
+        LayoutNodeV1::Leaf(crate::layout::LeafNodeV1::Term(crate::layout::TermLeafV1 {
+            session: session.map(str::to_owned),
+            ..match term_leaf("") {
+                LayoutNodeV1::Leaf(crate::layout::LeafNodeV1::Term(leaf)) => leaf,
+                _ => unreachable!("term_leaf builds a term leaf"),
+            }
+        }))
+    }
+
+    fn sessions_of(session: &SessionV1) -> Vec<Option<String>> {
+        session.windows[0]
+            .tabs
+            .iter()
+            .map(|tab| match &tab.root {
+                LayoutNodeV1::Leaf(crate::layout::LeafNodeV1::Term(leaf)) => leaf.session.clone(),
+                other => panic!("a term leaf, not {other:?}"),
+            })
+            .collect()
+    }
+
+    /// RED (C1; the session-identity note's §2.7, schema 18) — **a pane's session id crosses the
+    /// disk and back, a pane without one writes no key, and an id no build could have written is
+    /// dropped on the way in with its pane kept**: the registry spells an id as thirty-two
+    /// lowercase hex digits, and an id of any other spelling — upper case, short, a UUID's dashes
+    /// — is no session it issued.
+    ///
+    /// MUTATIONS: drop the session arm of `LayoutNodeV1::degrade_in_place` and the forged ids come
+    /// back; drop `skip_serializing_if` from `TermLeafV1::session` and a pane without one grows a
+    /// `"session": null`.
+    #[test]
+    fn a_panes_session_id_round_trips_and_one_no_build_wrote_is_dropped_with_its_pane_kept() {
+        const ISSUED: &str = "0123456789abcdef0123456789abcdef";
+        let written = SessionV1 {
+            windows: vec![SessionWindowV1 {
+                tabs: vec![
+                    one_tab(session_leaf(Some(ISSUED))),
+                    one_tab(session_leaf(None)),
+                ],
+                ..SessionWindowV1::default()
+            }],
+            ..SessionV1::default()
+        };
+        let text = serde_json::to_string(&written).expect("a session serialises");
+        let back: SessionV1 = serde_json::from_str(&text).expect("and reads back");
+        assert_eq!(sessions_of(&back), vec![Some(ISSUED.to_owned()), None]);
+        assert_eq!(
+            text.matches("\"session\"").count(),
+            1,
+            "only the pane with an id says so: {text}"
+        );
+        let mut forged = SessionV1 {
+            windows: vec![SessionWindowV1 {
+                tabs: vec![
+                    one_tab(session_leaf(Some("0123456789ABCDEF0123456789ABCDEF"))),
+                    one_tab(session_leaf(Some("0123456789abcdef"))),
+                    one_tab(session_leaf(Some("01234567-89ab-cdef-0123-456789abcdef"))),
+                    one_tab(session_leaf(Some(ISSUED))),
+                ],
+                ..SessionWindowV1::default()
+            }],
+            ..SessionV1::default()
+        };
+        let report = forged.degrade_in_place();
+        assert_eq!(
+            sessions_of(&forged),
+            vec![None, None, None, Some(ISSUED.to_owned())]
+        );
+        assert_eq!(report.dropped_sessions, 3);
+        assert_eq!(forged.windows[0].tabs.len(), 4, "every pane is kept");
+    }
+
     /// The keys of the JSON object at `value`, sorted.
     fn keys_of(value: &serde_json::Value) -> Vec<String> {
         let mut keys: Vec<String> = value
@@ -1181,15 +1264,16 @@ mod tests {
     /// RED (row 74, T9) — **the agent record's keys are v17's, and v17's only**: the guard row 68
     /// asks of every key set (a key changes only with a schema bump). Every key a record can write
     /// is written here — a launch that carried words and named a dropped flag, and one that could
-    /// not be read — and the sets are pinned beside the version they belong to.
+    /// not be read — and the sets are pinned beside the version they belong to. v18 added the
+    /// pane's `session` beside the record and left the record's keys as they were.
     ///
     /// MUTATIONS: leave `SESSION_SCHEMA_VERSION` at 16 (plant `plant-74-no-bump.py`) — the first
     /// assertion goes red; rename a launch key — the key-set assertions do.
     #[test]
     fn the_v17_agent_record_writes_the_pinned_keys() {
         assert_eq!(
-            SESSION_SCHEMA_VERSION, 17,
-            "the launch keys below are v17's: a new key is a new version"
+            SESSION_SCHEMA_VERSION, 18,
+            "the launch keys below are v17's, kept at v18: a new key is a new version"
         );
         let carried = crate::layout::AgentRecordV1 {
             home: Some("D:\\accounts\\second".to_owned()),

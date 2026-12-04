@@ -1012,6 +1012,7 @@ pub const SESSION_MIGRATIONS: &[(u32, MigrationStep)] = &[
     (14, migrate_session_v14_to_v15),
     (15, migrate_session_v15_to_v16),
     (16, migrate_session_v16_to_v17),
+    (17, migrate_session_v17_to_v18),
 ];
 
 fn migrate_session_v1_to_v2(mut value: Value) -> Value {
@@ -1369,6 +1370,16 @@ fn migrate_session_v15_to_v16(mut value: Value) -> Value {
 fn migrate_session_v16_to_v17(mut value: Value) -> Value {
     if let Some(object) = value.as_object_mut() {
         object.insert("schema_version".to_owned(), Value::from(17));
+    }
+    value
+}
+
+/// **v18 takes the number and invents no id** (rule 3): a v17 pane has no session id, and an id
+/// made up here would be no session the registry issued. A pane read without one is a new session
+/// ([`crate::TermLeafV1::session`]).
+fn migrate_session_v17_to_v18(mut value: Value) -> Value {
+    if let Some(object) = value.as_object_mut() {
+        object.insert("schema_version".to_owned(), Value::from(18));
     }
     value
 }
@@ -3561,6 +3572,38 @@ mod tests {
         assert_eq!(migrated, expected);
         let agent = &migrated["windows"][0]["tabs"][0]["root"]["agent"];
         assert!(agent.get("launch").is_none(), "no launch key: {agent}");
+    }
+
+    /// RED (C1; the session-identity note's §2.7) — **the v17 -> v18 session step takes the number
+    /// and invents no session id**: a v17 pane comes through with exactly its keys, and no
+    /// `session` key — the key whose absence makes the pane a new session.
+    ///
+    /// MUTATION: the step writes a made-up `session` into each term leaf — the leaf grows a key
+    /// and the comparison goes red.
+    #[test]
+    fn migrate_session_v17_to_v18_takes_the_number_and_invents_no_session() {
+        let before = json!({
+            "schema_version": 17,
+            "windows": [{
+                "tabs": [{
+                    "root": {
+                        "kind": "term",
+                        "profile_id": "pwsh",
+                        "cwd": "C:\\work",
+                        "manual_name": null,
+                        "card_skip": 0
+                    }
+                }]
+            }],
+            "recent": [],
+            "recent_folders": []
+        });
+        let migrated = migrate_value(before.clone(), 17, 18, SESSION_MIGRATIONS).unwrap();
+        let mut expected = before;
+        expected["schema_version"] = json!(18);
+        assert_eq!(migrated, expected);
+        let leaf = &migrated["windows"][0]["tabs"][0]["root"];
+        assert!(leaf.get("session").is_none(), "no session key: {leaf}");
     }
 
     /// RED (60) — **the v38 -> v39 step adds the web-pages receipt as `Never`, and leaves every

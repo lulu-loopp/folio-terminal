@@ -81,7 +81,7 @@ pub use keybindings::{
 pub use layout::{
     AgentLaunchV1, AgentRecordV1, FilesLeafV1, FilesViewV1, LayoutNodeV1, LeafNodeV1,
     MAX_LAST_COMMAND_CHARS, PreviewLeafV1, RATIO_PPM_MAX, SplitDirV1, SplitNodeV1, TermLeafV1,
-    resume_id_is_well_formed,
+    resume_id_is_well_formed, session_id_is_well_formed,
 };
 pub use migrate::{
     DocumentBytes, FallbackReason, KEYBINDINGS_MIGRATIONS, Keeping, MAX_DOCUMENT_BYTES,

@@ -15173,6 +15173,12 @@ impl TabState {
                 .sessions
                 .get(&seat)
                 .and_then(|pane| pane.agent_record(registry)),
+            // **The pane's session** (C1; the session-identity note's §2.7, schema 18): the id the
+            // registry issued it, which a restore will ask the registry to readmit.
+            session: self
+                .sessions
+                .get(&seat)
+                .map(|pane| pane.identity.to_string()),
         }
     }
 
@@ -44961,6 +44967,7 @@ mod multiwindow_session_tests {
                 card_skip: 0,
                 last_command: String::new(),
                 agent: None,
+                session: None,
             })),
             pinned,
             focused_leaf: "leaf-0".to_owned(),
@@ -45069,6 +45076,7 @@ mod multiwindow_session_tests {
                 card_skip: 0,
                 last_command: command.to_owned(),
                 agent: None,
+                session: None,
             })),
             pinned,
             focused_leaf: "leaf-0".to_owned(),
