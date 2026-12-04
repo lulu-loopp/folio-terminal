@@ -292,11 +292,13 @@ impl Place {
         key: Option<&SecretKey>,
         step: SecretStep,
     ) -> Result<Option<&KeychainObject>, SecretError> {
-        let refused = |status| SecretError::refused(key, step, status_words(status));
-        let keychain = self.keychain.as_ref().map_err(|status| refused(*status))?;
-        Ok(keychain_is_there(keychain)
-            .map_err(refused)?
-            .then_some(keychain))
+        let keychain = self
+            .keychain
+            .as_ref()
+            .map_err(|status| SecretError::refused(key, step, status_words(*status)))?;
+        let there = keychain_is_there(keychain)
+            .map_err(|status| SecretError::refused(key, step, status_words(status)))?;
+        Ok(there.then_some(keychain))
     }
 
     /// The query's common pairs: the class, the service, the key's account when one is named,
@@ -332,7 +334,11 @@ impl Place {
         // A keychain that is not there is never made here: the store is refused by the
         // system's own words for a missing keychain.
         let Some(keychain) = self.bound(Some(key), SecretStep::Store)? else {
-            return Err(refused(ERR_NO_SUCH_KEYCHAIN));
+            return Err(SecretError::refused(
+                Some(key),
+                SecretStep::Store,
+                status_words(ERR_NO_SUCH_KEYCHAIN),
+            ));
         };
         let service = keychain_string(KEYCHAIN_SERVICE);
         let account = keychain_string(&key.to_string());
