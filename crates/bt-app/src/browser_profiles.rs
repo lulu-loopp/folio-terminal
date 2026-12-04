@@ -33,8 +33,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
 
 use bt_persist::{BrowserProfileStateV1, BrowserProfileV1, BrowserV1};
 use bt_platform::{BrowserProfile, EnvironmentRequest, RemovalRefusal};
@@ -541,7 +541,7 @@ pub(crate) struct FolderAnswer {
 pub(crate) struct FolderAnswerer {
     id: String,
     folder: PathBuf,
-    answers: Arc<Mutex<Vec<FolderAnswer>>>,
+    answers: std::sync::mpsc::Sender<FolderAnswer>,
     wake: Arc<dyn Fn() + Send + Sync>,
     answered: bool,
 }
@@ -562,13 +562,11 @@ impl FolderAnswerer {
             return;
         }
         self.answered = true;
-        self.answers
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push(FolderAnswer {
-                id: std::mem::take(&mut self.id),
-                outcome,
-            });
+        // A door that has gone (the application ended) has nobody left to tell.
+        let _ = self.answers.send(FolderAnswer {
+            id: std::mem::take(&mut self.id),
+            outcome,
+        });
         (self.wake)();
     }
 }
@@ -641,7 +639,8 @@ fn remove_folder(
 pub(crate) struct ProfileFolders {
     web_folder: Option<PathBuf>,
     remover: Box<dyn FolderRemover>,
-    answers: Arc<Mutex<Vec<FolderAnswer>>>,
+    answers: std::sync::mpsc::Sender<FolderAnswer>,
+    answered: std::sync::mpsc::Receiver<FolderAnswer>,
     wake: Arc<dyn Fn() + Send + Sync>,
 }
 
@@ -653,10 +652,12 @@ impl ProfileFolders {
         remover: Box<dyn FolderRemover>,
         wake: impl Fn() + Send + Sync + 'static,
     ) -> Self {
+        let (answers, answered) = std::sync::mpsc::channel();
         Self {
             web_folder,
             remover,
-            answers: Arc::default(),
+            answers,
+            answered,
             wake: Arc::new(wake),
         }
     }
@@ -684,19 +685,14 @@ impl ProfileFolders {
         self.remover.begin(FolderAnswerer {
             id: id.to_owned(),
             folder,
-            answers: Arc::clone(&self.answers),
+            answers: self.answers.clone(),
             wake: Arc::clone(&self.wake),
             answered: false,
         });
     }
 
     fn take_answers(&self) -> Vec<FolderAnswer> {
-        std::mem::take(
-            &mut *self
-                .answers
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-        )
+        self.answered.try_iter().collect()
     }
 }
 
@@ -911,7 +907,7 @@ pub(crate) fn browser_profiles_turn(
 /// went — so a test names the exact folder a delete asked for, and never this machine's own.
 #[cfg(test)]
 #[derive(Clone, Default)]
-pub(crate) struct HeldRemovals(Arc<Mutex<Vec<FolderAnswerer>>>);
+pub(crate) struct HeldRemovals(Arc<std::sync::Mutex<Vec<FolderAnswerer>>>);
 
 #[cfg(test)]
 impl FolderRemover for HeldRemovals {
