@@ -248,3 +248,216 @@ fn a_grants_file_changed_beside_folio_is_merged_by_key() {
         "Folio's newer generation wins"
     );
 }
+
+/// The file's bytes, as the disk holds them.
+fn on_disk(path: &Path) -> Vec<u8> {
+    std::fs::read(path).expect("the file is there")
+}
+
+/// `table` as the file would hold it.
+fn file_of(table: &GrantsV1) -> Vec<u8> {
+    bt_persist::serialize_grants(table).expect("a table serialises")
+}
+
+/// The row an *Always allow* on `request` keeps.
+fn row_of(request: &GrantRequest, granted_at: u64) -> GrantRecordV1 {
+    grant_row_of(&always(request), granted_at)
+}
+
+/// **The store re-reads its file, and the drain hears the answer**: asked as the storage watch
+/// asks, waited for within the lane suite's patience.
+fn reread_and_hear(store: &mut GrantStore) {
+    store.ask_reread();
+    crate::lane::wait_until("the re-read of grants.json, heard", || {
+        store.drain_alone();
+        !store.reading()
+    });
+}
+
+/// RED (the fix round of 2026-12-04, Codex P1 2) — **a `grants.json` refused at start is kept
+/// refused: no grant is used from it and nothing is written over it until it reads again.**
+///
+/// A damaged file, and a file with two rows under one key (two generations of one grant — no
+/// single answer to which one stands): the store stands for no grant, offers no *Always allow*
+/// (the strip does not show it, and a press already on its way records nothing and tells the
+/// asker nothing), and a re-read of the same bytes leaves it refused with the file untouched.
+/// Once the person mends the file, the next re-read takes it and its rows are in force.
+///
+/// MUTATIONS: drop `withhold_writes(refused)` in `GrantStore::at_on` and the `refused` guard in
+/// `record_always` — the *Always allow* writes an empty table over the person's file; clear
+/// `refused` on any re-read that finds the file unchanged (drop `self.revision_reads()`) — the
+/// refused file is taken as no grant and written over by the next *Always allow*.
+#[test]
+fn a_grants_file_refused_at_start_is_never_written_over_until_it_reads() {
+    let request = mailbox_read_at(2);
+    let twice = r#"{"schema_version": 1, "grants": [
+        {"program": "claude-code", "root": "C:/Users/someone/.claude",
+         "resource": {"kind": "mail", "id": "6f1c"}, "generation": 2, "operation": "read",
+         "granted_at": 1},
+        {"program": "claude-code", "root": "C:/Users/someone/.claude",
+         "resource": {"kind": "mail", "id": "6f1c"}, "generation": 3, "operation": "read",
+         "granted_at": 2}]}"#;
+    for (case, bytes) in [
+        ("folio-grant-refused-damaged", "{ not json".as_bytes()),
+        ("folio-grant-refused-twice", twice.as_bytes()),
+    ] {
+        let (dir, path) = scratch(case);
+        std::fs::write(&path, bytes).expect("the file is writable");
+        let mut store = GrantStore::at(path.clone());
+        let fault = store.take_fault().unwrap_or_default();
+        assert!(
+            fault.starts_with(&crate::i18n::grants_file_unreadable(GRANTS_FILE_NAME)),
+            "{case}: said: {fault}"
+        );
+        assert_eq!(store.take_fault(), None, "{case}: once");
+        assert!(!store.keeps_grants(), "{case}: refused");
+        assert!(!store.grant_matches(&request), "{case}: no grant");
+
+        let mut registry = crate::test_support::fixture_registry();
+        let asker = crate::grant_card::grant_card_tests::running_agent(&mut registry);
+        let heard = crate::grant_card::grant_card_tests::Heard::default();
+        let mut desk = crate::grant_card::GrantDesk::default();
+        let id = desk.ask_grant(
+            GrantRequest::new(asker.clone(), mailbox(2), Operation::Read),
+            crate::grant_card::grant_card_tests::road(&heard),
+        );
+        let strip = desk
+            .grant_strip_of(asker.session(), store.keeps_grants())
+            .expect("the strip");
+        assert!(
+            !strip.verbs.contains(&crate::notice::NoticeVerb::Grant(
+                crate::grant_card::GrantVerb::AlwaysAllow
+            )),
+            "{case}: Always allow is not offered: {:?}",
+            strip.verbs
+        );
+        let live = |requester: &bt_workbench::grant::Requester| {
+            crate::grant_card::asker_is_live(&registry, requester)
+        };
+        assert!(
+            !desk.press_grant_verb(
+                id,
+                crate::grant_card::GrantVerb::AlwaysAllow,
+                live,
+                &mut store,
+                5
+            ),
+            "{case}: a press already on its way answers nothing"
+        );
+        assert!(heard.borrow().is_empty(), "{case}: and tells nobody");
+        assert!(
+            !store.record_always(&always(&request), 5),
+            "{case}: nothing is recorded"
+        );
+        reread_and_hear(&mut store);
+        assert!(!store.keeps_grants(), "{case}: the same bytes stay refused");
+        assert_eq!(on_disk(&path), bytes, "{case}: never written over");
+
+        std::fs::write(&path, file_of(&table(&[row_of(&request, 9)]))).expect("mended");
+        reread_and_hear(&mut store);
+        assert!(store.keeps_grants(), "{case}: the mended file reads");
+        assert!(
+            store.grant_matches(&request),
+            "{case}: and its row is in force"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// RED (the fix round of 2026-12-04, Codex P1 1 and 2) — **a `grants.json` damaged while Folio
+/// runs withdraws every grant, is not written over, and comes back when mended.**
+///
+/// A grant is kept and lands. The file is then damaged beside Folio: the re-read refuses it, no
+/// grant stands, the kept key waits for the revocation owner, the fault is said, and an *Always
+/// allow* records nothing — the damaged bytes stay as the person left them. Mended, the file's
+/// rows are in force again.
+///
+/// MUTATION: in `GrantStore::answers_heard`, project `desired` whatever the news (drop the
+/// `refused` arm) — the grant stays in force over a file that no longer holds it.
+#[test]
+fn a_grants_file_damaged_while_folio_runs_withdraws_its_grants() {
+    let (dir, path) = scratch("folio-grant-refused-midrun");
+    let request = mailbox_read_at(2);
+    let record = always(&request);
+    let mut store = GrantStore::at(path.clone());
+    assert!(store.record_always(&record, 1));
+    let _ = store.document().settle();
+    assert!(store.is_grant_saved(&record.key));
+    assert_eq!(store.take_fault(), None);
+
+    std::fs::write(&path, "{ damaged").expect("the file is writable");
+    reread_and_hear(&mut store);
+    assert!(!store.keeps_grants(), "refused");
+    assert!(!store.grant_matches(&request), "no grant stands");
+    assert_eq!(
+        store.withdrawn_grants(),
+        std::slice::from_ref(&record.key),
+        "the kept key is handed to the revocation owner"
+    );
+    assert_eq!(
+        store.take_fault(),
+        Some(crate::i18n::grants_file_unreadable(GRANTS_FILE_NAME))
+    );
+    assert!(!store.record_always(&always(&mailbox_read_at(3)), 2));
+    store.drain_alone();
+    assert_eq!(on_disk(&path), b"{ damaged", "not written over");
+
+    std::fs::write(&path, file_of(&table(&[row_of(&request, 1)]))).expect("mended");
+    reread_and_hear(&mut store);
+    assert!(store.keeps_grants());
+    assert!(store.grant_matches(&request), "the mended row is in force");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// RED (the fix round of 2026-12-04, Codex P2 duplicate keys) — **one key is one row, whichever
+/// side changed it**: Folio's *Always allow* and the file's own edit of the same key, merged, are
+/// one row — Folio's when Folio changed it since the file was read, the file's otherwise — and
+/// the lookup, the saved state and the table agree on it.
+///
+/// MUTATION: in `merge_grants`, push Folio's row beside the file's rather than over it — two rows
+/// under one key.
+#[test]
+fn one_key_edited_on_both_sides_is_one_row() {
+    let a2 = row("a", 2);
+    let a3 = row("a", 3);
+    let a4 = row("a", 4);
+    let (merged, ()) = merge_grants(
+        &table(std::slice::from_ref(&a2)),
+        &table(std::slice::from_ref(&a3)),
+        &table(std::slice::from_ref(&a4)),
+    );
+    assert_eq!(
+        merged,
+        table(std::slice::from_ref(&a3)),
+        "Folio changed it: Folio's row"
+    );
+    let (merged, ()) = merge_grants(
+        &table(std::slice::from_ref(&a2)),
+        &table(std::slice::from_ref(&a2)),
+        &table(std::slice::from_ref(&a4)),
+    );
+    assert_eq!(
+        merged,
+        table(std::slice::from_ref(&a4)),
+        "only the file changed it: the file's row"
+    );
+
+    // Through the store and its worker: the grant lands, the file then renews the same key.
+    let (dir, path) = scratch("folio-grant-one-key");
+    let old = mailbox_read_at(2);
+    let renewed = mailbox_read_at(3);
+    let mut store = GrantStore::at(path.clone());
+    assert!(store.record_always(&always(&old), 1));
+    let _ = store.document().settle();
+    std::fs::write(&path, file_of(&table(&[row_of(&renewed, 7)]))).expect("edited");
+    reread_and_hear(&mut store);
+    assert_eq!(
+        store.document().projection().grants,
+        vec![row_of(&renewed, 7)],
+        "one row under the key"
+    );
+    assert!(store.grant_matches(&renewed));
+    assert!(!store.grant_matches(&old));
+    assert!(store.is_grant_saved(&always(&renewed).key));
+    let _ = std::fs::remove_dir_all(&dir);
+}

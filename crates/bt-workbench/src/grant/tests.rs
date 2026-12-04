@@ -359,3 +359,65 @@ fn a_card_no_longer_asked_with_no_pane_left_is_retired() {
         "a waiting card is never retired here"
     );
 }
+
+/// **A question put away comes back in its own place** (the fix round's reopen): the oldest of a
+/// pane's folded questions is raised alone, ahead of a newer one that is showing, and the rest
+/// stay put away; another pane's are untouched.
+#[test]
+fn the_oldest_question_put_away_comes_back_in_its_place() {
+    let mut asks = GrantAsks::new();
+    let first = asks.ask_grant(read_of(1));
+    let second = asks.ask_grant(read_of(1));
+    let other_pane = asks.ask_grant(read_of(2));
+    let newest = asks.ask_grant(read_of(1));
+    assert!(asks.fold_grant_card(first));
+    assert!(asks.fold_grant_card(second));
+    assert!(asks.fold_grant_card(other_pane));
+    assert_eq!(
+        asks.folded_of(session(1)).map(|(id, _, count)| (id, count)),
+        Some((first, 2))
+    );
+    assert_eq!(
+        asks.shown_ask_of(session(1)).map(|(id, _, _)| id),
+        Some(newest)
+    );
+    assert_eq!(asks.raise_oldest_folded_of(session(1)), Some(first));
+    assert_eq!(
+        asks.shown_ask_of(session(1)).map(|(id, _, _)| id),
+        Some(first),
+        "the raised one is older than the one showing, so it shows"
+    );
+    assert_eq!(
+        asks.folded_of(session(1)).map(|(id, _, count)| (id, count)),
+        Some((second, 1)),
+        "the next stays put away"
+    );
+    assert_eq!(
+        asks.folded_of(session(2)).map(|(id, _, _)| id),
+        Some(other_pane)
+    );
+    assert_eq!(asks.raise_oldest_folded_of(session(3)), None);
+}
+
+/// **The process going ends every ask**: the waiting ones, folded or not, are answered in
+/// arrival order; a card already no longer asked is not owed a second word.
+#[test]
+fn every_waiting_ask_ends_once_as_the_process_goes() {
+    let mut asks = GrantAsks::new();
+    let first = asks.ask_grant(read_of(1));
+    let folded = asks.ask_grant(read_of(2));
+    let gone = asks.ask_grant(read_of(3));
+    let last = asks.ask_grant(read_of(1));
+    assert!(asks.fold_grant_card(folded));
+    assert_eq!(
+        asks.end_asks_unless(|requester| requester.session != session(3)),
+        vec![gone]
+    );
+    assert_eq!(asks.end_every_ask(), vec![first, folded, last]);
+    assert_eq!(asks.pending_count(), 0);
+    assert!(
+        asks.shown_ask_of(session(3)).is_none(),
+        "the queue is empty"
+    );
+    assert_eq!(asks.end_every_ask(), Vec::new());
+}

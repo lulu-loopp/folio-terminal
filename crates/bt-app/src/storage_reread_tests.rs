@@ -106,12 +106,13 @@ fn check_out_all_four(root: &Path) {
 }
 
 /// The stores' write generations, in the watch's document order.
-fn generations(rig: &StoragePassRig) -> [u64; 4] {
+fn generations(rig: &StoragePassRig) -> storage_watch::WriteGenerations {
     [
         rig.settings.write_generation(),
         rig.keybindings.write_generation(),
         rig.profiles.write_generation(),
         rig.pins.write_generation(),
+        0,
     ]
 }
 

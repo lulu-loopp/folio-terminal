@@ -11803,8 +11803,9 @@ struct WindowRuntime<B: Backend = Native> {
     /// **The grant strip each terminal seat of the tab in front wears** (0.5.0 T-05-CARD, option
     /// A), settled with the notice states (`settle_pane_notices`) from the process's grant desk.
     grant_strips: std::collections::BTreeMap<SeatId, grant_card::GrantStrip>,
-    /// The grant strip whose `⌄` has its record open, if one has.
-    grant_record_open: Option<bt_workbench::grant::AskId>,
+    /// The grant strip whose `⌄` has its record open, if one has: which card, which page, and its
+    /// lines as last wrapped.
+    grant_record_open: Option<grant_card::GrantRecordView>,
     /// **Who has just tried to edit a page that will not take it, and when**
     /// (owner's ruling 2026-09-12).
     ///
@@ -37838,6 +37839,11 @@ impl<B: Backend> Runtime<'_, B> {
         if documents.contains(storage_watch::Document::Pins) {
             self.app.pins_store.ask_reread();
         }
+        // **And `grants.json`, on the same clock** (0.5.0 T-05-CARD fix round): what its re-read
+        // finds is merged and put in force when the drain hears it (`GrantStore::answers_heard`).
+        if documents.contains(storage_watch::Document::Grants) {
+            self.app.grant_store.ask_reread();
+        }
         // **A pass is an ear event for the session too** (the side-effects contract's C5): a
         // session document a refusal left owed is handed over once more.
         if !documents.is_empty() {
@@ -38697,12 +38703,13 @@ impl<B: Backend> App<B> {
     /// **The four hand-editable documents' write generations**, in
     /// `storage_watch::Document` order — what the storage watch reads to learn
     /// that the reader asked for a document write.
-    fn storage_write_generations(&self) -> [u64; 4] {
+    fn storage_write_generations(&self) -> storage_watch::WriteGenerations {
         [
             self.settings_store.write_generation(),
             self.keybindings_store.write_generation(),
             self.profiles_store.write_generation(),
             self.pins_store.write_generation(),
+            self.grant_store.write_generation(),
         ]
     }
 
@@ -38740,6 +38747,24 @@ impl<B: Backend> App<B> {
             &mut self.grant_store,
             granted_at,
         )
+    }
+
+    /// **The person asks for what `session`'s agent put away**: the oldest of its questions put
+    /// away is shown again in its own place in the queue ([`grant_card::GrantDesk::reopen_grant`]).
+    /// Its asker hears nothing. Answers the ask shown again.
+    fn reopen_grant_card(
+        &mut self,
+        session: bt_workbench::session::SessionId,
+    ) -> Option<bt_workbench::grant::AskId> {
+        self.grant_desk.reopen_grant(session)
+    }
+
+    /// **The process is going: every grant question still waiting ends**, and each asker hears
+    /// *no longer asked* exactly once, in the order they asked
+    /// ([`grant_card::GrantDesk::end_every_grant_ask`]) — before anything that carries the replies
+    /// is taken down.
+    fn end_every_grant_card(&mut self) {
+        let _ = self.grant_desk.end_every_grant_ask();
     }
 
     fn decoration_senders(&self) -> DecorationSenders {
@@ -38878,6 +38903,10 @@ impl<B: Backend> App<B> {
     /// window's [`Runtime::close_window`] has taken its picture, and never per
     /// window, because a second window's shut is not this process ending.
     fn finish(&mut self) {
+        // **Every grant question still waiting is answered *no longer asked* first** (0.5.0
+        // T-05-CARD, the fix round of 2026-12-04): once each, on every road to the end this is the
+        // seam of, while whatever carries the replies to their askers is still standing.
+        self.end_every_grant_card();
         // The process is ending: the session's last write and its writer's retirement are exit
         // doors (§5.3 rows 16 and 16b).
         bt_platform::admission::exiting();

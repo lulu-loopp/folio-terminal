@@ -3630,6 +3630,10 @@ text_entries! {
     GrantCardNoLongerAsked,
     /// The grant strip's count of the same agent's questions waiting behind the one it shows.
     GrantStripMore,
+    /// The strip a pane wears while every question its agent asked was put away: `{agent}`.
+    GrantStripWaiting,
+    /// That strip's one verb, which shows the oldest of the questions put away again.
+    GrantStripShow,
 }
 
 impl Text {
@@ -7223,6 +7227,12 @@ impl Text {
             Self::GrantCardAnAgent => pick(lang, "An agent", "一个 agent"),
             Self::GrantCardNoLongerAsked => pick(lang, "No longer asked", "已不再询问"),
             Self::GrantStripMore => pick(lang, "{n} more", "还有 {n} 个"),
+            Self::GrantStripWaiting => pick(
+                lang,
+                "{agent} is waiting for your answer",
+                "{agent} 在等你的回答",
+            ),
+            Self::GrantStripShow => pick(lang, "Show", "显示"),
             Self::UpdateCardRestartMissed => {
                 pick(lang, "The restart did not happen.", "未能重启。")
             }
@@ -10017,15 +10027,16 @@ fn profiles_file_unreadable_in(lang: Lang, file: &str) -> String {
     }
 }
 
-/// `grants.json` refusing to parse at startup (0.5.0 T-05-CARD): no grant stands in for it, so
-/// every card is asked again, and the sentence says so.
+/// `grants.json` refusing to parse (0.5.0 T-05-CARD), at startup or while Folio runs: no grant is
+/// used from it and nothing is written over it until it reads again, so every request asks the
+/// person, and the sentence says so.
 #[must_use]
 pub fn grants_file_unreadable(file: &str) -> String {
     match current() {
-        Lang::English => {
-            format!("{file} could not be read; every agent is asked again this session")
-        }
-        Lang::Chinese => format!("{file} 无法读取；这次启动会重新询问每个 agent"),
+        Lang::English => format!(
+            "{file} could not be read; Folio will ask your permission again for each request until it is fixed"
+        ),
+        Lang::Chinese => format!("{file} 无法读取；修好之前，每次请求都会重新征求你的许可"),
     }
 }
 

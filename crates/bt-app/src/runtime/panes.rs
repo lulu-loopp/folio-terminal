@@ -1062,11 +1062,14 @@ impl<B: Backend> Runtime<'_, B> {
         // window is gone from every other at its next settle.
         let mut presence = std::collections::BTreeSet::new();
         let mut grants = std::collections::BTreeMap::new();
+        // *Always allow* is offered only while `grants.json` can keep it (the fix round of
+        // 2026-12-04): a refused file asks every time.
+        let keeps = self.app.grant_store.keeps_grants();
         for seat in self.seats.terminals() {
             let Some(pane) = self.sessions.get(&seat) else {
                 continue;
             };
-            if let Some(strip) = self.app.grant_desk.grant_strip_of(pane.identity) {
+            if let Some(strip) = self.app.grant_desk.grant_strip_of(pane.identity, keeps) {
                 presence.insert(seat);
                 grants.insert(seat, strip);
             }
@@ -1154,9 +1157,13 @@ impl<B: Backend> Runtime<'_, B> {
         //
         // **And a grant strip's `×` puts the card away** (0.5.0 T-05-CARD): the request keeps
         // waiting, its asker hears nothing, and it is never a Deny.
+        // The strip that only says the agent is waiting has nothing left to put away.
         if let NoticeHost::Seat(seat) = host
-            && self.window.grant_strips.contains_key(&seat)
+            && let Some(strip) = self.window.grant_strips.get(&seat)
         {
+            if strip.put_away {
+                return Ok(());
+            }
             return self.press_grant_strip(seat, crate::grant_card::GrantVerb::PutAway);
         }
         let surface = self.notice_surface(host);

@@ -15,9 +15,15 @@
 //! carries keys it does not know, as every document here does, so a newer build's addition
 //! survives a round trip through this one.
 //!
+//! **One row per key.** Two rows under one key — the same program, root, resource and class, of
+//! the same generation or of two — are an ambiguity no reader may settle by picking one, so a file
+//! holding them is refused whole as a damaged one is (0.5.0 T-05-CARD fix round, 2026-12-04). Every
+//! table Folio holds therefore has at most one row per key: the lookup, the merge and the saved
+//! state all meet that one row.
+//!
 //! One writer, `bt-app`'s grant records (`grant_records::GrantStore`), on the storage worker.
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 
 /// The schema version this build writes.
@@ -29,8 +35,8 @@ pub const GRANTS_SCHEMA_VERSION: u32 = 1;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GrantsV1 {
     pub schema_version: u32,
-    /// The answers, in the order they were given.
-    #[serde(default)]
+    /// The answers, in the order they were given, one per key.
+    #[serde(default, deserialize_with = "one_grant_per_key")]
     pub grants: Vec<GrantRecordV1>,
     /// Top-level keys this build has no name for, kept so that a file written by a newer build
     /// survives a round trip through this one.
@@ -91,6 +97,22 @@ pub enum GrantOperationV1 {
     Read,
     Operate,
     Write,
+}
+
+/// **The rows, refused when two share a key** — see the module header's *One row per key*.
+fn one_grant_per_key<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<GrantRecordV1>, D::Error> {
+    let rows = Vec::<GrantRecordV1>::deserialize(deserializer)?;
+    for (at, row) in rows.iter().enumerate() {
+        if rows[..at].iter().any(|earlier| earlier.key() == row.key()) {
+            return Err(serde::de::Error::custom(format!(
+                "two grants share one key (program {}, resource {:?}:{}, {:?})",
+                row.program, row.resource.kind, row.resource.id, row.operation
+            )));
+        }
+    }
+    Ok(rows)
 }
 
 impl GrantRecordV1 {
@@ -180,5 +202,35 @@ mod tests {
             "resource": {"kind": "wallet", "id": "6f1c"}, "generation": 1, "operation": "read",
             "granted_at": 1}]}"#;
         assert!(parse_grants(other_kind.as_bytes()).is_err());
+    }
+
+    /// **Two rows under one key refuse the file** (the fix round's duplicate-key rule): the same
+    /// key twice, of one generation or of two, is an ambiguity no reader settles by picking one;
+    /// rows that differ in any part of the key are two grants and read.
+    #[test]
+    fn two_rows_under_one_key_refuse_the_file() {
+        let file = |rows: Vec<GrantRecordV1>| {
+            crate::serialize_grants(&GrantsV1 {
+                grants: rows,
+                ..GrantsV1::default()
+            })
+            .unwrap()
+        };
+        for twice in [vec![record(3), record(3)], vec![record(3), record(4)]] {
+            assert!(
+                parse_grants(&file(twice.clone())).is_err(),
+                "refused: generations {:?}",
+                twice.iter().map(|row| row.generation).collect::<Vec<_>>()
+            );
+        }
+        let mut read = record(3);
+        read.operation = GrantOperationV1::Read;
+        let mut other_root = record(3);
+        other_root.root = "C:/Users/someone/.codex-work".to_owned();
+        let distinct = vec![record(3), read, other_root];
+        assert_eq!(
+            parse_grants(&file(distinct.clone())).unwrap().grants,
+            distinct
+        );
     }
 }

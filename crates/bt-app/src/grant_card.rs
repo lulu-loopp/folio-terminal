@@ -16,7 +16,14 @@
 //!   the accent, the ring is not lit when the card rises, and `Enter` presses nothing until a key
 //!   has lit it — so a return key already on its way, typed into a terminal, answers nothing.
 //! - **`Escape` and the `×` put it away** ([`GrantVerb::PutAway`]): the request keeps waiting and
-//!   the asker hears nothing; it is never a Deny.
+//!   the asker hears nothing; it is never a Deny. While every question an agent asked is put away,
+//!   its pane says the agent is waiting and offers *Show*, which brings the oldest back in its
+//!   place ([`GrantDesk::reopen_grant`]); that strip has no `×` and takes no `Escape`.
+//! - **Always allow only while it can be kept**: when `grants.json` is refused the strip does not
+//!   offer it and a press already on its way records nothing ([`GrantStore::keeps_grants`]).
+//! - **Every question is answered once, even at the end**: a window that closes answers its
+//!   agents' questions *no longer asked* as it lets go, and the process's end answers every one
+//!   still waiting ([`GrantDesk::end_every_grant_ask`]).
 //! - **The card takes no focus**: nothing here moves a window's focus or its keyboard. Raising a
 //!   card is [`GrantDesk::ask_grant`], which touches no window at all.
 //! - **Arrival order, one card at a time** ([`GrantDesk::grant_strip_of`]): each pane shows its
@@ -166,12 +173,46 @@ pub(crate) struct GrantStrip {
     /// Folio's statement; for a write, the record collapsed to one line; *No longer asked* when
     /// its asker went; and *n more* when more of the same agent's questions wait behind it.
     pub(crate) sentence: String,
-    /// `⌄` when there is a record or a reason to open, then the answers in the card's order;
-    /// nothing on a strip no longer asked, which offers only its `×`.
+    /// `⌄` — offered by the row when there is a record or a reason to open, or an answer the row
+    /// had no room for — then the answers in the card's order; nothing on a strip no longer
+    /// asked, which offers only its `×`; *Show* on the strip that only says the agent waits.
     pub(crate) verbs: Vec<NoticeVerb>,
     /// What the `⌄` opens: the write's target and each argument by name, then the agent's reason
     /// as the agent's words.
     pub(crate) record: Vec<String>,
+    /// **Every question the agent asked was put away**: the strip only says the agent is waiting,
+    /// offers *Show* — the person's way back to the oldest of them — and wears no `×`, because
+    /// there is nothing left to put away (the fix round of 2026-12-04).
+    pub(crate) put_away: bool,
+}
+
+/// **The record a window has open under a grant strip** (the fix round of 2026-12-04): whose card
+/// it is, the page shown, and the record's lines as last wrapped — with the width and the type
+/// size they were wrapped at, so a record is wrapped again only when the pane or the scale moves.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct GrantRecordView {
+    pub(crate) id: AskId,
+    pub(crate) page: usize,
+    pub(crate) wrapped: Option<WrappedRecord>,
+}
+
+/// A record's lines and what they were wrapped at: the width and the type size, as their bits.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct WrappedRecord {
+    pub(crate) at: (u32, u32),
+    pub(crate) lines: Vec<String>,
+}
+
+impl GrantRecordView {
+    /// A record just opened on card `id`, at its first page.
+    #[must_use]
+    pub(crate) fn opened(id: AskId) -> Self {
+        Self {
+            id,
+            page: 0,
+            wrapped: None,
+        }
+    }
 }
 
 /// **The strip for one ask**, with `behind` more of the same agent's questions waiting.
@@ -211,9 +252,9 @@ pub(crate) fn grant_strip(
                         .replace("{reason}", reason),
                 );
             }
-            if !record.is_empty() {
-                verbs.push(NoticeVerb::GrantRecord);
-            }
+            // Always on the list: the row offers it while it has something to open — the record,
+            // or an answer a narrow row had no room for (`notice::NoticeDrops::ByRank`).
+            verbs.push(NoticeVerb::GrantRecord);
             verbs.extend(paint.verbs.into_iter().map(NoticeVerb::Grant));
         }
     }
@@ -230,6 +271,32 @@ pub(crate) fn grant_strip(
         sentence,
         verbs,
         record,
+        put_away: false,
+    }
+}
+
+/// **The strip a pane wears while every question its agent asked is put away** (the fix round of
+/// 2026-12-04): `{agent} is waiting for your answer`, with *n more* past the first of the `count`,
+/// and one verb, *Show*, which brings the oldest of them back in its place. `id` is that oldest.
+#[must_use]
+pub(crate) fn grant_reminder_strip(id: AskId, request: &GrantRequest, count: usize) -> GrantStrip {
+    let mut sentence = Text::GrantStripWaiting
+        .text()
+        .replace("{agent}", &agent_named(request.requester()));
+    if count > 1 {
+        sentence.push_str(" · ");
+        sentence.push_str(
+            &Text::GrantStripMore
+                .text()
+                .replace("{n}", &(count - 1).to_string()),
+        );
+    }
+    GrantStrip {
+        id,
+        sentence,
+        verbs: vec![NoticeVerb::GrantReopen],
+        record: Vec::new(),
+        put_away: true,
     }
 }
 
@@ -308,15 +375,41 @@ impl GrantDesk {
     }
 
     /// **The strip `session`'s pane wears**: that agent's oldest question not put away (or one
-    /// no longer asked), with how many more of its questions wait; `None` when it has none to show.
-    pub(crate) fn grant_strip_of(&self, session: SessionId) -> Option<GrantStrip> {
-        let (id, request, shows) = self.asks.shown_ask_of(session)?;
-        Some(grant_strip(
-            id,
-            request,
-            shows,
-            self.asks.waiting_behind(session, id),
-        ))
+    /// no longer asked), with how many more of its questions wait; while every one of them was put
+    /// away, the reminder that brings the oldest back ([`grant_reminder_strip`]); `None` when it
+    /// has asked nothing. `keeps` is whether *Always allow* can be kept
+    /// ([`GrantStore::keeps_grants`]): when it cannot, the strip does not offer it.
+    pub(crate) fn grant_strip_of(&self, session: SessionId, keeps: bool) -> Option<GrantStrip> {
+        let Some((id, request, shows)) = self.asks.shown_ask_of(session) else {
+            let (id, request, count) = self.asks.folded_of(session)?;
+            return Some(grant_reminder_strip(id, request, count));
+        };
+        let mut strip = grant_strip(id, request, shows, self.asks.waiting_behind(session, id));
+        if !keeps {
+            strip
+                .verbs
+                .retain(|verb| *verb != NoticeVerb::Grant(GrantVerb::AlwaysAllow));
+        }
+        Some(strip)
+    }
+
+    /// **The oldest question `session` put away, shown again** in its own place in the queue. Its
+    /// asker hears nothing. Answers the ask raised.
+    pub(crate) fn reopen_grant(&mut self, session: SessionId) -> Option<AskId> {
+        self.asks.raise_oldest_folded_of(session)
+    }
+
+    /// **The process is going**: every question still waiting ends, and each asker hears
+    /// [`GrantReply::NoLongerAsked`] once, in the order they asked — before the transport that
+    /// carries the replies is taken down. Answers the asks ended.
+    pub(crate) fn end_every_grant_ask(&mut self) -> Vec<AskId> {
+        let ended = self.asks.end_every_ask();
+        for id in &ended {
+            self.reply(*id, GrantReply::NoLongerAsked);
+        }
+        // An ask no longer asked heard so when it ended; nothing is owed on what is left.
+        self.roads.clear();
+        ended
     }
 
     /// How many questions wait for an answer, put away or not.
@@ -375,6 +468,11 @@ impl GrantDesk {
         let Some(choice) = verb.choice() else {
             return self.asks.fold_grant_card(id);
         };
+        // A grant that cannot be kept is not offered, so it is not taken either: a press already
+        // on its way when `grants.json` stopped reading answers nothing.
+        if verb == GrantVerb::AlwaysAllow && !store.keeps_grants() {
+            return false;
+        }
         match self.asks.answer_grant(id, choice) {
             Ok(Answered::Allowed(consent)) => self.reply(id, GrantReply::Allowed(consent)),
             Ok(Answered::Denied) => self.reply(id, GrantReply::Denied),

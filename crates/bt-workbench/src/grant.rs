@@ -768,6 +768,40 @@ impl GrantAsks {
         raised
     }
 
+    /// **The questions `session` asked that were put away**: the oldest of them, and how many
+    /// there are. `None` when none of its questions is put away.
+    #[must_use]
+    pub fn folded_of(&self, session: SessionId) -> Option<(AskId, &GrantRequest, usize)> {
+        let mut folded = self.asks.iter().filter(|ask| {
+            ask.request.requester.session == session
+                && ask.state == (AskState::Pending { folded: true })
+        });
+        let oldest = folded.next()?;
+        Some((oldest.id, &oldest.request, 1 + folded.count()))
+    }
+
+    /// **The oldest question `session` put away, shown again** — the person's way back to it. Its
+    /// place in the queue is the one it arrived in; nothing is said to its asker. Answers the
+    /// ask raised, `None` when none was put away.
+    pub fn raise_oldest_folded_of(&mut self, session: SessionId) -> Option<AskId> {
+        let ask = self.asks.iter_mut().find(|ask| {
+            ask.request.requester.session == session
+                && ask.state == (AskState::Pending { folded: true })
+        })?;
+        ask.state = AskState::Pending { folded: false };
+        Some(ask.id)
+    }
+
+    /// **Every ask ended, the process going** — the queue emptied. Answers the asks that were
+    /// still waiting for an answer, in arrival order: each asker is owed *no longer asked*.
+    pub fn end_every_ask(&mut self) -> Vec<AskId> {
+        self.asks
+            .drain(..)
+            .filter(|ask| matches!(ask.state, AskState::Pending { .. }))
+            .map(|ask| ask.id)
+            .collect()
+    }
+
     /// **The person's answer**, taken once. A folded card is answered as a shown one is.
     ///
     /// # Errors

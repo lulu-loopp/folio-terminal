@@ -193,7 +193,8 @@ fn escape_puts_the_grant_card_away_and_the_asker_hears_nothing() {
         "putting a card away tells its asker nothing"
     );
     assert_eq!(
-        desk.grant_strip_of(asker.session()).map(|strip| strip.id),
+        desk.grant_strip_of(asker.session(), true)
+            .map(|strip| strip.id),
         Some(second),
         "the next card in arrival order is shown"
     );
@@ -226,7 +227,7 @@ fn a_grant_card_is_answered_once_across_windows() {
     assert!(!desk.press_grant_verb(id, GrantVerb::AlwaysAllow, live, &mut store, 2));
     assert_eq!(*heard.borrow(), vec!["allowed"], "the asker heard once");
     assert!(
-        desk.grant_strip_of(asker.session()).is_none(),
+        desk.grant_strip_of(asker.session(), true).is_none(),
         "and no window shows the card any more"
     );
     assert!(
@@ -286,7 +287,7 @@ fn a_card_whose_asker_went_reads_no_longer_asked_and_records_nothing() {
     );
     assert_eq!(*heard.borrow(), vec!["no longer asked"]);
     let strip = desk
-        .grant_strip_of(asker.session())
+        .grant_strip_of(asker.session(), true)
         .expect("shown until it is put away");
     assert_eq!(strip.id, id);
     assert!(
@@ -306,7 +307,7 @@ fn a_card_whose_asker_went_reads_no_longer_asked_and_records_nothing() {
     assert_eq!(*heard.borrow(), vec!["no longer asked"], "heard once");
     assert!(desk.press_grant_verb(id, GrantVerb::PutAway, live, &mut store, 1));
     assert!(
-        desk.grant_strip_of(asker.session()).is_none(),
+        desk.grant_strip_of(asker.session(), true).is_none(),
         "put away, it is gone"
     );
     let _ = std::fs::remove_dir_all(&dir);
@@ -416,7 +417,7 @@ fn the_grant_strip_says_the_card_in_one_line_and_opens_the_record() {
     let id = desk.ask_grant(write.clone(), |_| {});
     let _ = desk.ask_grant(read_by(&asker), |_| {});
 
-    let strip = desk.grant_strip_of(asker.session()).expect("a strip");
+    let strip = desk.grant_strip_of(asker.session(), true).expect("a strip");
     assert_eq!(strip.id, id, "the oldest of the pane's cards");
     let more = Text::GrantStripMore.text().replace("{n}", "1");
     assert_eq!(
@@ -441,7 +442,7 @@ fn the_grant_strip_says_the_card_in_one_line_and_opens_the_record() {
         vec!["a@example.com".to_owned(), "subject: Hi".to_owned(), reason]
     );
     assert!(
-        desk.grant_strip_of(running_agent(&mut registry).session())
+        desk.grant_strip_of(running_agent(&mut registry).session(), true)
             .is_none(),
         "a pane whose agent asked nothing wears no strip"
     );

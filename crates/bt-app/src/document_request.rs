@@ -1360,8 +1360,9 @@ type GrantRowKey = (
     bt_persist::GrantOperationV1,
 );
 
-/// **`grants.json`'s reader**: the first row under a key is the grant in force (the grant
-/// records' rule, `grant_records::GrantStore`); every row is usable.
+/// **`grants.json`'s reader**: a row per key — a file with two under one key does not parse
+/// (`bt_persist::GrantsV1`'s *one row per key*), so the first row under a key is the only one;
+/// every row is usable.
 fn grant_reader() -> First<
     impl Fn(&bt_persist::GrantRecordV1) -> GrantRowKey,
     impl Fn(&bt_persist::GrantRecordV1) -> bool,
@@ -1614,6 +1615,10 @@ pub(crate) struct DocumentState<T> {
     /// **Keep current** (row 68d, R8): the document is written once at this build's version
     /// although nothing in it changed — the write that ends the offer's case.
     rewrite: bool,
+    /// **Writes withheld by the store** ([`Self::withhold_writes`]): nothing is sent until the
+    /// store lets them go — `grants.json` while the file on disk is refused, so a refused file is
+    /// never written over.
+    withheld: bool,
 }
 
 /// **One answer a store took below a drain's mark** ([`DocumentState::answered`]), heard in the
@@ -1674,6 +1679,7 @@ impl<T: StoredDocument> DocumentState<T> {
             copy_back: None,
             copy_back_done: None,
             rewrite: false,
+            withheld: false,
         }
     }
 
@@ -1715,6 +1721,13 @@ impl<T: StoredDocument> DocumentState<T> {
     pub(crate) fn write_at_this_version(&mut self) {
         self.rewrite = true;
         self.send_owed();
+    }
+
+    /// **Withhold this document's writes, or let them go** (0.5.0 T-05-CARD fix round): while
+    /// withheld, [`Self::send_owed`] sends nothing — a press, an ear pass and a landing alike.
+    /// Reads go on. Let go, what is owed is sent at the next trigger.
+    pub(crate) fn withhold_writes(&mut self, withheld: bool) {
+        self.withheld = withheld;
     }
 
     /// The document readers read.
@@ -1829,6 +1842,7 @@ impl<T: StoredDocument> DocumentState<T> {
     /// (C2): the answer reaches the store the way the worker's would.
     pub(crate) fn send_owed(&mut self) {
         if !self.writer_of_record
+            || self.withheld
             || self.held_for_merge
             || crate::update_trial::defer(self.deferral)
         {

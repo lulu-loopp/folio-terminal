@@ -7,9 +7,16 @@
 //! time ([`bt_persist::GrantRecordV1`]); no secret.
 //!
 //! - **Read at start** ([`GrantStore::open`]) on the house's fallback chain: no file is no grant;
-//!   a file that is damaged, from a newer build, or holds a row of a kind this build does not know
-//!   is kept beside itself (the house's rejected-copy rule) and stands for no grant at all, so every
-//!   card is asked again until it is fixed — the read is refused whole rather than read in part.
+//!   a file that is damaged, from a newer build, holds a row of a kind this build does not know or
+//!   two rows under one key is kept beside itself (the house's rejected-copy rule) and **refused**:
+//!   it stands for no grant at all, the card offers no *Always allow*, and nothing is written over
+//!   it, until a read finds a file that reads — the read is refused whole rather than read in part.
+//! - **Followed live** as the four hand-editable documents are: the storage watch's pass reads it
+//!   again ([`GrantStore::ask_reread`]), a write that meets an edit beside it is the drain's
+//!   conflict road, and the merged table is the one in force at once
+//!   ([`GrantStore::answers_heard`]). A grant the file took away or changed is handed to the
+//!   revocation owner ([`GrantStore::hand_withdrawn_grants`]); a file refused mid-run refuses
+//!   every grant until it reads again.
 //! - **Written on the storage worker** as the hand-editable documents are
 //!   ([`crate::document_request::DocumentState`]): one writer of record, one write in flight, a
 //!   write landed only over the bytes the store last knew, an update's trial holding it back
@@ -28,8 +35,8 @@
 use std::path::{Path, PathBuf};
 
 use bt_persist::{
-    GrantOperationV1, GrantRecordV1, GrantResourceKindV1, GrantResourceV1, GrantsV1, read_grants,
-    read_grants_keeping_bytes,
+    GrantOperationV1, GrantRecordV1, GrantResourceKindV1, GrantResourceV1, GrantsV1, ReadReport,
+    read_grants, read_grants_keeping_bytes,
 };
 use bt_workbench::grant::{
     AlwaysRecord, ConfigRoot, Generation, GrantKey, GrantRequest, OperationClass, ProgramName,
@@ -59,6 +66,15 @@ pub(crate) struct GrantStore {
     document: DocumentState<GrantsV1>,
     /// Why the file on disk was not usable, if it was not: said once.
     fault: Option<String>,
+    /// **The file on disk is refused** — damaged, from a newer build, holding a row this build
+    /// has no name for or two rows under one key, or not readable at all: it stands for no grant,
+    /// nothing is recorded and nothing is written over it, until a read finds a file that reads
+    /// (the note's §5, *`grants.json` is written safely*). At start, or when a re-read meets it.
+    refused: bool,
+    /// **Keys whose grant the file took away or changed** since the table last stood — an edit
+    /// beside Folio, a deleted file, a file refused mid-run — waiting for the revocation owner
+    /// ([`Self::hand_withdrawn_grants`]). Each key once.
+    withdrawn: Vec<GrantKey>,
 }
 
 impl GrantStore {
@@ -81,22 +97,27 @@ impl GrantStore {
             read_grants_keeping_bytes(&path, crate::update_trial::keeping());
         crate::update_trial::owe_copy(&report, &path, keep_grants);
         let writer_of_record = crate::persist::is_writer_of_document(&path);
+        let refused = matches!(report, ReadReport::FellBackToDefaults { .. });
         let fault = crate::persist::read_fault(
             &report,
             GRANTS_FILE_NAME,
             writer_of_record,
             crate::i18n::grants_file_unreadable,
         );
+        let mut document = DocumentState::opened(
+            GRANTS_FILE_NAME,
+            path,
+            Revision::opened(file, bytes),
+            writer_of_record,
+            crate::update_trial::Writer::Grants,
+            lane,
+        );
+        document.withhold_writes(refused);
         Self {
-            document: DocumentState::opened(
-                GRANTS_FILE_NAME,
-                path,
-                Revision::opened(file, bytes),
-                writer_of_record,
-                crate::update_trial::Writer::Grants,
-                lane,
-            ),
+            document,
             fault,
+            refused,
+            withdrawn: Vec::new(),
         }
     }
 
@@ -121,24 +142,36 @@ impl GrantStore {
         self.fault.take().or_else(|| self.document.take_fault())
     }
 
+    /// **Whether an *Always allow* can be kept now**: `false` while the file on disk is refused —
+    /// the card then offers Allow and Deny only, and every request is asked.
+    pub(crate) fn keeps_grants(&self) -> bool {
+        !self.refused
+    }
+
     /// **Whether a recorded grant stands for `request`**: a row keyed as the request would be
     /// recorded, given under the resource's current generation — and never for a request an
-    /// *Always allow* is barred from ([`GrantRequest::may_use_a_grant`]).
+    /// *Always allow* is barred from ([`GrantRequest::may_use_a_grant`]), nor while the file is
+    /// refused.
     #[allow(
         dead_code,
         reason = "T-05-GRANT-DOOR until 2027-01-31: the grant door (ticket 22) asks the table before it raises a card"
     )]
     pub(crate) fn grant_matches(&self, request: &GrantRequest) -> bool {
-        self.document.projection().grants.iter().any(|row| {
-            key_of_grant_row(row)
-                .is_some_and(|key| request.may_use_a_grant(&key, Generation::new(row.generation)))
-        })
+        !self.refused
+            && self.document.projection().grants.iter().any(|row| {
+                key_of_grant_row(row).is_some_and(|key| {
+                    request.may_use_a_grant(&key, Generation::new(row.generation))
+                })
+            })
     }
 
     /// **Record an *Always allow*** given at `granted_at` (seconds since 1970): the row replaces
-    /// any of the same key — a grant of an older generation included — and the table goes to the
-    /// worker. Answers whether the table changed.
+    /// the one of the same key — a grant of an older generation included — and the table goes to
+    /// the worker. Nothing while the file is refused. Answers whether the table changed.
     pub(crate) fn record_always(&mut self, always: &AlwaysRecord, granted_at: u64) -> bool {
+        if self.refused {
+            return false;
+        }
         let row = grant_row_of(always, granted_at);
         let mut next = self.document.projection().clone();
         next.grants.retain(|held| held.key() != row.key());
@@ -146,7 +179,7 @@ impl GrantStore {
         self.document.store(next, false)
     }
 
-    /// **Revoke**: every row of `key` leaves the table at once, the table goes to the worker, and
+    /// **Revoke**: the row of `key` leaves the table at once, the table goes to the worker, and
     /// `ends` is told so it ends what the grant admitted. Answers whether a row was there.
     #[allow(
         dead_code,
@@ -166,21 +199,33 @@ impl GrantStore {
     }
 
     /// **Whether the file holds what the table says about `key`** — the row there, or its revoke
-    /// landed. A row is shown as saved, and a revoke as done, only when this answers `true`.
+    /// landed. A row is shown as saved, and a revoke as done, only when this answers `true`; never
+    /// while the file is refused.
     #[allow(
         dead_code,
         reason = "T-05-AGENTS-PAGE until 2027-01-31: Settings, Agents (V9b) shows a grant as saved only when this says so"
     )]
     pub(crate) fn is_grant_saved(&self, key: &GrantKey) -> bool {
-        let rows = |grants: &GrantsV1| -> Vec<GrantRecordV1> {
+        let row = |grants: &GrantsV1| -> Option<GrantRecordV1> {
             grants
                 .grants
                 .iter()
-                .filter(|row| key_of_grant_row(row).is_some_and(|held| held == *key))
+                .find(|row| key_of_grant_row(row).is_some_and(|held| held == *key))
                 .cloned()
-                .collect()
         };
-        rows(self.document.projection()) == rows(&self.document.revision().document)
+        !self.refused && row(self.document.projection()) == row(&self.document.revision().document)
+    }
+
+    /// **Ask for the file to be read again, because the storage watch heard it** — the four
+    /// hand-editable documents' road ([`crate::pins::PinsStore::ask_reread`]), on the same clock.
+    pub(crate) fn ask_reread(&mut self) {
+        self.document.ask_read();
+    }
+
+    /// How many writes of this document the reader has asked for
+    /// (`storage_watch::StorageWatch::advance`).
+    pub(crate) fn write_generation(&self) -> u64 {
+        self.document.write_generation()
     }
 
     /// **Its answers below the drain's `mark`** (`App::storage_answers`), each with its place in
@@ -197,12 +242,96 @@ impl GrantStore {
         self.document.hear(answer);
     }
 
-    /// **The drain has heard every answer it took**: a file changed beside Folio is merged by the
-    /// rows' keys, and what is owed is sent.
+    /// **The drain has heard every answer it took** — a write's conflict and a re-read alike:
+    ///
+    /// - a file changed beside Folio is merged by the rows' keys ([`merge_grants`]);
+    /// - a re-read that found the file refused refuses it: no grant stands, nothing is written;
+    ///   one that found a file that reads lets the refusal go;
+    /// - **the merged table is what is in force** from here — the projection every lookup reads;
+    /// - every key whose grant left or changed is kept for the revocation owner;
+    /// - what is owed is sent, unless the file is refused.
     pub(crate) fn answers_heard(&mut self) {
-        let _ = self.document.take_news();
+        let news = self.document.take_news();
+        let before = self.document.projection().clone();
         let _ = self.document.merge_stored(merge_grants);
+        match news.unreadable {
+            Some(true) => {
+                if !std::mem::replace(&mut self.refused, true) {
+                    self.fault = Some(crate::i18n::grants_file_unreadable(GRANTS_FILE_NAME));
+                }
+            }
+            Some(false) if self.revision_reads() => self.refused = false,
+            Some(false) | None => {}
+        }
+        let in_force = if self.refused {
+            GrantsV1::default()
+        } else {
+            self.document.desired().clone()
+        };
+        self.document.project(in_force);
+        self.withdraw_what_left(&before);
+        self.document.withhold_writes(self.refused);
         self.document.answers_heard();
+    }
+
+    /// Whether the bytes the file is known to hold read — no file reads as no grant.
+    fn revision_reads(&self) -> bool {
+        self.document
+            .revision()
+            .bytes
+            .as_ref()
+            .is_none_or(|bytes| bt_persist::parse_grants(bytes).is_ok())
+    }
+
+    /// Every key of `before` whose row is not in force as it was, kept once for the revocation
+    /// owner.
+    fn withdraw_what_left(&mut self, before: &GrantsV1) {
+        for row in &before.grants {
+            if self.document.projection().grants.contains(row) {
+                continue;
+            }
+            if let Some(key) = key_of_grant_row(row)
+                && !self.withdrawn.contains(&key)
+            {
+                self.withdrawn.push(key);
+            }
+        }
+    }
+
+    /// **The grants the file took away or changed, handed to the revocation owner**: `ends` is
+    /// told each key once, as a revoke tells it, so what the grant admitted ends. Nothing new is
+    /// admitted under them already — the table in force no longer holds them.
+    #[allow(
+        dead_code,
+        reason = "T-05-GRANT-DOOR until 2027-01-31: the grant door (ticket 22) owns what a grant admitted and drains this each turn"
+    )]
+    pub(crate) fn hand_withdrawn_grants(&mut self, ends: &mut dyn EndsAccess) {
+        for key in std::mem::take(&mut self.withdrawn) {
+            ends.revoked_access(&key);
+        }
+    }
+
+    /// **This store alone, drained below its lane's mark and heard** — the application's drain
+    /// (`App::storage_answers`, then [`Self::answers_heard`]) for a test that holds one store.
+    #[cfg(test)]
+    pub(crate) fn drain_alone(&mut self) {
+        let mark = self.document.lane().drain_mark();
+        for (_, answer) in self.document.answered(&mark) {
+            self.document.hear(answer);
+        }
+        self.answers_heard();
+    }
+
+    /// Whether a re-read is still to be answered, for a test to wait on.
+    #[cfg(test)]
+    pub(crate) fn reading(&self) -> bool {
+        self.document.reading()
+    }
+
+    /// The keys waiting for the revocation owner, for a test to read.
+    #[cfg(test)]
+    pub(crate) fn withdrawn_grants(&self) -> &[GrantKey] {
+        &self.withdrawn
     }
 
     /// **An update's trial was committed: the table as it stands is handed over.**
@@ -308,3 +437,7 @@ const fn class_spelled(class: OperationClass) -> GrantOperationV1 {
 #[cfg(test)]
 #[path = "grant_records_tests.rs"]
 mod grant_records_tests;
+
+#[cfg(test)]
+#[path = "grants_followed_tests.rs"]
+mod grants_followed_tests;
