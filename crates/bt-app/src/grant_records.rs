@@ -43,6 +43,8 @@ use bt_workbench::grant::{
     AlwaysRecord, ConfigRoot, Generation, GrantKey, GrantRequest, OperationClass, ProgramName,
     ResourceId, ResourceKind,
 };
+use bt_workbench::tool_face::source_envelope::ToolReply;
+use bt_workbench::tool_face::{OperationId, ToolFace, ToolHost};
 
 use crate::document_request::{DocumentState, StoreAnswer};
 use crate::persist::{InAdmissionOrder, Revision, StorageLane, StorageMark};
@@ -53,13 +55,32 @@ pub(crate) const GRANTS_FILE_NAME: &str = "grants.json";
 /// **What ends the access a revoked grant admitted** — the grant door's hook (ticket 22): the
 /// calls queued and running under it, the hosted instances it started, the named-profile panes it
 /// opened. Called once per revoke, after the row has left the table.
-#[allow(
-    dead_code,
-    reason = "T-05-GRANT-DOOR until 2027-01-31: the grant door (ticket 22) implements the hook and is the revoke's first caller"
-)]
 pub(crate) trait EndsAccess {
     /// `key`'s grant was revoked: end what it admitted.
     fn revoked_access(&mut self, key: &GrantKey);
+}
+
+/// **The grant door's end of a revoke** (T-05-GRANT-DOOR): the tool face ends every call queued or
+/// running under the key `outcome_unknown:revoked` — its agent told *cancelled; the other side may
+/// already have acted* — and refuses the next; its host is asked to stop the hosted instances and
+/// close the named-profile panes the grant admitted. What each ended call's agent is told waits in
+/// [`Self::ended`] for the transport that carries it.
+#[allow(
+    dead_code,
+    reason = "T-05-MCP-SERVER until 2027-01-31: the transport (ticket 23) holds the tool face and its host, and sends what a revoke ended"
+)]
+pub(crate) struct RevokeAtFace<'a, H: ToolHost> {
+    pub(crate) face: &'a mut ToolFace,
+    pub(crate) host: &'a mut H,
+    /// Each call the revoke ended, with its reply, in the order the face ended them.
+    pub(crate) ended: Vec<(OperationId, ToolReply)>,
+}
+
+impl<H: ToolHost> EndsAccess for RevokeAtFace<'_, H> {
+    fn revoked_access(&mut self, key: &GrantKey) {
+        let ended = self.face.revoke_access(self.host, key);
+        self.ended.extend(ended);
+    }
 }
 
 /// **`grants.json`: the table, and when it reaches the disk.**
@@ -158,7 +179,7 @@ impl GrantStore {
     /// refused.
     #[allow(
         dead_code,
-        reason = "T-05-GRANT-DOOR until 2027-01-31: the grant door (ticket 22) asks the table before it raises a card"
+        reason = "T-05-MCP-PANE-TOOLS until 2027-01-31: the tool host (ticket 24) answers the grant door's `always_allowed` from the table"
     )]
     pub(crate) fn grant_matches(&self, request: &GrantRequest) -> bool {
         !self.refused
@@ -307,7 +328,7 @@ impl GrantStore {
     /// admitted under them already — the table in force no longer holds them.
     #[allow(
         dead_code,
-        reason = "T-05-GRANT-DOOR until 2027-01-31: the grant door (ticket 22) owns what a grant admitted and drains this each turn"
+        reason = "T-05-MCP-SERVER until 2027-01-31: the transport (ticket 23) holds the tool face and drains this into it each turn"
     )]
     pub(crate) fn hand_withdrawn_grants(&mut self, ends: &mut dyn EndsAccess) {
         for key in std::mem::take(&mut self.withdrawn) {

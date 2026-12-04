@@ -53,8 +53,8 @@
 use std::collections::BTreeMap;
 
 use crate::grant::{
-    ConfigRoot, Consent, Generation, GrantKey, GrantRequest, OperationClass, Requester,
-    ResourceId, ResourceKind, SpendRefusal,
+    ConfigRoot, Consent, Generation, GrantKey, GrantRequest, OperationClass, Requester, ResourceId,
+    ResourceKind, SpendRefusal,
 };
 use crate::session::SessionId;
 
@@ -513,13 +513,15 @@ impl GrantDoor {
         if let Some(refusal) = self.denied(&request, ask.root_now.as_ref(), facts) {
             return Err(refusal);
         }
-        consent.spend_consent(&request).map_err(|refused| match refused {
-            SpendRefusal::OtherCaller => DoorRefusal::OtherCaller,
-            SpendRefusal::OtherGeneration => DoorRefusal::StaleGeneration,
-            SpendRefusal::OtherResource
-            | SpendRefusal::OtherOperation
-            | SpendRefusal::PayloadChanged => DoorRefusal::PayloadChanged,
-        })?;
+        consent
+            .spend_consent(&request)
+            .map_err(|refused| match refused {
+                SpendRefusal::OtherCaller => DoorRefusal::OtherCaller,
+                SpendRefusal::OtherGeneration => DoorRefusal::StaleGeneration,
+                SpendRefusal::OtherResource
+                | SpendRefusal::OtherOperation
+                | SpendRefusal::PayloadChanged => DoorRefusal::PayloadChanged,
+            })?;
         let marks = marks_of(&request, facts);
         if let Some((held_for, classes)) = allow_lifetime(&request, ask.pane, marks) {
             self.hold(&request, held_for, classes);

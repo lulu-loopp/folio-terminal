@@ -777,7 +777,11 @@ fn pane_read_outside_the_tab_waits_on_read_other_and_reads_nothing() {
     // A pane no tab shows is refused, and nothing is asked.
     let gone = WireValue::Object(vec![(
         "pane".to_owned(),
-        WireValue::Text(SessionId::parse(&"7".repeat(32)).expect("an id").to_string()),
+        WireValue::Text(
+            SessionId::parse(&"7".repeat(32))
+                .expect("an id")
+                .to_string(),
+        ),
     )]);
     let line = refused_with(scene.call("pane_read", &gone));
     assert!(line.contains("not_in_your_tab"), "{line}");
@@ -1012,7 +1016,8 @@ fn a_timeout_after_admission_is_outcome_unknown() {
         );
         assert_eq!(scene.host.withdrawn, [operation]);
         assert!(
-            scene.host.lines()[0].ends_with(&format!("outcome=outcome_unknown:{} grant=-", cause.word())),
+            scene.host.lines()[0]
+                .ends_with(&format!("outcome=outcome_unknown:{} grant=-", cause.word())),
             "{:?}",
             scene.host.lines()
         );
@@ -1212,7 +1217,9 @@ fn a_cancel_whose_withdrawal_panics_has_settled_its_line_with_its_cause() {
     });
     let lines = scene.host.lines();
     assert_eq!(lines.len(), 1, "{lines:?}");
-    assert!(lines[0].ends_with("tool=card_ask class=operate outcome=outcome_unknown:timed_out grant=-"));
+    assert!(
+        lines[0].ends_with("tool=card_ask class=operate outcome=outcome_unknown:timed_out grant=-")
+    );
     assert!(scene.host.open_slots().is_empty());
     assert_eq!(scene.face.waiting_calls(), 0);
 }
@@ -1243,7 +1250,9 @@ fn an_abandoned_arrival_settles_its_line_once_as_not_executed() {
     let lines = scene.host.lines();
     assert_eq!(lines.len(), 1, "{lines:?}");
     assert!(
-        lines[0].ends_with("tool=pane_read class=read outcome=refused:cancelled_before_admission grant=-")
+        lines[0].ends_with(
+            "tool=pane_read class=read outcome=refused:cancelled_before_admission grant=-"
+        )
     );
     assert!(scene.host.open_slots().is_empty());
     assert_eq!(scene.host.screens_read.get(), 0);
@@ -1413,8 +1422,12 @@ fn a_call_is_routed_by_its_exported_name_and_answered_by_its_operation() {
     assert!(alpha.contains("from alpha"), "{alpha}");
     assert!(beta.contains("\"tool\":\"beta__search\""), "{beta}");
     assert!(beta.contains("from beta"), "{beta}");
-    assert!(scene.host.lines()[0].contains(" tool=alpha__search class=read outcome=ok grant=always"));
-    assert!(scene.host.lines()[1].contains(" tool=beta__search class=read outcome=ok grant=always"));
+    assert!(
+        scene.host.lines()[0].contains(" tool=alpha__search class=read outcome=ok grant=always")
+    );
+    assert!(
+        scene.host.lines()[1].contains(" tool=beta__search class=read outcome=ok grant=always")
+    );
     assert_eq!(scene.face.waiting_calls(), 0);
 }
 
@@ -1527,9 +1540,10 @@ fn a_hosted_call_runs_only_through_the_grant_door_at_its_admission() {
         );
     }
     assert!(scene.host.dispatched.is_empty(), "nothing was started");
-    assert!(scene.host.lines()[1].contains(
-        " class=social_write outcome=refused:hosted_writes_not_offered grant=-"
-    ));
+    assert!(
+        scene.host.lines()[1]
+            .contains(" class=social_write outcome=refused:hosted_writes_not_offered grant=-")
+    );
 
     // A program in the pane: a connection made before any run opened.
     let mut registry = registry();
@@ -1553,7 +1567,10 @@ fn a_hosted_call_runs_only_through_the_grant_door_at_its_admission() {
     let line = refused_with(progress);
     assert!(line.contains("\"reason\":\"grant_required\""), "{line}");
     assert!(host.dispatched.is_empty());
-    assert!(host.grant_cards.is_empty(), "no card for a program in the pane");
+    assert!(
+        host.grant_cards.is_empty(),
+        "no card for a program in the pane"
+    );
     assert!(
         host.lines()[0].contains(" run=- program=- "),
         "{:?}",
@@ -1819,7 +1836,9 @@ fn a_hosted_dispatch_that_panics_settles_its_line_once_as_abandoned() {
     let lines = scene.host.lines();
     assert_eq!(lines.len(), 1, "{lines:?}");
     assert!(
-        lines[0].ends_with("tool=alpha__search class=read outcome=outcome_unknown:abandoned grant=always"),
+        lines[0].ends_with(
+            "tool=alpha__search class=read outcome=outcome_unknown:abandoned grant=always"
+        ),
         "{lines:?}"
     );
     assert!(scene.host.open_slots().is_empty());
@@ -1896,8 +1915,14 @@ fn a_hosted_read_waits_on_its_card_and_an_allow_holds_for_the_run() {
     assert_eq!(scene.host.grant_cards.len(), 1, "no second card");
     let _ = scene.face.hosted_answered(second, &text_answer("found"));
     let lines = scene.host.lines();
-    assert!(lines[0].ends_with("class=read outcome=ok grant=card"), "{lines:?}");
-    assert!(lines[1].ends_with("class=read outcome=ok grant=run"), "{lines:?}");
+    assert!(
+        lines[0].ends_with("class=read outcome=ok grant=card"),
+        "{lines:?}"
+    );
+    assert!(
+        lines[1].ends_with("class=read outcome=ok grant=run"),
+        "{lines:?}"
+    );
 }
 
 /// **Deny refuses the call and runs nothing; a card no longer asked refuses it too** — both
@@ -1922,8 +1947,14 @@ fn a_denied_or_unanswered_grant_card_runs_nothing() {
     assert!(line.contains("\"reason\":\"no_longer_asked\""), "{line}");
     assert!(scene.host.dispatched.is_empty());
     let lines = scene.host.lines();
-    assert!(lines[0].ends_with("outcome=refused:denied grant=-"), "{lines:?}");
-    assert!(lines[1].ends_with("outcome=refused:no_longer_asked grant=-"), "{lines:?}");
+    assert!(
+        lines[0].ends_with("outcome=refused:denied grant=-"),
+        "{lines:?}"
+    );
+    assert!(
+        lines[1].ends_with("outcome=refused:no_longer_asked grant=-"),
+        "{lines:?}"
+    );
     assert_eq!(scene.face.waiting_calls(), 0);
 }
 
@@ -2020,7 +2051,10 @@ fn read_other_is_asked_once_and_then_reads_the_other_tab() {
     assert!(line.contains("\"text\":\"elsewhere\""), "{line}");
     assert_eq!(scene.host.grant_cards.len(), 1, "asked once for the run");
     let lines = scene.host.lines();
-    assert!(lines[1].ends_with("class=read outcome=ok grant=run"), "{lines:?}");
+    assert!(
+        lines[1].ends_with("class=read outcome=ok grant=run"),
+        "{lines:?}"
+    );
 }
 
 /// RED (plant 4) — **revoke ends a call running under the grant** (T3b; Q10 assumed): the call

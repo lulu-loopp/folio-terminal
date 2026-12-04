@@ -78,13 +78,13 @@ use std::collections::HashMap;
 use std::fmt;
 
 use action_log::{ActionOutcome, ActionRecord, ActionWho, LogSlot, ReservedAction};
+use grant_door::{
+    AdmittedBy, DoorAsk, DoorDecision, DoorFacts, DoorRefusal, DoorRevoked, GrantAnswer, GrantDoor,
+    READ_OTHER_TIER, TIER_GENERATION,
+};
 use source_envelope::{
     ContentBlock, INVALID_PARAMS, RpcError, ServerAnswer, ToolReply, ToolResult, WireValue,
     bounded_text, folio_source_reply, hosted_reply,
-};
-use grant_door::{
-    AdmittedBy, DoorAsk, DoorDecision, DoorFacts, DoorRefusal, DoorRevoked, GrantAnswer,
-    GrantDoor, READ_OTHER_TIER, TIER_GENERATION,
 };
 use tool_names::{NotExported, ServerId, ToolNamespace, ToolRoute};
 
@@ -590,10 +590,10 @@ pub trait ToolHost: DoorFacts {
     fn withdraw_card(&mut self, operation: OperationId);
 
     /// **The configuration root of `caller`'s agent, resolved now** (the note's §5, *the canonical
-    /// root*): the folder the run's hook named, through `bt_platform::resolve_config_root` — links,
-    /// junctions and case seen through as the file system sees them; `None` when the hook named
-    /// none or it does not resolve. Asked when a call meets the grant door and again when its
-    /// card is answered.
+    /// root*): the folder the run's hook named, through `bt-platform`'s `resolve_config_root` —
+    /// links, junctions and case seen through as the file system sees them; `None` when the hook
+    /// named none or it does not resolve. Asked when a call meets the grant door and again when
+    /// its card is answered.
     fn config_root(&self, caller: &ToolCaller) -> Option<ConfigRoot>;
 
     /// **Pane `pane`, wherever it is now** — in any tab of any window — for *read other* (T3a);
@@ -603,7 +603,12 @@ pub trait ToolHost: DoorFacts {
     /// **Raise the grant card for `operation`** (the grant card's seam, `GrantDesk::ask_grant`),
     /// answered later through [`ToolFace::grant_answered`] with `operation`. `request` is the
     /// door's, frozen: the card is rendered from it.
-    fn raise_grant_card(&mut self, caller: &ToolCaller, operation: OperationId, request: GrantRequest);
+    fn raise_grant_card(
+        &mut self,
+        caller: &ToolCaller,
+        operation: OperationId,
+        request: GrantRequest,
+    );
 
     /// **Take the grant card of `operation` away unanswered** (`GrantDesk::withdraw_grant_ask`).
     fn withdraw_grant_card(&mut self, operation: OperationId);
@@ -1349,7 +1354,12 @@ fn door_ask_of<L, H: ToolHost>(
                     Operation::Write(hosted_execution_record(operation, exported, call))
                 }
             };
-            (server, call.server.as_str().to_owned(), operation_asked, *class)
+            (
+                server,
+                call.server.as_str().to_owned(),
+                operation_asked,
+                *class,
+            )
         }
         ReadCall::PaneRead { pane: Some(target) } => {
             let tab = host.caller_tab(caller.session).ok_or(CallRefusal::NoPane)?;
@@ -1395,8 +1405,7 @@ fn hosted_execution_record(
     exported: &str,
     call: &HostedCall,
 ) -> ExecutionRecord {
-    let mut record =
-        ExecutionRecord::new(&operation.to_string(), exported, call.server.as_str());
+    let mut record = ExecutionRecord::new(&operation.to_string(), exported, call.server.as_str());
     if let Some(members) = members(&call.arguments) {
         for (name, value) in members {
             record = record.with_effect(name, &value.to_line());
@@ -1690,7 +1699,10 @@ fn revoked_reply(operation: OperationId) -> ToolReply {
     let line = WireValue::Object(vec![
         ("folio_status".to_owned(), WireValue::Integer(1)),
         ("outcome".to_owned(), WireValue::text("outcome_unknown")),
-        ("reason".to_owned(), WireValue::text(CancelCause::Revoked.word())),
+        (
+            "reason".to_owned(),
+            WireValue::text(CancelCause::Revoked.word()),
+        ),
         (
             "said".to_owned(),
             WireValue::text("cancelled; the other side may already have acted"),

@@ -529,3 +529,130 @@ fn a_damaged_edit_that_crosses_a_write_is_put_back_and_refuses_the_file() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The tool face's host, as far as a revoke reaches it: what it was asked to end.
+#[derive(Default)]
+struct RevokeHost {
+    ended: Vec<bt_workbench::tool_face::grant_door::DoorRevoked>,
+}
+
+impl bt_workbench::tool_face::grant_door::DoorFacts for RevokeHost {
+    fn generation_now(&self, _: &ResourceId) -> Option<Generation> {
+        None
+    }
+
+    fn marks_of_profile(
+        &self,
+        _: &ResourceId,
+    ) -> bt_workbench::tool_face::grant_door::ProfileMarks {
+        bt_workbench::tool_face::grant_door::ProfileMarks::default()
+    }
+
+    fn always_allowed(&self, _: &GrantRequest) -> bool {
+        false
+    }
+
+    fn signed_in_profiles_always_allowed(&self) -> bool {
+        false
+    }
+}
+
+impl ToolHost for RevokeHost {
+    fn now_seconds(&self) -> u64 {
+        0
+    }
+
+    fn caller_tab(
+        &self,
+        _: bt_workbench::session::SessionId,
+    ) -> Option<Vec<bt_workbench::tool_face::PaneFacts>> {
+        None
+    }
+
+    fn read_screen(
+        &self,
+        _: bt_workbench::session::SessionId,
+    ) -> Option<bt_workbench::tool_face::ScreenRead> {
+        None
+    }
+
+    fn tab_recent_files(
+        &self,
+        _: bt_workbench::session::SessionId,
+    ) -> Vec<bt_workbench::tool_face::RecentFile> {
+        Vec::new()
+    }
+
+    fn raise_card(
+        &mut self,
+        _: &bt_workbench::tool_face::ToolCaller,
+        _: OperationId,
+        _: bt_workbench::tool_face::CardQuestion,
+    ) {
+    }
+
+    fn withdraw_card(&mut self, _: OperationId) {}
+
+    fn config_root(
+        &self,
+        _: &bt_workbench::tool_face::ToolCaller,
+    ) -> Option<bt_workbench::grant::ConfigRoot> {
+        None
+    }
+
+    fn pane_anywhere(
+        &self,
+        _: bt_workbench::session::SessionId,
+    ) -> Option<bt_workbench::tool_face::PaneFacts> {
+        None
+    }
+
+    fn raise_grant_card(
+        &mut self,
+        _: &bt_workbench::tool_face::ToolCaller,
+        _: OperationId,
+        _: GrantRequest,
+    ) {
+    }
+
+    fn withdraw_grant_card(&mut self, _: OperationId) {}
+
+    fn end_granted_access(&mut self, revoked: &bt_workbench::tool_face::grant_door::DoorRevoked) {
+        self.ended.push(revoked.clone());
+    }
+
+    fn dispatch_hosted(
+        &mut self,
+        _: &bt_workbench::tool_face::ToolCaller,
+        _: OperationId,
+        _: bt_workbench::tool_face::HostedCall,
+    ) {
+    }
+
+    fn cancel_hosted(&mut self, _: OperationId) {}
+}
+
+/// **A revoke from the table reaches the tool face** (T-05-GRANT-DOOR, T3b): the row leaves the
+/// table, the face is told the key once and asks its host to end what the grant admitted; with no
+/// call in flight no agent is told anything. (The calls a revoke ends are the face's own tests.)
+#[test]
+fn a_revoke_from_the_table_reaches_the_tool_face() {
+    let (dir, path) = scratch("folio-grant-records-revoke-face");
+    let request = mailbox_read_at(2);
+    let record = always(&request);
+    let mut store = GrantStore::at(path);
+    assert!(store.record_always(&record, 1));
+    let mut face = ToolFace::new();
+    let mut host = RevokeHost::default();
+    let mut reach = RevokeAtFace {
+        face: &mut face,
+        host: &mut host,
+        ended: Vec::new(),
+    };
+    assert!(store.revoke_grant(&record.key, &mut reach));
+    assert!(reach.ended.is_empty(), "no call was in flight");
+    assert_eq!(host.ended.len(), 1, "the host is asked once");
+    assert!(!store.grant_matches(&request));
+    let _ = store.document().settle();
+    let _ = std::fs::remove_dir_all(&dir);
+}

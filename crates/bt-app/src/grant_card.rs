@@ -46,8 +46,8 @@
 use std::collections::HashMap;
 
 use bt_workbench::grant::{
-    Answered, AskId, AskShows, Consent, GrantAsks, GrantChoice, GrantRequest, NotAnswered,
-    Operation, OperationClass, Requester,
+    Answered, AskId, AskShows, GrantAsks, GrantChoice, GrantRequest, NotAnswered, Operation,
+    OperationClass, Requester,
 };
 use bt_workbench::session::SessionId;
 
@@ -326,21 +326,10 @@ fn record_line(record: &bt_workbench::grant::ExecutionRecord) -> String {
     line
 }
 
-/// **What the asker hears**, once per ask.
-#[derive(Debug)]
-#[allow(
-    dead_code,
-    reason = "T-05-GRANT-DOOR until 2027-01-31: the grant door (ticket 22) spends the consent where the call runs"
-)]
-pub(crate) enum GrantReply {
-    /// Allow: this operation, once, spent where the call runs.
-    Allowed(Consent),
-    Denied,
-    /// *Always allow*: this operation, and the row handed to `grants.json`'s owner.
-    AlwaysAllowed(Consent),
-    /// The card went unanswered: its asker withdrew or went.
-    NoLongerAsked,
-}
+/// **What the asker hears**, once per ask: the grant door's own answer type, so the reply the desk
+/// hands back is what `ToolFace::grant_answered` takes — Allow and *Always allow* each carry the
+/// one consent, spent where the call runs.
+pub(crate) use bt_workbench::tool_face::grant_door::GrantAnswer as GrantReply;
 
 /// Where one ask's answer goes.
 type ReplyRoad = Box<dyn FnOnce(GrantReply)>;
@@ -361,8 +350,8 @@ impl GrantDesk {
     /// window, its focus or its keyboard.
     #[allow(
         dead_code,
-        reason = "T-05-GRANT-DOOR until 2027-01-31: the grant door (ticket 22) asks through this \
-                  seam once the tool face (ticket 17) carries a call to it"
+        reason = "T-05-MCP-SERVER until 2027-01-31: the tool host's `raise_grant_card` asks through \
+                  this seam once the transport (ticket 23) carries a call to the face"
     )]
     pub(crate) fn ask_grant(
         &mut self,
@@ -428,8 +417,8 @@ impl GrantDesk {
     /// so. Answers whether it was waiting.
     #[allow(
         dead_code,
-        reason = "T-05-GRANT-DOOR until 2027-01-31: a withdrawal reaches the desk from the tool \
-                  face's cancellation, which the grant door carries"
+        reason = "T-05-MCP-SERVER until 2027-01-31: the tool host's `withdraw_grant_card` reaches \
+                  the desk once the transport (ticket 23) carries a call to the face"
     )]
     pub(crate) fn withdraw_grant_ask(&mut self, id: AskId) -> bool {
         if !self.asks.withdraw_ask(id) {
