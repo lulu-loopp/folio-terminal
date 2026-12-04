@@ -60,7 +60,7 @@ fn centre(rect: [f32; 4]) -> (f64, f64) {
 
 /// A page (a Markdown file's preview) holding a web seat with no engine, a named profile on
 /// record, and the page's ⌄ menu up.
-fn a_page_with_its_menu_up() -> (HeadlessFolio, usize) {
+fn a_page_with_its_menu_up() -> (HeadlessFolio, bt_layout::SeatId) {
     let (tab, seat) = tab_with_a_preview(1, vec![buffer_saying("notes.md", "notes.md", "x")]);
     let mut folio = HeadlessFolio::with_tabs("browser-profiles-menu", vec![tab], 0);
     folio.runtime().store_browser_profiles(|browser| {
