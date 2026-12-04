@@ -4,7 +4,7 @@
 # name) with the number of calls behind it. Held equal to the tree by bt-source's call_graph test;
 # shrink-only against the merge base by scripts/ci/check-unfollowed-edges.ps1 - a key added or grown
 # carries a reason 'YYYY-MM-DD: <why>'. Never edit a key or a count by hand.
-# Ambiguous calls with exactly one candidate, not listed by site above or below (bt_source::call_graph::Unresolved::sole_candidate; a guard naming a callee's callers counts each as a call of its one candidate): 1845. A call whose name is renamed to one only one item declares leaves the list and is counted here.
+# Ambiguous calls with exactly one candidate, not listed by site above or below (bt_source::call_graph::Unresolved::sole_candidate; a guard naming a callee's callers counts each as a call of its one candidate): 1846. A call whose name is renamed to one only one item declares leaves the list and is counted here.
 file	item	kind	name	sites	reason
 crates/bt-app/src/agent_hooks_step.rs	bt-app crate::agent_hooks_step::AgentHooksStep::say_changed	Ambiguous	as_deref	1	2026-11-08: T-UPDATE-CARRIES-EVERYTHING-FOLIO-WROTE (0.4.10 plan row 68a, R-D); a family's line compared with the last one said for it in this process, under the memory's lock (Option::as_deref, String::as_str, clone, iter_mut, zip, the lock's unwrap_or_else for a poisoned lock); in-memory, no wait
 crates/bt-app/src/agent_hooks_step.rs	bt-app crate::agent_hooks_step::AgentHooksStep::say_changed	Ambiguous	as_str	1	2026-11-08: T-UPDATE-CARRIES-EVERYTHING-FOLIO-WROTE (0.4.10 plan row 68a, R-D); a family's line compared with the last one said for it in this process, under the memory's lock (Option::as_deref, String::as_str, clone, iter_mut, zip, the lock's unwrap_or_else for a poisoned lock); in-memory, no wait
@@ -4442,6 +4442,7 @@ crates/bt-app/src/runtime/keyboard.rs	bt-app crate::runtime::keyboard::rename_ke
 crates/bt-app/src/runtime/keyboard.rs	bt-app crate::runtime::keyboard::rename_key	Dynamic	take_selection	2	2026-10-26: T-SPLIT-2B batch 15; the same site, moved by K2 batch 15 with `rename_key` from main.rs into runtime/keyboard.rs: K2 moves the item, not the call
 crates/bt-app/src/runtime/math.rs	bt-app crate::runtime::math::Runtime::animating_deadline	Ambiguous	flatten	1	2026-10-25: T-SPLIT-2B batch 14; the same site, moved by K2 batch 14 with `animating_deadline` from main.rs into runtime/math.rs: K2 moves the item, not the call
 crates/bt-app/src/runtime/math.rs	bt-app crate::runtime::math::Runtime::apply_math_results	Ambiguous	and_then	2	
+crates/bt-app/src/runtime/math.rs	bt-app crate::runtime::math::Runtime::apply_math_results	Ambiguous	clone	2	2026-12-03: T-05-RECENT-MODEL (0.5.0 tickets row 8); PathBuf::clone of the verdict's door-ready name and of the asked path, for the asking tab's activity model; in-memory, no wait
 crates/bt-app/src/runtime/math.rs	bt-app crate::runtime::math::Runtime::apply_math_results	Ambiguous	count	1	
 crates/bt-app/src/runtime/math.rs	bt-app crate::runtime::math::Runtime::apply_math_results	Ambiguous	into_boxed_slice	1	
 crates/bt-app/src/runtime/math.rs	bt-app crate::runtime::math::Runtime::apply_math_results	Ambiguous	is_ok	1	
@@ -4450,6 +4451,7 @@ crates/bt-app/src/runtime/math.rs	bt-app crate::runtime::math::Runtime::apply_ma
 crates/bt-app/src/runtime/math.rs	bt-app crate::runtime::math::Runtime::apply_math_results	Ambiguous	ok	1	
 crates/bt-app/src/runtime/math.rs	bt-app crate::runtime::math::Runtime::apply_math_results	Ambiguous	owner	1	
 crates/bt-app/src/runtime/math.rs	bt-app crate::runtime::math::Runtime::apply_math_results	Ambiguous	texture_key	1	
+crates/bt-app/src/runtime/math.rs	bt-app crate::runtime::math::Runtime::apply_math_results	Ambiguous	unwrap_or_else	1	2026-12-03: T-05-RECENT-MODEL (0.5.0 tickets row 8); Option<PathBuf>::unwrap_or_else, the asked path when the verdict has no door-ready name; in-memory, no wait
 crates/bt-app/src/runtime/math.rs	bt-app crate::runtime::math::Runtime::formula_toggle_layers	Dynamic	frame_for	1	
 crates/bt-app/src/runtime/math.rs	bt-app crate::runtime::math::Runtime::math_band_trace_for_present	Dynamic	frame_for	1	
 crates/bt-app/src/runtime/math.rs	bt-app crate::runtime::math::Runtime::math_band_trace_line	Dynamic	eye	3	
@@ -6494,6 +6496,9 @@ crates/bt-app/src/storage_watch.rs	bt-app crate::storage_watch::listener_at	Ambi
 crates/bt-app/src/storage_watch.rs	bt-app crate::storage_watch::listener_at	Dynamic	now	1	
 crates/bt-app/src/storage_watch.rs	bt-app crate::storage_watch::listener_at	Dynamic	wake	1	
 crates/bt-app/src/storage_watch.rs	bt-app crate::storage_watch::lock	Ambiguous	unwrap_or_else	1	
+crates/bt-app/src/tab_activity.rs	bt-app crate::tab_activity::FileActivity::witnesses	Ambiguous	collect	1	2026-12-03: T-05-RECENT-MODEL (0.5.0 tickets row 8); Iterator::collect of an entry's two witnesses into a Vec; in-memory, no wait
+crates/bt-app/src/tab_activity.rs	bt-app crate::tab_activity::FileActivity::witnesses	Ambiguous	flatten	1	2026-12-03: T-05-RECENT-MODEL (0.5.0 tickets row 8); Iterator::flatten over an entry's two optional witnesses; in-memory, no wait
+crates/bt-app/src/tab_activity.rs	bt-app crate::tab_activity::TabActivity::activity_entries	Ambiguous	collect	1	2026-12-03: T-05-RECENT-MODEL (0.5.0 tickets row 8); Iterator::collect of the pinned entries chained before the rest; in-memory, no wait
 crates/bt-app/src/table_merge.rs	bt-app crate::table_merge::MergePass::replaced	Ambiguous	then	1	
 crates/bt-app/src/taskbar_lane.rs	bt-app crate::taskbar_lane::TaskbarLane::ask	Ambiguous	unwrap_or_else	1	
 crates/bt-app/src/taskbar_lane.rs	bt-app crate::taskbar_lane::TaskbarLane::last_request	Ambiguous	unwrap_or_else	1	
