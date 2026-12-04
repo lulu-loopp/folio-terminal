@@ -836,7 +836,7 @@ impl<'w> ImapSession<'w> {
     }
 
     /// **Log in** under TLS, with the capabilities the server listed under TLS.
-    fn log_in(
+    fn log_in_imap(
         &mut self,
         capabilities: &[String],
         credentials: &MailCredentials,
@@ -1111,7 +1111,7 @@ fn open_session<'w>(
                     ask_capabilities(&mut Wire::Secured(&mut session.wire), &tag, redactor)?
                 }
             };
-            session.log_in(&capabilities, credentials, redactor)?;
+            session.log_in_imap(&capabilities, credentials, redactor)?;
             return Ok(session);
         }
         MailSecurity::StartTls => {
@@ -1137,7 +1137,7 @@ fn open_session<'w>(
     // now (RFC 9051 §6.2.1).
     let tag = session.next_imap_tag();
     let capabilities = ask_capabilities(&mut Wire::Secured(&mut session.wire), &tag, redactor)?;
-    session.log_in(&capabilities, credentials, redactor)?;
+    session.log_in_imap(&capabilities, credentials, redactor)?;
     Ok(session)
 }
 
