@@ -2264,6 +2264,18 @@ pub fn may_remove_browser_profile(
     }
 }
 
+/// **Retire `profile`'s environment for the profile's removal.** No profile but Folio's own
+/// is opened on this platform, so there is nothing to retire: refused only for Folio's own.
+///
+/// # Errors
+///
+/// The refusal, with its reason.
+pub fn retire_browser_profile(
+    profile: &crate::BrowserProfile,
+) -> Result<(), crate::RemovalRefusal> {
+    may_remove_browser_profile(profile)
+}
+
 /// **Which environment the process has** (0.4.5 ticket 60). There is no process-wide environment
 /// on this platform, so there is nothing to move: always `0`.
 #[must_use]

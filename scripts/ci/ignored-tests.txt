@@ -56,6 +56,12 @@
 #     cannot be hosted -- no runtime, or a session DirectComposition refuses a
 #     device (session 0: a service, an ssh login; the build box's G6 run) -- each
 #     prints `SKIPPED <name>: <reason>` and does nothing (0.4.11 plan row 8).
+#     Two more open real browsers on profiles: an agent's Blank browser case by case
+#     (0.5.0 ticket 6), and two named profiles' cookies kept apart on a loopback
+#     server of the probe's own, a Blank carrying neither and leaving nothing, and a
+#     named profile's folder removed once its browser has gone (T-05-BROWSER-PROFILES,
+#     Codex review P2); both skip in session 0 the same way and are run in a desktop
+#     session (the clean Windows 11 guest).
 #
 # One is neither a probe nor a regression: it is a **writer**, like
 # the symbol sheet above it. `highlight::tests::regenerate_the_powershell_packdump`
@@ -134,6 +140,7 @@ tests::typed_input_resize_deferral_probe	run=serial
 webview::webview2_runtime_probe::a_local_page_reaches_only_its_own_folder
 webview::webview2_runtime_probe::a_parked_spare_is_hidden_and_warms_off_every_monitor
 webview::webview2_runtime_probe::an_agents_blank_browser_tells_its_endpoint_and_goes_whole_with_its_pane
+webview::webview2_runtime_probe::named_profiles_keep_their_cookies_apart_and_a_blank_leaves_nothing
 
 # T-PASTE-1: defined MSVC wmain argv consumer must be compiled separately; native acceptance
 # runs it directly with CREATE_NO_WINDOW, no clipboard, shell, keys or Folio. Pure literals run normally.
