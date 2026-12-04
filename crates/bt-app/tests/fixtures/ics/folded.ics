@@ -1,0 +1,22 @@
+BEGIN:VCALENDAR
+VERSION:2.0
+PRODID:-//Folio//Folded lines//EN
+BEGIN:VEVENT
+UID:folded-1
+DTSTART:20260310T090000Z
+DTEND:20260310T100000Z
+SUMMARY:A summary that is long enough to be folded more than once by any
+  publisher that folds at seventy-five octets
+LOCATION;ALTREP="http://example.com/room?a=b:c";X-NOTE=say ^'hi^'^nthere:Room
+	 7
+DESCRIPTION;ENCODING=QUOTED-PRINTABLE;CHARSET=UTF-8:Caf=C3=A9 =
+au lait =E2=80=94 =
+bring cups
+END:VEVENT
+BEGIN:VEVENT
+UID:folded-2
+DTSTART:20260311T090000Z
+SUMMARY:Bare line
+ feeds fold too
+END:VEVENT
+END:VCALENDAR

@@ -56,6 +56,7 @@ mod attention_ownership;
 mod attention_trace;
 mod attention_wire;
 mod attention_words;
+mod calendar_connector;
 mod card_trace;
 mod cardhint;
 mod carry_pass;
@@ -101,6 +102,7 @@ mod hang_watch;
 #[cfg(test)]
 mod headless;
 mod hex_peek;
+mod ics_reader;
 mod highlight;
 mod host_answers;
 mod i18n;
@@ -36530,8 +36532,9 @@ impl Runtime<'_, Native> {
                 let _ = proxy.send_event(AppEvent::SignInPressed);
             });
         }
-        // **And the Connectors page's door** (0.5.0 T-05-CONNECTOR-ACCOUNTS): the mail door over
-        // this account's secret store, its answers woken onto the loop. The product's alone — a
+        // **And the Connectors page's door** (0.5.0 T-05-CONNECTOR-ACCOUNTS): the mail door and
+        // the calendar door (T-05-ICS-READER) over this account's secret store, their answers
+        // woken onto the loop. The product's alone — a
         // window built for a test has no door, so no test reaches the person's secret store. The
         // store is the account's whose data folder this is and whose home the environment names
         // (on macOS its login keychain); with no home named there is no store to name, so no
@@ -36540,6 +36543,7 @@ impl Runtime<'_, Native> {
             let proxy = proxy.clone();
             connector_accounts::install_connector_door(connector_accounts::ConnectorDoor::new(
                 mail_connector::MailErrands::for_the_product(&persist::storage_dir(), &home),
+                calendar_connector::CalendarErrands::for_the_product(&persist::storage_dir(), &home),
                 move || {
                     let _ = proxy.send_event(AppEvent::ConnectorAnswered);
                 },
@@ -51443,7 +51447,14 @@ impl<B: Backend> FolioApp<B> {
         }
         self.for_each_window(|runtime| {
             if turned.form_done == Some(runtime.window_id()) {
-                runtime.window.settings.close_mail_form();
+                match turned.done_kind {
+                    Some(connector_accounts::ConnectorKind::Calendar) => {
+                        runtime.window.settings.close_calendar_form();
+                    }
+                    Some(connector_accounts::ConnectorKind::Mail) | None => {
+                        runtime.window.settings.close_mail_form();
+                    }
+                }
             }
             if runtime.refresh_chrome() {
                 runtime.present_chrome_change()

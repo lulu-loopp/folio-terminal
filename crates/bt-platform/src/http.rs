@@ -26,8 +26,10 @@
 //!    managed laptop carries are all the operating system's answers here, not
 //!    ours. A bundled root store would be a second, staler opinion about who the
 //!    user trusts.
-//! 3. **The failure mode we want is silence**, and this returns a `String` to
-//!    throw away rather than a family of typed errors nobody reads.
+//! 3. **The failure mode we want is silence**, and this returns a sentence to
+//!    throw away rather than a family of typed errors nobody reads — three
+//!    kinds since 0.5.0's calendar reader, whose *Test* has to say whether a
+//!    server answered ([`HttpsRefusal`]), and nothing finer.
 //!
 //! # What it deliberately is not
 //!
@@ -173,19 +175,26 @@ fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-/// Fetch one `https://{host}{path}` and return its body as text.
+/// Fetch one `https://{host}{path}` and return its body's bytes.
 ///
-/// `Ok` only for a `200` whose body is valid UTF-8 and within [`HttpsGet::cap`].
+/// `Ok` only for a `200` whose body arrived whole within [`HttpsGet::cap`].
 /// Every other outcome — no network, DNS failure, a proxy that refuses, an
-/// expired certificate, a `403`, a `502`, a body that is too long, a body that
-/// is not text — is an `Err` carrying a sentence for a log and nothing a caller
-/// is expected to match on.
+/// expired certificate, a `403`, a `502`, a body that is too long — is an
+/// `Err`: its kind ([`HttpsRefusal`]), which the calendar reader's *Test*
+/// matches on, and a sentence for a log, which nothing does.
+///
+/// **Bytes, not text** (0.5.0 T-05-ICS-READER): what the body is, is the
+/// caller's question. The update check reads JSON and refuses a body that is
+/// not UTF-8 itself; a calendar's body is only UTF-8 once its folded lines are
+/// joined, because a publisher may fold a line in the middle of a character
+/// (RFC 5545 §3.1).
 ///
 /// # Errors
 ///
-/// Returns the reason as a sentence whenever the body of a `200` response did
-/// not arrive whole.
-pub fn https_get(request: &HttpsGet<'_>) -> Result<String, String> {
+/// [`HttpsRefusal`] whenever the body of a `200` response did not arrive
+/// whole: its kind (the server's status, a body not taken, no answer) and a
+/// sentence for a log.
+pub fn https_get(request: &HttpsGet<'_>) -> Result<Vec<u8>, HttpsRefusal> {
     let started = Instant::now();
 
     let agent = wide(request.user_agent);
@@ -207,12 +216,14 @@ pub fn https_get(request: &HttpsGet<'_>) -> Result<String, String> {
         )
     });
     if session.0.is_null() {
-        return Err("WinHttpOpen refused a session".to_owned());
+        return Err(HttpsRefusal::NoAnswer(
+            "WinHttpOpen refused a session".to_owned(),
+        ));
     }
 
     let phase = i32::try_from(request.phase_timeout.as_millis()).unwrap_or(i32::MAX);
     unsafe { WinHttpSetTimeouts(session.0, phase, phase, phase, phase) }
-        .map_err(|error| format!("WinHttpSetTimeouts: {error}"))?;
+        .map_err(|error| HttpsRefusal::NoAnswer(format!("WinHttpSetTimeouts: {error}")))?;
 
     let connection = Handle(unsafe {
         WinHttpConnect(
@@ -223,7 +234,10 @@ pub fn https_get(request: &HttpsGet<'_>) -> Result<String, String> {
         )
     });
     if connection.0.is_null() {
-        return Err(format!("WinHttpConnect refused {}", request.host));
+        return Err(HttpsRefusal::NoAnswer(format!(
+            "WinHttpConnect refused {}",
+            request.host
+        )));
     }
 
     // `WINHTTP_FLAG_SECURE` is the whole of the TLS decision: there is no
@@ -242,16 +256,19 @@ pub fn https_get(request: &HttpsGet<'_>) -> Result<String, String> {
         )
     });
     if exchange.0.is_null() {
-        return Err(format!("WinHttpOpenRequest refused {}", request.path));
+        // Not the path: a calendar's path is its secret (0.5.0 T-05-ICS-READER).
+        return Err(HttpsRefusal::NoAnswer(
+            "WinHttpOpenRequest refused the path".to_owned(),
+        ));
     }
 
     // No headers, no body: `None` for both, and the two lengths that go with
     // them are zero. Everything this request says about itself, it says in the
     // agent string set on the session above.
     unsafe { WinHttpSendRequest(exchange.0, None, None, 0, 0, 0) }
-        .map_err(|error| format!("WinHttpSendRequest: {error}"))?;
+        .map_err(|error| HttpsRefusal::NoAnswer(format!("WinHttpSendRequest: {error}")))?;
     unsafe { WinHttpReceiveResponse(exchange.0, std::ptr::null_mut()) }
-        .map_err(|error| format!("WinHttpReceiveResponse: {error}"))?;
+        .map_err(|error| HttpsRefusal::NoAnswer(format!("WinHttpReceiveResponse: {error}")))?;
 
     let mut status: u32 = 0;
     let mut length = u32::try_from(std::mem::size_of::<u32>()).unwrap_or(4);
@@ -265,27 +282,33 @@ pub fn https_get(request: &HttpsGet<'_>) -> Result<String, String> {
             std::ptr::null_mut(),
         )
     }
-    .map_err(|error| format!("WinHttpQueryHeaders: {error}"))?;
+    .map_err(|error| HttpsRefusal::NoAnswer(format!("WinHttpQueryHeaders: {error}")))?;
     if status != 200 {
-        return Err(format!("the server answered {status}"));
+        return Err(HttpsRefusal::Status(status));
     }
 
     let mut body: Vec<u8> = Vec::new();
     loop {
         if started.elapsed() > request.budget {
-            return Err("the body did not arrive inside its budget".to_owned());
+            return Err(HttpsRefusal::NoAnswer(
+                "the body did not arrive inside its budget".to_owned(),
+            ));
         }
 
         let mut available: u32 = 0;
-        unsafe { WinHttpQueryDataAvailable(exchange.0, &raw mut available) }
-            .map_err(|error| format!("WinHttpQueryDataAvailable: {error}"))?;
+        unsafe { WinHttpQueryDataAvailable(exchange.0, &raw mut available) }.map_err(|error| {
+            HttpsRefusal::NoAnswer(format!("WinHttpQueryDataAvailable: {error}"))
+        })?;
         if available == 0 {
             break;
         }
 
         let want = usize::try_from(available).unwrap_or(usize::MAX);
         if body.len().saturating_add(want) > request.cap {
-            return Err(format!("the body is longer than {} bytes", request.cap));
+            return Err(HttpsRefusal::Body(format!(
+                "the body is longer than {} bytes",
+                request.cap
+            )));
         }
 
         let already = body.len();
@@ -299,7 +322,7 @@ pub fn https_get(request: &HttpsGet<'_>) -> Result<String, String> {
                 &raw mut read,
             )
         }
-        .map_err(|error| format!("WinHttpReadData: {error}"))?;
+        .map_err(|error| HttpsRefusal::NoAnswer(format!("WinHttpReadData: {error}")))?;
         // A short read is normal; the loop asks again. A zero read after a
         // non-zero `available` is the end of the body arriving as a surprise,
         // and truncating the buffer to it is what makes the next
@@ -310,8 +333,10 @@ pub fn https_get(request: &HttpsGet<'_>) -> Result<String, String> {
         }
     }
 
-    String::from_utf8(body).map_err(|_| "the body is not text".to_owned())
+    Ok(body)
 }
+
+pub use crate::https_refusal::HttpsRefusal;
 
 pub use crate::https_download::{
     DownloadError, DownloadMonitor, DownloadProgress, DownloadStage, Downloaded, HttpsDownload,

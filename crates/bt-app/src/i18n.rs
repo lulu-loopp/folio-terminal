@@ -3607,6 +3607,40 @@ text_entries! {
     MailOptionTls,
     /// The TLS picker: STARTTLS after the greeting. A protocol name, the same in both columns.
     MailOptionStartTls,
+    // ── Settings ▸ Connectors ▸ Calendars (0.5.0 T-05-ICS-READER) ───────────────────────────
+    //
+    // The page's own words where a mail account's say "app password" or "account"; its verbs,
+    // its notes while an errand is out and its Refused and Unreachable are the mail rows'.
+    /// The row the calendars stand under.
+    RowCalendars,
+    /// Its sentence: what the calendars are for and where their addresses are kept.
+    DescCalendars,
+    /// The row's door, which opens the calendar form.
+    CalendarAddCalendar,
+    /// The calendar form's name row's sentence.
+    DescCalendarName,
+    /// The calendar form's address row.
+    RowCalendarAddress,
+    /// Its sentence.
+    DescCalendarAddress,
+    /// What Test says: the feed was fetched and read as a calendar.
+    CalendarOutcomeReachable,
+    /// What Test says: what came back is not a calendar.
+    CalendarOutcomeNotACalendar,
+    /// The address row's line while it is not an https or webcal address.
+    CalendarRefusalAddress,
+    /// The address row's line when the store did not keep the address.
+    CalendarKeepRefused,
+    /// The address row's line when settings.json could not take the new calendar.
+    CalendarAddNotWritten,
+    /// The address row's line when every number has been handed out.
+    CalendarAddNoNumber,
+    /// A calendar's line when the store refused to delete its address.
+    CalendarNoteNotRemoved,
+    /// A calendar's line when an unfinished add turned out to have kept no address.
+    CalendarNoteNotKept,
+    /// The uninstall line under a calendar: its private address outlives Folio at the provider.
+    CleanupCalendarReset,
 }
 
 impl Text {
@@ -7176,6 +7210,59 @@ impl Text {
             ),
             Self::MailOptionTls => pick(lang, "TLS", "TLS"),
             Self::MailOptionStartTls => pick(lang, "STARTTLS", "STARTTLS"),
+            Self::RowCalendars => pick(lang, "Calendars", "日历"),
+            Self::DescCalendars => pick(
+                lang,
+                "The calendars Folio reads. Their private addresses are kept in the system's secret store.",
+                "Folio 读取的日历。私密地址保存在系统的凭据存储中。",
+            ),
+            Self::CalendarAddCalendar => pick(lang, "Add calendar…", "添加日历…"),
+            Self::DescCalendarName => pick(
+                lang,
+                "Shown in the list. The address's host when empty.",
+                "显示在日历列表中。留空时显示地址中的主机名。",
+            ),
+            Self::RowCalendarAddress => pick(lang, "ICS address", "ICS 地址"),
+            Self::DescCalendarAddress => pick(
+                lang,
+                "The calendar's private address in iCal format, https or webcal. Never shown.",
+                "日历的 iCal 格式私密地址，https 或 webcal 开头。始终不显示。",
+            ),
+            Self::CalendarOutcomeReachable => pick(lang, "Reachable", "可访问"),
+            Self::CalendarOutcomeNotACalendar => pick(lang, "Not a calendar", "不是日历"),
+            Self::CalendarRefusalAddress => pick(
+                lang,
+                "Paste an address that starts with https:// or webcal://.",
+                "请粘贴以 https:// 或 webcal:// 开头的地址。",
+            ),
+            Self::CalendarKeepRefused => pick(
+                lang,
+                "The address could not be kept. Nothing was added.",
+                "地址无法保存，日历未添加。",
+            ),
+            Self::CalendarAddNotWritten => pick(
+                lang,
+                "Settings could not be saved. Nothing was added.",
+                "设置无法保存，日历未添加。",
+            ),
+            Self::CalendarAddNoNumber => {
+                pick(lang, "No more calendars can be added.", "无法再添加日历。")
+            }
+            Self::CalendarNoteNotRemoved => pick(
+                lang,
+                "The address could not be removed, so the calendar stays.",
+                "地址无法移除，日历保留。",
+            ),
+            Self::CalendarNoteNotKept => pick(
+                lang,
+                "No address is kept. Remove the calendar and add it again.",
+                "未保存地址。移除此日历后重新添加。",
+            ),
+            Self::CleanupCalendarReset => pick(
+                lang,
+                "Its private address still opens the calendar until you reset it at the provider.",
+                "私密地址在日历服务商处重置前仍可打开此日历。",
+            ),
             Self::UpdateCardRestartMissed => {
                 pick(lang, "The restart did not happen.", "未能重启。")
             }

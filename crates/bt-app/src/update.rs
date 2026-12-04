@@ -519,7 +519,9 @@ impl Releases for GitHubReleases {
             phase_timeout: PHASE_TIMEOUT,
             budget: BUDGET,
             cap: BODY_CAP_BYTES,
-        })?;
+        })
+        .map_err(|refusal| refusal.to_string())?;
+        let body = String::from_utf8(body).map_err(|_| "the body is not text".to_owned())?;
         newest_tag(&body).ok_or_else(|| "the answer carries no version".to_owned())
     }
 }

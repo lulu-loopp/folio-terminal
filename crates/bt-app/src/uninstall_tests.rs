@@ -4731,6 +4731,7 @@ fn the_connector_secrets_go_on_every_uninstall_purge_or_not() {
                 secret_entries(
                     Lang::English,
                     &[],
+                    &[],
                     Ok(SecretsCleared {
                         items: vec![("mail:m1".to_owned(), Ok(()))],
                         left: Vec::new(),
@@ -4777,6 +4778,7 @@ fn the_secrets_row_says_each_secret_by_its_key() {
     let refused = secret_entries(
         Lang::English,
         &[],
+        &[],
         Ok(SecretsCleared {
             items: vec![(
                 mail.to_string(),
@@ -4803,12 +4805,14 @@ fn the_secrets_row_says_each_secret_by_its_key() {
         lines(secret_entries(
             Lang::English,
             &[],
+            &[],
             Ok(SecretsCleared::default())
         )),
         ["Connector secrets (per-account): not present\n"]
     );
     let unreadable = secret_entries(
         Lang::English,
+        &[],
         &[],
         Err(SecretError::Refused {
             key: None,
@@ -4857,15 +4861,28 @@ fn the_uninstall_names_each_mail_account_to_revoke() {
         account("m1", "someone@example.com", "imap.example.com"),
         account("m2", "other@example.net", "imap.example.net"),
     ];
-    settings.connectors.minted = 2;
+    // And a calendar (0.5.0 T-05-ICS-READER): named by its name and host, never its address.
+    settings.connectors.calendar = vec![bt_persist::CalendarAccountV1 {
+        id: "c3".to_owned(),
+        generation: 1,
+        name: "Team".to_owned(),
+        host: "calendar.example.com".to_owned(),
+        refresh_minutes: bt_persist::DEFAULT_CALENDAR_REFRESH_MINUTES,
+        state: bt_persist::MailAccountStateV1::Kept,
+    }];
+    settings.connectors.minted = 3;
     bt_persist::write_settings_atomic(&scope.data[0].join("settings.json"), &settings).unwrap();
-    let accounts = crate::persist::SettingsStore::peek_mail_accounts(&scope.data[0]);
-    assert_eq!(accounts, settings.connectors.mail);
+    let connectors = crate::persist::SettingsStore::peek_connectors(&scope.data[0]);
+    assert_eq!(connectors, settings.connectors);
     let said: Vec<String> = secret_entries(
         Lang::English,
-        &accounts,
+        &connectors.mail,
+        &connectors.calendar,
         Ok(SecretsCleared {
-            items: vec![("mail:m1".to_owned(), Ok(()))],
+            items: vec![
+                ("mail:m1".to_owned(), Ok(())),
+                ("calendar:c3".to_owned(), Ok(())),
+            ],
             left: Vec::new(),
         }),
     )
@@ -4879,8 +4896,13 @@ fn the_uninstall_names_each_mail_account_to_revoke() {
         said,
         [
             line("mail:m1 someone@example.com (imap.example.com)", "removed"),
+            line("calendar:c3 Team (calendar.example.com)", "removed"),
             line("someone@example.com (imap.example.com)", revoke),
             line("other@example.net (imap.example.net)", revoke),
+            line(
+                "Team (calendar.example.com)",
+                Text::CleanupCalendarReset.in_lang(Lang::English)
+            ),
         ]
     );
     let _ = fs::remove_dir_all(root);

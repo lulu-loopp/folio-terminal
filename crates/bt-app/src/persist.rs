@@ -3482,17 +3482,18 @@ impl SettingsStore {
         settings.language
     }
 
-    /// **The mail accounts `settings.json` in `directory` names**, read as
+    /// **The mail accounts and calendars `settings.json` in `directory` names**, read as
     /// [`Self::peek_language`] reads the language — read-only, nobody asked — for the uninstall's
     /// notice, which names each account whose app password the person may want to revoke at the
-    /// provider before the data folder goes (0.5.0 T-05-CONNECTOR-ACCOUNTS; MCN revision (l) §9).
+    /// provider, and each calendar whose private address they may want to reset there, before the
+    /// data folder goes (0.5.0 T-05-CONNECTOR-ACCOUNTS, T-05-ICS-READER; MCN revision (l) §9).
     /// None on every failure.
-    pub(crate) fn peek_mail_accounts(directory: &Path) -> Vec<bt_persist::MailAccountV1> {
+    pub(crate) fn peek_connectors(directory: &Path) -> bt_persist::ConnectorsV1 {
         let (settings, _) = read_settings_keeping(
             &settings_write_path(directory, SETTINGS_FILE_NAME),
             bt_persist::Keeping::Owed,
         );
-        settings.connectors.mail
+        settings.connectors
     }
 
     /// Take the sentence this store owes the reader — [`SessionStore::take_fault`]

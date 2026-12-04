@@ -37,10 +37,14 @@ pub struct HttpsGet<'a> {
 /// `bt_app::update::latest_tag` turns the `Err` into the settings row's own
 /// *could not check* state, which is a sentence a reader can act on rather than
 /// a version number that silently stopped moving.
-pub fn https_get(request: &HttpsGet<'_>) -> Result<String, String> {
+pub fn https_get(request: &HttpsGet<'_>) -> Result<Vec<u8>, HttpsRefusal> {
     let _ = request;
-    Err("this build has no HTTP stack".to_owned())
+    Err(HttpsRefusal::NoAnswer(
+        "this build has no HTTP stack".to_owned(),
+    ))
 }
+
+pub use crate::https_refusal::HttpsRefusal;
 
 pub use crate::https_download::{
     DownloadError, DownloadMonitor, DownloadProgress, DownloadStage, Downloaded, HttpsDownload,
