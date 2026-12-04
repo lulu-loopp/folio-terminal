@@ -2678,6 +2678,28 @@ impl<B: Backend> Runtime<'_, B> {
         self.open_preview_image_on(surface, path)
     }
 
+    /// **The person opened `path` onto `surface`** — the preview doors' one line
+    /// into the activity of the tab the surface belongs to (O3a's model,
+    /// T-05-RECENT-MODEL).
+    ///
+    /// The tab is the surface's own, by [`Self::preview_tab_index`]: a seat names
+    /// its tab and a floating window the tab it was torn out of, so a file opened
+    /// in a float is that tab's even while another is in front. A glance card is
+    /// a look, not an open, and is not recorded.
+    fn note_preview_open(&mut self, surface: PreviewSurface, path: &Path) {
+        let pane = match surface {
+            PreviewSurface::Seat(leaf) => Some(leaf.seat),
+            PreviewSurface::Float(_) => None,
+            PreviewSurface::Peek => return,
+        };
+        let index = self.preview_tab_index(surface);
+        self.window.tabs[index].activity.note_person_open(
+            path.to_path_buf(),
+            pane,
+            SystemTime::now(),
+        );
+    }
+
     /// The same, on a surface the caller has already chosen.
     ///
     /// **The split is what a drop needed** (P84): "a preview's centre shows it
@@ -2715,7 +2737,11 @@ impl<B: Backend> Runtime<'_, B> {
         // The buffer itself stays in the pool — it belongs to the tab, not to the
         // pane — so switching back finds it whole, and so does the view of it.
         self.leave_preview_buffer(surface);
+        let shown = path.clone();
         self.preview_pane_mut(surface).show_picture(path);
+        // The surface holds the picture now: that is the open the tab's activity
+        // is told about, and nothing before it (T-05-RECENT-MODEL).
+        self.note_preview_open(surface, &shown);
         // A new picture arrives fit to the pane. The zoom is the *view of one
         // picture* and not a setting of the surface: inheriting 250% and a pan
         // from the screenshot you were reading a moment ago would open the next
@@ -2901,7 +2927,7 @@ impl<B: Backend> Runtime<'_, B> {
                 );
             }
         };
-        match surface {
+        let admitted = match surface {
             PreviewSurface::Seat(leaf) => self.open_minted_page_on(leaf, mint),
             PreviewSurface::Float(id) => self.open_minted_page_on_float(id, mint),
             // **A glance card has no engine and never will** (§7.14a: a card's
@@ -2912,9 +2938,21 @@ impl<B: Backend> Runtime<'_, B> {
             // rather than guarded at every caller.
             PreviewSurface::Peek => {
                 self.mouse_trace(|| "open_preview_web_file leave=peek-hosts-no-engine".to_owned());
-                Ok(())
+                Ok(false)
             }
+        }?;
+        // **A page a surface admitted is a file the person opened** — only once its
+        // engine took it (T-05-RECENT-MODEL): a refusal above, a gate that said no,
+        // and a pane no engine could be seated on opened nothing, and leave the
+        // tab's activity as it was. Spelled without the verbatim prefix
+        // `canonicalize` writes, which is how every other door spells a file.
+        if admitted {
+            self.note_preview_open(
+                surface,
+                &bt_platform::handoff::strip_verbatim_prefix(&canonical),
+            );
         }
+        Ok(())
     }
 
     /// **Play the video this surface is showing** (user ruling 2026-08-28,
@@ -3076,7 +3114,19 @@ impl<B: Backend> Runtime<'_, B> {
         if let Some(path) = source_opens_as_a_page(&source) {
             return self.open_preview_web_file_on(surface, path);
         }
-        self.land_preview_source_on(surface, source, name)
+        // **A file the person opened**, recorded at this door and not at the
+        // lane below it: [`Self::land_preview_source_on`] is also how a refusal
+        // card and a page's put-back land, and neither is an open. Recorded only
+        // once the lane has landed the document on the surface: its fallible
+        // work before the landing (the unwatched files' re-read) leaves the tab's
+        // activity as it was. A source with no file behind it (a revision of one,
+        // from the git surfaces) is not a file this tab touched on the disk.
+        let file = source.file_path().map(Path::to_path_buf);
+        self.land_preview_source_on(surface, source, name)?;
+        if let Some(path) = file {
+            self.note_preview_open(surface, &path);
+        }
+        Ok(())
     }
 
     /// [`Self::open_preview_source_on`] with the fork already answered — **the
@@ -15193,11 +15243,21 @@ impl<B: Backend> Runtime<'_, B> {
     /// [`Self::open_web_page_with`] choose — which asks the tab for *its* page
     /// seat — would put a player on a pane in the corner of the tab that
     /// happened to be showing a `.html`.
-    pub(crate) fn open_minted_page_on(&mut self, leaf: LeafId, mint: webnav::Mint) -> Result<()> {
+    ///
+    /// **Answers whether the pane took the page** (T-05-RECENT-MODEL): the gate
+    /// passed and the leaf now holds a page seat that is not wearing a fault — an
+    /// engine that would not start leaves a seat with its card, which is no page
+    /// opened.
+    pub(crate) fn open_minted_page_on(&mut self, leaf: LeafId, mint: webnav::Mint) -> Result<bool> {
         let Some(url) = self.gated_minted_target(&mint) else {
-            return Ok(());
+            return Ok(false);
         };
-        self.open_web_page_on(leaf, &url, mint)
+        self.open_web_page_on(leaf, &url, mint)?;
+        Ok(self
+            .window
+            .web
+            .get(&leaf)
+            .is_some_and(|page| page.fault().is_none()))
     }
 
     /// **The URL a mint stands for, put through the door on the way out.**

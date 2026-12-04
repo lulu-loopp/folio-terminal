@@ -345,6 +345,7 @@ main.rs	shortcuts.rs	4	crate::FolioApp::a_dock_row_opens_a_window_of_its_own -> 
 main.rs	start_at_sign_in.rs	7	crate::FolioApp::register_restart_after_sign_in_moved -> crate::start_at_sign_in::restart_flags_for
 main.rs	startup.rs	2	crate::Runtime::create -> crate::startup::resume
 main.rs	storage_watch.rs	7	crate::Runtime::advance_storage_watch -> crate::storage_watch::DocumentSet::contains
+main.rs	tab_activity.rs	1	crate::assemble_tab_state -> crate::tab_activity::<TabActivity as Default>::default
 main.rs	taskbar_lane.rs	3	crate::<FolioApp as ApplicationHandler<AppEvent>>::user_event -> crate::taskbar_lane::request
 main.rs	text_field.rs	29	crate::Runtime::cancel_composition -> crate::text_field::TextField::set_preedit
 main.rs	text_scale.rs	1	crate::pane_cell_metrics -> crate::text_scale::TextScale::effective_logical_px
@@ -957,6 +958,7 @@ runtime/math.rs	seats.rs	5	crate::runtime::math::Runtime::math_hit -> crate::sea
 runtime/math.rs	seed.rs	1	crate::runtime::math::Runtime::refresh_overlay_with_formula -> crate::seed::SeedVault::entries
 runtime/math.rs	settings.rs	10	crate::runtime::math::Runtime::refresh_overlay_with_formula -> crate::settings::ProfileEditor::caret_of
 runtime/math.rs	shortcuts.rs	1	crate::runtime::math::Runtime::refresh_overlay_with_formula -> crate::shortcuts::Shortcuts::editor_rows
+runtime/math.rs	tab_activity.rs	1	crate::runtime::math::Runtime::apply_math_results -> crate::tab_activity::TabActivity::note_mention
 runtime/math.rs	text_field.rs	6	crate::runtime::math::Runtime::refresh_overlay_with_formula -> crate::text_field::TextField::composed
 runtime/math.rs	tooltip.rs	1	crate::runtime::math::Runtime::tab_surface_tip_text -> crate::tooltip::mark_tip
 runtime/math.rs	trace.rs	2	crate::runtime::math::Runtime::apply_math_results -> crate::trace::emit
@@ -1257,7 +1259,7 @@ runtime/preview.rs	pane_content.rs	2	crate::runtime::preview::surface_subject_of
 runtime/preview.rs	persist.rs	17	crate::runtime::preview::Runtime::pop_out_preview -> crate::persist::SettingsStore::loaded
 runtime/preview.rs	pins.rs	2	crate::runtime::preview::Runtime::preview_menu_items -> crate::pins::PinsStore::rows_of
 runtime/preview.rs	present_diagnostics.rs	12	crate::runtime::preview::Runtime::check_picture_freshness -> crate::present_diagnostics::progress
-runtime/preview.rs	preview.rs	253	crate::runtime::preview::Runtime::preview_buffer_on -> crate::preview::PreviewPool::get
+runtime/preview.rs	preview.rs	254	crate::runtime::preview::Runtime::preview_buffer_on -> crate::preview::PreviewPool::get
 runtime/preview.rs	preview_edit.rs	72	crate::runtime::preview::Runtime::preview_edit_paint -> crate::preview_edit::line_columns
 runtime/preview.rs	preview_live.rs	18	crate::runtime::preview::Runtime::move_preview_caret -> crate::preview_live::step_by_row
 runtime/preview.rs	preview_neighbours.rs	5	crate::runtime::preview::Runtime::preview_browse_key -> crate::preview_neighbours::key
@@ -1293,13 +1295,14 @@ runtime/preview.rs	search.rs	1	crate::runtime::preview::Runtime::preview_browse_
 runtime/preview.rs	seats.rs	98	crate::runtime::preview::build_preview_text_body -> crate::seats::PreviewMonoGeometry::line_rect
 runtime/preview.rs	settings.rs	4	crate::runtime::preview::Runtime::apply_image_pick_result -> crate::settings::SettingsPanel::editor
 runtime/preview.rs	settling.rs	6	crate::runtime::preview::Runtime::advance_strip_animation -> crate::settling::Crossfade::drawn
+runtime/preview.rs	tab_activity.rs	1	crate::runtime::preview::Runtime::note_preview_open -> crate::tab_activity::TabActivity::note_person_open
 runtime/preview.rs	table_block.rs	2	crate::runtime::preview::Runtime::build_table_block -> crate::table_block::build
 runtime/preview.rs	text_field.rs	1	crate::runtime::preview::Runtime::apply_image_pick_result -> crate::text_field::TextField::holding
 runtime/preview.rs	tooltip.rs	1	crate::runtime::preview::Runtime::preview_rail_tip_anchors -> crate::tooltip::TooltipAnchors::push
 runtime/preview.rs	trace.rs	5	crate::runtime::preview::Runtime::build_preview_body_in -> crate::trace::emit
 runtime/preview.rs	video_seat.rs	85	crate::runtime::preview::Runtime::click_video_picture -> crate::video_seat::VideoSeats::get
 runtime/preview.rs	web_thumb.rs	2	crate::runtime::preview::Runtime::collect_page_pictures -> crate::web_thumb::PageShrinker::collect
-runtime/preview.rs	webhost.rs	9	crate::runtime::preview::Runtime::dress_preview_foot -> crate::webhost::WebSeat::page
+runtime/preview.rs	webhost.rs	10	crate::runtime::preview::Runtime::dress_preview_foot -> crate::webhost::WebSeat::page
 runtime/preview.rs	webnav.rs	15	crate::runtime::preview::Runtime::gated_minted_target -> crate::webnav::Mint::target
 runtime/preview.rs	window_seam.rs	105	crate::runtime::preview::Runtime::dress_preview_rail -> crate::window_seam::<WindowRenderer as Glass>::measure_chrome_text
 runtime/profiles.rs	cli.rs	1	crate::runtime::profiles::Runtime::launch_profile -> crate::cli::resolve

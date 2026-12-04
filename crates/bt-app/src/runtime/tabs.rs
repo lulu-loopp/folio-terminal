@@ -5668,6 +5668,10 @@ pub(crate) fn tab_surface(focus_column: bool, layout: seats::TabLayoutMode) -> T
 mod life_tests;
 
 #[cfg(test)]
+#[path = "activity_tests.rs"]
+mod activity_tests;
+
+#[cfg(test)]
 mod birth_death_tests {
     use super::*;
     use crate::lane::Hold;

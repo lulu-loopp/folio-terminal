@@ -1863,6 +1863,8 @@ ShellSession	wake	crate::FolioApp::transfer_tab	read	2
 ShellSession	wake	crate::finish_leaf_birth	write	1
 ShellSession	wake	crate::runtime::tabs::Runtime::reap_exited_tabs	read	1
 ShellSession	wake	crate::runtime::tabs::keep_face	write	1
+TabState	activity	crate::runtime::math::Runtime::apply_math_results	write	1
+TabState	activity	crate::runtime::preview::Runtime::note_preview_open	write	1
 TabState	animation_epoch	crate::TabState::animation_elapsed	read	1
 TabState	carried_environment	crate::runtime::panes::Runtime::split_seat	read	1
 TabState	carried_environment	crate::runtime::tabs::Runtime::duplicate_tab	read	1
@@ -5844,7 +5846,7 @@ WindowRuntime	tabs	crate::runtime::math::Runtime::apply_display_formulas	access	
 WindowRuntime	tabs	crate::runtime::math::Runtime::apply_foreground_program_results	access	1
 WindowRuntime	tabs	crate::runtime::math::Runtime::apply_foreground_program_results	read	1
 WindowRuntime	tabs	crate::runtime::math::Runtime::apply_inline_formulas	access	1
-WindowRuntime	tabs	crate::runtime::math::Runtime::apply_math_results	access	6
+WindowRuntime	tabs	crate::runtime::math::Runtime::apply_math_results	access	7
 WindowRuntime	tabs	crate::runtime::math::Runtime::apply_math_results	membership	5
 WindowRuntime	tabs	crate::runtime::math::Runtime::apply_math_results	read	3
 WindowRuntime	tabs	crate::runtime::math::Runtime::math_toggle_faces	read	1
@@ -5939,6 +5941,7 @@ WindowRuntime	tabs	crate::runtime::preview::Runtime::keep_what_the_systems_end_d
 WindowRuntime	tabs	crate::runtime::preview::Runtime::land_preview_source_on	access	1
 WindowRuntime	tabs	crate::runtime::preview::Runtime::leave_preview_buffer_in	access	2
 WindowRuntime	tabs	crate::runtime::preview::Runtime::leave_preview_buffer_in	read	1
+WindowRuntime	tabs	crate::runtime::preview::Runtime::note_preview_open	access	1
 WindowRuntime	tabs	crate::runtime::preview::Runtime::pop_out_preview	access	2
 WindowRuntime	tabs	crate::runtime::preview::Runtime::pop_out_preview	read	1
 WindowRuntime	tabs	crate::runtime::preview::Runtime::present_retained_picture	read	4
@@ -6290,6 +6293,7 @@ WindowRuntime	web	crate::runtime::panes::Runtime::dock_the_page_of	write	3
 WindowRuntime	web	crate::runtime::panes::Runtime::rail_page	read	1
 WindowRuntime	web	crate::runtime::panes::Runtime::refresh_focus_thumbnails	read	1
 WindowRuntime	web	crate::runtime::preview::Runtime::copy_preview_address	read	1
+WindowRuntime	web	crate::runtime::preview::Runtime::open_minted_page_on	read	1
 WindowRuntime	web	crate::runtime::preview::Runtime::pop_out_preview	read	1
 WindowRuntime	web	crate::runtime::preview::Runtime::refresh_preview_file	access	1
 WindowRuntime	web	crate::runtime::preview::Runtime::refresh_preview_file	read	1
