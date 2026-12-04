@@ -14,7 +14,7 @@ use crate::{LeafId, SeatId, SessionRegistry, TabId};
 
 const PIPE: &str = r"\\.\pipe\folio-tool-test";
 
-fn pane() -> LeafId {
+fn tool_test_pane() -> LeafId {
     LeafId {
         tab: TabId(1),
         seat: SeatId(1),
@@ -22,7 +22,7 @@ fn pane() -> LeafId {
 }
 
 /// A session of `registry` with a child reserved from `credentials`.
-fn reserve(
+fn reserve_tool_child(
     registry: &mut SessionRegistry,
     session: Option<SessionId>,
     credentials: &ChildCredentials,
@@ -43,7 +43,7 @@ fn reserve(
         .expect("reserved")
 }
 
-fn told(variables: &bt_pty::PaneVariables, name: &str) -> Option<Option<OsString>> {
+fn told_variable(variables: &bt_pty::PaneVariables, name: &str) -> Option<Option<OsString>> {
     variables
         .iter()
         .find(|(said, _)| said == name)
@@ -56,19 +56,19 @@ fn told(variables: &bt_pty::PaneVariables, name: &str) -> Option<Option<OsString
 fn a_tool_enabled_child_is_told_a_credential_its_registry_resolves() {
     let mut registry = fixture_registry();
     let credentials = mint_child_credentials(Some(PIPE));
-    let token = reserve(&mut registry, None, &credentials);
+    let token = reserve_tool_child(&mut registry, None, &credentials);
     let variables = crate::child_pane_environment(
         None,
-        pane(),
+        tool_test_pane(),
         &registry,
         &token,
         credentials.told_tool.as_ref(),
     );
-    let said = told(&variables, TOOL_CAP_VARIABLE)
+    let said = told_variable(&variables, TOOL_CAP_VARIABLE)
         .flatten()
         .expect("the credential is said");
     assert_eq!(
-        told(&variables, TOOL_PIPE_VARIABLE),
+        told_variable(&variables, TOOL_PIPE_VARIABLE),
         Some(Some(OsString::from(PIPE))),
         "the pipe beside it, whatever the attention endpoint is"
     );
@@ -92,16 +92,16 @@ fn without_a_tool_endpoint_both_names_are_taken_off() {
     let mut registry = fixture_registry();
     let credentials = mint_child_credentials(None);
     assert_eq!(credentials.fresh.tool, None);
-    let token = reserve(&mut registry, None, &credentials);
+    let token = reserve_tool_child(&mut registry, None, &credentials);
     let variables = crate::child_pane_environment(
         None,
-        pane(),
+        tool_test_pane(),
         &registry,
         &token,
         credentials.told_tool.as_ref(),
     );
-    assert_eq!(told(&variables, TOOL_CAP_VARIABLE), Some(None));
-    assert_eq!(told(&variables, TOOL_PIPE_VARIABLE), Some(None));
+    assert_eq!(told_variable(&variables, TOOL_CAP_VARIABLE), Some(None));
+    assert_eq!(told_variable(&variables, TOOL_PIPE_VARIABLE), Some(None));
     let _ = registry.abort_child(token);
 }
 
@@ -111,7 +111,7 @@ fn without_a_tool_endpoint_both_names_are_taken_off() {
 fn the_attention_capability_presented_as_a_tool_credential_names_nothing() {
     let mut registry = fixture_registry();
     let credentials = mint_child_credentials(Some(PIPE));
-    let token = reserve(&mut registry, None, &credentials);
+    let token = reserve_tool_child(&mut registry, None, &credentials);
     let attention: AttentionCap = registry.attention_of(&token).expect("minted");
     let as_tool = ToolCap::parse(&attention.to_string()).expect("same spelling");
     assert_eq!(registry.by_tool(verifier_of(as_tool)), None);
@@ -124,14 +124,14 @@ fn the_attention_capability_presented_as_a_tool_credential_names_nothing() {
 fn a_restart_mints_a_new_credential_and_refuses_the_old() {
     let mut registry = fixture_registry();
     let first = mint_child_credentials(Some(PIPE));
-    let token = reserve(&mut registry, None, &first);
+    let token = reserve_tool_child(&mut registry, None, &first);
     let session = token.session();
     registry
         .commit_child(token, ChildLanding::Running)
         .expect("committed");
     let second = mint_child_credentials(Some(PIPE));
     assert_ne!(first.fresh.tool, second.fresh.tool);
-    let token = reserve(&mut registry, Some(session), &second);
+    let token = reserve_tool_child(&mut registry, Some(session), &second);
     registry
         .commit_child(token, ChildLanding::Running)
         .expect("committed");
