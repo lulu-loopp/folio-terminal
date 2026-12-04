@@ -661,24 +661,30 @@ fn every_override_variable_of_the_table_is_named_once() {
     }
 }
 
-/// RED (brief plant: keep an override variable) — **every override variable is
-/// removed**: each is set first (on Windows, where they are cleared), so one the
-/// clearing keeps is still there to be seen. Nothing in this binary's ordinary run
-/// creates an environment, so no other test reads them in between.
 #[test]
 fn clearing_the_overrides_is_what_every_creation_waits_for() {
-    if cfg!(windows) {
-        for name in WEBVIEW2_OVERRIDE_VARIABLES {
-            // SAFETY: the variables only a WebView2 creation reads, and no test of this
-            // binary's ordinary run creates one; nothing holds a pointer into the block.
-            unsafe { std::env::set_var(name, "inherited") };
-        }
-    }
     clear_webview2_overrides();
     assert!(webview2_overrides_cleared());
     for name in WEBVIEW2_OVERRIDE_VARIABLES {
         assert!(std::env::var_os(name).is_none(), "{name} is still set");
     }
+}
+
+/// RED (brief plant: keep an override variable) — **the clearing removes every
+/// override variable** of the table, each once: watched through the list walk the
+/// clearing applies to the process environment, which a test does not write.
+///
+/// Run on macOS too: `cargo test -p bt-platform browser_environment::tests::the_clearing_removes_every_override_variable`.
+#[test]
+fn the_clearing_removes_every_override_variable() {
+    let mut set: BTreeSet<&str> = WEBVIEW2_OVERRIDE_VARIABLES.into_iter().collect();
+    let mut removed = 0;
+    remove_overrides(&mut |name| {
+        assert!(set.remove(name), "{name} removed twice or not in the table");
+        removed += 1;
+    });
+    assert!(set.is_empty(), "kept: {set:?}");
+    assert_eq!(removed, WEBVIEW2_OVERRIDE_VARIABLES.len());
 }
 
 // ── Policies ────────────────────────────────────────────────────────────────

@@ -1091,7 +1091,7 @@ static OVERRIDES_CLEARED: std::sync::atomic::AtomicBool = std::sync::atomic::Ato
 pub fn clear_webview2_overrides() {
     #[cfg(windows)]
     {
-        for name in WEBVIEW2_OVERRIDE_VARIABLES {
+        remove_overrides(&mut |name| {
             // SAFETY: on Windows the process environment is the PEB's block, which
             // `SetEnvironmentVariableW` updates under the loader's lock, and the standard
             // library takes its own environment lock around the call; nothing in this
@@ -1099,8 +1099,18 @@ pub fn clear_webview2_overrides() {
             // before the window thread or any worker exists, and by a test host before it
             // creates its first environment.
             unsafe { std::env::remove_var(name) };
-        }
+        });
         OVERRIDES_CLEARED.store(true, std::sync::atomic::Ordering::Release);
+    }
+}
+
+/// **Every override variable, handed to `remove`** — the clearing's one list walk,
+/// apart from the process environment it is applied to, so a test can watch which
+/// names it removes without writing the environment of a process its siblings share.
+#[cfg(any(windows, test))]
+fn remove_overrides(remove: &mut dyn FnMut(&'static str)) {
+    for name in WEBVIEW2_OVERRIDE_VARIABLES {
+        remove(name);
     }
 }
 
