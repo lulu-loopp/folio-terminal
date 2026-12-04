@@ -57,7 +57,7 @@
 
 | 文件 | 说明 |
 | --- | --- |
-| `folio-0.4.11-windows-x64-unsigned.zip` | 十个归属文件，打包在一个文件夹中 — `sha256:<ZIP_SHA256>` |
+| `folio-0.4.11-windows-x64-unsigned.zip` | 十个归属文件，打包在一个文件夹中 — `sha256:a025e0533154eabc21f495b60443a0a425f2be2a0e3b53e2392cbb46be031c34` |
 | `folio-windows-x64.zip` | 同一份压缩包，名称在各版本间固定不变 — 同一个 `sha256` |
 | `SHA256SUMS.txt` | 压缩包两个名称和物料清单的哈希，格式为 `sha256sum -c` 可读 |
 | `folio-0.4.11.cdx.json` | CycloneDX 物料清单 |
@@ -93,7 +93,7 @@ sha256sum -c SHA256SUMS.txt
 
 | 文件 | 说明 |
 | --- | --- |
-| `Folio-0.4.11-macos-arm64.dmg` | 应用程序，已签名并经过 Apple 公证 — `sha256:<DMG_SHA256>` |
+| `Folio-0.4.11-macos-arm64.dmg` | 应用程序，已签名并经过 Apple 公证 — `sha256:84887269236e67d3e0c11e4f104a48d84662fd1b17aa40f264a05f14c29453d1` |
 | `Folio-macos-arm64.dmg` | 同一个磁盘映像，名称在各版本间固定不变 — 同一个 `sha256` |
 | `SHA256SUMS-macos.txt` | 磁盘映像两个名称的哈希，格式为 `shasum -c` 可读 |
 

@@ -1,6 +1,6 @@
 cask "folio" do
-  version "0.4.10"
-  sha256 "920b9ab3c17213043f34f3190ff63c30310fb0cd2f6d18039c948a11b50611ee"
+  version "0.4.11"
+  sha256 "84887269236e67d3e0c11e4f104a48d84662fd1b17aa40f264a05f14c29453d1"
 
   url "https://github.com/lulu-loopp/folio-terminal/releases/download/v#{version}-preview/Folio-#{version}-macos-arm64.dmg"
   name "Folio"

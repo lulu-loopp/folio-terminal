@@ -62,6 +62,10 @@ enum Remover {
     /// The switch's sign-in entry (0.4.10 plan row 22a): `HKCU\...\Run\Folio` and Windows' own
     /// Startup-apps switch of the same name.
     StartAtSignIn,
+    /// **The connectors' secrets** (0.5.0 ticket T-05-SECRET-STORE; MCN §9): every value of
+    /// `bt_platform::secret_store` — the DPAPI blobs in the data folder's `secrets` on Windows,
+    /// the Keychain items of Folio's service on macOS — removed on every run, `--purge` or not.
+    Secrets,
     Absent,
     RecoverySnapshots,
     RuntimeClaims,
@@ -283,6 +287,23 @@ const INVENTORY: &[Mark] = &[
         remover: Remover::Absent,
         writer: "../bt-platform/src/hotkey.rs:register (process lifetime)",
         carry: &[CarryRule::Process { held: None }],
+    },
+    // The connectors' secrets (0.5.0 ticket T-05-SECRET-STORE; MCN §9): removed by every run of
+    // the door, with or without `--purge` — a token left behind is worse than a sign-in lost.
+    // The account's, not a copy's: the data folder every copy shares holds the Windows blobs, and
+    // the Keychain matches the signature, not the path.
+    Mark {
+        name: "Connector secrets",
+        says: Text::CleanupMarkSecrets,
+        kind: Kind::PerAccount,
+        remover: Remover::Secrets,
+        writer: "../bt-platform/src/secret_store.rs:SecretStore::store_secret",
+        // Found by its key in the store every copy of the account shares, and read by the one
+        // reader every build has; no start writes it, so no trial writer holds it.
+        carry: &[CarryRule::Document {
+            readers: &["../bt-platform/src/secret_store.rs:SecretStore::fetch_secret"],
+            writers: &[],
+        }],
     },
     Mark {
         name: "Roaming data",
@@ -1300,9 +1321,11 @@ fn execute_over<T>(
                     ));
                 }
             }
-            Remover::Explorer | Remover::Toast | Remover::Entrance | Remover::StartAtSignIn => {
-                entries.extend(system(mark.remover))
-            }
+            Remover::Explorer
+            | Remover::Toast
+            | Remover::Entrance
+            | Remover::StartAtSignIn
+            | Remover::Secrets => entries.extend(system(mark.remover)),
             Remover::UpdateEntrances => {
                 entries.extend(update_entrances(&label, scope.launch_agents.as_deref()));
             }
@@ -1768,6 +1791,57 @@ fn system_remove(worker: &WorkerCtx, remover: Remover, exe: &Path, lang: Lang) -
     }
 }
 
+/// **The connector secrets' row, run**: the store of the data folder `data` cleared on the door's
+/// worker (`bt_platform::secret_store::SecretStore::clear_secrets`), said by [`secret_entries`].
+fn secret_entries_in(worker: &WorkerCtx, data: &Path, lang: Lang) -> Vec<Entry> {
+    secret_entries(
+        lang,
+        bt_platform::secret_store::SecretStore::for_data_folder(data).clear_secrets(worker),
+    )
+}
+
+/// **The connector secrets' row** (0.5.0 ticket T-05-SECRET-STORE): one line per secret the
+/// store held, named by its key — never its value — with what came of its removal; what stood
+/// in the store's folder and is not the store's, left and said; or the row's `not present`.
+fn secret_entries(
+    lang: Lang,
+    cleared: Result<
+        bt_platform::secret_store::SecretsCleared,
+        bt_platform::secret_store::SecretError,
+    >,
+) -> Vec<Entry> {
+    let label = label(mark_of(Remover::Secrets), lang);
+    let cleared = match cleared {
+        Ok(cleared) => cleared,
+        Err(error) => {
+            return vec![Entry::new(
+                label,
+                Fate::Refused(Why::Other(error.to_string())),
+            )];
+        }
+    };
+    let mut entries: Vec<Entry> = cleared
+        .items
+        .into_iter()
+        .map(|(name, removed)| {
+            Entry::new(
+                format!("{label}: {name}"),
+                removed.map_or_else(
+                    |error| Fate::Refused(Why::Other(error.to_string())),
+                    |()| Fate::Removed,
+                ),
+            )
+        })
+        .collect();
+    if !cleared.left.is_empty() {
+        entries.push(Entry::new(&label, Fate::LeftNotOurs(cleared.left)));
+    }
+    if entries.is_empty() {
+        entries.push(Entry::new(label, Fate::Absent));
+    }
+    entries
+}
+
 /// **The sign-in entry's row** (0.4.10 plan row 22a): the switch's `Run\Folio` value, removed with
 /// Windows' own Startup-apps switch of its name when it names this copy or a program that is gone
 /// (`start_at_sign_in::uninstall_sign_in_in`); another copy's is left and said, another program's
@@ -1923,6 +1997,8 @@ fn run_within(worker: &WorkerCtx, door: crate::cli::UninstallDoor) -> i32 {
             let system = |scope: &Scope, remover| {
                 if scope.sandbox.is_some() {
                     vec![Entry::new(format!("{remover:?} (sandbox)"), Fate::Absent)]
+                } else if remover == Remover::Secrets {
+                    secret_entries_in(worker, &scope.data[0], scope.lang)
                 } else if remover == Remover::UpdateHome {
                     // The recorded update homes, beside this copy's own (row 68e).
                     recorded_update_homes(

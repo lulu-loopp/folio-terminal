@@ -431,6 +431,7 @@ text_entries! {
     CleanupMarkServicesEntry,
     CleanupMarkNotificationPermission,
     CleanupMarkUpdateJournal,
+    CleanupMarkSecrets,
     CleanupKindPerCopy,
     CleanupKindPerAccount,
     CleanupKindData,
@@ -5811,6 +5812,11 @@ impl Text {
                 pick(lang, "Notification permission", "通知权限")
             }
             Self::CleanupMarkUpdateJournal => pick(lang, "Update journal", "更新事务记录"),
+            // The uninstall inventory's row for the connectors' secrets (0.5.0 ticket
+            // T-05-SECRET-STORE); the Chinese is owed (`CHINESE_PENDING`) and stands on the
+            // English.
+            // zh: pending T-05-SECRET-STORE
+            Self::CleanupMarkSecrets => pick(lang, "Connector secrets", "Connector secrets"),
             Self::CleanupKindPerCopy => pick(lang, "per-copy", "按副本"),
             Self::CleanupKindPerAccount => pick(lang, "per-account", "按账户"),
             Self::CleanupKindData => pick(lang, "data", "数据"),
@@ -7252,7 +7258,16 @@ impl Text {
     /// The entries whose Chinese is owed, by column: the English stands in both until the
     /// Chinese pass writes it.
     #[cfg(test)]
-    const CHINESE_PENDING: &'static [(Self, HostPlatform)] = &[];
+    const CHINESE_PENDING: &'static [(Self, HostPlatform)] = &{
+        use HostPlatform::{MacOs, OtherUnix, Windows};
+        // The uninstall inventory's row for the connectors' secrets (0.5.0 ticket
+        // T-05-SECRET-STORE).
+        [
+            (Text::CleanupMarkSecrets, Windows),
+            (Text::CleanupMarkSecrets, MacOs),
+            (Text::CleanupMarkSecrets, OtherUnix),
+        ]
+    };
 }
 
 // ── the strings that carry a value ─────────────────────────────────────────
