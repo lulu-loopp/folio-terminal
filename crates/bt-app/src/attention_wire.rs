@@ -129,10 +129,12 @@ pub(crate) struct Message {
     /// ([`ran_in_the_interactive_client`]), and crossing as `"another_client": true`. Such a turn
     /// end is no step of the pane's agent's turns ([`asks_of`]).
     pub another_client: bool,
-    /// **The session that ended, and whose act its end was** (0.4.11 plan row 19): only on a
-    /// session end whose payload named a well-formed session and gave a reason its row declares
-    /// ([`attention_map::Edge::End`]), crossing as `"ended": {"how": "left"|"moved", "id": …}`.
-    /// `None` for every other line, an end for a reason nobody declared among them.
+    /// **The session that ended, and whose act its end was** (0.4.11 plan row 19): on a session
+    /// end whose payload named a well-formed session ([`attention_map::Edge::End`]), crossing as
+    /// `"ended": {"how": "left"|"moved", "id": …}`. `how` is there only for a reason its row
+    /// declares; an end for any other reason, or for none, still names its session (`"ended":
+    /// {"id": …}`), so a foreign agent's end is never taken for the pane's run's (A4; the
+    /// session-identity note's §2.9). `None` for every other line.
     pub ended: Option<EndedSession>,
     /// **The shell command the call ran in** (C1; the session-identity note's §2.6): the number
     /// the pane's shell integration exported to that command as [`COMMAND_VARIABLE`], which the
@@ -153,7 +155,9 @@ pub(crate) struct Message {
 /// **One session's end, as the verb read it** ([`Message::ended`]).
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct EndedSession {
-    pub how: attention_map::SessionEnded,
+    /// Whose act the end was, when the payload gave a reason its row declares; `None` for an end
+    /// nothing says a person chose, which ends no run ([`attention_map::SessionStep::EndedUnsaid`]).
+    pub how: Option<attention_map::SessionEnded>,
     /// The session that ended: the vendor's id, UUID-shaped
     /// ([`bt_persist::resume_id_is_well_formed`]), so a pane clears only the record it names.
     pub id: String,
@@ -197,7 +201,9 @@ impl Message {
         }
         if let Some(ended) = &self.ended {
             let mut session = serde_json::Map::new();
-            session.insert("how".to_owned(), ended.how.word().into());
+            if let Some(how) = ended.how {
+                session.insert("how".to_owned(), how.word().into());
+            }
             session.insert("id".to_owned(), ended.id.clone().into());
             value.insert("ended".to_owned(), serde_json::Value::Object(session));
         }
@@ -308,8 +314,12 @@ impl Message {
                 if !bt_persist::resume_id_is_well_formed(id) {
                     return None;
                 }
+                let how = match session.get("how") {
+                    None => None,
+                    Some(how) => Some(attention_map::SessionEnded::of_word(how.as_str()?)?),
+                };
                 Some(EndedSession {
-                    how: attention_map::SessionEnded::of_word(session.get("how")?.as_str()?)?,
+                    how,
                     id: id.to_owned(),
                 })
             }
@@ -582,12 +592,12 @@ pub(crate) fn asks_of(
             .edge
         {
             attention_map::Edge::Start { .. } => attention_map::SessionStep::Started,
-            attention_map::Edge::End { .. } => message
-                .ended
-                .as_ref()
-                .map_or(attention_map::SessionStep::EndedUnsaid, |ended| {
-                    attention_map::SessionStep::Ended(ended.how)
-                }),
+            attention_map::Edge::End { .. } => {
+                message.ended.as_ref().and_then(|ended| ended.how).map_or(
+                    attention_map::SessionStep::EndedUnsaid,
+                    attention_map::SessionStep::Ended,
+                )
+            }
         }),
     }
 }
@@ -921,8 +931,12 @@ fn a_nested_start(family: &str, event: &str, payload: Option<&serde_json::Value>
 }
 
 /// **The session an end names and whose act it was**, or `None` at every step: an edge that is no
-/// end, no payload, a field missing or not a string, an id that is not UUID-shaped, or a reason
-/// the row does not declare — the system's end says `other`, which no row declares.
+/// end, no payload, an id field missing or not a string, an id that is not UUID-shaped.
+///
+/// Whose act it was is read apart from the id: a reason the row does not declare (the system's
+/// end says `other`, which no row declares), or no reason at all, leaves `how` empty and the id
+/// standing. The id is what keeps a foreign agent's end off the pane's run's waits (A4); the
+/// reason only decides whether the end may end a run.
 #[must_use]
 fn session_ended(
     edge: attention_map::Edge,
@@ -938,14 +952,18 @@ fn session_ended(
         return None;
     };
     let payload = payload?;
-    let reason = payload.get(reason)?.as_str()?;
-    let how = if left.contains(&reason) {
-        attention_map::SessionEnded::Left
-    } else if moved.contains(&reason) {
-        attention_map::SessionEnded::Moved
-    } else {
-        return None;
-    };
+    let how = payload
+        .get(reason)
+        .and_then(serde_json::Value::as_str)
+        .and_then(|reason| {
+            if left.contains(&reason) {
+                Some(attention_map::SessionEnded::Left)
+            } else if moved.contains(&reason) {
+                Some(attention_map::SessionEnded::Moved)
+            } else {
+                None
+            }
+        });
     let id = payload.get(id)?.as_str()?;
     bt_persist::resume_id_is_well_formed(id).then(|| EndedSession {
         how,
@@ -2278,8 +2296,8 @@ mod tests {
                     .ended
                     .as_ref()
                     .map(|ended| (ended.how, ended.id.as_str())),
-                how.map(|how| (how, SESSION)),
-                "{reason}"
+                Some((how, SESSION)),
+                "an end names its session whatever its reason: {reason}"
             );
             assert_eq!(
                 message.resume, None,
@@ -2299,6 +2317,22 @@ mod tests {
                 "{reason}"
             );
         }
+        // An end that gives no reason at all still names its session, and says nobody's act.
+        let reasonless =
+            serde_json::json!({ "session_id": SESSION, "hook_event_name": "SessionEnd" });
+        let message = message_for("c".to_owned(), CLAUDE_CODE, "SessionEnd", Some(&reasonless));
+        assert_eq!(
+            message.ended,
+            Some(EndedSession {
+                how: None,
+                id: SESSION.to_owned(),
+            })
+        );
+        assert_eq!(
+            asks_of(&[], &message, crate::attention::WaitOwner::Pane).session,
+            Some(attention_map::SessionStep::EndedUnsaid)
+        );
+        assert_eq!(Message::decode(&message.encode()), Some(message));
         // An end that names no well-formed session, and an end read with no payload (a hook an
         // earlier Folio wrote), say nobody's act.
         let unnamed = serde_json::json!({ "session_id": "--all", "reason": "prompt_input_exit" });
@@ -2331,6 +2365,10 @@ mod tests {
         assert!(
             Message::decode(&line(&format!(r#"{{"how":"left","id":"{SESSION}"}}"#))).is_some(),
             "the well-formed one, for contrast"
+        );
+        assert!(
+            Message::decode(&line(&format!(r#"{{"id":"{SESSION}"}}"#))).is_some(),
+            "an end that says nobody's act still names its session"
         );
         for bad in [
             r#"{"how":"left"}"#.to_owned(),

@@ -1000,6 +1000,12 @@ does not prove an old path is gone, so the A3b brief lists the deleted items.
     refused restore builds the pane `New`. A `Rebuild` or `Successor` already
     has its session and never reads the seed's. A restored resume brings back
     its session and its record, and no run, connection or wait.
+55. Decided by A4 (fix round, review T-05-05C item 1): a session end names its
+    conversation whatever its reason. The verb reads the end's id apart from its
+    reason: `ended` crosses as `{"id": …}` with `how` only for a reason the row
+    declares, so an end for `other` or for no reason is `EndedUnsaid` (it ends no
+    run) and still names the conversation its line's owner is judged by. A
+    foreign agent's end of any reason clears only the pane's waits.
 
 ## 8. Architecture impact
 

@@ -1429,46 +1429,77 @@ fn deadline_of(tabs: &[TabState], seat: SeatId) -> Option<Instant> {
 /// conversation's `SessionEnd` arrives on the pane's capability — an agent a command inside it
 /// started, which left. Through the verb's reading of each payload and the window's delivery, the
 /// end is the pane's line and not the run's, so it clears the pane's waits and the run's wait
-/// stands, with its ten minutes.
+/// stands, with its ten minutes, and the run with it — whether the end gave a reason its row
+/// declares (`prompt_input_exit`), one no row declares (`other`, the system's), or none at all: the
+/// reason decides only whether an end may end a run, never whose the end is (review T-05-05C
+/// item 1).
 ///
 /// MUTATION: drop the owner test from `strong_clear`'s `removes` (`bt-workbench`; the report's
-/// plant 1) and the foreign end takes the run's wait.
+/// plant 1) and the foreign end takes the run's wait; have `session_ended` read the id only for a
+/// declared reason (plant 6) and the `other` and reasonless ends take it.
 #[test]
 fn a_foreign_agents_end_leaves_the_runs_wait_standing() {
-    let (mut tabs, seat, capability) = a_claude_pane(None);
-    let _ = claude_says(
-        &mut tabs,
-        &capability,
-        "SessionStart",
-        &session_start(SESSION, "startup"),
-    );
-    let _ = claude_says(
-        &mut tabs,
-        &capability,
-        "PermissionRequest",
-        &permission_request(SESSION),
-    );
-    let asking = crate::test_support::attended_state(&tabs[0].sessions[&seat]);
-    assert_ne!(
-        asking,
-        attention::State::Idle,
-        "the fixture's own precondition: the run asks"
-    );
-    let _ = claude_says(
-        &mut tabs,
-        &capability,
-        "SessionEnd",
-        &session_end(NEXT_SESSION, "prompt_input_exit"),
-    );
-    assert_eq!(
-        crate::test_support::attended_state(&tabs[0].sessions[&seat]),
-        asking,
-        "another conversation's end is not the run's: its wait stands"
-    );
-    assert!(
-        deadline_of(&tabs, seat).is_some(),
-        "and so do its ten minutes"
-    );
+    let mut reasonless = session_end(NEXT_SESSION, "");
+    reasonless
+        .as_object_mut()
+        .expect("a payload is an object")
+        .remove("reason");
+    for (case, end) in [
+        (
+            "a declared reason",
+            session_end(NEXT_SESSION, "prompt_input_exit"),
+        ),
+        (
+            "a reason no row declares",
+            session_end(NEXT_SESSION, "other"),
+        ),
+        ("no reason", reasonless),
+    ] {
+        let (mut tabs, seat, capability) = a_claude_pane(None);
+        let _ = claude_says(
+            &mut tabs,
+            &capability,
+            "SessionStart",
+            &session_start(SESSION, "startup"),
+        );
+        let _ = claude_says(
+            &mut tabs,
+            &capability,
+            "PermissionRequest",
+            &permission_request(SESSION),
+        );
+        let asking = crate::test_support::attended_state(&tabs[0].sessions[&seat]);
+        assert_ne!(
+            asking,
+            attention::State::Idle,
+            "{case}: the fixture's own precondition: the run asks"
+        );
+        let run = crate::test_support::attended_run(&tabs[0].sessions[&seat]);
+        assert!(
+            run.is_some(),
+            "{case}: the fixture's own precondition: a run is open"
+        );
+        let _ = claude_says(&mut tabs, &capability, "SessionEnd", &end);
+        assert_eq!(
+            crate::test_support::attended_state(&tabs[0].sessions[&seat]),
+            asking,
+            "{case}: another conversation's end is not the run's: its wait stands"
+        );
+        assert!(
+            deadline_of(&tabs, seat).is_some(),
+            "{case}: and so do its ten minutes"
+        );
+        assert_eq!(
+            crate::test_support::attended_run(&tabs[0].sessions[&seat]),
+            run,
+            "{case}: and the run itself"
+        );
+        assert_eq!(
+            record_of(&tabs, seat),
+            Some(claude_record()),
+            "{case}: and its record"
+        );
+    }
 }
 
 /// RED (A4; §5 case 22, the window's half) — **a run's end removes its waits**: the person's

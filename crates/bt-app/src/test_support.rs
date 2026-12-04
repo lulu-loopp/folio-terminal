@@ -3034,6 +3034,15 @@ pub(crate) fn attended_record(pane: &TerminalPane) -> Option<bt_persist::AgentRe
     with_attended(|registry| pane.agent_record(registry))
 }
 
+/// **The run an attended pane's child has open**, as the registry answers it — `None` for a pane
+/// that shows no committed child, or whose child has no run open.
+pub(crate) fn attended_run(pane: &TerminalPane) -> Option<bt_workbench::session::AgentEpoch> {
+    let crate::PaneChild::Committed(incarnation) = &pane.child else {
+        return None;
+    };
+    with_attended(|registry| registry.run(pane.identity, *incarnation))
+}
+
 /// **An attended pane's child ended by `cause`**, as the reaper reports it: what its end asks of
 /// the pane, taken once.
 pub(crate) fn attended_exit(
