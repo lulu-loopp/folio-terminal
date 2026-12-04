@@ -19,7 +19,8 @@
 //!   the asker hears nothing; it is never a Deny.
 //! - **The card takes no focus**: nothing here moves a window's focus or its keyboard. Raising a
 //!   card is [`GrantDesk::ask_grant`], which touches no window at all.
-//! - **Arrival order, one card at a time** ([`GrantDesk::shown_grant`]).
+//! - **Arrival order, one card at a time** ([`GrantDesk::grant_strip_of`]): each pane shows its
+//!   own agent's oldest question, with *n more* when more of its questions wait behind it.
 //! - **Gone with its asker** ([`GrantDesk::settle_gone`]): a session that ended, a child that was
 //!   replaced, a run that ended — each card reads *No longer asked*, its asker hears so, and no
 //!   *Always allow* can be recorded on it.
@@ -28,10 +29,12 @@
 //! the record it runs), and **the agent's reason**, marked as the agent's words. A `card_ask` is the
 //! agent's own question and is never one of these.
 //!
-//! **What is not here.** The card's window half — where it stands in a window, the pointer's road
-//! to it, and how a key reaches a card that took no focus — is the design question the brief puts
-//! first; the report's §1 lays out its options for the coordinator. The tool face's wire (ticket
-//! 17), the door's admission and revoke's reach (ticket 22) are theirs.
+//! **Where it stands** (the coordinator's ruling, 2026-12-04: option A; B open under D-8): a
+//! **strip** in the window — the house's notice band, at the top of the asking agent's own pane
+//! ([`GrantStrip`], drawn and pressed by `runtime::attention`). Pointer only: the strip never holds
+//! the keyboard, so `Enter` goes on reaching the shell and answers nothing, and `Escape` reaches
+//! it only through the notice band's own rung (puts it away). The tool face's wire (ticket 17),
+//! the door's admission and revoke's reach (ticket 22) are theirs.
 
 use std::collections::HashMap;
 
@@ -39,14 +42,16 @@ use bt_workbench::grant::{
     Answered, AskId, AskShows, Consent, GrantAsks, GrantChoice, GrantRequest, NotAnswered,
     Operation, OperationClass, Requester,
 };
+use bt_workbench::session::SessionId;
 
 use crate::grant_records::GrantStore;
 use crate::i18n::Text;
+use crate::notice::NoticeVerb;
 use crate::update_card::{Paint, Verbs};
 
 /// **A button on the grant card**, and the one verb no button carries.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum GrantVerb {
+pub enum GrantVerb {
     /// This operation, once.
     Allow,
     Deny,
@@ -152,6 +157,82 @@ pub(crate) fn grant_paint(request: &GrantRequest, shows: AskShows) -> Paint<Gran
     }
 }
 
+/// **What one pane's grant strip says** (option A, 2026-12-04): the question it shows, as one
+/// line, the verbs it offers, and the record its `⌄` opens.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct GrantStrip {
+    /// The ask the strip shows, which its verbs answer.
+    pub(crate) id: AskId,
+    /// Folio's statement; for a write, the record collapsed to one line; *No longer asked* when
+    /// its asker went; and *n more* when more of the same agent's questions wait behind it.
+    pub(crate) sentence: String,
+    /// `⌄` when there is a record or a reason to open, then the answers in the card's order;
+    /// nothing on a strip no longer asked, which offers only its `×`.
+    pub(crate) verbs: Vec<NoticeVerb>,
+    /// What the `⌄` opens: the write's target and each argument by name, then the agent's reason
+    /// as the agent's words.
+    pub(crate) record: Vec<String>,
+}
+
+/// **The strip for one ask**, with `behind` more of the same agent's questions waiting.
+#[must_use]
+pub(crate) fn grant_strip(
+    id: AskId,
+    request: &GrantRequest,
+    shows: AskShows,
+    behind: usize,
+) -> GrantStrip {
+    let paint = grant_paint(request, shows);
+    let mut sentence = paint.heading.unwrap_or_default();
+    let mut record = Vec::new();
+    let mut verbs = Vec::new();
+    match shows {
+        AskShows::NoLongerAsked => {
+            sentence.push_str(" · ");
+            sentence.push_str(Text::GrantCardNoLongerAsked.text());
+        }
+        AskShows::Asking => {
+            if let Operation::Write(written) = request.operation() {
+                sentence.push_str(" · ");
+                sentence.push_str(&record_line(written));
+                record.push(written.target().to_owned());
+                record.extend(
+                    written
+                        .effect()
+                        .iter()
+                        .map(|(name, value)| format!("{name}: {value}")),
+                );
+            }
+            if let Some(reason) = request.reason() {
+                record.push(
+                    Text::GrantCardReason
+                        .text()
+                        .replace("{agent}", &agent_named(request.requester()))
+                        .replace("{reason}", reason),
+                );
+            }
+            if !record.is_empty() {
+                verbs.push(NoticeVerb::GrantRecord);
+            }
+            verbs.extend(paint.verbs.into_iter().map(NoticeVerb::Grant));
+        }
+    }
+    if behind > 0 {
+        sentence.push_str(" · ");
+        sentence.push_str(
+            &Text::GrantStripMore
+                .text()
+                .replace("{n}", &behind.to_string()),
+        );
+    }
+    GrantStrip {
+        id,
+        sentence,
+        verbs,
+        record,
+    }
+}
+
 /// **The agent as the card names it**: its product's name when this build knows the program, the
 /// program as its hook named it otherwise, and *An agent* when no program is established.
 fn agent_named(requester: &Requester) -> String {
@@ -226,16 +307,28 @@ impl GrantDesk {
         id
     }
 
-    /// **The card a window shows**, as it is painted, with its identity; `None` when no card is
-    /// to be shown.
-    #[allow(
-        dead_code,
-        reason = "T-05-GRANT-DOOR until 2027-01-31: the card's window half paints it; where the card stands in a window is the design question this ticket's report puts first"
-    )]
-    pub(crate) fn shown_grant(&self) -> Option<(AskId, Paint<GrantVerb>)> {
-        self.asks
-            .shown_ask()
-            .map(|(id, request, shows)| (id, grant_paint(request, shows)))
+    /// **The strip `session`'s pane wears**: that agent's oldest question not put away (or one
+    /// no longer asked), with how many more of its questions wait; `None` when it has none to show.
+    pub(crate) fn grant_strip_of(&self, session: SessionId) -> Option<GrantStrip> {
+        let (id, request, shows) = self.asks.shown_ask_of(session)?;
+        Some(grant_strip(
+            id,
+            request,
+            shows,
+            self.asks.waiting_behind(session, id),
+        ))
+    }
+
+    /// How many questions wait for an answer, put away or not.
+    #[cfg(test)]
+    pub(crate) fn pending_grants(&self) -> usize {
+        self.asks.pending_count()
+    }
+
+    /// **Every card no longer asked whose pane is gone, retired**: `seen` answers whether a
+    /// session still has a pane to show it in (the registry's word). Its asker heard already.
+    pub(crate) fn retire_unseen_grants(&mut self, seen: impl Fn(SessionId) -> bool) -> Vec<AskId> {
+        self.asks.retire_unseen(seen)
     }
 
     /// **The asker withdrew its question**: the card reads *No longer asked* and the asker hears
@@ -270,11 +363,6 @@ impl GrantDesk {
     /// away folds the card (or retires one no longer asked); an answer is taken once, its asker
     /// hears it, and an *Always allow* hands its row to `store` with `granted_at` (seconds since
     /// 1970). Answers whether the card changed.
-    #[allow(
-        dead_code,
-        reason = "T-05-GRANT-DOOR until 2027-01-31: the card's window half presses it; where the \
-                  card stands in a window is the design question this ticket's report puts first"
-    )]
     pub(crate) fn press_grant_verb(
         &mut self,
         id: AskId,

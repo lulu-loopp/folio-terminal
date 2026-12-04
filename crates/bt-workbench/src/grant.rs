@@ -674,6 +674,50 @@ impl GrantAsks {
         })
     }
 
+    /// **The card one pane shows**: [`Self::shown_ask`] among the asks `session` made — the
+    /// strip a pane wears is its own agent's question, in the order that pane's agent asked.
+    #[must_use]
+    pub fn shown_ask_of(&self, session: SessionId) -> Option<(AskId, &GrantRequest, AskShows)> {
+        self.asks
+            .iter()
+            .filter(|ask| ask.request.requester.session == session)
+            .find_map(|ask| match ask.state {
+                AskState::Pending { folded: false } => {
+                    Some((ask.id, &ask.request, AskShows::Asking))
+                }
+                AskState::Pending { folded: true } => None,
+                AskState::NoLongerAsked => Some((ask.id, &ask.request, AskShows::NoLongerAsked)),
+            })
+    }
+
+    /// **How many more of `session`'s asks wait behind `shown`**, put away or not — the strip's
+    /// *n more*.
+    #[must_use]
+    pub fn waiting_behind(&self, session: SessionId, shown: AskId) -> usize {
+        self.asks
+            .iter()
+            .filter(|ask| {
+                ask.id != shown
+                    && ask.request.requester.session == session
+                    && matches!(ask.state, AskState::Pending { .. })
+            })
+            .count()
+    }
+
+    /// **Every card no longer asked whose pane is gone, retired**: `seen` answers whether a
+    /// session's pane can still show it. Answers the asks retired.
+    pub fn retire_unseen(&mut self, seen: impl Fn(SessionId) -> bool) -> Vec<AskId> {
+        let mut retired = Vec::new();
+        self.asks.retain(|ask| {
+            let gone = ask.state == AskState::NoLongerAsked && !seen(ask.request.requester.session);
+            if gone {
+                retired.push(ask.id);
+            }
+            !gone
+        });
+        retired
+    }
+
     /// The request an ask holds, while it is in the queue.
     #[must_use]
     pub fn request_of(&self, id: AskId) -> Option<&GrantRequest> {

@@ -2649,10 +2649,14 @@ impl<B: Backend> Runtime<'_, B> {
         Ok(true)
     }
 
-    /// Whether the focused pane has a strip up — the Esc ladder's question.
+    /// Whether the focused pane has a strip up — the Esc ladder's question. **A grant strip
+    /// counts** (0.5.0 T-05-CARD, packet Q2): `Escape` puts the card away, the request keeps
+    /// waiting and the asker hears nothing. It is the one key the strip answers; every other key,
+    /// `Enter` first, goes on to the shell as if the strip were not there.
     fn focused_pane_wears_notice(&self) -> bool {
         self.notice_on(NoticeHost::Seat(self.focused_leaf))
             .is_some()
+            || self.window.grant_strips.contains_key(&self.focused_leaf)
     }
 
     /// One key press into whichever of the editor's fields has the focus, and

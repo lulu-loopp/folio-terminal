@@ -3628,6 +3628,8 @@ text_entries! {
     GrantCardAnAgent,
     /// The line of a card whose asker withdrew or went.
     GrantCardNoLongerAsked,
+    /// The grant strip's count of the same agent's questions waiting behind the one it shows.
+    GrantStripMore,
 }
 
 impl Text {
@@ -7220,6 +7222,7 @@ impl Text {
             Self::GrantCardReason => pick(lang, "{agent} says: {reason}", "{agent} 说：{reason}"),
             Self::GrantCardAnAgent => pick(lang, "An agent", "一个 agent"),
             Self::GrantCardNoLongerAsked => pick(lang, "No longer asked", "已不再询问"),
+            Self::GrantStripMore => pick(lang, "{n} more", "还有 {n} 个"),
             Self::UpdateCardRestartMissed => {
                 pick(lang, "The restart did not happen.", "未能重启。")
             }

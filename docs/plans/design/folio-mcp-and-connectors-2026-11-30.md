@@ -448,9 +448,18 @@ agent's own permission prompts, which Folio cannot answer (plan §3 row 27).
   hears nothing, the cards wait in arrival order with one shown at a time, and
   the session registry's word (the asker's session, child and run still the
   running ones) is read every turn and before every press, so a card whose
-  asker went reads *No longer asked* and records nothing. Its window half —
-  where the card stands, the pointer's road to it, and how a key reaches a
-  card that took no focus — is left for the ruling (T-05-CARD's report §1).
+  asker went reads *No longer asked* and records nothing.
+  **Where the card stands: decided 2026-12-04, option A; B open under D-8.**
+  For 0.5.0 the card is a **strip** in the window — the house's notice band,
+  at the top of the asking agent's own pane, the band's fixed height taken
+  from the pane's body as any band's is. Pointer only: it never holds the
+  keyboard, so `Enter` goes on to the shell and answers nothing; `Escape`
+  reaches it only through the band's own rung, and puts it away. One question
+  per pane, that agent's oldest, with *n more* when its others wait; a write's
+  record collapsed to one line, with a `⌄` that opens the whole record and the
+  agent's reason under the strip. Option B (a card of its own, reached by a
+  key) waits for D-8's ruling (T-05-CARD's report §1 and §"Part 2: the
+  strip").
 
 **What each answer gives** (C5 finding 6; the rows marked *Q9* are open in the
 owner's packet, and the tickets assume what is written):
@@ -527,6 +536,12 @@ Settings saying which source.
   Folio does not know, is kept, not written over, and every grant in it is
   refused until it is fixed (the house's rejected-copy rule); Settings shows
   no row as saved, and no revoke as done, before the write has succeeded.
+  **Not in the quit's document list, and not in a rollback's copy-back**
+  (coordinator, 2026-12-04): each *Always allow* is written as it is given,
+  so a quit owes the file nothing, and **consent does not come back after a
+  rollback** — the copy-back's *Bring back* offers the four hand-edited
+  documents and the layout, never `grants.json`, so a grant the older build
+  could not read is not carried back by it.
 - **One answer, one operation** (C5 finding 8). An ask is bound to the caller's
   session and incarnation, its agent run, its principal, the resource and its
   generation, the operation and its execution record (below). It moves
@@ -1032,7 +1047,9 @@ Three kinds of account, and what a switch of each does:
   account whose app password the person may want to revoke there. A token left
   behind is worse than a sign-in lost.
 - **`grants.json` and `mcp-servers.json`** go with the secrets, on every
-  uninstall; a hosted server's own files are the server's.
+  uninstall; a hosted server's own files are the server's. Ticket 22 adds
+  them to the uninstall's removal (T-05-CARD only lists `grants.json`'s
+  writer among the data folder's, so an uninstall waits for it).
 - **The L2 log** goes with `--uninstall-cleanup --purge` only, as ruled (RS
   §4; revision (l), C6 finding 4); the ruling names purge, and this note does
   not widen it to an ordinary uninstall. It is added to the uninstall's

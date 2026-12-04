@@ -305,3 +305,57 @@ fn a_consent_is_spent_only_on_the_request_it_answered() {
         );
     }
 }
+
+/// **Each pane shows its own agent's oldest card**, with how many more of its own wait behind it;
+/// another pane's question neither shows there nor counts there.
+#[test]
+fn a_pane_shows_its_own_oldest_card_and_counts_its_own() {
+    let mut asks = GrantAsks::new();
+    let first = asks.ask_grant(read_of(1));
+    let other_pane = asks.ask_grant(read_of(2));
+    let second = asks.ask_grant(read_of(1));
+    assert_eq!(
+        asks.shown_ask_of(session(1)).map(|(id, _, _)| id),
+        Some(first)
+    );
+    assert_eq!(
+        asks.waiting_behind(session(1), first),
+        1,
+        "one more of its own"
+    );
+    assert_eq!(
+        asks.shown_ask_of(session(2)).map(|(id, _, _)| id),
+        Some(other_pane)
+    );
+    assert_eq!(asks.waiting_behind(session(2), other_pane), 0);
+    assert!(asks.fold_grant_card(first));
+    assert_eq!(
+        asks.shown_ask_of(session(1)).map(|(id, _, _)| id),
+        Some(second),
+        "put away, the next of that pane's is shown"
+    );
+    assert_eq!(
+        asks.waiting_behind(session(1), second),
+        1,
+        "the folded one still waits"
+    );
+    assert!(asks.shown_ask_of(session(3)).is_none());
+}
+
+/// **A card no longer asked whose pane has gone is retired**, since nothing can show it; one
+/// whose pane stands stays until it is put away.
+#[test]
+fn a_card_no_longer_asked_with_no_pane_left_is_retired() {
+    let mut asks = GrantAsks::new();
+    let gone = asks.ask_grant(read_of(1));
+    let standing = asks.ask_grant(read_of(2));
+    let waiting = asks.ask_grant(read_of(3));
+    let _ = asks.asker_gone(Gone::Session(session(1)));
+    let _ = asks.asker_gone(Gone::Session(session(2)));
+    assert_eq!(asks.retire_unseen(|seen| seen != session(1)), vec![gone]);
+    assert!(asks.request_of(standing).is_some());
+    assert!(
+        asks.request_of(waiting).is_some(),
+        "a waiting card is never retired here"
+    );
+}

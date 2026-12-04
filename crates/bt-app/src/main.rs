@@ -11800,6 +11800,11 @@ struct WindowRuntime<B: Backend = Native> {
     /// projection. The presence half lives on `Seats`, because that is the half a body's height
     /// reads; for a float it lives nowhere because its body is derived from its frame.
     notice_states: std::collections::BTreeMap<NoticeHost, notice::Notice>,
+    /// **The grant strip each terminal seat of the tab in front wears** (0.5.0 T-05-CARD, option
+    /// A), settled with the notice states (`settle_pane_notices`) from the process's grant desk.
+    grant_strips: std::collections::BTreeMap<SeatId, grant_card::GrantStrip>,
+    /// The grant strip whose `⌄` has its record open, if one has.
+    grant_record_open: Option<bt_workbench::grant::AskId>,
     /// **Who has just tried to edit a page that will not take it, and when**
     /// (owner's ruling 2026-09-12).
     ///
@@ -36056,6 +36061,8 @@ fn new_window_runtime<B: Backend>(parts: NewWindowParts<B>) -> WindowRuntime<B> 
         notice_layouts: std::collections::BTreeMap::new(),
         notice_hover: None,
         notice_states: std::collections::BTreeMap::new(),
+        grant_strips: std::collections::BTreeMap::new(),
+        grant_record_open: None,
         preview_refusal: None,
         video_meta: std::collections::BTreeMap::new(),
         search_hover: None,
@@ -38700,12 +38707,39 @@ impl<B: Backend> App<B> {
     }
 
     /// **Every grant card whose asker is no longer the running one, taken away unanswered**
-    /// ([`grant_card::GrantDesk::settle_gone`] against the session registry).
+    /// ([`grant_card::GrantDesk::settle_gone`] against the session registry) — its strip reads
+    /// *No longer asked* until its `×`; **and a card no longer asked whose pane has closed,
+    /// retired**, since there is nowhere left to read it.
     fn settle_grant_cards(&mut self) {
         let registry = &self.session_registry;
         let _ = self
             .grant_desk
             .settle_gone(|requester| grant_card::asker_is_live(registry, requester));
+        let _ = self
+            .grant_desk
+            .retire_unseen_grants(|session| registry.is_live(session));
+    }
+
+    /// **A press on a grant card**, wherever a window shows it: `verb` on ask `id`, settled
+    /// against the session registry first, an *Always allow* handed to `grants.json`'s owner with
+    /// this second as its date ([`grant_card::GrantDesk::press_grant_verb`]). Answers whether the
+    /// card changed.
+    fn press_grant_card(
+        &mut self,
+        id: bt_workbench::grant::AskId,
+        verb: grant_card::GrantVerb,
+    ) -> bool {
+        let granted_at = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |since| since.as_secs());
+        let registry = &self.session_registry;
+        self.grant_desk.press_grant_verb(
+            id,
+            verb,
+            |requester| grant_card::asker_is_live(registry, requester),
+            &mut self.grant_store,
+            granted_at,
+        )
     }
 
     fn decoration_senders(&self) -> DecorationSenders {

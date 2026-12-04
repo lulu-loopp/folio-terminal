@@ -87,18 +87,90 @@ pub enum NoticeVerb {
     /// edit: a refusal with no way out is a refusal that leaves the reader
     /// holding the file and nothing to do with it.
     OpenExternally,
+    /// **An answer on a grant strip** (0.5.0 T-05-CARD, the coordinator's ruling of
+    /// 2026-12-04: option A) — *Allow*, *Deny* or *Always allow*, pressed with the pointer only.
+    Grant(crate::grant_card::GrantVerb),
+    /// **The grant strip's `⌄`**: the write's record, and the agent's reason, shown under the
+    /// strip or put back. Drawn as the house's chevron rather than as a word.
+    GrantRecord,
 }
 
 impl NoticeVerb {
-    /// The word.
+    /// The word — empty for the `⌄`, which is a mark.
     #[must_use]
     pub fn text(self) -> &'static str {
         match self {
             Self::ReloadFromDisk => Text::PreviewDiskReload.text(),
             Self::KeepMyEdits => Text::PreviewDiskKeep.text(),
             Self::OpenExternally => Text::PreviewOpenExternally.text(),
+            Self::Grant(verb) => {
+                <crate::grant_card::GrantVerb as crate::update_card::Verbs>::text(verb)
+            }
+            Self::GrantRecord => "",
         }
     }
+}
+
+/// **The width a mark-sized verb is measured as** (the grant strip's `⌄`), in physical pixels:
+/// what [`verb_box_width`] pads out to the close tool's own 22 px box.
+#[must_use]
+pub fn tool_verb_width(scale: f32) -> f32 {
+    ((CLOSE_BOX_LOGICAL_PX * scale).round() - 2.0 * (VERB_PADDING_X_LOGICAL_PX * scale).round())
+        .max(0.0)
+}
+
+/// **The record under a grant strip, opened by its `⌄`** (0.5.0 T-05-CARD): a panel over the top
+/// of the pane's body, one line per fact, on the ground every floating surface in this window
+/// takes. It claims the pointer over its whole frame, as the strip does.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NoticeRecord {
+    pub frame: [f32; 4],
+    /// Each line's box and its words, cut to the box by the caller.
+    pub lines: Vec<([f32; 4], String)>,
+}
+
+/// One line of the record panel, in logical pixels: the strip's own 12 px type on an 18 px line.
+const RECORD_LINE_LOGICAL_PX: f32 = 18.0;
+/// The panel's padding, the strip's own leading and a gap above and below.
+const RECORD_PAD_Y_LOGICAL_PX: f32 = 6.0;
+
+/// **The record panel laid out under `bar`**, inside `body` (the pane's body below the strip),
+/// one line per entry of `lines`, as many as fit. `None` when not one line fits.
+#[must_use]
+pub fn lay_out_record(
+    bar: &NoticeBar,
+    body: [f32; 4],
+    lines: &[String],
+    scale: f32,
+) -> Option<NoticeRecord> {
+    let line = (RECORD_LINE_LOGICAL_PX * scale).round().max(1.0);
+    let pad_y = (RECORD_PAD_Y_LOGICAL_PX * scale).round();
+    let pad_x = (PADDING_LEFT_LOGICAL_PX * scale).round();
+    let room = body[3] - body[1] - 2.0 * pad_y;
+    let fit = ((room / line).floor().max(0.0) as usize).min(lines.len());
+    if fit == 0 {
+        return None;
+    }
+    let top = bar.frame[3];
+    let frame = [
+        bar.frame[0],
+        top,
+        bar.frame[2],
+        top + 2.0 * pad_y + line * fit as f32,
+    ];
+    let lines = lines
+        .iter()
+        .take(fit)
+        .enumerate()
+        .map(|(at, text)| {
+            let y = top + pad_y + line * at as f32;
+            (
+                [frame[0] + pad_x, y, frame[2] - pad_x, y + line],
+                text.clone(),
+            )
+        })
+        .collect();
+    Some(NoticeRecord { frame, lines })
 }
 
 /// What the strip is saying, which decides what it offers.
@@ -191,6 +263,16 @@ impl<'a> NoticeSay<'a> {
         }
     }
 
+    /// **A grant strip** (0.5.0 T-05-CARD): the band, with the desk's own sentence and verbs.
+    #[must_use]
+    pub fn grant(text: &'a str, verbs: &'a [NoticeVerb]) -> Self {
+        Self {
+            text,
+            verbs,
+            shape: NoticeShape::Band,
+        }
+    }
+
     /// A pill with words of its own — a confirmation, or a refusal's reason.
     #[must_use]
     pub fn pill(text: &'a str, verbs: &'a [NoticeVerb]) -> Self {
@@ -233,6 +315,8 @@ pub struct NoticeBar {
     /// `Keep my edits` is the `×` said in words, which is the door
     /// `Runtime::close_pane_notice` has always been (user ruling 2026-08-29).
     pub close: Option<[f32; 4]>,
+    /// **The grant strip's record, when its `⌄` has opened it** — `None` on every other strip.
+    pub record: Option<NoticeRecord>,
 }
 
 /// The gap between two things on a notice, in physical pixels — a whole number,
@@ -422,6 +506,7 @@ pub fn lay_out(strip: [f32; 4], say: NoticeSay<'_>, widths: &[f32], scale: f32) 
         text: [text_left, strip[1], text_right, strip[3]],
         verbs,
         close,
+        record: None,
     }
 }
 
@@ -460,6 +545,13 @@ pub fn sentence(
 #[must_use]
 pub fn hit(bar: &NoticeBar, x: f32, y: f32) -> Option<NoticeElement> {
     let inside = |rect: [f32; 4]| x >= rect[0] && x < rect[2] && y >= rect[1] && y < rect[3];
+    if bar
+        .record
+        .as_ref()
+        .is_some_and(|record| inside(record.frame))
+    {
+        return Some(NoticeElement::Body);
+    }
     if !inside(bar.frame) {
         return None;
     }
@@ -596,6 +688,22 @@ pub fn build(
                 1.0,
             ));
         }
+        if *verb == NoticeVerb::GrantRecord {
+            // The house's `⌄`, in the close tool's box and ink: pointing down while the record is
+            // put back, up while it shows.
+            sprites.push(ChromeSprite::new(
+                ChromeMark::Chevron {
+                    turned_degrees: if bar.record.is_some() { 180 } else { 0 },
+                },
+                centred(*box_, px(CLOSE_GLYPH_LOGICAL_PX)),
+                if hovered {
+                    palette.title_text_hover
+                } else {
+                    palette.title_text_muted
+                },
+            ));
+            continue;
+        }
         labels.push(ChromeLabel {
             mono: false,
             text: verb.text().to_owned(),
@@ -644,6 +752,43 @@ pub fn build(
                 palette.title_text_muted
             },
         ));
+    }
+
+    if let Some(record) = &bar.record {
+        // The record stands over the pane's body as a menu does: the raised ground every floating
+        // surface in this window takes, inside the ring a menu wears, opaque — the terminal under
+        // it is not the thing being read.
+        let border = px(1.0).round().max(1.0);
+        quads.push(OverlayQuad {
+            rect: record.frame,
+            color: palette.menu_border,
+            alpha: alpha(palette.menu_border_alpha),
+        });
+        quads.push(OverlayQuad {
+            rect: [
+                record.frame[0] + border,
+                record.frame[1],
+                record.frame[2] - border,
+                record.frame[3] - border,
+            ],
+            color: palette.menu_surface,
+            alpha: 1.0,
+        });
+        for (rect, text) in &record.lines {
+            labels.push(ChromeLabel {
+                mono: false,
+                text: text.clone(),
+                rect: *rect,
+                font_size_px: px(FONT_LOGICAL_PX),
+                color: palette.title_text,
+                align_right: false,
+                align_center: false,
+                letter_spacing_em: 0.0,
+                weight: ChromeLabelWeight::Regular,
+                tabular_numerals: false,
+                clip: Some(*rect),
+            });
+        }
     }
 
     OverlayLayer {

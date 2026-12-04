@@ -19,7 +19,10 @@ use crate::grant_records::GrantStore;
 use crate::update_card::{Card, Key, key};
 
 /// **A session of `registry`'s whose current child is Claude Code**, landed.
-fn landed_child(registry: &mut crate::SessionRegistry, session: SessionId) -> Incarnation {
+pub(crate) fn landed_child(
+    registry: &mut crate::SessionRegistry,
+    session: SessionId,
+) -> Incarnation {
     let token = registry
         .reserve_child(
             session,
@@ -81,6 +84,15 @@ pub(crate) fn running_agent(registry: &mut crate::SessionRegistry) -> Requester 
     let session = registry
         .create(bt_platform::attention_pipe::unguessable_bits())
         .expect("fresh bits are no issued id");
+    agent_in_session(registry, session)
+}
+
+/// **`session`'s next child is a running agent**, named as the grant door would name it — the
+/// asker a pane's own session holds.
+pub(crate) fn agent_in_session(
+    registry: &mut crate::SessionRegistry,
+    session: SessionId,
+) -> Requester {
     let incarnation = landed_child(registry, session);
     let run = started(registry, session, incarnation);
     Requester::new(session, incarnation, run)
@@ -88,7 +100,7 @@ pub(crate) fn running_agent(registry: &mut crate::SessionRegistry) -> Requester 
         .with_root(ConfigRoot::resolved("C:/Users/someone/.claude").expect("a root"))
 }
 
-fn mailbox() -> Resource {
+pub(crate) fn mailbox() -> Resource {
     Resource::new(
         ResourceId::new(ResourceKind::Mail, "6f1c").expect("an id"),
         Generation::new(2),
@@ -96,15 +108,15 @@ fn mailbox() -> Resource {
     )
 }
 
-fn read_by(requester: &Requester) -> GrantRequest {
+pub(crate) fn read_by(requester: &Requester) -> GrantRequest {
     GrantRequest::new(requester.clone(), mailbox(), Operation::Read)
 }
 
 /// What the asker heard, in order, named.
-type Heard = Rc<RefCell<Vec<&'static str>>>;
+pub(crate) type Heard = Rc<RefCell<Vec<&'static str>>>;
 
 /// The asker's road: it writes down what it hears.
-fn road(heard: &Heard) -> impl FnOnce(GrantReply) + 'static {
+pub(crate) fn road(heard: &Heard) -> impl FnOnce(GrantReply) + 'static {
     let heard = Rc::clone(heard);
     move |reply| {
         heard.borrow_mut().push(match reply {
@@ -165,12 +177,11 @@ fn the_grant_card_has_no_default_answer() {
 fn escape_puts_the_grant_card_away_and_the_asker_hears_nothing() {
     let mut registry = crate::test_support::fixture_registry();
     let asker = running_agent(&mut registry);
-    let other = running_agent(&mut registry);
     let (dir, mut store) = scratch_store("folio-grant-card-escape");
     let heard = Heard::default();
     let mut desk = GrantDesk::default();
     let first = desk.ask_grant(read_by(&asker), road(&heard));
-    let second = desk.ask_grant(read_by(&other), road(&heard));
+    let second = desk.ask_grant(read_by(&asker), road(&heard));
     let live = |requester: &Requester| asker_is_live(&registry, requester);
 
     let mut card = Card::<GrantVerb>::default();
@@ -182,7 +193,7 @@ fn escape_puts_the_grant_card_away_and_the_asker_hears_nothing() {
         "putting a card away tells its asker nothing"
     );
     assert_eq!(
-        desk.shown_grant().map(|(id, _)| id),
+        desk.grant_strip_of(asker.session()).map(|strip| strip.id),
         Some(second),
         "the next card in arrival order is shown"
     );
@@ -215,7 +226,7 @@ fn a_grant_card_is_answered_once_across_windows() {
     assert!(!desk.press_grant_verb(id, GrantVerb::AlwaysAllow, live, &mut store, 2));
     assert_eq!(*heard.borrow(), vec!["allowed"], "the asker heard once");
     assert!(
-        desk.shown_grant().is_none(),
+        desk.grant_strip_of(asker.session()).is_none(),
         "and no window shows the card any more"
     );
     assert!(
@@ -274,22 +285,30 @@ fn a_card_whose_asker_went_reads_no_longer_asked_and_records_nothing() {
         vec![id]
     );
     assert_eq!(*heard.borrow(), vec!["no longer asked"]);
-    let (shown, paint) = desk.shown_grant().expect("shown until it is put away");
-    assert_eq!(shown, id);
+    let strip = desk
+        .grant_strip_of(asker.session())
+        .expect("shown until it is put away");
+    assert_eq!(strip.id, id);
     assert!(
-        paint.verbs.is_empty(),
+        strip.verbs.is_empty(),
         "a card no longer asked offers no answer"
     );
-    assert_eq!(
-        paint.detail.as_deref(),
-        Some(Text::GrantCardNoLongerAsked.text())
+    assert!(
+        strip
+            .sentence
+            .ends_with(Text::GrantCardNoLongerAsked.text()),
+        "{}",
+        strip.sentence
     );
     let live = |requester: &Requester| asker_is_live(&registry, requester);
     assert!(!desk.press_grant_verb(id, GrantVerb::AlwaysAllow, live, &mut store, 1));
     assert!(!store.grant_matches(&request), "nothing was recorded");
     assert_eq!(*heard.borrow(), vec!["no longer asked"], "heard once");
     assert!(desk.press_grant_verb(id, GrantVerb::PutAway, live, &mut store, 1));
-    assert!(desk.shown_grant().is_none(), "put away, it is gone");
+    assert!(
+        desk.grant_strip_of(asker.session()).is_none(),
+        "put away, it is gone"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -371,5 +390,59 @@ fn the_grant_card_states_who_asks_for_what_and_the_reason_as_the_agents() {
         paint.verbs,
         vec![GrantVerb::Allow, GrantVerb::Deny],
         "no Always allow for a program not established"
+    );
+}
+
+/// **The strip says the card in one line** (option A, 2026-12-04): Folio's statement, a write's
+/// record collapsed after it, *n more* when the same agent waits behind; the `⌄` first when there
+/// is a record or a reason to open, then the answers in the card's order — no default among them,
+/// because the strip's verbs are the card's and the card has none.
+#[test]
+fn the_grant_strip_says_the_card_in_one_line_and_opens_the_record() {
+    let mut registry = crate::test_support::fixture_registry();
+    let asker = running_agent(&mut registry);
+    let write = GrantRequest::new(
+        asker.clone(),
+        mailbox(),
+        Operation::Write(
+            ExecutionRecord::new("op-1", "mail_send", "a@example.com").with_effect("subject", "Hi"),
+        ),
+    )
+    .with_reason("the person asked for a reply");
+    let heading = grant_paint(&write, AskShows::Asking)
+        .heading
+        .expect("a statement");
+    let mut desk = GrantDesk::default();
+    let id = desk.ask_grant(write.clone(), |_| {});
+    let _ = desk.ask_grant(read_by(&asker), |_| {});
+
+    let strip = desk.grant_strip_of(asker.session()).expect("a strip");
+    assert_eq!(strip.id, id, "the oldest of the pane's cards");
+    let more = Text::GrantStripMore.text().replace("{n}", "1");
+    assert_eq!(
+        strip.sentence,
+        format!("{heading} · a@example.com · subject: Hi · {more}")
+    );
+    assert_eq!(
+        strip.verbs,
+        vec![
+            NoticeVerb::GrantRecord,
+            NoticeVerb::Grant(GrantVerb::Allow),
+            NoticeVerb::Grant(GrantVerb::Deny),
+            NoticeVerb::Grant(GrantVerb::AlwaysAllow),
+        ]
+    );
+    let reason = Text::GrantCardReason
+        .text()
+        .replace("{agent}", "Claude Code")
+        .replace("{reason}", "the person asked for a reply");
+    assert_eq!(
+        strip.record,
+        vec!["a@example.com".to_owned(), "subject: Hi".to_owned(), reason]
+    );
+    assert!(
+        desk.grant_strip_of(running_agent(&mut registry).session())
+            .is_none(),
+        "a pane whose agent asked nothing wears no strip"
     );
 }
