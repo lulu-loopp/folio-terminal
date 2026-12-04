@@ -468,7 +468,9 @@ impl<B: Backend> Runtime<'_, B> {
         };
         match event {
             Ime::Preedit(text, _) => state.field_mut().set_preedit(text),
-            Ime::Commit(text) => state.field_mut().insert(text),
+            Ime::Commit(text) => {
+                state.field_mut().insert(text);
+            }
             Ime::Enabled | Ime::Disabled => return Ok(()),
         }
         self.requery_palette()
@@ -628,7 +630,8 @@ impl<B: Backend> Runtime<'_, B> {
     /// front of them.
     fn push_place_candidates(&self, into: &mut Vec<palette::Candidate>) {
         for tab in &self.window.tabs {
-            for (seat, TerminalPane { session: leaf, .. }) in &tab.sessions {
+            for (seat, pane) in &tab.sessions {
+                let leaf = &pane.session;
                 let label = tab
                     .terminal_name(*seat)
                     .unwrap_or_else(|| tab.display_title());
@@ -648,7 +651,7 @@ impl<B: Backend> Runtime<'_, B> {
                     label,
                     hint,
                     mark: Some(profiles::identity_mark(&tab.leaf_profile(*seat))),
-                    awaiting: leaf.attention.ledger.ticket().is_some(),
+                    awaiting: pane.awaiting(&self.app.session_registry),
                     verb: palette::Verb::Go {
                         tab: tab.id,
                         seat: *seat,

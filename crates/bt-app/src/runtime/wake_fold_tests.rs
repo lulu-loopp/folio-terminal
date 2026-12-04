@@ -245,16 +245,31 @@ fn a_due_credential_is_spent_on_its_own_turn_whatever_the_strips_gates_say() {
             .values_mut()
             .next()
             .expect("the one pane");
-        leaf.session.attention.clock.arm(
-            &bt_workbench::attention::WaitSlot::Level(bt_workbench::attention::WaitKind::Agent),
+        // The wait is a running child's (C1), so the pane shows one.
+        let _ = crate::test_support::admit_fixture(&mut runtime.app.session_registry, leaf);
+        // Through the registry's door, as a hook's line goes: the child's clock is armed beside
+        // its ledger (A4). No settle has queued the wait, so it holds no place.
+        let at = leaf
+            .attention_site()
+            .expect("an admitted pane shows its child");
+        let _ = runtime.app.session_registry.attend(
+            at,
+            bt_workbench::attention::Reach::Nothing,
+            bt_workbench::attention::Event::StrongWait {
+                owner: bt_workbench::attention::WaitOwner::Pane,
+                slot: bt_workbench::attention::WaitSlot::Level(
+                    bt_workbench::attention::WaitKind::Agent,
+                ),
+            },
+            &mut runtime.window.attention_next_place,
             armed,
         );
         // The strip looked a moment ago, so its rate is shut at `due`, and it saw the tab's claim
-        // as it stands (a clock with no place behind it changes no claim when it runs out, so
-        // nothing brings the look round); and the glass took a picture a moment ago, so the
+        // as it stands (a wait with no place behind it changes no claim when its clock runs out,
+        // so nothing brings the look round); and the glass took a picture a moment ago, so the
         // window's display frame is shut as well.
         runtime.window.strip_animation_ticked_at = Some(due - Duration::from_millis(1));
-        let seen = runtime.window.tabs[0].fleet_claim_for(true);
+        let seen = runtime.window.tabs[0].fleet_claim_for(&runtime.app.session_registry, true);
         runtime.window.tabs[0].last_looked_claim = Some(seen);
         runtime.window.last_present_at = Some(due - Duration::from_millis(1));
     }
@@ -274,10 +289,8 @@ fn a_due_credential_is_spent_on_its_own_turn_whatever_the_strips_gates_say() {
             .values()
             .next()
             .expect("the one pane")
-            .session
-            .attention
-            .clock
-            .deadline(),
+            .child_attention(&folio.app.session_registry)
+            .and_then(bt_workbench::attention::ChildAttention::next_expiry),
         None,
         "the credential is spent on the turn it comes due on"
     );

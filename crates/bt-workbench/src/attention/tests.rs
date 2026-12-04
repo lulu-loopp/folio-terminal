@@ -38,10 +38,12 @@ const ONLY_DESKTOP_MESSAGES: NotificationSwitches = NotificationSwitches {
     desktop_messages: true,
 };
 
+/// The child every line below is about: the session spelled `…0a`, its first child.
 fn site() -> Site {
     Site {
-        tab: 1,
-        seat: SeatId(2),
+        session: crate::session::SessionId::parse("0000000000000000000000000000000a")
+            .expect("thirty-two hex digits"),
+        incarnation: crate::session::Incarnation::from_number(1),
     }
 }
 
@@ -107,18 +109,25 @@ impl Pane {
 }
 
 fn strong_wait(kind: WaitKind) -> Event {
-    Event::StrongWait(WaitSlot::Level(kind))
+    Event::StrongWait {
+        owner: WaitOwner::Pane,
+        slot: WaitSlot::Level(kind),
+    }
 }
 
 fn keyed_wait(kind: WaitKind, key: &str) -> Event {
-    Event::StrongWait(WaitSlot::Keyed {
-        kind,
-        key: key.to_owned(),
-    })
+    Event::StrongWait {
+        owner: WaitOwner::Pane,
+        slot: WaitSlot::Keyed {
+            kind,
+            key: key.to_owned(),
+        },
+    }
 }
 
 fn clear_all(reason: ClearReason) -> Event {
     Event::StrongClear {
+        owner: WaitOwner::Pane,
         selector: ClearSelector::All,
         class: ClearClass::Boundary,
         reason,
@@ -131,7 +140,9 @@ fn requested() -> Pane {
     let mut pane = Pane::new();
     assert_eq!(
         pane.at(Event::WeakYes(1)),
-        ["mint tab=1 seat=SeatId(2) episode=1 src=osc gen=1 grounds=requested prev=-"]
+        [
+            "mint session=0000000000000000000000000000000a incarnation=1 episode=1 src=osc gen=1 grounds=requested prev=-"
+        ]
     );
     pane
 }
@@ -141,7 +152,9 @@ fn queued() -> Pane {
     let mut pane = requested();
     assert_eq!(
         pane.away(),
-        ["admit tab=1 seat=SeatId(2) ticket=0 episode=1 grounds=requested active=0 focused=0"]
+        [
+            "admit session=0000000000000000000000000000000a incarnation=1 ticket=0 episode=1 grounds=requested active=0 focused=0"
+        ]
     );
     pane
 }
@@ -151,7 +164,9 @@ fn acknowledged() -> Pane {
     let mut pane = requested();
     assert_eq!(
         pane.at(Event::Answer(AnswerKind::Keyboard)),
-        ["answer tab=1 seat=SeatId(2) episode=1 by=keyboard weak=1 strong=0"]
+        [
+            "answer session=0000000000000000000000000000000a incarnation=1 episode=1 by=keyboard weak=1 strong=0"
+        ]
     );
     assert_eq!(pane.state(), State::Acknowledged(1));
     pane
@@ -243,7 +258,9 @@ fn weak_yes_mints_on_the_rise_and_is_silent_on_a_restatement() {
     let mut idle = Pane::new();
     assert_eq!(
         idle.at(Event::WeakYes(1)),
-        ["mint tab=1 seat=SeatId(2) episode=1 src=osc gen=1 grounds=requested prev=-"]
+        [
+            "mint session=0000000000000000000000000000000a incarnation=1 episode=1 src=osc gen=1 grounds=requested prev=-"
+        ]
     );
     assert_eq!(idle.state(), State::Requested(1));
 
@@ -281,8 +298,8 @@ fn weak_no_writes_the_shape_that_matches_what_was_held() {
     assert_eq!(
         pane.at(Event::WeakNo),
         [
-            "clear tab=1 seat=SeatId(2) episode=1 src=osc gen=1 reason=program",
-            "drop tab=1 seat=SeatId(2) episode=1 reason=program",
+            "clear session=0000000000000000000000000000000a incarnation=1 episode=1 src=osc gen=1 reason=program",
+            "drop session=0000000000000000000000000000000a incarnation=1 episode=1 reason=program",
         ]
     );
     assert_eq!(pane.state(), State::Idle);
@@ -290,7 +307,9 @@ fn weak_no_writes_the_shape_that_matches_what_was_held() {
     let mut pane = queued();
     assert_eq!(
         pane.at(Event::WeakNo),
-        ["withdraw tab=1 seat=SeatId(2) ticket=0 episode=1 reason=program src=osc"]
+        [
+            "withdraw session=0000000000000000000000000000000a incarnation=1 ticket=0 episode=1 reason=program src=osc"
+        ]
     );
     assert_eq!(pane.state(), State::Idle);
 
@@ -298,8 +317,8 @@ fn weak_no_writes_the_shape_that_matches_what_was_held() {
     assert_eq!(
         pane.at(Event::WeakNo),
         [
-            "clear tab=1 seat=SeatId(2) episode=1 src=osc gen=1 reason=program",
-            "drop tab=1 seat=SeatId(2) episode=1 reason=program",
+            "clear session=0000000000000000000000000000000a incarnation=1 episode=1 src=osc gen=1 reason=program",
+            "drop session=0000000000000000000000000000000a incarnation=1 episode=1 reason=program",
         ],
         "the credential the user already answered still has to be taken down"
     );
@@ -329,11 +348,15 @@ fn a_new_request_is_worded_from_what_is_still_unanswered() {
     );
     assert_eq!(
         pane.at(Event::WeakYes(1)),
-        ["mint tab=1 seat=SeatId(2) episode=2 src=osc gen=1 grounds=requested prev=1"]
+        [
+            "mint session=0000000000000000000000000000000a incarnation=1 episode=2 src=osc gen=1 grounds=requested prev=1"
+        ]
     );
     assert_eq!(
         pane.away(),
-        ["admit tab=1 seat=SeatId(2) ticket=0 episode=2 grounds=requested active=0 focused=0"],
+        [
+            "admit session=0000000000000000000000000000000a incarnation=1 ticket=0 episode=2 grounds=requested active=0 focused=0"
+        ],
         "and it does not reach the desktop on the strength of one"
     );
 }
@@ -347,11 +370,15 @@ fn weak_no_under_a_standing_strong_credential_only_clears_its_own_layer() {
     let mut pane = requested();
     assert_eq!(
         pane.at(strong_wait(WaitKind::Permission)),
-        ["upgrade tab=1 seat=SeatId(2) episode=1 grounds=awaiting src=pipe gen=1"]
+        [
+            "upgrade session=0000000000000000000000000000000a incarnation=1 episode=1 grounds=awaiting src=pipe gen=1"
+        ]
     );
     assert_eq!(
         pane.at(Event::WeakNo),
-        ["clear tab=1 seat=SeatId(2) episode=1 src=osc gen=1 reason=program"]
+        [
+            "clear session=0000000000000000000000000000000a incarnation=1 episode=1 src=osc gen=1 reason=program"
+        ]
     );
     assert_eq!(pane.state(), State::Requested(1), "still the same request");
     assert_eq!(pane.ledger.grounds(), Grounds::AwaitingInput);
@@ -367,13 +394,17 @@ fn a_raising_strong_wait_mints_upgrades_or_re_queues() {
     let mut idle = Pane::new();
     assert_eq!(
         idle.at(strong_wait(WaitKind::Permission)),
-        ["mint tab=1 seat=SeatId(2) episode=1 src=pipe gen=1 grounds=awaiting prev=-"]
+        [
+            "mint session=0000000000000000000000000000000a incarnation=1 episode=1 src=pipe gen=1 grounds=awaiting prev=-"
+        ]
     );
 
     let mut pane = requested();
     assert_eq!(
         pane.at(strong_wait(WaitKind::Permission)),
-        ["upgrade tab=1 seat=SeatId(2) episode=1 grounds=awaiting src=pipe gen=1"],
+        [
+            "upgrade session=0000000000000000000000000000000a incarnation=1 episode=1 grounds=awaiting src=pipe gen=1"
+        ],
         "no ticket is carried, because none is held"
     );
 
@@ -381,23 +412,25 @@ fn a_raising_strong_wait_mints_upgrades_or_re_queues() {
     assert_eq!(
         pane.at(strong_wait(WaitKind::Permission)),
         [
-            "upgrade tab=1 seat=SeatId(2) ticket=0 episode=1 grounds=awaiting src=pipe gen=1",
-            "toast tab=1 seat=SeatId(2) why=awaiting ticket=0 episode=1 reach=flash",
+            "upgrade session=0000000000000000000000000000000a incarnation=1 ticket=0 episode=1 grounds=awaiting src=pipe gen=1",
+            "toast session=0000000000000000000000000000000a incarnation=1 why=awaiting ticket=0 episode=1 reach=flash",
         ]
     );
 
     let mut pane = acknowledged();
     assert_eq!(
         pane.at(strong_wait(WaitKind::Permission)),
-        ["mint tab=1 seat=SeatId(2) episode=2 src=pipe gen=1 grounds=awaiting prev=1"],
+        [
+            "mint session=0000000000000000000000000000000a incarnation=1 episode=2 src=pipe gen=1 grounds=awaiting prev=1"
+        ],
         "an answered pane can be asked again"
     );
     assert_eq!(pane.state(), State::Requested(2));
     assert_eq!(
         pane.away(),
         [
-            "admit tab=1 seat=SeatId(2) ticket=0 episode=2 grounds=awaiting active=0 focused=0",
-            "toast tab=1 seat=SeatId(2) why=awaiting ticket=0 episode=2 reach=flash"
+            "admit session=0000000000000000000000000000000a incarnation=1 ticket=0 episode=2 grounds=awaiting active=0 focused=0",
+            "toast session=0000000000000000000000000000000a incarnation=1 why=awaiting ticket=0 episode=2 reach=flash"
         ],
         "and it takes a place"
     );
@@ -444,8 +477,8 @@ fn a_strong_clear_takes_down_its_own_layer_and_nothing_else() {
     assert_eq!(
         pane.at(clear_all(ClearReason::Hook)),
         [
-            "clear tab=1 seat=SeatId(2) episode=1 src=pipe gen=1 reason=hook",
-            "drop tab=1 seat=SeatId(2) episode=1 reason=hook",
+            "clear session=0000000000000000000000000000000a incarnation=1 episode=1 src=pipe gen=1 reason=hook",
+            "drop session=0000000000000000000000000000000a incarnation=1 episode=1 reason=hook",
         ]
     );
     assert_eq!(pane.state(), State::Idle);
@@ -455,7 +488,9 @@ fn a_strong_clear_takes_down_its_own_layer_and_nothing_else() {
     pane.away();
     assert_eq!(
         pane.at(clear_all(ClearReason::Hook)),
-        ["withdraw tab=1 seat=SeatId(2) ticket=0 episode=1 reason=program src=pipe"]
+        [
+            "withdraw session=0000000000000000000000000000000a incarnation=1 ticket=0 episode=1 reason=program src=pipe"
+        ]
     );
     assert_eq!(pane.state(), State::Idle);
 
@@ -466,15 +501,15 @@ fn a_strong_clear_takes_down_its_own_layer_and_nothing_else() {
     assert_eq!(
         admitted,
         [
-            "admit tab=1 seat=SeatId(2) ticket=0 episode=1 grounds=awaiting active=0 focused=0",
-            "toast tab=1 seat=SeatId(2) why=awaiting ticket=0 episode=1 reach=flash",
+            "admit session=0000000000000000000000000000000a incarnation=1 ticket=0 episode=1 grounds=awaiting active=0 focused=0",
+            "toast session=0000000000000000000000000000000a incarnation=1 why=awaiting ticket=0 episode=1 reach=flash",
         ]
     );
     assert_eq!(
         pane.at(clear_all(ClearReason::Hook)),
         [
-            "clear tab=1 seat=SeatId(2) episode=1 src=pipe gen=1 reason=hook",
-            "downgrade tab=1 seat=SeatId(2) ticket=0 episode=1 grounds=requested src=pipe reason=clear",
+            "clear session=0000000000000000000000000000000a incarnation=1 episode=1 src=pipe gen=1 reason=hook",
+            "downgrade session=0000000000000000000000000000000a incarnation=1 ticket=0 episode=1 grounds=requested src=pipe reason=clear",
         ]
     );
     assert_eq!(
@@ -512,7 +547,9 @@ fn settle_admits_once_refuses_once_and_leaves_everything_else_alone() {
     let mut pane = requested();
     assert_eq!(
         pane.away(),
-        ["admit tab=1 seat=SeatId(2) ticket=0 episode=1 grounds=requested active=0 focused=0"]
+        [
+            "admit session=0000000000000000000000000000000a incarnation=1 ticket=0 episode=1 grounds=requested active=0 focused=0"
+        ]
     );
     assert!(pane.away().is_empty(), "a held place is a fixed point");
     assert!(pane.watched().is_empty(), "looking at it changes nothing");
@@ -533,7 +570,9 @@ fn a_watched_request_is_refused_once_per_episode() {
     let mut pane = requested();
     assert_eq!(
         pane.watched(),
-        ["refuse tab=1 seat=SeatId(2) episode=1 reason=watched active=1 focused=1"]
+        [
+            "refuse session=0000000000000000000000000000000a incarnation=1 episode=1 reason=watched active=1 focused=1"
+        ]
     );
     assert!(pane.watched().is_empty());
     assert!(pane.watched().is_empty());
@@ -544,7 +583,9 @@ fn a_watched_request_is_refused_once_per_episode() {
     pane.at(strong_wait(WaitKind::Permission));
     assert_eq!(
         pane.watched(),
-        ["refuse tab=1 seat=SeatId(2) episode=2 reason=watched active=1 focused=1"]
+        [
+            "refuse session=0000000000000000000000000000000a incarnation=1 episode=2 reason=watched active=1 focused=1"
+        ]
     );
 }
 
@@ -561,7 +602,9 @@ fn answering_answers_everything_on_the_table() {
     let mut pane = requested();
     assert_eq!(
         pane.at(Event::Answer(AnswerKind::Paste)),
-        ["answer tab=1 seat=SeatId(2) episode=1 by=paste weak=1 strong=0"],
+        [
+            "answer session=0000000000000000000000000000000a incarnation=1 episode=1 by=paste weak=1 strong=0"
+        ],
         "no place was held, so no place is named"
     );
 
@@ -569,7 +612,9 @@ fn answering_answers_everything_on_the_table() {
     pane.at(strong_wait(WaitKind::Permission));
     assert_eq!(
         pane.at(Event::Answer(AnswerKind::MouseButton)),
-        ["answer tab=1 seat=SeatId(2) ticket=0 episode=1 by=mouse-button weak=1 strong=1"]
+        [
+            "answer session=0000000000000000000000000000000a incarnation=1 ticket=0 episode=1 by=mouse-button weak=1 strong=1"
+        ]
     );
     assert_eq!(pane.state(), State::Acknowledged(1));
     assert_eq!(pane.ledger.ticket(), None, "the place is given up");
@@ -587,13 +632,15 @@ fn a_vanished_pane_expires_its_place_and_drops_everything_else() {
     let mut pane = requested();
     assert_eq!(
         pane.at(Event::LeafGone),
-        ["drop tab=1 seat=SeatId(2) episode=1 reason=leaf-gone"]
+        ["drop session=0000000000000000000000000000000a incarnation=1 episode=1 reason=leaf-gone"]
     );
 
     let mut pane = queued();
     assert_eq!(
         pane.at(Event::LeafGone),
-        ["expire tab=1 seat=SeatId(2) ticket=0 episode=1 reason=leaf-gone"]
+        [
+            "expire session=0000000000000000000000000000000a incarnation=1 ticket=0 episode=1 reason=leaf-gone"
+        ]
     );
     assert_eq!(
         pane.places.issued(),
@@ -604,7 +651,7 @@ fn a_vanished_pane_expires_its_place_and_drops_everything_else() {
     let mut pane = acknowledged();
     assert_eq!(
         pane.at(Event::LeafGone),
-        ["drop tab=1 seat=SeatId(2) episode=1 reason=leaf-gone"]
+        ["drop session=0000000000000000000000000000000a incarnation=1 episode=1 reason=leaf-gone"]
     );
 }
 
@@ -634,7 +681,9 @@ fn a_pane_carried_to_another_window_gives_up_its_place_and_keeps_its_request() {
     let mut pane = queued();
     assert_eq!(
         pane.ledger.surrender_place(site()).lines,
-        ["expire tab=1 seat=SeatId(2) ticket=0 episode=1 reason=torn-out"]
+        [
+            "expire session=0000000000000000000000000000000a incarnation=1 ticket=0 episode=1 reason=torn-out"
+        ]
     );
     assert_eq!(pane.state(), State::Requested(1), "and it is still asking");
     assert_eq!(
@@ -647,7 +696,9 @@ fn a_pane_carried_to_another_window_gives_up_its_place_and_keeps_its_request() {
     // window's own counter stands, and here is simply the next one.
     assert_eq!(
         pane.away(),
-        ["admit tab=1 seat=SeatId(2) ticket=1 episode=1 grounds=requested active=0 focused=0"],
+        [
+            "admit session=0000000000000000000000000000000a incarnation=1 ticket=1 episode=1 grounds=requested active=0 focused=0"
+        ],
         "the same episode, a new place"
     );
 }
@@ -685,7 +736,9 @@ fn a_late_strong_credential_interrupts_once_without_moving_the_place() {
     let mut pane = requested();
     assert_eq!(
         pane.away(),
-        ["admit tab=1 seat=SeatId(2) ticket=0 episode=1 grounds=requested active=0 focused=0"],
+        [
+            "admit session=0000000000000000000000000000000a incarnation=1 ticket=0 episode=1 grounds=requested active=0 focused=0"
+        ],
         "a weak request alone does not reach the desktop"
     );
     let out = pane.outcome(strong_wait(WaitKind::Permission));
@@ -723,7 +776,9 @@ fn a_watched_request_is_not_interrupted_about_and_nothing_is_owed() {
     pane.at(strong_wait(WaitKind::Permission));
     assert_eq!(
         pane.watched(),
-        ["refuse tab=1 seat=SeatId(2) episode=1 reason=watched active=1 focused=1"]
+        [
+            "refuse session=0000000000000000000000000000000a incarnation=1 episode=1 reason=watched active=1 focused=1"
+        ]
     );
     let out = pane.outcome(Event::Settle {
         active: false,
@@ -732,8 +787,8 @@ fn a_watched_request_is_not_interrupted_about_and_nothing_is_owed() {
     assert_eq!(
         out.lines,
         [
-            "admit tab=1 seat=SeatId(2) ticket=0 episode=1 grounds=awaiting active=0 focused=0",
-            "toast tab=1 seat=SeatId(2) why=awaiting ticket=0 episode=1 reach=flash",
+            "admit session=0000000000000000000000000000000a incarnation=1 ticket=0 episode=1 grounds=awaiting active=0 focused=0",
+            "toast session=0000000000000000000000000000000a incarnation=1 why=awaiting ticket=0 episode=1 reach=flash",
         ],
         "one interruption, taken when the door was actually open"
     );
@@ -854,14 +909,16 @@ fn two_permission_requests_across_a_turn_end_on_the_level_path() {
     // t0 — a request arrives.
     assert_eq!(
         pane.at(strong_wait(WaitKind::Permission)),
-        ["mint tab=1 seat=SeatId(2) episode=1 src=pipe gen=1 grounds=awaiting prev=-"]
+        [
+            "mint session=0000000000000000000000000000000a incarnation=1 episode=1 src=pipe gen=1 grounds=awaiting prev=-"
+        ]
     );
     // t1 — it takes a place, and interrupts once.
     assert_eq!(
         pane.away(),
         [
-            "admit tab=1 seat=SeatId(2) ticket=0 episode=1 grounds=awaiting active=0 focused=0",
-            "toast tab=1 seat=SeatId(2) why=awaiting ticket=0 episode=1 reach=flash",
+            "admit session=0000000000000000000000000000000a incarnation=1 ticket=0 episode=1 grounds=awaiting active=0 focused=0",
+            "toast session=0000000000000000000000000000000a incarnation=1 why=awaiting ticket=0 episode=1 reach=flash",
         ]
     );
     // t1.5 — the late duplicate the fixed-key design could not absorb.
@@ -872,33 +929,38 @@ fn two_permission_requests_across_a_turn_end_on_the_level_path() {
     // t2 — you answer.
     assert_eq!(
         pane.at(Event::Answer(AnswerKind::Keyboard)),
-        ["answer tab=1 seat=SeatId(2) ticket=0 episode=1 by=keyboard weak=0 strong=1"]
+        [
+            "answer session=0000000000000000000000000000000a incarnation=1 ticket=0 episode=1 by=keyboard weak=0 strong=1"
+        ]
     );
     // t3 — no receipt comes; this family has none.
     // t4 — the turn ends and clears everything.
     assert_eq!(
         pane.at(Event::StrongClear {
+            owner: WaitOwner::Pane,
             selector: ClearSelector::All,
             class: ClearClass::Boundary,
             reason: ClearReason::Hook,
             begins_turn: false,
         }),
         [
-            "clear tab=1 seat=SeatId(2) episode=1 src=pipe gen=1 reason=hook",
-            "drop tab=1 seat=SeatId(2) episode=1 reason=hook",
+            "clear session=0000000000000000000000000000000a incarnation=1 episode=1 src=pipe gen=1 reason=hook",
+            "drop session=0000000000000000000000000000000a incarnation=1 episode=1 reason=hook",
         ]
     );
     assert_eq!(pane.state(), State::Idle);
     // t5/t6 — the second request is a second episode, pointing back at the first.
     assert_eq!(
         pane.at(strong_wait(WaitKind::Permission)),
-        ["mint tab=1 seat=SeatId(2) episode=2 src=pipe gen=2 grounds=awaiting prev=1"]
+        [
+            "mint session=0000000000000000000000000000000a incarnation=1 episode=2 src=pipe gen=2 grounds=awaiting prev=1"
+        ]
     );
     assert_eq!(
         pane.away(),
         [
-            "admit tab=1 seat=SeatId(2) ticket=1 episode=2 grounds=awaiting active=0 focused=0",
-            "toast tab=1 seat=SeatId(2) why=awaiting ticket=1 episode=2 reach=flash",
+            "admit session=0000000000000000000000000000000a incarnation=1 ticket=1 episode=2 grounds=awaiting active=0 focused=0",
+            "toast session=0000000000000000000000000000000a incarnation=1 why=awaiting ticket=1 episode=2 reach=flash",
         ]
     );
 }
@@ -919,14 +981,16 @@ fn a_second_request_inside_one_turn_is_a_second_episode() {
     // t4′: nothing clears. The answered level is still in the table.
     assert_eq!(
         pane.at(strong_wait(WaitKind::Permission)),
-        ["mint tab=1 seat=SeatId(2) episode=2 src=pipe gen=2 grounds=awaiting prev=1"],
+        [
+            "mint session=0000000000000000000000000000000a incarnation=1 episode=2 src=pipe gen=2 grounds=awaiting prev=1"
+        ],
         "an answered level going up again can only be a new thing"
     );
     assert_eq!(
         pane.away(),
         [
-            "admit tab=1 seat=SeatId(2) ticket=1 episode=2 grounds=awaiting active=0 focused=0",
-            "toast tab=1 seat=SeatId(2) why=awaiting ticket=1 episode=2 reach=flash",
+            "admit session=0000000000000000000000000000000a incarnation=1 ticket=1 episode=2 grounds=awaiting active=0 focused=0",
+            "toast session=0000000000000000000000000000000a incarnation=1 why=awaiting ticket=1 episode=2 reach=flash",
         ]
     );
 }
@@ -984,6 +1048,7 @@ fn the_authoritative_end_of_a_wait_is_not_gated_on_an_answer() {
     // A kind-only receipt on an unanswered credential: refused, and silent about it.
     assert!(
         pane.at(Event::StrongClear {
+            owner: WaitOwner::Pane,
             selector: ClearSelector::Kind(WaitKind::Quota),
             class: ClearClass::Receipt,
             reason: ClearReason::Hook,
@@ -1003,12 +1068,15 @@ fn the_authoritative_end_of_a_wait_is_not_gated_on_an_answer() {
     // The program's own end of the wait: through, and it says why.
     assert_eq!(
         pane.at(Event::StrongClear {
+            owner: WaitOwner::Pane,
             selector: ClearSelector::Kind(WaitKind::Quota),
             class: ClearClass::BoundaryKind,
             reason: ClearReason::AutoResume,
             begins_turn: false,
         }),
-        ["withdraw tab=1 seat=SeatId(2) ticket=0 episode=1 reason=program src=pipe"]
+        [
+            "withdraw session=0000000000000000000000000000000a incarnation=1 ticket=0 episode=1 reason=program src=pipe"
+        ]
     );
     assert_eq!(pane.state(), State::Idle);
 }
@@ -1026,6 +1094,7 @@ fn a_named_receipt_removes_what_it_names_and_an_unnamed_one_waits_its_turn() {
     keyed.away();
     assert_eq!(
         keyed.at(Event::StrongClear {
+            owner: WaitOwner::Pane,
             selector: ClearSelector::Key {
                 kind: WaitKind::Permission,
                 key: "A".to_owned(),
@@ -1034,7 +1103,9 @@ fn a_named_receipt_removes_what_it_names_and_an_unnamed_one_waits_its_turn() {
             reason: ClearReason::Hook,
             begins_turn: false,
         }),
-        ["withdraw tab=1 seat=SeatId(2) ticket=0 episode=1 reason=program src=pipe"],
+        [
+            "withdraw session=0000000000000000000000000000000a incarnation=1 ticket=0 episode=1 reason=program src=pipe"
+        ],
         "it can only reach the one it names"
     );
 
@@ -1044,6 +1115,7 @@ fn a_named_receipt_removes_what_it_names_and_an_unnamed_one_waits_its_turn() {
     assert!(
         level
             .at(Event::StrongClear {
+                owner: WaitOwner::Pane,
                 selector: ClearSelector::Kind(WaitKind::Permission),
                 class: ClearClass::Receipt,
                 reason: ClearReason::Hook,
@@ -1059,6 +1131,7 @@ fn a_named_receipt_removes_what_it_names_and_an_unnamed_one_waits_its_turn() {
     assert!(
         keyed
             .at(Event::StrongClear {
+                owner: WaitOwner::Pane,
                 selector: ClearSelector::Key {
                     kind: WaitKind::Permission,
                     key: "gone".to_owned(),
@@ -1096,7 +1169,9 @@ fn a_turn_end_is_decided_once_even_when_the_decision_was_to_say_nothing() {
     );
     assert_eq!(
         first.lines,
-        ["toast tab=1 seat=SeatId(2) why=turn-end episode=- reach=nothing src=pipe via=stop"],
+        [
+            "toast session=0000000000000000000000000000000a incarnation=1 why=turn-end episode=- reach=nothing src=pipe via=stop"
+        ],
         "a decision leaves a mark even when the decision was to add nothing"
     );
 
@@ -1126,7 +1201,9 @@ fn a_turn_end_is_decided_once_even_when_the_decision_was_to_say_nothing() {
     );
     assert_eq!(
         next.lines,
-        ["toast tab=1 seat=SeatId(2) why=turn-end episode=- reach=toast src=osc via=osc-777"]
+        [
+            "toast session=0000000000000000000000000000000a incarnation=1 why=turn-end episode=- reach=toast src=osc via=osc-777"
+        ]
     );
 }
 
@@ -1324,6 +1401,7 @@ fn a_long_run() -> Vec<String> {
     lines.extend(pane.away());
     lines.extend(pane.at(strong_wait(WaitKind::Permission)));
     lines.extend(pane.at(Event::StrongClear {
+        owner: WaitOwner::Pane,
         selector: ClearSelector::Kind(WaitKind::Permission),
         class: ClearClass::BoundaryKind,
         reason: ClearReason::AutoResume,
@@ -1467,6 +1545,7 @@ fn an_association_key_never_appears_in_the_trace() {
     let mut lines = pane.at(keyed_wait(WaitKind::Permission, "C.-secret_tool:99"));
     lines.extend(pane.away());
     lines.extend(pane.at(Event::StrongClear {
+        owner: WaitOwner::Pane,
         selector: ClearSelector::Key {
             kind: WaitKind::Permission,
             key: "C.-secret_tool:99".to_owned(),
@@ -1532,12 +1611,19 @@ fn random_event(roll: &mut Roll, weak_generation: &mut u64) -> Event {
             Event::WeakYes(*weak_generation)
         }
         1 => Event::WeakNo,
-        2 | 3 => Event::StrongWait(WaitSlot::Level(kind)),
-        4 => Event::StrongWait(WaitSlot::Keyed {
-            kind,
-            key: format!("k{}", roll.pick(3)),
-        }),
+        2 | 3 => Event::StrongWait {
+            owner: WaitOwner::Pane,
+            slot: WaitSlot::Level(kind),
+        },
+        4 => Event::StrongWait {
+            owner: WaitOwner::Pane,
+            slot: WaitSlot::Keyed {
+                kind,
+                key: format!("k{}", roll.pick(3)),
+            },
+        },
         5 => Event::StrongClear {
+            owner: WaitOwner::Pane,
             selector: match roll.pick(2) {
                 0 => ClearSelector::All,
                 _ => ClearSelector::Kind(kind),
@@ -1600,7 +1686,9 @@ fn episodes_and_generations_only_ever_climb() {
         for _ in 0..300 {
             let event = random_event(&mut roll, &mut weak);
             for line in pane.at(event) {
-                if let Some(rest) = line.strip_prefix("mint tab=1 seat=SeatId(2) episode=") {
+                if let Some(rest) = line.strip_prefix(
+                    "mint session=0000000000000000000000000000000a incarnation=1 episode=",
+                ) {
                     let mut fields = rest.split_whitespace();
                     let episode = fields.next().unwrap().parse::<u64>().unwrap();
                     let previous = fields
@@ -2088,7 +2176,7 @@ fn the_two_lanes_write_the_lines_the_gate_greps_for() {
     assert_eq!(
         hook.lines,
         vec![
-            "toast tab=1 seat=SeatId(2) why=turn-end episode=- reach=flash src=pipe via=stop"
+            "toast session=0000000000000000000000000000000a incarnation=1 why=turn-end episode=- reach=flash src=pipe via=stop"
                 .to_owned()
         ]
     );
@@ -2105,7 +2193,7 @@ fn the_two_lanes_write_the_lines_the_gate_greps_for() {
     assert_eq!(
         program.lines,
         vec![
-            "toast tab=1 seat=SeatId(2) why=turn-end episode=- reach=toast src=osc via=osc-9"
+            "toast session=0000000000000000000000000000000a incarnation=1 why=turn-end episode=- reach=toast src=osc via=osc-9"
                 .to_owned()
         ]
     );

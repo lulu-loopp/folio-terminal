@@ -68,12 +68,6 @@ use bt_platform::attention_pipe::AttentionPipe;
 use crate::attention::{Event, IdSource, wait_key_is_well_formed};
 use crate::attention_map::{self, TURN_END};
 
-/// **The clock beside the ledger, and its ten minutes, are the ledger's** (`bt-workbench`, D-57).
-///
-/// Re-imported here so the pane's clock (`AttentionAccount::clock`) keeps its one name: this module
-/// arms nothing and spends nothing itself — `deliver_attention` and `settle_attention` do.
-pub(crate) use crate::attention::expiry::WaitClock;
-
 /// **Diagnostic only.** `<window>.<tab>.<seat>`, so a person in a pane can see which one they are
 /// in; nothing reads it back.
 ///
@@ -135,10 +129,12 @@ pub(crate) struct Message {
     /// ([`ran_in_the_interactive_client`]), and crossing as `"another_client": true`. Such a turn
     /// end is no step of the pane's agent's turns ([`asks_of`]).
     pub another_client: bool,
-    /// **The session that ended, and whose act its end was** (0.4.11 plan row 19): only on a
-    /// session end whose payload named a well-formed session and gave a reason its row declares
-    /// ([`attention_map::Edge::End`]), crossing as `"ended": {"how": "left"|"moved", "id": …}`.
-    /// `None` for every other line, an end for a reason nobody declared among them.
+    /// **The session that ended, and whose act its end was** (0.4.11 plan row 19): on a session
+    /// end whose payload named a well-formed session ([`attention_map::Edge::End`]), crossing as
+    /// `"ended": {"how": "left"|"moved", "id": …}`. `how` is there only for a reason its row
+    /// declares; an end for any other reason, or for none, still names its session (`"ended":
+    /// {"id": …}`), so a foreign agent's end is never taken for the pane's run's (A4; the
+    /// session-identity note's §2.9). `None` for every other line.
     pub ended: Option<EndedSession>,
     /// **The shell command the call ran in** (C1; the session-identity note's §2.6): the number
     /// the pane's shell integration exported to that command as [`COMMAND_VARIABLE`], which the
@@ -159,7 +155,9 @@ pub(crate) struct Message {
 /// **One session's end, as the verb read it** ([`Message::ended`]).
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct EndedSession {
-    pub how: attention_map::SessionEnded,
+    /// Whose act the end was, when the payload gave a reason its row declares; `None` for an end
+    /// nothing says a person chose, which ends no run ([`attention_map::SessionStep::EndedUnsaid`]).
+    pub how: Option<attention_map::SessionEnded>,
     /// The session that ended: the vendor's id, UUID-shaped
     /// ([`bt_persist::resume_id_is_well_formed`]), so a pane clears only the record it names.
     pub id: String,
@@ -203,7 +201,9 @@ impl Message {
         }
         if let Some(ended) = &self.ended {
             let mut session = serde_json::Map::new();
-            session.insert("how".to_owned(), ended.how.word().into());
+            if let Some(how) = ended.how {
+                session.insert("how".to_owned(), how.word().into());
+            }
             session.insert("id".to_owned(), ended.id.clone().into());
             value.insert("ended".to_owned(), serde_json::Value::Object(session));
         }
@@ -314,8 +314,12 @@ impl Message {
                 if !bt_persist::resume_id_is_well_formed(id) {
                     return None;
                 }
+                let how = match session.get("how") {
+                    None => None,
+                    Some(how) => Some(attention_map::SessionEnded::of_word(how.as_str()?)?),
+                };
                 Some(EndedSession {
-                    how: attention_map::SessionEnded::of_word(session.get("how")?.as_str()?)?,
+                    how,
                     id: id.to_owned(),
                 })
             }
@@ -566,12 +570,17 @@ impl Asks {
     }
 }
 
-/// Read a decoded message against the rows this machine has installed.
+/// Read a decoded message against the rows this machine has installed, as a line of `owner`'s
+/// (A4; [`attention_map::event_for`]).
 #[must_use]
-pub(crate) fn asks_of(installed: &[crate::attention::MappingRow], message: &Message) -> Asks {
+pub(crate) fn asks_of(
+    installed: &[crate::attention::MappingRow],
+    message: &Message,
+    owner: crate::attention::WaitOwner,
+) -> Asks {
     Asks {
         ledger: attention_map::row(attention_map::ROWS, &message.family, &message.event)
-            .map(|row| attention_map::event_for(installed, row, message.id.as_deref())),
+            .map(|row| attention_map::event_for(installed, row, message.id.as_deref(), owner)),
         turn_end: attention_map::turn_end(&message.family, &message.event),
         // A turn end another client ran is no step of the pane's agent (review N1).
         turn: if message.another_client {
@@ -583,12 +592,12 @@ pub(crate) fn asks_of(installed: &[crate::attention::MappingRow], message: &Mess
             .edge
         {
             attention_map::Edge::Start { .. } => attention_map::SessionStep::Started,
-            attention_map::Edge::End { .. } => message
-                .ended
-                .as_ref()
-                .map_or(attention_map::SessionStep::EndedUnsaid, |ended| {
-                    attention_map::SessionStep::Ended(ended.how)
-                }),
+            attention_map::Edge::End { .. } => {
+                message.ended.as_ref().and_then(|ended| ended.how).map_or(
+                    attention_map::SessionStep::EndedUnsaid,
+                    attention_map::SessionStep::Ended,
+                )
+            }
         }),
     }
 }
@@ -922,8 +931,12 @@ fn a_nested_start(family: &str, event: &str, payload: Option<&serde_json::Value>
 }
 
 /// **The session an end names and whose act it was**, or `None` at every step: an edge that is no
-/// end, no payload, a field missing or not a string, an id that is not UUID-shaped, or a reason
-/// the row does not declare — the system's end says `other`, which no row declares.
+/// end, no payload, an id field missing or not a string, an id that is not UUID-shaped.
+///
+/// Whose act it was is read apart from the id: a reason the row does not declare (the system's
+/// end says `other`, which no row declares), or no reason at all, leaves `how` empty and the id
+/// standing. The id is what keeps a foreign agent's end off the pane's run's waits (A4); the
+/// reason only decides whether the end may end a run.
 #[must_use]
 fn session_ended(
     edge: attention_map::Edge,
@@ -939,14 +952,18 @@ fn session_ended(
         return None;
     };
     let payload = payload?;
-    let reason = payload.get(reason)?.as_str()?;
-    let how = if left.contains(&reason) {
-        attention_map::SessionEnded::Left
-    } else if moved.contains(&reason) {
-        attention_map::SessionEnded::Moved
-    } else {
-        return None;
-    };
+    let how = payload
+        .get(reason)
+        .and_then(serde_json::Value::as_str)
+        .and_then(|reason| {
+            if left.contains(&reason) {
+                Some(attention_map::SessionEnded::Left)
+            } else if moved.contains(&reason) {
+                Some(attention_map::SessionEnded::Moved)
+            } else {
+                None
+            }
+        });
     let id = payload.get(id)?.as_str()?;
     bt_persist::resume_id_is_well_formed(id).then(|| EndedSession {
         how,
@@ -1569,9 +1586,16 @@ mod tests {
             sent: None,
         };
         assert_eq!(
-            asks_of(&claude, &message("PermissionRequest")),
+            asks_of(
+                &claude,
+                &message("PermissionRequest"),
+                crate::attention::WaitOwner::Pane
+            ),
             Asks {
-                ledger: Some(Event::StrongWait(WaitSlot::Level(WaitKind::Permission))),
+                ledger: Some(Event::StrongWait {
+                    owner: crate::attention::WaitOwner::Pane,
+                    slot: WaitSlot::Level(WaitKind::Permission),
+                }),
                 turn_end: None,
                 turn: None,
                 session: None,
@@ -1580,7 +1604,7 @@ mod tests {
         // **`Stop` reaches both lanes, and this is the assertion that keeps it doing so.** A lookup
         // that answered once would drop whichever of the two it did not return, and the one it
         // would drop is the one nothing else produces.
-        let stop = asks_of(&claude, &message("Stop"));
+        let stop = asks_of(&claude, &message("Stop"), crate::attention::WaitOwner::Pane);
         assert!(matches!(stop.ledger, Some(Event::StrongClear { .. })));
         assert_eq!(stop.turn_end, Some(Via::Stop));
         // pi is announcement-only, so its one event reaches only the other lane.
@@ -1597,7 +1621,7 @@ mod tests {
             sent: None,
         };
         assert_eq!(
-            asks_of(&installed(PI), &settled),
+            asks_of(&installed(PI), &settled, crate::attention::WaitOwner::Pane),
             Asks {
                 ledger: None,
                 turn_end: Some(Via::AgentSettled),
@@ -1620,7 +1644,8 @@ mod tests {
                     ended: None,
                     command: None,
                     sent: None,
-                }
+                },
+                crate::attention::WaitOwner::Pane
             )
             .is_empty()
         );
@@ -1666,8 +1691,7 @@ mod tests {
     /// restatement of the answered one.
     #[test]
     fn a_permission_request_crosses_the_endpoint_and_mints_an_episode() {
-        use crate::attention::{AnswerKind, AttentionLedger, Reach, Site, State};
-        use bt_layout::SeatId;
+        use crate::attention::{AnswerKind, AttentionLedger, Reach, State};
         use bt_platform::attention_pipe::{AttentionPipe, send_line};
         use std::sync::mpsc;
 
@@ -1683,10 +1707,7 @@ mod tests {
         .expect("open an endpoint");
         let capability = format!("{:032x}", bt_platform::attention_pipe::unguessable_bits());
         let installed = installed(CLAUDE_CODE);
-        let at = Site {
-            tab: 0,
-            seat: SeatId(0),
-        };
+        let at = crate::test_support::attention_site(0, 1);
         let mut ledger = AttentionLedger::default();
         let mut place = crate::attention::Places::default();
         let mut trace = Vec::new();
@@ -1719,7 +1740,7 @@ mod tests {
                 message.capability, capability,
                 "the line names the pane that sent it"
             );
-            asks_of(&installed, &message)
+            asks_of(&installed, &message, crate::attention::WaitOwner::Pane)
         };
 
         // ① The prompt appears.
@@ -1821,14 +1842,14 @@ mod tests {
         assert_eq!(
             trace,
             [
-                "mint tab=0 seat=SeatId(0) episode=1 src=pipe gen=1 grounds=awaiting prev=-",
-                "admit tab=0 seat=SeatId(0) ticket=0 episode=1 grounds=awaiting active=0 focused=0",
-                "toast tab=0 seat=SeatId(0) why=awaiting ticket=0 episode=1 reach=flash",
-                "answer tab=0 seat=SeatId(0) ticket=0 episode=1 by=keyboard weak=0 strong=1",
-                "clear tab=0 seat=SeatId(0) episode=1 src=pipe gen=1 reason=hook",
-                "drop tab=0 seat=SeatId(0) episode=1 reason=hook",
-                "toast tab=0 seat=SeatId(0) why=turn-end episode=- reach=flash src=pipe via=stop",
-                "mint tab=0 seat=SeatId(0) episode=2 src=pipe gen=2 grounds=awaiting prev=1",
+                "mint session=00000000000000000000000000000000 incarnation=1 episode=1 src=pipe gen=1 grounds=awaiting prev=-",
+                "admit session=00000000000000000000000000000000 incarnation=1 ticket=0 episode=1 grounds=awaiting active=0 focused=0",
+                "toast session=00000000000000000000000000000000 incarnation=1 why=awaiting ticket=0 episode=1 reach=flash",
+                "answer session=00000000000000000000000000000000 incarnation=1 ticket=0 episode=1 by=keyboard weak=0 strong=1",
+                "clear session=00000000000000000000000000000000 incarnation=1 episode=1 src=pipe gen=1 reason=hook",
+                "drop session=00000000000000000000000000000000 incarnation=1 episode=1 reason=hook",
+                "toast session=00000000000000000000000000000000 incarnation=1 why=turn-end episode=- reach=flash src=pipe via=stop",
+                "mint session=00000000000000000000000000000000 incarnation=1 episode=2 src=pipe gen=2 grounds=awaiting prev=1",
             ],
             "the trace is the evidence this chain works, so its exact words are the assertion"
         );
@@ -1843,8 +1864,7 @@ mod tests {
     /// What this asserts is the sentence a reader would actually see.
     #[test]
     fn a_turn_that_ended_with_words_says_them_on_the_desktop() {
-        use crate::attention::{AttentionLedger, NotificationSwitches, Reach, Site, Why};
-        use bt_layout::SeatId;
+        use crate::attention::{AttentionLedger, NotificationSwitches, Reach, Why};
 
         let path =
             bt_testpath::temp_path("folio-attention-wire-transcript").with_extension("jsonl");
@@ -1877,13 +1897,14 @@ mod tests {
         assert_eq!(arrived.text.as_deref(), Some("收官了。"));
 
         // And the announcement it becomes.
-        let asks = asks_of(&installed(CLAUDE_CODE), &arrived);
+        let asks = asks_of(
+            &installed(CLAUDE_CODE),
+            &arrived,
+            crate::attention::WaitOwner::Pane,
+        );
         let raised = AttentionLedger::default()
             .announce_turn_end(
-                Site {
-                    tab: 0,
-                    seat: SeatId(0),
-                },
+                crate::test_support::attention_site(0, 1),
                 Reach::Toast,
                 NotificationSwitches {
                     turn_end: true,
@@ -2234,7 +2255,7 @@ mod tests {
         );
         assert_eq!(message.ended, None);
         assert_eq!(
-            asks_of(&[], &message).session,
+            asks_of(&[], &message, crate::attention::WaitOwner::Pane).session,
             Some(attention_map::SessionStep::Started)
         );
         assert_eq!(Message::decode(&message.encode()), Some(message));
@@ -2275,15 +2296,15 @@ mod tests {
                     .ended
                     .as_ref()
                     .map(|ended| (ended.how, ended.id.as_str())),
-                how.map(|how| (how, SESSION)),
-                "{reason}"
+                Some((how, SESSION)),
+                "an end names its session whatever its reason: {reason}"
             );
             assert_eq!(
                 message.resume, None,
                 "an end names no session to record: {reason}"
             );
             assert_eq!(
-                asks_of(&[], &message).session,
+                asks_of(&[], &message, crate::attention::WaitOwner::Pane).session,
                 Some(how.map_or(
                     attention_map::SessionStep::EndedUnsaid,
                     attention_map::SessionStep::Ended
@@ -2296,6 +2317,22 @@ mod tests {
                 "{reason}"
             );
         }
+        // An end that gives no reason at all still names its session, and says nobody's act.
+        let reasonless =
+            serde_json::json!({ "session_id": SESSION, "hook_event_name": "SessionEnd" });
+        let message = message_for("c".to_owned(), CLAUDE_CODE, "SessionEnd", Some(&reasonless));
+        assert_eq!(
+            message.ended,
+            Some(EndedSession {
+                how: None,
+                id: SESSION.to_owned(),
+            })
+        );
+        assert_eq!(
+            asks_of(&[], &message, crate::attention::WaitOwner::Pane).session,
+            Some(attention_map::SessionStep::EndedUnsaid)
+        );
+        assert_eq!(Message::decode(&message.encode()), Some(message));
         // An end that names no well-formed session, and an end read with no payload (a hook an
         // earlier Folio wrote), say nobody's act.
         let unnamed = serde_json::json!({ "session_id": "--all", "reason": "prompt_input_exit" });
@@ -2306,12 +2343,17 @@ mod tests {
         let bare = message_for("c".to_owned(), CLAUDE_CODE, "SessionEnd", None);
         assert_eq!(bare.ended, None);
         assert_eq!(
-            asks_of(&[], &bare).session,
+            asks_of(&[], &bare, crate::attention::WaitOwner::Pane).session,
             Some(attention_map::SessionStep::EndedUnsaid)
         );
         // And no other event says either edge.
         assert_eq!(
-            asks_of(&[], &message_for("c".to_owned(), CLAUDE_CODE, "Stop", None)).session,
+            asks_of(
+                &[],
+                &message_for("c".to_owned(), CLAUDE_CODE, "Stop", None),
+                crate::attention::WaitOwner::Pane
+            )
+            .session,
             None
         );
         // The window's end.
@@ -2323,6 +2365,10 @@ mod tests {
         assert!(
             Message::decode(&line(&format!(r#"{{"how":"left","id":"{SESSION}"}}"#))).is_some(),
             "the well-formed one, for contrast"
+        );
+        assert!(
+            Message::decode(&line(&format!(r#"{{"id":"{SESSION}"}}"#))).is_some(),
+            "an end that says nobody's act still names its session"
         );
         for bad in [
             r#"{"how":"left"}"#.to_owned(),
@@ -2647,7 +2693,7 @@ mod tests {
         let exec = ran_by(Some("codex-exec"));
         assert!(exec.another_client, "the payload names another client");
         assert_eq!(
-            asks_of(&[], &exec).turn,
+            asks_of(&[], &exec, crate::attention::WaitOwner::Pane).turn,
             None,
             "no step of the pane's agent"
         );
@@ -2663,7 +2709,7 @@ mod tests {
         let interactive = ran_by(Some("codex-tui"));
         assert!(!interactive.another_client);
         assert_eq!(
-            asks_of(&[], &interactive).turn,
+            asks_of(&[], &interactive, crate::attention::WaitOwner::Pane).turn,
             Some(attention_map::TurnStep::Ended)
         );
         for (family, event) in [
@@ -2674,7 +2720,7 @@ mod tests {
             let message = message_for("c".to_owned(), family, event, Some(&serde_json::json!({})));
             assert!(!message.another_client, "{family}:{event}");
             assert_eq!(
-                asks_of(&[], &message).turn,
+                asks_of(&[], &message, crate::attention::WaitOwner::Pane).turn,
                 Some(attention_map::TurnStep::Ended),
                 "{family}:{event}"
             );

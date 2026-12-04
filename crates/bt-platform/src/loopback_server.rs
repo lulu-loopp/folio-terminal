@@ -43,6 +43,12 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+/// **TLS on a connection this server accepted** (T-05-TLS-SOCKET): the system's TLS as
+/// a server, with a test root and a leaf made for the test, for the tests of
+/// [`crate::tls`].
+#[path = "loopback_tls.rs"]
+pub mod tls;
+
 /// **A loopback server**, answering every connection with its `answer` and
 /// recording what each answer returned, until [`Server::stop`] or its drop.
 pub struct Server<E> {

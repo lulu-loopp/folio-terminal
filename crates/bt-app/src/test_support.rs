@@ -964,10 +964,7 @@ impl LedgerPane {
 
     /// One arrival, and the lines it decided.
     pub(crate) fn at(&mut self, event: attention::Event) -> Vec<String> {
-        let site = attention::Site {
-            tab: 1,
-            seat: SeatId(2),
-        };
+        let site = attention_site(10, 1);
         self.ledger
             .apply(
                 site,
@@ -1047,16 +1044,19 @@ pub(crate) fn one_turn(
     focused: bool,
     next: &mut attention::Places,
 ) {
-    settle_attention(
-        tabs,
-        active,
-        on_a_screen(focused),
-        BOTH_NOTIFICATION_ROWS_ON,
-        next,
-        Instant::now(),
-        None,
-        &mut Vec::new(),
-    );
+    with_attended(|registry| {
+        settle_attention(
+            tabs,
+            registry,
+            active,
+            on_a_screen(focused),
+            BOTH_NOTIFICATION_ROWS_ON,
+            next,
+            Instant::now(),
+            None,
+            &mut Vec::new(),
+        )
+    });
 }
 
 /// The out door, over a bare tab — **the runtime's own function**, so a fixture cannot drift
@@ -1070,16 +1070,18 @@ pub(crate) fn answer(
     next: &mut attention::Places,
     trace: Option<&attention_trace::Trace>,
 ) {
-    answer_attention_in(
-        &mut tabs[index],
-        index,
-        seat,
-        by,
-        attention::Reach::Nothing,
-        next,
-        Instant::now(),
-        trace,
-    );
+    with_attended(|registry| {
+        answer_attention_in(
+            &mut tabs[index],
+            registry,
+            seat,
+            by,
+            attention::Reach::Nothing,
+            next,
+            Instant::now(),
+            trace,
+        );
+    });
 }
 
 /// The same window, in logical pixels, on a 200% display and on a 150% one —
@@ -2893,9 +2895,7 @@ pub(crate) fn leaf_saying(text: &str) -> TerminalPane {
             },
             session,
             attention: crate::AttentionAccount {
-                ledger: attention::AttentionLedger::default(),
                 bell_reported: false,
-                clock: attention_wire::WaitClock::default(),
             },
             attention_ended: false,
             grid,
@@ -2970,10 +2970,77 @@ pub(crate) fn with_attended<R>(ask: impl FnOnce(&mut crate::SessionRegistry) -> 
     ATTENDED.with(|registry| ask(&mut registry.borrow_mut()))
 }
 
+/// **What the attention of the child an attended pane shows answers** (A4: the ledger is the
+/// child's and lives in the registry) — `None` for a pane that shows no committed child.
+pub(crate) fn attended_attention<R>(
+    pane: &TerminalPane,
+    read: impl FnOnce(&bt_workbench::attention::ChildAttention) -> R,
+) -> Option<R> {
+    with_attended(|registry| pane.child_attention(registry).map(read))
+}
+
+/// The state of an attended pane's ledger — `Idle` for a pane that shows no child, which holds
+/// none.
+pub(crate) fn attended_state(pane: &TerminalPane) -> attention::State {
+    attended_attention(pane, |attention| attention.held_ledger().state())
+        .unwrap_or(attention::State::Idle)
+}
+
+/// The facts an attended pane's shell reports to its tab's mark, its standing in the queue read
+/// from the registry as the window reads it.
+pub(crate) fn attended_facts(pane: &TerminalPane, tab_is_active: bool) -> crate::SessionFacts {
+    let awaiting = with_attended(|registry| pane.awaiting(registry));
+    pane.session.session_facts(awaiting, tab_is_active)
+}
+
+/// **A pane made from `seed` by the product's own builder, with no shell behind it** — the
+/// probe's bytes stand in for a process — so the session it is (minted, or read back from a
+/// saved one, A3d) is the registry's answer to `create_leaf_session` and nothing else.
+pub(crate) fn born_without_a_shell(
+    registry: &mut crate::SessionRegistry,
+    seed: &LeafSeed,
+) -> TerminalPane {
+    let every_row =
+        profiles::ProfilePrograms::with_only(&(0..profiles::count()).collect::<Vec<_>>());
+    let wake = PtyWakeSignal::new(crate::headless::LoopEvents::default().proxy());
+    create_leaf_session(
+        LeafView {
+            text_scale: TextScale::ACTUAL,
+            metrics: fixture_cell_metrics(1.0, 16.0),
+        },
+        bt_render::SeatViewport::whole(800, 600),
+        LeafId {
+            tab: TabId(1),
+            seat: SeatId(1),
+        },
+        Construction::New,
+        registry,
+        &wake,
+        Some(b"PS> ".as_slice()),
+        seed,
+        &every_row,
+        "",
+        FormulaSwitches::from_settings(&bt_persist::SettingsV1::default()),
+        NonZeroUsize::new(1_000).expect("a capacity"),
+        true,
+        &bt_pty::SystemShellEnvironment,
+    )
+    .expect("a pane with no shell behind it is born")
+}
+
 /// **The agent record the layout would write for an attended pane** — the one the registry
 /// composes for the child the pane shows.
 pub(crate) fn attended_record(pane: &TerminalPane) -> Option<bt_persist::AgentRecordV1> {
     with_attended(|registry| pane.agent_record(registry))
+}
+
+/// **The run an attended pane's child has open**, as the registry answers it — `None` for a pane
+/// that shows no committed child, or whose child has no run open.
+pub(crate) fn attended_run(pane: &TerminalPane) -> Option<bt_workbench::session::AgentEpoch> {
+    let crate::PaneChild::Committed(incarnation) = &pane.child else {
+        return None;
+    };
+    with_attended(|registry| registry.run(pane.identity, *incarnation))
 }
 
 /// **An attended pane's child ended by `cause`**, as the reaper reports it: what its end asks of
@@ -3031,11 +3098,13 @@ pub(crate) fn deliver_lines(
             message
         })
         .collect();
-    let arrivals =
-        ATTENDED.with(|registry| crate::resolve_attention(&mut registry.borrow_mut(), stamped));
-    crate::deliver_attention(
-        tabs, active_tab, place, switches, next_place, &arrivals, installed, now, trace, raised,
-    )
+    with_attended(|registry| {
+        let arrivals = crate::resolve_attention(registry, stamped);
+        crate::deliver_attention(
+            tabs, registry, active_tab, place, switches, next_place, &arrivals, installed, now,
+            trace, raised,
+        )
+    })
 }
 
 /// **What the drain tells the registry of tabs a test holds**, through the drain's own function
@@ -3052,18 +3121,21 @@ pub(crate) fn tell_attended(tabs: &mut [TabState]) -> bool {
         }
     });
     if !released.is_empty() {
-        recorded |= crate::deliver_attention(
-            tabs,
-            0,
-            on_a_screen(false),
-            BOTH_NOTIFICATION_ROWS_ON,
-            &mut attention::Places::default(),
-            &released,
-            &[],
-            Instant::now(),
-            None,
-            &mut Vec::new(),
-        );
+        recorded |= with_attended(|registry| {
+            crate::deliver_attention(
+                tabs,
+                registry,
+                0,
+                on_a_screen(false),
+                BOTH_NOTIFICATION_ROWS_ON,
+                &mut attention::Places::default(),
+                &released,
+                &[],
+                Instant::now(),
+                None,
+                &mut Vec::new(),
+            )
+        });
     }
     recorded
 }
@@ -3110,15 +3182,22 @@ pub(crate) fn admit_fixture(
     admit_fixture_resuming(registry, pane, None)
 }
 
-/// [`admit_fixture`], for a child reserved as `resume`.
+/// [`admit_fixture`], for a child reserved as `resume`. A pane that is already a session of
+/// `registry` with no child (a headless window's fixture pane, [`admit_session`]) keeps its session
+/// and is given its first child; any other pane is given a new session.
 pub(crate) fn admit_fixture_resuming(
     registry: &mut crate::SessionRegistry,
     pane: &mut TerminalPane,
     resume: Option<&crate::agent_resume::Resume>,
 ) -> bt_workbench::session::AttentionCap {
-    let session = registry
-        .create(bt_platform::attention_pipe::unguessable_bits())
-        .expect("fresh bits are no issued id");
+    let session = if matches!(pane.child, crate::PaneChild::None) && registry.is_live(pane.identity)
+    {
+        pane.identity
+    } else {
+        registry
+            .create(bt_platform::attention_pipe::unguessable_bits())
+            .expect("fresh bits are no issued id")
+    };
     let token = registry
         .reserve_child(
             session,
@@ -3194,6 +3273,18 @@ pub(crate) fn child_key(session: u128, incarnation: u32) -> crate::ChildKey {
     }
 }
 
+/// **The site child `incarnation` of session `session` is to the attention ledger** — a value, made
+/// by walking a registry of its own ([`child_key`]), for a line that names one.
+pub(crate) fn attention_site(session: u128, incarnation: u32) -> attention::Site {
+    let key = child_key(session, incarnation);
+    attention::Site {
+        session: key.session,
+        incarnation: key
+            .incarnation
+            .expect("a session walked to a child has one"),
+    }
+}
+
 /// What the shell filed under `seat` has on its screen — the identity check.
 pub(crate) fn leaf_says(tab: &TabState, seat: SeatId) -> String {
     tab.sessions
@@ -3229,14 +3320,20 @@ pub(crate) fn cross_seats(panes: usize) -> seats::Seats {
     seats
 }
 
-/// A tab of `texts.len()` panes, each shell saying its own word.
+/// A tab of `texts.len()` panes, each shell saying its own word. Each pane shows a running child of
+/// this thread's registry ([`attended`]), as a landed pane shows one, so what its shell writes
+/// reaches an attention ledger.
 pub(crate) fn cross_tab(id: u64, texts: &[&str]) -> TabState {
     let seats = cross_seats(texts.len());
     let terminals = seats.terminals();
     let sessions: BTreeMap<SeatId, TerminalPane> = terminals
         .iter()
         .zip(texts)
-        .map(|(seat, text)| (*seat, leaf_saying(text)))
+        .map(|(seat, text)| {
+            let mut pane = leaf_saying(text);
+            let _ = attended(&mut pane);
+            (*seat, pane)
+        })
         .collect();
     let focused = terminals[0];
     let (layout, overflow) = cross_solve(&seats);
@@ -4627,4 +4724,41 @@ pub(crate) fn link_folder_to(link: &Path, target: &Path) {
         "the link was not made: {}",
         String::from_utf8_lossy(&made.stderr)
     );
+}
+
+// ── the wiping owners' record (Codex second pass of T-05-11b, P1)
+
+// **Every allocation a wiping owner overwrote on this thread**, as its address and its
+// capacity, in the order the wipes ran — what a test asks to know that a buffer which held a
+// secret was overwritten before it went back. Only the address and the size: never a byte. One
+// record per thread, and libtest runs each test on a thread of its own, so a test reads only the
+// wipes its own thread ran.
+thread_local! {
+    /// The record (see above).
+    static WIPED: std::cell::RefCell<Vec<(usize, usize)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Record the wipe of the allocation at `address`, `capacity` bytes (`text_field::wipe_string`,
+/// `text_field::wipe_bytes`).
+pub(crate) fn note_wiped(address: *const u8, capacity: usize) {
+    if capacity > 0 {
+        WIPED.with(|wiped| wiped.borrow_mut().push((address as usize, capacity)));
+    }
+}
+
+/// How many wipes this thread has recorded so far: the mark [`wiped_since`] reads from.
+pub(crate) fn wipes_so_far() -> usize {
+    WIPED.with(|wiped| wiped.borrow().len())
+}
+
+/// **Whether this thread overwrote the allocation at `address` after `mark`.** Sound when
+/// `address` was alive at the mark: no other allocation could stand there until it went back,
+/// and it was overwritten before it went.
+pub(crate) fn wiped_since(mark: usize, address: *const u8) -> bool {
+    WIPED.with(|wiped| {
+        wiped.borrow()[mark..]
+            .iter()
+            .any(|(at, _)| *at == address as usize)
+    })
 }

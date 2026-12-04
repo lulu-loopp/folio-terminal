@@ -2019,7 +2019,7 @@ fn every_pane_the_present_painted_is_square_with_its_shell() {
         fleet_claim(
             tab.sessions
                 .values()
-                .map(|leaf| leaf.session.session_facts(false)),
+                .map(|leaf| crate::test_support::attended_facts(leaf, false)),
         )
     };
     let mut tab = cross_tab(1, &["LEFT", "RIGHT"]);
@@ -2077,12 +2077,12 @@ fn a_view_reports_seen_and_unread_never_goes_back() {
     leaf.session.output_revision = output_revision(leaf.session.output_revision, true, false);
     assert_eq!(leaf.session.output_revision, 2, "two drains heard output");
     assert!(
-        leaf.session.session_facts(false).has_unseen_output(),
+        crate::test_support::attended_facts(&leaf, false).has_unseen_output(),
         "nothing has been seen yet"
     );
 
     leaf.session.mark_seen(2);
-    assert!(!leaf.session.session_facts(false).has_unseen_output());
+    assert!(!crate::test_support::attended_facts(&leaf, false).has_unseen_output());
 
     // A stale report: a view that last painted the first drain's frame.
     leaf.session.mark_seen(1);
@@ -2091,13 +2091,13 @@ fn a_view_reports_seen_and_unread_never_goes_back() {
         "a stale report is not a step back"
     );
     assert!(
-        !leaf.session.session_facts(false).has_unseen_output(),
+        !crate::test_support::attended_facts(&leaf, false).has_unseen_output(),
         "output already seen stays seen"
     );
 
     // And the next thing the shell says still counts.
     leaf.session.output_revision = output_revision(leaf.session.output_revision, true, false);
-    assert!(leaf.session.session_facts(false).has_unseen_output());
+    assert!(crate::test_support::attended_facts(&leaf, false).has_unseen_output());
     mark_leaf_painted(&mut leaf.session);
     assert_eq!(leaf.session.last_seen_revision, 3);
 }

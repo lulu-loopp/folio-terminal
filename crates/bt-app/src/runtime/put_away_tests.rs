@@ -1514,19 +1514,22 @@ fn a_credential_that_runs_out_while_away_changes_the_icon_on_that_turn() {
         let runtime = run.application.folio.runtime(id).expect("the window");
         let reach = crate::notify::desktop_reach(false, runtime.window.observed_place);
         let places = &mut runtime.window.attention_next_place;
-        let leaf = &mut runtime.window.tabs[1]
+        let pane = runtime.window.tabs[1]
             .sessions
             .get_mut(&waiting)
-            .expect("the pane")
-            .session;
-        leaf.attention.clock.arm(&slot, armed);
-        let _ = leaf.attention.ledger.apply(
-            bt_workbench::attention::Site {
-                tab: 1,
-                seat: waiting,
-            },
+            .expect("the pane");
+        let at = pane
+            .attention_site()
+            .expect("a ringing tab's pane shows its child");
+        // Through the registry's door, as a hook's line goes: the child's clock is armed beside
+        // its ledger (A4).
+        let _ = runtime.app.session_registry.attend(
+            at,
             reach,
-            bt_workbench::attention::Event::StrongWait(slot),
+            bt_workbench::attention::Event::StrongWait {
+                owner: bt_workbench::attention::WaitOwner::Pane,
+                slot,
+            },
             places,
             armed,
         );
@@ -1551,7 +1554,10 @@ fn a_credential_that_runs_out_while_away_changes_the_icon_on_that_turn() {
     }
     let before = turn_and_tell(&mut run, id, due - std::time::Duration::from_millis(1));
     assert!(
-        run.window().tabs[1].fleet_awaiting(),
+        {
+            let runtime = run.application.folio.runtime(id).expect("the window");
+            runtime.window.tabs[1].fleet_awaiting(&runtime.app.session_registry)
+        },
         "the fixture's own precondition: the background tab holds a place"
     );
     assert_eq!(

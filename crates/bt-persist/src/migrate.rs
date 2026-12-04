@@ -80,6 +80,7 @@ pub const SETTINGS_MIGRATIONS: &[(u32, MigrationStep)] = &[
     (39, migrate_settings_v39_to_v40),
     (40, migrate_settings_v40_to_v41),
     (41, migrate_settings_v41_to_v42),
+    (42, migrate_settings_v42_to_v43),
 ];
 
 fn migrate_settings_v1_to_v2(mut value: Value) -> Value {
@@ -935,6 +936,21 @@ fn migrate_settings_v41_to_v42(mut value: Value) -> Value {
             "first_hide_toast".to_owned(),
             serde_json::to_value(crate::FirstHideToastV1::NotShown)
                 .expect("a unit variant serialises"),
+        );
+    }
+    value
+}
+
+/// v42 -> v43: `connectors`, the connectors' accounts (0.5.0 T-05-CONNECTOR-ACCOUNTS), written
+/// **empty**: no build before this one held an account. One key, [`migrate_settings_v41_to_v42`]'s
+/// shape; no sibling is read.
+fn migrate_settings_v42_to_v43(mut value: Value) -> Value {
+    if let Some(object) = value.as_object_mut() {
+        object.insert("schema_version".to_owned(), Value::from(43));
+        object.insert(
+            "connectors".to_owned(),
+            serde_json::to_value(crate::ConnectorsV1::default())
+                .expect("an empty record serialises"),
         );
     }
     value
@@ -3523,6 +3539,50 @@ mod tests {
         let absent: crate::SettingsV1 =
             serde_json::from_value(written).expect("this key has a default");
         assert_eq!(absent.first_hide_toast, crate::FirstHideToastV1::NotShown);
+    }
+
+    /// RED (0.5.0 T-05-CONNECTOR-ACCOUNTS) — **the v42 -> v43 step writes `connectors` empty and
+    /// leaves every sibling exactly as it found it**, and a v43 document without the key reads as
+    /// no accounts.
+    #[test]
+    fn migrate_settings_v42_to_v43_writes_no_accounts_and_leaves_every_sibling_alone() {
+        let before = json!({
+            "schema_version": 42,
+            "theme_mode": "Dark",
+            "first_hide_toast": "Shown",
+            "terminal_notifications": false
+        });
+        let migrated = migrate_value(before.clone(), 42, 43, SETTINGS_MIGRATIONS).unwrap();
+        assert_eq!(migrated["connectors"], json!({ "mail": [], "minted": 0 }));
+        assert_eq!(migrated["schema_version"], json!(43));
+        let (before, after) = (
+            before.as_object().expect("an object"),
+            migrated.as_object().expect("an object"),
+        );
+        assert_eq!(after.len(), before.len() + 1, "exactly one key is added");
+        for (key, value) in before {
+            if key != "schema_version" {
+                assert_eq!(&after[key], value, "`{key}` was rewritten by the step");
+            }
+        }
+        let mut whole = serde_json::to_value(crate::SettingsV1::default())
+            .expect("a settings document serialises");
+        let fields = whole
+            .as_object_mut()
+            .expect("a settings document is an object");
+        fields.remove("connectors");
+        fields.insert("schema_version".to_owned(), json!(42));
+        let carried = migrate_value(whole.clone(), 42, 43, SETTINGS_MIGRATIONS).unwrap();
+        let read: crate::SettingsV1 =
+            serde_json::from_value(carried).expect("the migrated document reads");
+        assert_eq!(read.connectors, crate::ConnectorsV1::default());
+        whole
+            .as_object_mut()
+            .expect("an object")
+            .insert("schema_version".to_owned(), json!(43));
+        let absent: crate::SettingsV1 =
+            serde_json::from_value(whole).expect("this key has a default");
+        assert!(absent.connectors.mail.is_empty());
     }
 
     /// The v15 -> v16 session step takes the number and nothing else: no older key holds an agent.

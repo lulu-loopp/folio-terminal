@@ -334,8 +334,9 @@ bt-effects      ← bt-platform, bt-render, bt-math, bt-term (itself: std and
 bt-transcript   ← bt-doc, bt-detect, bt-viewport, bt-render, bt-term, bt-pty,
                   bt-platform
 bt-doc          ← bt-detect, bt-viewport, bt-render, bt-term, bt-math, bt-compose
-bt-layout       ← bt-workbench, bt-app (itself: no dependencies at all; pure solver)
-bt-workbench    ← bt-app (itself: bt-layout only — §3.3's shrink-only exception)
+bt-layout       ← bt-app (itself: no dependencies at all; pure solver)
+bt-workbench    ← bt-app (itself: no dependencies at all; its `bt-layout` edge,
+                  §3.3's shrink-only exception, went with A4 on 2026-12-04)
 bt-platform     ← bt-persist, bt-app, bt-lint-probe
 bt-viewport     ← bt-render, bt-term, bt-compose, bt-render-probe
 bt-detect       ← bt-term, bt-compose, bt-app (the preview reads `fence`, `table` and
@@ -579,8 +580,8 @@ those manifests actually practise, restated here from what they say:
   `docs/plans/design/ownership-census-2026-09-25.md` §5.4):
 
   ```
-  bt-workbench   normal: bt-layout (exception: `Site.seat: SeatId`; shrink-only;
-                         goes when `Site` names a session — D-1, 0.4.7)
+  bt-workbench   normal: none (the exception `Site.seat: SeatId` went when `Site`
+                         named a session's child — D-1, A4, 2026-12-04)
                  build: none      dev: none
                  dependents: bt-app only
                  never: bt-app, bt-platform, bt-render, bt-term, bt-pty, winit,
@@ -1951,6 +1952,7 @@ process.
 | where the window is | `Runtime::observe_window_place` | window (row 13) | return | a refusal keeps the last answer | once per turn | — | D-94 |
 | font family lookup | `settings::monospace_family_files` | window (row 5) | return | a refusal reads as no files | one per stored face | — | owner-thread |
 | watch steward | `EarHandle::want` | watch-steward | WatchStewardAnswered | a failed start is a member's report; a refused spawn leaves the work marked, one line; a panic in the steward is contained (`contained_panic::contain`): the worker is marked gone and the next request starts another, which serves every open ear; a watch the steward retires has its directory handle closed before the round's reports are published — but a watcher still inside the kernel past `bt_platform::DIR_WATCH_RETIRE_BUDGET`, which is let go with its handles, never closed under it (D-40), and said once (T-ANSWER-AFTER-THE-FILE-IS-CLOSED) | the wanted set; the worker serves the current state | a closed ear's reports are removed | D-86 |
+| a mail errand (0.5.0 T-05-MAIL-CLIENTS) | `MailErrands::begin_mail_errand` | folio-mail | ConnectorAnswered | a full house (`ERRANDS_CEILING` errands out) or a refused spawn is the door's synchronous refusal and its terminal, and the answer is never called; every admitted errand is owed exactly one terminal, the answer called once on its worker with `Ok` or with the errand's `Err` (no app password kept, the secret store's refusal, the connection, its TLS, the server's refusal, a cut answer, a frozen record that no longer matches); the worker fetches the account's app password from the secret store (`SecretStore::fetch_secret`) and the keep-password errand stores the pasted one (`SecretStore::store_secret`) and the forget-password errand deletes it (`SecretStore::delete_secret`), both on the worker's `WorkerCtx`; a panic ends the process under the resident hook | one worker per errand, at most `ERRANDS_CEILING` out; none coalesced, none superseded | the requester's answer, a callback it handed the door, called once on the folio-mail worker; a requester that has gone drops it there. 2026-12-03 (review P2-7): not `detached` — an admitted errand owes its requester that answer. The signal words have none for an answer handed to a callback on the worker; `return` is the closest: the errand's result is its worker's return, handed whole to the answer. 2026-12-03 (T-05-CONNECTOR-ACCOUNTS): the first window requester is the Connectors page, whose door (`connector_accounts::ConnectorDoor`) queues each answer and wakes the window with `ConnectorAnswered`; the handler adopts every queued answer, and a window that has closed leaves nothing owed | conforms |
 <!-- window_waits.tsv # completions: end -->
 
 ---
@@ -2768,24 +2770,32 @@ and session identity, then editable documents, then terminal lifecycle — not a
 **Born 2026-09-25 (0.4.6 census-3, D-57).** `crates/bt-workbench` holds
 `attention` — the ledger, moved whole with its grid of tests — and
 `attention::expiry` (`WAIT_TTL`, `WaitClock` and the clock's own three tests),
-so the dependency on `attention_wire` now points the other way:
-`attention_wire` re-imports `WaitClock`. `attention::is_consumed` is the "what
+so the dependency on `attention_wire` pointed the other way until A4, which took the
+re-import away: the clock is the child's, beside its ledger in `ChildAttention`, and no
+`bt-app` code names it. `attention::is_consumed` is the "what
 counts as seen" rule of §12.2 decision 2 (`bt-app` keeps calling it
 `attention_is_consumed` through one root alias), and `attention::Places` is a
 window's place allocator, whose counter and only mutator are private to the
 ledger — a `compile_fail` doctest on `Places` is the proof that nothing outside
 can advance it. **Its rule:** it reads no window, no clock, no file and no
-environment; every fact arrives as an argument; it depends on `bt-layout` only
-(§3.3's entry) and only `bt-app` depends on it. **Its public surface** is what
+environment; every fact arrives as an argument; it depends on no workspace crate
+(§3.3's entry; its `bt-layout` edge went with A4) and only `bt-app` depends on it. **Its public surface** is what
 `bt-app` names and nothing more: `AttentionLedger` with `apply`, `weak_edge`,
 `ticket`, `state`, `claim_episode`, `surrender_place`, `announce`,
-`announce_turn_end` and `admits_a_frame`; the vocabulary `Site`, `Reach`,
+`announce_turn_end` and `admits_a_frame`; since A4 the child's `ChildAttention`
+(`held_ledger`, `next_expiry`, `expired_waits`, `lend_words`,
+`announce_the_turn_end`, `spend_a_frame`, `leave_the_queue`), which the session
+registry holds in each child's record and `bt-app` reaches through
+`session::Registry::{child_attention_at, child_attention_at_mut, attend,
+take_attention_lines}` — `attend` is the one door events go in by, and refuses a wait
+whose run is not the child's open run — and `WaitOwner`, the run or the pane a strong
+wait and its clear belong to; the vocabulary `Site`, `Reach`,
 `Credential`, `State`, `Transport`, `Via`, `NotificationSwitches` (and its two
 fields), `WaitKind`, `WaitSlot`, `wait_key_is_well_formed`, `ClearSelector`,
 `ClearClass`, `ClearReason`, `AnswerKind`, `Mode`, `Tier`, `IdSource`,
 `ClearScope`, `MappedAction`, `MappingRow` (with `is_wait` and `slot`),
 `duplicated_tier`, `kind_mode`, `Event`, `Raised`, `Why`, `Outcome`,
-`claim_line`; `expiry::{WAIT_TTL, WaitClock}`, `is_consumed`, `Places`
+`claim_line`; `expiry::WAIT_TTL`, `is_consumed`, `Places`
 (`issued` only). `Grounds`, `is_agent_seat` and
 `MAX_FRAMES_PER_PANE_PER_SECOND` stay crate-private because `bt-app` names none
 of them. The crate's `lib.rs` doc is the in/out table above and the ledger's

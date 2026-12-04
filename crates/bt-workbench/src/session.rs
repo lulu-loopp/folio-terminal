@@ -34,19 +34,30 @@
 //! command not marked yet, its run with the conversation log, and the record that log composes.
 //! It is reserved with the child, travels with it to its commit, and ends with it.
 //!
-//! **What stays out.** The attention ledger (A4), and every view fact: a registry never learns
-//! which window, tab or seat shows a session (§1, §3.3).
+//! **The attention ledger is each committed child's** (A4; the note's §2.8, §2.9, §3.2): a fresh
+//! [`ChildAttention`] at the commit, gone with the child when the next one supersedes it. Events
+//! reach it through one door, [`Registry::attend`], which refuses a wait owned by a run that is not
+//! the child's open run; a run's end removes exactly its waits and deadlines in the step that ends
+//! it, and the lines that writes wait in [`Registry::take_attention_lines`] for the adapter's trace.
+//! The window's place serial ([`Places`]) stays the window's, handed in.
+//!
+//! **What stays out.** Every view fact: a registry never learns which window, tab or seat shows a
+//! session (§1, §3.3).
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::num::NonZeroU32;
+use std::time::Instant;
+
+use crate::attention::{ChildAttention, Event, Outcome, Places, Reach, Site, WaitOwner};
 
 pub mod agent;
 
 pub use agent::{
     AMBIGUITY_TICKS, AgentEpoch, AgentLaunch, AgentRecord, ChildEnd, ChildProgram, ConnectionId,
-    ConnectionStanding, ConversationEnd, ExitCause, HELD_BOUND, HeardLines, HookLine, LOG_BOUND,
-    LinePlace, LineSays, NamedSession, NotResumed, ObservedMark, ResumeSeed, RunScope, SendStamp,
+    ConnectionStanding, ConversationEnd, ExitCause, HELD_BOUND, HeardLine, HeardLines, HookLine,
+    LOG_BOUND, LinePlace, LineSays, NamedSession, NotResumed, ObservedMark, ResumeSeed, RunScope,
+    SendStamp,
 };
 use agent::{AgentState, RunEvent};
 
@@ -120,6 +131,12 @@ impl Incarnation {
     #[must_use]
     pub const fn get(self) -> u32 {
         self.0.get()
+    }
+
+    /// Child `number` of a session, for a test of this crate that names one without a registry.
+    #[cfg(test)]
+    pub(crate) fn from_number(number: u32) -> Self {
+        Self(NonZeroU32::new(number).expect("a child is numbered from 1"))
     }
 }
 
@@ -367,6 +384,9 @@ pub struct Registry<L> {
     /// nothing again.
     connections: HashMap<ConnectionId, Connection>,
     last_connection: u64,
+    /// **The trace lines a run's end wrote** when it removed its waits, in the step that ended it,
+    /// kept for the adapter to emit ([`Self::take_attention_lines`]).
+    attention_lines: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -396,6 +416,7 @@ struct Child<L> {
     credentials: Credentials,
     state: ChildState,
     agent: AgentState<L>,
+    attention: ChildAttention,
 }
 
 #[derive(Debug)]
@@ -426,6 +447,7 @@ impl<L> Registry<L> {
             tools: HashMap::new(),
             connections: HashMap::new(),
             last_connection: 0,
+            attention_lines: Vec::new(),
         }
     }
 
@@ -587,11 +609,14 @@ impl<L> Registry<L> {
         }
         // Nothing has heard this child yet, so nothing it did is owed a connection.
         drop(agent.take_events());
+        // **A fresh ledger for the new child** (the note's §2.8): the superseded child's went with
+        // it, its place in a window's queue with it.
         live.current = Some(Child {
             incarnation,
             credentials,
             state,
             agent,
+            attention: ChildAttention::default(),
         });
         let (replay, dropped) = if ended {
             (Vec::new(), dropped + parked.len())
@@ -627,7 +652,8 @@ impl<L> Registry<L> {
     /// **The reaper saw `{session, incarnation}` exit**, by `cause` as the reaper judged its code.
     /// Only the current, running child is changed: it becomes exited, its credentials and its
     /// connections are refused, and what its end asks of the pane is computed once and kept as
-    /// its pending effect.
+    /// its pending effect. Its open run ends with it, taking its waits and deadlines (the note's
+    /// §2.8); the pane's waits stay with the exited child's ledger.
     pub fn child_exited(
         &mut self,
         session: SessionId,
@@ -649,8 +675,19 @@ impl<L> Registry<L> {
                 child.state = ChildState::Exited {
                     effect: Some(child.agent.ended_by(cause)),
                 };
-                drop(child.agent.take_events());
+                let events = child.agent.take_events();
                 forget_connections(&mut self.connections, session, incarnation);
+                self.follow_runs(session, incarnation, &events);
+                // **The incarnation's end removes all** (the note's §2.9): what its runs owned went
+                // with their ends just now, and the pane's waits go with the process that asked.
+                if let Some(child) = self.committed_mut(session, incarnation) {
+                    let at = Site {
+                        session,
+                        incarnation,
+                    };
+                    let lines = child.attention.forget_child(at).lines;
+                    self.attention_lines.extend(lines);
+                }
                 ExitAnswer::Exited
             }
         }
@@ -802,7 +839,11 @@ impl<L> Registry<L> {
             return HeardLines {
                 delivered: lines
                     .into_iter()
-                    .map(|(line, _)| (line, LinePlace::Pane))
+                    .map(|(line, _)| HeardLine {
+                        line,
+                        place: LinePlace::Pane,
+                        owner: WaitOwner::Pane,
+                    })
                     .collect(),
                 record_changed: false,
             };
@@ -886,10 +927,72 @@ impl<L> Registry<L> {
         }
     }
 
+    /// **The attention of the committed child `at` names** — running or exited, the child its
+    /// pane shows; `None` for a child that is reserved, superseded or unknown.
+    #[must_use]
+    pub fn child_attention_at(&self, at: Site) -> Option<&ChildAttention> {
+        self.live
+            .get(&at.session)?
+            .current
+            .as_ref()
+            .filter(|child| child.incarnation == at.incarnation)
+            .map(|child| &child.attention)
+    }
+
+    /// [`Self::attention`], for what a window changes in it other than an event: an announcement,
+    /// a turn's end, a frame charged, a place surrendered.
+    pub fn child_attention_at_mut(&mut self, at: Site) -> Option<&mut ChildAttention> {
+        self.committed_mut(at.session, at.incarnation)
+            .map(|child| &mut child.attention)
+    }
+
+    /// **One attention event for the committed child `at` names — the one door** (the note's
+    /// §2.9): applied to its ledger, its clock mirroring it. A wait owned by a run that is not the
+    /// child's open run — one that ended, in this hearing or before — is refused: it changes
+    /// nothing and says nothing, because the run it would belong to has already removed its
+    /// waits. `None` for a child that is not committed.
+    pub fn attend(
+        &mut self,
+        at: Site,
+        reach: Reach,
+        event: Event,
+        places: &mut Places,
+        now: Instant,
+    ) -> Option<Outcome> {
+        let open = self.run(at.session, at.incarnation);
+        let child = self.committed_mut(at.session, at.incarnation)?;
+        if let Event::StrongWait {
+            owner: WaitOwner::Run(epoch),
+            ..
+        } = &event
+            && open != Some(*epoch)
+        {
+            return Some(Outcome::default());
+        }
+        Some(child.attention.take_event(at, reach, event, places, now))
+    }
+
+    /// **The trace lines the ends of runs wrote since the last take**, oldest first: each run's
+    /// waits leaving its child's ledger.
+    pub fn take_attention_lines(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.attention_lines)
+    }
+
     /// A run that opened binds the child's unbound connections; one that ended takes its bound
-    /// connections with it, for good.
+    /// connections with it, for good, and its waits and deadlines from the child's ledger (the
+    /// note's §2.9), the lines that writes kept for [`Self::take_attention_lines`].
     fn follow_runs(&mut self, session: SessionId, incarnation: Incarnation, events: &[RunEvent]) {
         for event in events {
+            if let RunEvent::Ended(epoch) = *event
+                && let Some(child) = self.committed_mut(session, incarnation)
+            {
+                let at = Site {
+                    session,
+                    incarnation,
+                };
+                let lines = child.attention.forget_run(at, epoch).lines;
+                self.attention_lines.extend(lines);
+            }
             match *event {
                 RunEvent::Opened(epoch) => {
                     for connection in self.connections.values_mut() {
@@ -922,6 +1025,18 @@ impl<L> Registry<L> {
                     .filter(|reserved| reserved.incarnation == incarnation)
                     .map(|reserved| &reserved.agent)
             })
+    }
+
+    fn committed_mut(
+        &mut self,
+        session: SessionId,
+        incarnation: Incarnation,
+    ) -> Option<&mut Child<L>> {
+        self.live
+            .get_mut(&session)?
+            .current
+            .as_mut()
+            .filter(|child| child.incarnation == incarnation)
     }
 
     fn running_agent(

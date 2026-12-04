@@ -4,12 +4,13 @@
 //! It lived in `bt-app`'s `attention_wire` until `bt-workbench` was born, and the ledger
 //! depended on the adapter for it. The rule belongs with the ledger (`docs/ARCHITECTURE.md` §12.1),
 //! so the dependency now points the other way: `attention_wire` imports [`WaitClock`] from here.
-//! Where the clock is *armed*, *forgotten* and *spent* — `deliver_attention` and
-//! `settle_attention` — stays in `bt-app` with the routing it belongs to.
+//! Since A4 the clock is one child's, held beside its ledger in [`super::ChildAttention`], which
+//! arms and forgets it as the events it applies say; *when* it is spent — `settle_attention` —
+//! stays in `bt-app` with the turn it belongs to.
 
 use std::time::{Duration, Instant};
 
-use super::{ClearClass, ClearReason, ClearSelector, Event, WaitSlot};
+use super::{ClearClass, ClearReason, ClearSelector, Event, WaitOwner, WaitSlot};
 
 /// How long a strong credential may stand with nothing having ended it.
 ///
@@ -24,36 +25,40 @@ pub const WAIT_TTL: Duration = Duration::from_secs(600);
 ///
 /// Beside the ledger rather than inside it, for the ledger's own stated reason: it is a pure
 /// function of arrivals, the frame's facts are handed in, and a clock is one of those facts. This
-/// holds no credential — only a deadline per slot — so the two cannot disagree about *whether* a
-/// pane is asking; the worst a drifted entry can do is produce a clear for something that has
-/// already gone, which the ledger answers with no change and no line.
+/// holds no credential — only a deadline per owner and slot — so the two cannot disagree about
+/// *whether* a pane is asking; the worst a drifted entry can do is produce a clear for something
+/// that has already gone, which the ledger answers with no change and no line.
+///
+/// **Per owner** (C1; the note's §2.9): a deadline is its wait's owner's, a clear forgets only its
+/// own owner's, and what comes due clears only the owner that armed it.
 #[derive(Clone, Debug, Default)]
-pub struct WaitClock {
-    entries: Vec<(WaitSlot, Instant)>,
+pub(crate) struct WaitClock {
+    entries: Vec<(WaitOwner, WaitSlot, Instant)>,
 }
 
 impl WaitClock {
-    /// Start (or restart) one slot's ten minutes.
-    pub fn arm(&mut self, slot: &WaitSlot, now: Instant) {
+    /// Start (or restart) one owner's slot's ten minutes.
+    pub(crate) fn arm(&mut self, owner: WaitOwner, slot: &WaitSlot, now: Instant) {
         let deadline = now + WAIT_TTL;
-        match self.entries.iter_mut().find(|(held, _)| held == slot) {
-            Some(entry) => entry.1 = deadline,
-            None => self.entries.push((slot.clone(), deadline)),
+        match self
+            .entries
+            .iter_mut()
+            .find(|(whose, held, _)| *whose == owner && held == slot)
+        {
+            Some(entry) => entry.2 = deadline,
+            None => self.entries.push((owner, slot.clone(), deadline)),
         }
     }
 
-    /// Forget whatever a clear has just retired.
-    pub fn forget(&mut self, selector: &ClearSelector) {
-        self.entries.retain(|(slot, _)| match selector {
-            ClearSelector::All => false,
-            ClearSelector::Kind(kind) => slot.kind() != *kind,
-            ClearSelector::Key { kind, key } => {
-                slot != &WaitSlot::Keyed {
-                    kind: *kind,
-                    key: key.clone(),
-                }
-            }
-        });
+    /// Forget whatever a clear of `owner`'s has just retired.
+    pub(crate) fn forget(&mut self, owner: WaitOwner, selector: &ClearSelector) {
+        self.entries
+            .retain(|(whose, slot, _)| *whose != owner || !selector_takes(selector, slot));
+    }
+
+    /// Forget every deadline: the waits they stood for are all gone.
+    pub(crate) fn forget_all(&mut self) {
+        self.entries.clear();
     }
 
     /// The next instant this pane owes the loop a wake-up, or `None`.
@@ -61,22 +66,23 @@ impl WaitClock {
     /// `None` for a pane with nothing standing, which is every pane almost always — so an idle
     /// window asks for no wake-ups at all on this account.
     #[must_use]
-    pub fn deadline(&self) -> Option<Instant> {
-        self.entries.iter().map(|(_, at)| *at).min()
+    pub(crate) fn deadline(&self) -> Option<Instant> {
+        self.entries.iter().map(|(_, _, at)| *at).min()
     }
 
-    /// The clears that have come due, removing them as it goes.
+    /// The clears that have come due, each its own owner's, removing them as it goes.
     ///
     /// `Boundary`, because a timer is not a receipt: it is not evidence that anything ended, it is
     /// this build giving up on being told. Giving up has to be unconditional or it would leave
     /// exactly the entries it exists to sweep.
-    pub fn due(&mut self, now: Instant) -> Vec<Event> {
+    pub(crate) fn due(&mut self, now: Instant) -> Vec<Event> {
         let mut expired = Vec::new();
-        self.entries.retain(|(slot, at)| {
+        self.entries.retain(|(owner, slot, at)| {
             if *at > now {
                 return true;
             }
             expired.push(Event::StrongClear {
+                owner: *owner,
                 selector: match slot {
                     WaitSlot::Keyed { kind, key } => ClearSelector::Key {
                         kind: *kind,
@@ -94,6 +100,20 @@ impl WaitClock {
     }
 }
 
+/// Whether a clear aimed by `selector` takes `slot`.
+fn selector_takes(selector: &ClearSelector, slot: &WaitSlot) -> bool {
+    match selector {
+        ClearSelector::All => true,
+        ClearSelector::Kind(kind) => slot.kind() == *kind,
+        ClearSelector::Key { kind, key } => {
+            slot == &WaitSlot::Keyed {
+                kind: *kind,
+                key: key.clone(),
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -105,7 +125,7 @@ mod tests {
         let start = Instant::now();
         let mut clock = WaitClock::default();
         let slot = WaitSlot::Level(WaitKind::Permission);
-        clock.arm(&slot, start);
+        clock.arm(WaitOwner::Pane, &slot, start);
         assert_eq!(clock.deadline(), Some(start + WAIT_TTL));
         assert!(
             clock
@@ -115,6 +135,7 @@ mod tests {
         assert_eq!(
             clock.due(start + WAIT_TTL),
             [Event::StrongClear {
+                owner: WaitOwner::Pane,
                 selector: ClearSelector::Kind(WaitKind::Permission),
                 class: ClearClass::Boundary,
                 reason: ClearReason::Ttl,
@@ -136,15 +157,47 @@ mod tests {
         let start = Instant::now();
         let mut clock = WaitClock::default();
         let slot = WaitSlot::Level(WaitKind::Permission);
-        clock.arm(&slot, start);
-        clock.arm(&slot, start + Duration::from_secs(60));
+        clock.arm(WaitOwner::Pane, &slot, start);
+        clock.arm(WaitOwner::Pane, &slot, start + Duration::from_secs(60));
         assert_eq!(
             clock.deadline(),
             Some(start + Duration::from_secs(60) + WAIT_TTL)
         );
         assert!(clock.due(start + WAIT_TTL).is_empty());
-        clock.forget(&ClearSelector::Kind(WaitKind::Permission));
+        clock.forget(WaitOwner::Pane, &ClearSelector::Kind(WaitKind::Permission));
         assert_eq!(clock.deadline(), None);
+    }
+
+    /// RED (A4; the note's §2.9) — **a deadline is its owner's**: the same slot armed by a run and
+    /// by the pane is two deadlines, a clear forgets only its own owner's, and what comes due
+    /// clears the owner that armed it.
+    ///
+    /// MUTATION: drop the owner from `forget`'s test and the pane's deadline goes with the run's.
+    #[test]
+    fn a_deadline_is_its_owners() {
+        let start = Instant::now();
+        let mut clock = WaitClock::default();
+        let slot = WaitSlot::Level(WaitKind::Permission);
+        let run = WaitOwner::Run(crate::session::agent::AgentEpoch::from_number(1));
+        clock.arm(run, &slot, start);
+        clock.arm(WaitOwner::Pane, &slot, start + Duration::from_secs(60));
+        clock.forget(run, &ClearSelector::All);
+        assert_eq!(
+            clock.deadline(),
+            Some(start + Duration::from_secs(60) + WAIT_TTL),
+            "the run's clear took the run's deadline and left the pane's"
+        );
+        let due = clock.due(start + Duration::from_secs(60) + WAIT_TTL);
+        assert!(
+            matches!(
+                due.as_slice(),
+                [Event::StrongClear {
+                    owner: WaitOwner::Pane,
+                    ..
+                }]
+            ),
+            "and the pane's, when it comes due, clears the pane's: {due:?}"
+        );
     }
 
     /// An idle pane owes the loop nothing.

@@ -684,22 +684,25 @@ fn one_turn_reaching(
     next: &mut attention::Places,
 ) -> Vec<AttentionDelivery> {
     let mut raised = Vec::new();
-    settle_attention(
-        tabs,
-        active,
-        notify::WindowPlace {
-            hidden,
-            ..on_a_screen(focused)
-        },
-        attention::NotificationSwitches {
-            turn_end: turn_end_enabled,
-            desktop_messages: true,
-        },
-        next,
-        Instant::now(),
-        None,
-        &mut raised,
-    );
+    crate::test_support::with_attended(|registry| {
+        settle_attention(
+            tabs,
+            registry,
+            active,
+            notify::WindowPlace {
+                hidden,
+                ..on_a_screen(focused)
+            },
+            attention::NotificationSwitches {
+                turn_end: turn_end_enabled,
+                desktop_messages: true,
+            },
+            next,
+            Instant::now(),
+            None,
+            &mut raised,
+        )
+    });
     raised
 }
 
@@ -815,21 +818,31 @@ fn the_attention_trace_writes_one_line_per_decision_and_none_otherwise() {
             .collect()
     };
     let turn = |tabs: &mut [TabState], active: usize, next: &mut attention::Places| {
-        settle_attention(
-            tabs,
-            active,
-            on_a_screen(true),
-            BOTH_NOTIFICATION_ROWS_ON,
-            next,
-            Instant::now(),
-            Some(&trace),
-            &mut Vec::new(),
-        );
+        crate::test_support::with_attended(|registry| {
+            settle_attention(
+                tabs,
+                registry,
+                active,
+                on_a_screen(true),
+                BOTH_NOTIFICATION_ROWS_ON,
+                next,
+                Instant::now(),
+                Some(&trace),
+                &mut Vec::new(),
+            )
+        });
     };
 
     let mut tabs = vec![ringing_tab(1, 1), ringing_tab(2, 2)];
     let watched = tabs[0].seats.terminals()[0];
     let background = tabs[1].seats.terminals()[1];
+    // A line names the child a pane shows, not the seat (C1; the note's §3.2).
+    let watched_at = tabs[0].sessions[&watched]
+        .attention_site()
+        .expect("a ringing tab's pane shows its child");
+    let background_at = tabs[1].sessions[&background]
+        .attention_site()
+        .expect("a ringing tab's pane shows its child");
     let mut next = attention::Places::default();
     let mut written = 0;
     let next_lines = |written: &mut usize, expected: &[String]| {
@@ -850,7 +863,7 @@ fn the_attention_trace_writes_one_line_per_decision_and_none_otherwise() {
         &mut written,
         &[
             format!(
-                "toast tab=0 seat={watched:?} why=turn-end episode=- reach=nothing src=bel \
+                "toast {watched_at} why=turn-end episode=- reach=nothing src=bel \
                      via=bel"
             ),
             "claim tab=0 episode=- was=Bell now=Silent".to_owned(),
@@ -864,11 +877,9 @@ fn the_attention_trace_writes_one_line_per_decision_and_none_otherwise() {
     next_lines(
         &mut written,
         &[
+            format!("mint {background_at} episode=1 src=osc gen=1 grounds=requested prev=-"),
             format!(
-                "mint tab=1 seat={background:?} episode=1 src=osc gen=1 grounds=requested prev=-"
-            ),
-            format!(
-                "admit tab=1 seat={background:?} ticket=0 episode=1 grounds=requested \
+                "admit {background_at} ticket=0 episode=1 grounds=requested \
                      active=0 focused=1"
             ),
             "claim tab=1 episode=1 was=Silent now=Awaiting".to_owned(),
@@ -904,7 +915,7 @@ fn the_attention_trace_writes_one_line_per_decision_and_none_otherwise() {
     next_lines(
         &mut written,
         &[format!(
-            "answer tab=1 seat={background:?} ticket=0 episode=1 by=keyboard weak=1 strong=0"
+            "answer {background_at} ticket=0 episode=1 by=keyboard weak=1 strong=0"
         )],
     );
 
@@ -914,8 +925,8 @@ fn the_attention_trace_writes_one_line_per_decision_and_none_otherwise() {
     next_lines(
         &mut written,
         &[
-            format!("clear tab=1 seat={background:?} episode=1 src=osc gen=1 reason=program"),
-            format!("drop tab=1 seat={background:?} episode=1 reason=program"),
+            format!("clear {background_at} episode=1 src=osc gen=1 reason=program"),
+            format!("drop {background_at} episode=1 reason=program"),
         ],
     );
 

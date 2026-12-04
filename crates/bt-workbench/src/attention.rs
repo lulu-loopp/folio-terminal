@@ -36,7 +36,8 @@
 //!
 //! The **weak** tier is a fact about bytes (`OSC 1337;RequestAttention=yes`) and lives in
 //! `bt-term`, where it is a pure function of the stream and can be replayed offline. The **strong**
-//! tier is a fact about a pane-local endpoint (`folio attention wait`) and lives here, on the leaf.
+//! tier is a fact about a pane-local endpoint (`folio attention wait`) and lives here, in the
+//! ledger of the child that asked ([`ChildAttention`], held by the session registry since A4).
 //! Neither can mint an episode, because neither can see the other. **The coordinator can**, which
 //! is the whole reason it is a third thing and not a field on one of them.
 //!
@@ -76,7 +77,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use bt_layout::SeatId;
+use crate::session::{AgentEpoch, Incarnation, SessionId};
 
 pub mod expiry;
 
@@ -98,16 +99,26 @@ const MAX_WAIT_KEY_BYTES: usize = 64;
 // Vocabulary
 // ---------------------------------------------------------------------------
 
-/// The pane a line is about. `claim` is the one verb that is about a tab instead.
+/// **The child a line is about** — a session and which of its children (C1; the
+/// session-identity note's §3.2): never the tab or the seat that shows it, which a move changes
+/// and a restart does not. `claim` is the one verb that is about a tab instead.
+///
+/// Both halves, because a ledger is one child's: its episode and generation counters start again
+/// with the next child's fresh ledger, so `{session, episode}` alone could repeat within a boot. The
+/// trace qualifies what it writes by the process's `boot=` line.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Site {
-    pub tab: usize,
-    pub seat: SeatId,
+    pub session: SessionId,
+    pub incarnation: Incarnation,
 }
 
 impl fmt::Display for Site {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(formatter, "tab={} seat={:?}", self.tab, self.seat)
+        write!(
+            formatter,
+            "session={} incarnation={}",
+            self.session, self.incarnation
+        )
     }
 }
 
@@ -425,6 +436,21 @@ impl WaitSlot {
     }
 }
 
+/// **Whose a strong wait is** (C1; the session-identity note's §2.9): the agent run a line was
+/// placed in, or the pane — every other line: a foreign agent's, an unplaced one, one stamped too
+/// early, one from an older `folio.exe`.
+///
+/// A wait and its deadline carry their owner, and a clear or an expiry removes only waits of its
+/// own owner (`ClearScope::All` is all of *that owner's*); a run's end removes exactly its own
+/// ([`AttentionLedger::run_ended`]); the child's end removes all. A person's answer answers every
+/// owner, and the weak lane — the terminal's own bell and `RequestAttention` level — is the pane's
+/// and has none.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum WaitOwner {
+    Run(AgentEpoch),
+    Pane,
+}
+
 /// Whether an association key is one this endpoint will accept (`attention` plan §11.4.1).
 ///
 /// Bounded and alphabet-restricted, for one reason each: a bound because it arrives from the far
@@ -490,6 +516,13 @@ pub enum ClearReason {
     SessionEnd,
     /// Evicted because this pane already held its bound.
     Overflow,
+    /// **The agent run that owned it ended** (C1; the note's §2.9): its `Left`, or its command's
+    /// end.
+    RunEnded,
+    /// **The child it was asked from ended** (C1; the note's §2.9, "the incarnation's end removes
+    /// all"): its process exited, so nothing of it is still waiting — the run's waits and the
+    /// pane's alike.
+    ChildEnded,
 }
 
 impl fmt::Display for ClearReason {
@@ -501,6 +534,8 @@ impl fmt::Display for ClearReason {
             Self::Ttl => "ttl",
             Self::SessionEnd => "session-end",
             Self::Overflow => "overflow",
+            Self::RunEnded => "run-end",
+            Self::ChildEnded => "child-end",
         })
     }
 }
@@ -516,20 +551,25 @@ impl ClearReason {
             Self::Ttl => "ttl",
             Self::SessionEnd => "session-end",
             Self::Overflow => "overflow",
+            Self::RunEnded => "run-end",
+            Self::ChildEnded => "child-end",
         }
     }
 
     /// **Whether the far end is the one that said this** — the half of a clear that counts as an
     /// agent having spoken in this pane ([`AttentionLedger::is_agent_seat`]).
     ///
-    /// Three of the six are the program's own sentence: it withdrew the request, its hook said the
-    /// turn was over, or it went back to work. The other three are **this** side talking to itself —
-    /// a timer that fired, a shell that ended, a bound this pane hit — and reading one of those as
+    /// Three of the nine are the program's own sentence: it withdrew the request, its hook said the
+    /// turn was over, or it went back to work. The other six are **this** side talking to itself —
+    /// a timer that fired, a shell that ended, a bound this pane hit, a run whose end this side
+    /// followed, a child whose exit it reaped — and reading one of those as
     /// "an agent just spoke here" would let the seat renew itself out of its own expiry.
     fn is_the_programs_own(self) -> bool {
         match self {
             Self::Program | Self::Hook | Self::AutoResume => true,
-            Self::Ttl | Self::SessionEnd | Self::Overflow => false,
+            Self::Ttl | Self::SessionEnd | Self::Overflow | Self::RunEnded | Self::ChildEnded => {
+                false
+            }
         }
     }
 }
@@ -753,10 +793,12 @@ pub enum Event {
     WeakYes(u64),
     /// `bt-term` reports the weak tier has been withdrawn.
     WeakNo,
-    /// `folio attention wait` arrived for one slot.
-    StrongWait(WaitSlot),
-    /// `folio attention clear`, a timer, or an upstream boundary event.
+    /// `folio attention wait` arrived for one slot, from `owner`.
+    StrongWait { owner: WaitOwner, slot: WaitSlot },
+    /// `folio attention clear`, a timer, or an upstream boundary event, about `owner`'s waits
+    /// only.
     StrongClear {
+        owner: WaitOwner,
         selector: ClearSelector,
         class: ClearClass,
         reason: ClearReason,
@@ -791,7 +833,7 @@ impl Event {
     /// but ours. A clear is asked one question further — see [`ClearReason::is_the_programs_own`].
     fn is_the_programs_voice(&self) -> bool {
         match self {
-            Self::WeakYes(_) | Self::WeakNo | Self::StrongWait(_) => true,
+            Self::WeakYes(_) | Self::WeakNo | Self::StrongWait { .. } => true,
             Self::StrongClear { reason, .. } => reason.is_the_programs_own(),
             Self::Settle { .. } | Self::Answer(_) | Self::LeafGone | Self::MarkSeen => false,
         }
@@ -918,8 +960,9 @@ impl Places {
 pub struct AttentionLedger {
     /// This ledger's mirror of `bt-term`'s live weak generation; `0` is "not asserting".
     weak_gen: u64,
-    /// One live generation per outstanding strong credential.
-    strong: Vec<(WaitSlot, u64)>,
+    /// One live generation per outstanding strong credential, with the credential's owner: a slot
+    /// is one wait per owner.
+    strong: Vec<(WaitOwner, WaitSlot, u64)>,
     /// Cursor. Never wound back by a clear, a timer, or a re-assertion.
     next_strong_gen: u64,
     /// The live episode, or `None` when the account is idle.
@@ -1016,13 +1059,21 @@ struct Before {
     episode: Option<u64>,
 }
 
+/// What a [`Event::StrongClear`] says about how it clears, carried together into the arm.
+#[derive(Clone, Copy)]
+struct Clearing {
+    class: ClearClass,
+    reason: ClearReason,
+    begins_turn: bool,
+}
+
 impl AttentionLedger {
     // -- derived facts (§11.1.2) --------------------------------------------
 
     fn strong_gen(&self) -> u64 {
         self.strong
             .iter()
-            .map(|(_, generation)| *generation)
+            .map(|(_, _, generation)| *generation)
             .max()
             .unwrap_or(0)
     }
@@ -1095,7 +1146,7 @@ impl AttentionLedger {
     /// **Two arms, and the second is why there is a clock in this at all.**
     ///
     /// * A live credential — [`Self::any_asserted`], which is true while either tier is asserting
-    ///   and which the pane's `WaitClock` already ages out at [`WAIT_TTL`]. A pane that is holding
+    ///   and which the child's clock already ages out at [`WAIT_TTL`]. A pane that is holding
     ///   somebody up right now is beyond argument an agent's seat.
     /// * A signal inside [`WAIT_TTL`] of now. An agent that has answered and gone quiet is still
     ///   the thing sitting in that pane, and a criterion that flickered off between one request and
@@ -1181,13 +1232,24 @@ impl AttentionLedger {
         match event {
             Event::WeakYes(generation) => self.weak_yes(at, generation, &mut out),
             Event::WeakNo => self.weak_no(at, &mut out),
-            Event::StrongWait(slot) => self.strong_wait(at, slot, &mut out),
+            Event::StrongWait { owner, slot } => self.strong_wait(at, owner, slot, &mut out),
             Event::StrongClear {
+                owner,
                 selector,
                 class,
                 reason,
                 begins_turn,
-            } => self.strong_clear(at, &selector, class, reason, begins_turn, &mut out),
+            } => self.strong_clear(
+                at,
+                owner,
+                &selector,
+                Clearing {
+                    class,
+                    reason,
+                    begins_turn,
+                },
+                &mut out,
+            ),
             Event::Settle { active, focused } => self.settle(at, active, focused, places, &mut out),
             Event::Answer(by) => self.answer(at, by, &mut out),
             Event::LeafGone => self.leaf_gone(at, &mut out),
@@ -1242,29 +1304,38 @@ impl AttentionLedger {
     /// identifier the producer's evidence is stronger than ours and is taken as given — the same id
     /// is the same request, answered or not. Without one the watermark is all there is, and it is
     /// enough: **a credential that goes up again after you have answered can only be a new thing.**
-    fn raises(&self, slot: &WaitSlot) -> bool {
+    ///
+    /// Asked of `owner`'s waits only: the same slot held by another owner is another wait.
+    fn raises(&self, owner: WaitOwner, slot: &WaitSlot) -> bool {
+        let mut held = self
+            .strong
+            .iter()
+            .filter(|(whose, held, _)| *whose == owner && held == slot);
         match slot {
-            WaitSlot::Keyed { .. } => !self.strong.iter().any(|(held, _)| held == slot),
-            WaitSlot::Level(_) => self
-                .strong
-                .iter()
-                .find(|(held, _)| held == slot)
-                .is_none_or(|(_, generation)| *generation <= self.acked_strong),
+            WaitSlot::Keyed { .. } => held.next().is_none(),
+            WaitSlot::Level(_) => held
+                .next()
+                .is_none_or(|(_, _, generation)| *generation <= self.acked_strong),
         }
     }
 
-    fn strong_wait(&mut self, at: Site, slot: WaitSlot, out: &mut Outcome) {
-        if !self.raises(&slot) {
+    fn strong_wait(&mut self, at: Site, owner: WaitOwner, slot: WaitSlot, out: &mut Outcome) {
+        if !self.raises(owner, &slot) {
             return;
         }
         let before = self.before();
         let generation = self.next_strong_gen;
         self.next_strong_gen += 1;
-        match self.strong.iter_mut().find(|(held, _)| *held == slot) {
+        match self
+            .strong
+            .iter_mut()
+            .find(|(whose, held, _)| *whose == owner && *held == slot)
+        {
             // A level that is going up again takes its own slot back rather than a second one:
-            // one kind is one wait, and the bound below is therefore unreachable without keys.
-            Some(entry) => entry.1 = generation,
-            None => self.strong.push((slot, generation)),
+            // one kind is one wait per owner, and the bound below is therefore reachable without
+            // keys only by owners in their dozens.
+            Some(entry) => entry.2 = generation,
+            None => self.strong.push((owner, slot, generation)),
         }
         match before.episode.filter(|_| before.asking) {
             Some(episode) => out.lines.push(format!(
@@ -1283,13 +1354,13 @@ impl AttentionLedger {
                 .strong
                 .iter()
                 .enumerate()
-                .min_by_key(|(_, (_, generation))| *generation)
+                .min_by_key(|(_, (_, _, generation))| *generation)
                 .map(|(index, _)| index)
             else {
                 return;
             };
             let before = self.before();
-            let (_, generation) = self.strong.remove(index);
+            let (_, _, generation) = self.strong.remove(index);
             self.credentials_left(
                 at,
                 Transport::Pipe,
@@ -1304,17 +1375,25 @@ impl AttentionLedger {
     fn strong_clear(
         &mut self,
         at: Site,
+        owner: WaitOwner,
         selector: &ClearSelector,
-        class: ClearClass,
-        reason: ClearReason,
-        begins_turn: bool,
+        Clearing {
+            class,
+            reason,
+            begins_turn,
+        }: Clearing,
         out: &mut Outcome,
     ) {
         if begins_turn {
             self.rearm_turn_end();
         }
         let acked = self.acked_strong;
-        let removes = |slot: &WaitSlot, generation: u64| -> bool {
+        // **Only the clear's own owner's waits** (the note's §2.9): a foreign agent's end, which
+        // is the pane's, can never reach the run's wait, nor the run's the pane's.
+        let removes = |whose: WaitOwner, slot: &WaitSlot, generation: u64| -> bool {
+            if whose != owner {
+                return false;
+            }
             let selected = match selector {
                 ClearSelector::All => true,
                 ClearSelector::Kind(kind) => slot.kind() == *kind,
@@ -1341,16 +1420,56 @@ impl AttentionLedger {
         let removed = self
             .strong
             .iter()
-            .filter(|(slot, generation)| removes(slot, *generation))
-            .map(|(_, generation)| *generation)
+            .filter(|(whose, slot, generation)| removes(*whose, slot, *generation))
+            .map(|(_, _, generation)| *generation)
             .collect::<Vec<_>>();
         if removed.is_empty() {
             return;
         }
         let before = self.before();
         self.strong
-            .retain(|(slot, generation)| !removes(slot, *generation));
+            .retain(|(whose, slot, generation)| !removes(*whose, slot, *generation));
         self.credentials_left(at, Transport::Pipe, &removed, reason, before, out);
+    }
+
+    /// **The run `epoch` ended**: exactly the waits it owned go, answered or not, with
+    /// [`ClearReason::RunEnded`] (C1; the note's §2.8 and §2.9). The pane's waits, other runs' and
+    /// the weak lane stay. Not the program's voice — this side followed the run's end — and no
+    /// interruption: a wait leaving can raise nothing.
+    pub fn run_ended(&mut self, at: Site, epoch: AgentEpoch) -> Outcome {
+        let owner = WaitOwner::Run(epoch);
+        self.owners_gone(at, |whose| whose == owner, ClearReason::RunEnded)
+    }
+
+    /// **The child ended**: every strong wait goes, whoever owned it, with
+    /// [`ClearReason::ChildEnded`] (C1; the note's §2.9, "the incarnation's end removes all") —
+    /// an exited process is waiting on nobody. The weak lane is the pane's and stays. Not the
+    /// program's voice, and no interruption.
+    pub fn child_ended(&mut self, at: Site) -> Outcome {
+        self.owners_gone(at, |_| true, ClearReason::ChildEnded)
+    }
+
+    /// The strong waits whose owner `gone` names leave, all in one step, for `reason`.
+    fn owners_gone(
+        &mut self,
+        at: Site,
+        gone: impl Fn(WaitOwner) -> bool,
+        reason: ClearReason,
+    ) -> Outcome {
+        let mut out = Outcome::default();
+        let removed = self
+            .strong
+            .iter()
+            .filter(|(whose, _, _)| gone(*whose))
+            .map(|(_, _, generation)| *generation)
+            .collect::<Vec<_>>();
+        if removed.is_empty() {
+            return out;
+        }
+        let before = self.before();
+        self.strong.retain(|(whose, _, _)| !gone(*whose));
+        self.credentials_left(at, Transport::Pipe, &removed, reason, before, &mut out);
+        out
     }
 
     /// **What one or more credentials leaving means for the episode that held them.**
@@ -1767,6 +1886,122 @@ impl FrameRate {
         }
         self.used += 1;
         true
+    }
+}
+
+// ---------------------------------------------------------------------------
+// One child's attention
+// ---------------------------------------------------------------------------
+
+/// **One child's attention: its ledger and the deadlines of its waits** (C1; the session-identity
+/// note's §2.8, §3.2: A4).
+///
+/// Held by the session registry in the child's record — a fresh one when the child is committed,
+/// and gone when the next child supersedes it — so its episode and generation counters are that
+/// child's alone, and a [`Site`] names `{session, incarnation}` because `{session, episode}`
+/// could repeat across children.
+///
+/// **One door for events.** [`Self::apply`] is the crate's, so what the adapter applies goes
+/// through the registry ([`crate::session::Registry::attend`]), which refuses a wait whose run is
+/// not the child's open run: a wait cannot outlive the run that owns it. The clock mirrors what
+/// is applied — a wait arms its owner's deadline, a clear forgets its owner's, a pane's end forgets
+/// them all — and a run's end ([`Self::run_ended`]) removes exactly that run's waits and
+/// deadlines. Everything else a window asks of the account is answered here, unchanged from the
+/// ledger's own.
+#[derive(Debug, Default)]
+pub struct ChildAttention {
+    ledger: AttentionLedger,
+    clock: expiry::WaitClock,
+}
+
+impl ChildAttention {
+    /// The ledger, for the questions a window asks of it: its place, its state, the episode a
+    /// claim names, and the edge of the weak lane.
+    #[must_use]
+    pub const fn held_ledger(&self) -> &AttentionLedger {
+        &self.ledger
+    }
+
+    /// The next instant this child owes the loop a wake-up: the earliest of its waits' ten minutes.
+    #[must_use]
+    pub fn next_expiry(&self) -> Option<Instant> {
+        self.clock.deadline()
+    }
+
+    /// The clears that have come due at `now`, each its owner's and each spent, to be applied
+    /// through the registry's door.
+    pub fn expired_waits(&mut self, now: Instant) -> Vec<Event> {
+        self.clock.due(now)
+    }
+
+    /// [`AttentionLedger::announce`].
+    pub fn lend_words(&mut self, words: Option<&str>) -> bool {
+        self.ledger.announce(words)
+    }
+
+    /// [`AttentionLedger::announce_turn_end`].
+    pub fn announce_the_turn_end(
+        &mut self,
+        at: Site,
+        reach: Reach,
+        switches: NotificationSwitches,
+        source: Transport,
+        via: Via,
+        words: Option<&str>,
+    ) -> Outcome {
+        self.ledger
+            .announce_turn_end(at, reach, switches, source, via, words)
+    }
+
+    /// [`AttentionLedger::admits_a_frame`].
+    pub fn spend_a_frame(&mut self, now: Instant) -> bool {
+        self.ledger.admits_a_frame(now)
+    }
+
+    /// [`AttentionLedger::surrender_place`].
+    pub fn leave_the_queue(&mut self, at: Site) -> Outcome {
+        self.ledger.surrender_place(at)
+    }
+
+    /// **One event, applied, with the clock mirroring the arrival** rather than the ledger's
+    /// answer: an event the ledger treats as a restatement changes nothing, and re-arming its ten
+    /// minutes is exactly right — the producer has just said it is still waiting.
+    pub(crate) fn take_event(
+        &mut self,
+        at: Site,
+        reach: Reach,
+        event: Event,
+        places: &mut Places,
+        now: Instant,
+    ) -> Outcome {
+        match &event {
+            Event::StrongWait { owner, slot } => self.clock.arm(*owner, slot, now),
+            Event::StrongClear {
+                owner, selector, ..
+            } => self.clock.forget(*owner, selector),
+            Event::LeafGone => self.clock.forget_all(),
+            Event::WeakYes(_)
+            | Event::WeakNo
+            | Event::Settle { .. }
+            | Event::Answer(_)
+            | Event::MarkSeen => {}
+        }
+        self.ledger.apply(at, reach, event, places, now)
+    }
+
+    /// **The run `epoch` ended**: its waits and their deadlines go, and nothing else
+    /// ([`AttentionLedger::run_ended`]).
+    pub(crate) fn forget_run(&mut self, at: Site, epoch: AgentEpoch) -> Outcome {
+        self.clock
+            .forget(WaitOwner::Run(epoch), &ClearSelector::All);
+        self.ledger.run_ended(at, epoch)
+    }
+
+    /// **The child ended**: every strong wait and every deadline go
+    /// ([`AttentionLedger::child_ended`]).
+    pub(crate) fn forget_child(&mut self, at: Site) -> Outcome {
+        self.clock.forget_all();
+        self.ledger.child_ended(at)
     }
 }
 

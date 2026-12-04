@@ -61,11 +61,17 @@ fn named(id: &str) -> NamedSession {
 }
 
 fn line(vendor: &str, says: LineSays, sent: u64) -> HookLine {
+    let conversation = match &says {
+        LineSays::Started(named) | LineSays::Turn(named) => Some(named.id.clone()),
+        LineSays::Ended { id, .. } => Some(id.clone()),
+        LineSays::EndedUnsaid | LineSays::Other => None,
+    };
     HookLine {
         vendor: vendor.to_owned(),
         says,
         command: None,
         sent: Some(SendStamp::from_ticks(sent)),
+        conversation,
     }
 }
 
@@ -174,7 +180,7 @@ fn spans(
 }
 
 fn places(heard: &HeardLines<Line>) -> Vec<LinePlace> {
-    heard.delivered.iter().map(|(_, place)| *place).collect()
+    heard.delivered.iter().map(|heard| heard.place).collect()
 }
 
 /// **Case 6** — hook then OSC, and OSC then hook, in one scope: one run each time; the OSC run is
@@ -482,7 +488,7 @@ fn a_hook_ahead_of_its_mark_is_held_until_the_mark_or_a_later_one() {
         vec![LinePlace::Pane],
         "the oldest goes past the bound"
     );
-    assert_eq!(heard.delivered[0].0, 0);
+    assert_eq!(heard.delivered[0].line, 0);
     assert_eq!(
         registry.agent(full.0, full.1).map(AgentState::held),
         Some(HELD_BOUND)
@@ -1069,4 +1075,417 @@ fn a_system_end_keeps_the_record_and_ends_the_run() {
     );
     assert_eq!(registry.take_effect(pane.0, pane.1), None, "taken once");
     assert_eq!(record_id(&registry, pane).as_deref(), Some("A"));
+}
+
+// ── A4: whose a wait is, and a run's end (the note's §2.9; §5 cases 21 and 22) ──────────────
+
+use crate::attention::{
+    ClearClass, ClearReason, ClearSelector, Event as Attend, Outcome, Places, Reach, Site, State,
+    WaitKind, WaitOwner, WaitSlot,
+};
+
+fn owners(heard: &HeardLines<Line>) -> Vec<WaitOwner> {
+    heard.delivered.iter().map(|heard| heard.owner).collect()
+}
+
+/// A permission request from the run's agent, naming no conversation, as Claude Code's
+/// `PermissionRequest` reaches the registry.
+fn asks(sent: u64) -> HookLine {
+    line(CLAUDE, LineSays::Other, sent)
+}
+
+fn epoch(number: u32) -> WaitOwner {
+    WaitOwner::Run(AgentEpoch::from_number(number))
+}
+
+fn site((session, incarnation): (SessionId, Incarnation)) -> Site {
+    Site {
+        session,
+        incarnation,
+    }
+}
+
+fn wait(owner: WaitOwner) -> Attend {
+    Attend::StrongWait {
+        owner,
+        slot: WaitSlot::Level(WaitKind::Permission),
+    }
+}
+
+/// A `SessionEnd`'s clear, as the shipped row maps one: every wait of `owner`'s.
+fn session_end(owner: WaitOwner) -> Attend {
+    Attend::StrongClear {
+        owner,
+        selector: ClearSelector::All,
+        class: ClearClass::Boundary,
+        reason: ClearReason::SessionEnd,
+        begins_turn: false,
+    }
+}
+
+fn attend_to(
+    registry: &mut Registry<Line>,
+    child: (SessionId, Incarnation),
+    event: Attend,
+    now: std::time::Instant,
+) -> Outcome {
+    registry
+        .attend(
+            site(child),
+            Reach::Nothing,
+            event,
+            &mut Places::default(),
+            now,
+        )
+        .expect("a committed child")
+}
+
+fn standing(registry: &Registry<Line>, child: (SessionId, Incarnation)) -> State {
+    registry
+        .child_attention_at(site(child))
+        .expect("a committed child")
+        .held_ledger()
+        .state()
+}
+
+/// RED (A4; the note's §2.9) — **whose each line is, after the hearing's fold**: the run's agent's
+/// lines are the run's — a request naming no conversation, a turn naming the run's own — and a
+/// foreign agent's start and end are the pane's; in one hearing that ends a run and opens the
+/// next, a line before the `Left` is the first run's and one after it the second's.
+///
+/// MUTATION: answer `Run` for a line naming a foreign conversation (`run_owner` ignoring the
+/// span's `foreign`) and the foreign end owns the run's waits.
+#[test]
+fn a_lines_owner_is_the_run_it_was_placed_in_or_the_pane() {
+    let mut registry = registry();
+    let pane = child(&mut registry, claude(), None);
+    let heard = hear(
+        &mut registry,
+        pane,
+        vec![start("A", 10), asks(20), start("F", 30), left("F", 40)],
+    );
+    assert_eq!(
+        owners(&heard),
+        [epoch(1), epoch(1), WaitOwner::Pane, WaitOwner::Pane],
+        "the run's start and request are run 1's; a foreign start and its end are the pane's"
+    );
+    let heard = hear(
+        &mut registry,
+        pane,
+        vec![asks(50), left("A", 60), start("B", 70), asks(80)],
+    );
+    assert_eq!(
+        owners(&heard),
+        [epoch(1), epoch(1), epoch(2), epoch(2)],
+        "a request before the Left is the ended run's, one after the next start the next run's"
+    );
+    let early = hear(&mut registry, pane, vec![asks(59)]);
+    assert_eq!(
+        owners(&early),
+        [WaitOwner::Pane],
+        "stamped before the earlier hearing's end: no run's"
+    );
+}
+
+/// RED (A4; the note's §7 item 49; review T-05-05C item 2) — **a request sent before a run began
+/// is the pane's, however it was heard**: ahead of the first start, and between one run's `Left`
+/// and the next run's start, whether the request and the start arrive in one hearing, in two, or
+/// held for their command's mark and replayed together. The run's own lines after its start stay
+/// the run's.
+///
+/// MUTATION: drop the run-start test from `own_lines` (`sent_before_it_began`) and the batched and replayed
+/// requests become run 1's (the report's plant 7).
+#[test]
+fn a_request_before_a_run_began_is_the_panes_however_it_was_heard() {
+    // Before the first start: one hearing.
+    {
+        let mut registry = registry();
+        let pane = child(&mut registry, claude(), None);
+        let heard = hear(
+            &mut registry,
+            pane,
+            vec![asks(10), start("A", 20), asks(30)],
+        );
+        assert_eq!(
+            owners(&heard),
+            [WaitOwner::Pane, epoch(1), epoch(1)],
+            "batched: the request ahead of the start is the pane's, the one after it the run's"
+        );
+    }
+    // Before the first start: two hearings.
+    {
+        let mut registry = registry();
+        let pane = child(&mut registry, claude(), None);
+        let first = hear(&mut registry, pane, vec![asks(10)]);
+        let second = hear(&mut registry, pane, vec![start("A", 20), asks(30)]);
+        assert_eq!(
+            (owners(&first), owners(&second)),
+            (vec![WaitOwner::Pane], vec![epoch(1), epoch(1)]),
+            "split: the same owners"
+        );
+    }
+    // Before the first start: held for the command's mark, then replayed with the start.
+    {
+        let mut registry = registry();
+        let shell = child(&mut registry, ChildProgram::Shell, None);
+        let held = hear(&mut registry, shell, vec![in_command(2, asks(10))]);
+        let also_held = hear(&mut registry, shell, vec![in_command(2, start("A", 20))]);
+        assert!(
+            held.delivered.is_empty() && also_held.delivered.is_empty(),
+            "the fixture's own precondition: both wait for command 2's mark"
+        );
+        let replayed = observe(&mut registry, shell, &[command(2, false)]);
+        assert_eq!(
+            owners(&replayed),
+            [WaitOwner::Pane, epoch(1)],
+            "held and replayed: the same owners"
+        );
+    }
+    // Between runs: one hearing.
+    {
+        let mut registry = registry();
+        let pane = child(&mut registry, claude(), None);
+        let heard = hear(
+            &mut registry,
+            pane,
+            vec![
+                start("A", 10),
+                left("A", 20),
+                asks(30),
+                start("B", 40),
+                asks(50),
+            ],
+        );
+        assert_eq!(
+            owners(&heard),
+            [epoch(1), epoch(1), WaitOwner::Pane, epoch(2), epoch(2)],
+            "batched: a request between the Left and the next start is no run's"
+        );
+    }
+    // Between runs: three hearings.
+    {
+        let mut registry = registry();
+        let pane = child(&mut registry, claude(), None);
+        let _ = hear(&mut registry, pane, vec![start("A", 10), left("A", 20)]);
+        let between = hear(&mut registry, pane, vec![asks(30)]);
+        let next = hear(&mut registry, pane, vec![start("B", 40), asks(50)]);
+        assert_eq!(
+            (owners(&between), owners(&next)),
+            (vec![WaitOwner::Pane], vec![epoch(2), epoch(2)]),
+            "split: the same owners"
+        );
+    }
+}
+
+/// A line in a scope whose run has not opened is the pane's, and so is a line at pane level.
+#[test]
+fn a_line_no_run_holds_is_the_panes() {
+    let mut registry = registry();
+    let shell = child(&mut registry, ChildProgram::Shell, None);
+    let heard = hear(&mut registry, shell, vec![asks(10)]);
+    assert_eq!(owners(&heard), [WaitOwner::Pane], "no number: pane level");
+    let _ = observe(&mut registry, shell, &[command(1, false)]);
+    let heard = hear(&mut registry, shell, vec![in_command(1, asks(20))]);
+    assert_eq!(
+        (places(&heard), owners(&heard)),
+        (
+            vec![LinePlace::Scope(RunScope::Command(10))],
+            vec![WaitOwner::Pane]
+        ),
+        "in command 1's scope, with no run open there"
+    );
+}
+
+/// RED (A4; §5 case 21, the registry's half) — **a foreign agent's end cannot clear the run's
+/// wait**: its `SessionEnd` is a clear of every wait of *its* owner's, the pane's, so the run's
+/// wait stands, and the pane's goes.
+///
+/// MUTATION: drop the owner test from `strong_clear`'s `removes` and the run's wait goes with the
+/// foreign end (the report's plant 1).
+#[test]
+fn a_foreign_end_clears_only_the_panes_waits() {
+    let now = std::time::Instant::now();
+    let mut registry = registry();
+    let pane = child(&mut registry, claude(), None);
+    let _ = hear(&mut registry, pane, vec![start("A", 10)]);
+    let _ = attend_to(&mut registry, pane, wait(epoch(1)), now);
+    let _ = attend_to(
+        &mut registry,
+        pane,
+        Attend::StrongWait {
+            owner: WaitOwner::Pane,
+            slot: WaitSlot::Level(WaitKind::Elicitation),
+        },
+        now,
+    );
+    let cleared = attend_to(&mut registry, pane, session_end(WaitOwner::Pane), now);
+    assert_eq!(
+        cleared.lines,
+        [format!(
+            "clear {} episode=1 src=pipe gen=2 reason=session-end",
+            site(pane)
+        )],
+        "the pane's wait, and only it"
+    );
+    assert!(
+        matches!(standing(&registry, pane), State::Requested(1)),
+        "the run's wait stands"
+    );
+    assert!(
+        registry
+            .child_attention_at(site(pane))
+            .expect("committed")
+            .next_expiry()
+            .is_some(),
+        "and its deadline"
+    );
+}
+
+/// RED (A4; §5 case 22) — **a run's end removes exactly its waits**: its own waits and deadlines
+/// go in the step that ends it, with the lines that say so kept for the adapter; the pane's wait,
+/// its deadline and the weak lane stay. A wait the ended run's line then brings is refused.
+///
+/// MUTATION: sweep every owner's waits in `run_ended` (the report's plant 2) and the pane's wait
+/// goes with the run's; drop the refusal in `Registry::attend` and the late wait stands with no
+/// run to end it.
+#[test]
+fn a_runs_end_removes_exactly_its_waits() {
+    let now = std::time::Instant::now();
+    let mut registry = registry();
+    let pane = child(&mut registry, claude(), None);
+    let _ = hear(&mut registry, pane, vec![start("A", 10)]);
+    let _ = attend_to(&mut registry, pane, wait(epoch(1)), now);
+    let later = now + std::time::Duration::from_secs(5);
+    let _ = attend_to(
+        &mut registry,
+        pane,
+        Attend::StrongWait {
+            owner: WaitOwner::Pane,
+            slot: WaitSlot::Level(WaitKind::Permission),
+        },
+        later,
+    );
+    let _ = attend_to(&mut registry, pane, Attend::WeakYes(1), now);
+    assert!(registry.take_attention_lines().is_empty(), "nothing ended");
+
+    let heard = hear(&mut registry, pane, vec![left("A", 20)]);
+    assert_eq!(owners(&heard), [epoch(1)]);
+    assert_eq!(run(&registry, pane), None, "the run ended");
+    assert_eq!(
+        registry.take_attention_lines(),
+        [format!(
+            "clear {} episode=1 src=pipe gen=1 reason=run-end",
+            site(pane)
+        )],
+        "its wait left, in the step that ended it"
+    );
+    let attention = registry.child_attention_at(site(pane)).expect("committed");
+    assert_eq!(
+        attention.next_expiry(),
+        Some(later + crate::attention::expiry::WAIT_TTL),
+        "the pane's deadline stands, the run's is gone"
+    );
+    assert_eq!(
+        attention.held_ledger().grounds(),
+        crate::attention::Grounds::AwaitingInput,
+        "the pane's wait keeps the episode waiting for input"
+    );
+    assert_eq!(
+        attend_to(&mut registry, pane, wait(epoch(1)), now),
+        Outcome::default(),
+        "a wait of the ended run is refused"
+    );
+    assert_eq!(
+        registry
+            .child_attention_at(site(pane))
+            .expect("committed")
+            .next_expiry(),
+        Some(later + crate::attention::expiry::WAIT_TTL),
+        "and arms nothing"
+    );
+}
+
+/// RED (A4; the note's §2.9, "the incarnation's end removes all") — **the child's end ends its
+/// run, and every strong wait with it**: the run's go with the run's end (`run-end`), the pane's
+/// with the process that asked (`child-end`), and their deadlines with them; the weak lane is the
+/// pane's and stays. The next child's ledger starts empty.
+///
+/// MUTATION: drop the `child_ended` step from `Registry::child_exited` and the pane's wait outlives
+/// the process that asked.
+#[test]
+fn a_childs_exit_ends_its_runs_waits_and_the_panes() {
+    let now = std::time::Instant::now();
+    let mut registry = registry();
+    let pane = child(&mut registry, claude(), None);
+    let _ = hear(&mut registry, pane, vec![start("A", 10)]);
+    let _ = attend_to(&mut registry, pane, wait(epoch(1)), now);
+    let _ = attend_to(
+        &mut registry,
+        pane,
+        Attend::StrongWait {
+            owner: WaitOwner::Pane,
+            slot: WaitSlot::Level(WaitKind::Quota),
+        },
+        now,
+    );
+    let _ = attend_to(&mut registry, pane, Attend::WeakYes(1), now);
+    assert_eq!(
+        registry.child_exited(pane.0, pane.1, ExitCause::Own),
+        crate::session::ExitAnswer::Exited
+    );
+    assert_eq!(
+        registry.take_attention_lines(),
+        [
+            format!(
+                "clear {} episode=1 src=pipe gen=1 reason=run-end",
+                site(pane)
+            ),
+            format!(
+                "clear {} episode=1 src=pipe gen=2 reason=child-end",
+                site(pane)
+            ),
+            format!(
+                "downgrade {} episode=1 grounds=requested src=pipe reason=child-end",
+                site(pane)
+            ),
+        ]
+    );
+    assert!(
+        matches!(standing(&registry, pane), State::Requested(1)),
+        "the weak lane stands"
+    );
+    assert_eq!(
+        registry
+            .child_attention_at(site(pane))
+            .expect("committed")
+            .next_expiry(),
+        None,
+        "and no deadline is left"
+    );
+
+    let token = registry
+        .reserve_child(
+            pane.0,
+            ChildPurpose::Spawn,
+            FreshCredentials {
+                attention: 0xb000,
+                tool: None,
+            },
+            claude(),
+            None,
+        )
+        .expect("the next child");
+    let next = registry
+        .commit_child(token, ChildLanding::Running)
+        .expect("committed")
+        .incarnation;
+    assert!(
+        registry.child_attention_at(site(pane)).is_none(),
+        "the superseded child's ledger went with it"
+    );
+    assert_eq!(
+        standing(&registry, (pane.0, next)),
+        State::Idle,
+        "and the next child's starts empty"
+    );
 }

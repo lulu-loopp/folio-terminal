@@ -588,12 +588,12 @@ impl Runtime<'_, Native> {
             app,
             window: &mut window,
         };
+        // Dressing takes the window's first picture (`dress_new_window`): the seed above with this
+        // window's tabs written into it, so that no turn of the loop can find a paragraph with
+        // nothing in it. The fallback it reads is the seed, which is what makes a maximized
+        // window's first snapshot carry the rectangle it would unmaximize to instead of the
+        // placeholder.
         runtime.dress_new_window()?;
-        // The seed above with this window's tabs written into it, taken here rather than left to
-        // the caller so that no turn of the loop can find a paragraph with nothing in it. The
-        // fallback it reads is the seed, which is what makes a maximized window's first snapshot
-        // carry the rectangle it would unmaximize to instead of the placeholder.
-        runtime.mark_session_dirty(Instant::now());
         // **A window that is about to be handed a tab is not shown holding the
         // stand-in** (user report 2026-08-27).
         //
@@ -703,6 +703,13 @@ impl<B: Backend> Runtime<'_, B> {
         self.want_title();
         self.flush_title(Instant::now());
         self.refresh_chrome();
+        // **And the window's first picture, from the panes it was built with** (A3d; review
+        // T-05-05C item 3): at both doors, so the first window's paragraph is no longer the file's
+        // until something else changes. A restored pane whose saved session this run had already
+        // issued was reminted as it was built, and the document now names the id it holds; the
+        // store schedules a write when, and only when, the assembled document differs from the
+        // one it holds (`SessionStore::record`).
+        self.mark_session_dirty(Instant::now());
         Ok(())
     }
 
@@ -3612,6 +3619,7 @@ pub(crate) fn recent_term_leaf_seed(profile_id: &str, cwd: String) -> LeafSeed {
         prefill: None,
         carried_environment: None,
         agent: crate::agent_resume::SeedAgent::None,
+        saved_session: None,
     }
 }
 

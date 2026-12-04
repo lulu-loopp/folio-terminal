@@ -9,9 +9,9 @@
 //! | into the domain | out of the domain |
 //! |---|---|
 //! | a normalized producer event ([`attention::Event`]) | trace lines, one per decision ([`attention::Outcome::lines`]) |
-//! | the pane it is about ([`attention::Site`]) | the one interruption an episode may spend ([`attention::Raised`]) |
+//! | the child it is about, a session and its incarnation ([`attention::Site`]) | the one interruption an episode may spend ([`attention::Raised`]) |
 //! | how far a notification can reach ([`attention::Reach`]) | the state and grounds of a pane's account |
-//! | the supplied time (an [`std::time::Instant`], never read here) | the next deadline a pane owes ([`attention::expiry::WaitClock`]) |
+//! | the supplied time (an [`std::time::Instant`], never read here) | the next deadline a child owes ([`attention::ChildAttention::next_expiry`]) |
 //! | the window's place allocator ([`attention::Places`]) | a place in the window's queue |
 //! | the notification switches ([`attention::NotificationSwitches`]) | |
 //!

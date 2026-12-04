@@ -167,17 +167,27 @@ fn an_idle_window_asks_for_no_frame_for_a_pulse_nobody_is_owed() {
 
     for (index, tab) in tabs.iter().enumerate() {
         assert!(
-            !tab.fleet_awaiting(),
+            !crate::test_support::with_attended(|registry| tab.fleet_awaiting(registry)),
             "tab {index} has nobody standing in the queue"
         );
         assert_eq!(
-            tab.mark_state(index == 0, now, Motion::Full, &palette)
-                .pulse,
+            crate::test_support::with_attended(|registry| tab.mark_state(
+                registry,
+                index == 0,
+                now,
+                Motion::Full,
+                &palette
+            ))
+            .pulse,
             None,
             "tab {index} hands down no breath"
         );
         assert!(
-            !tab.mark_is_animating(now, Motion::Full),
+            !crate::test_support::with_attended(|registry| tab.mark_is_animating(
+                registry,
+                now,
+                Motion::Full
+            )),
             "and owes no frame for one: an idle window does not wake for a pulse"
         );
     }
@@ -186,14 +196,20 @@ fn an_idle_window_asks_for_no_frame_for_a_pulse_nobody_is_owed() {
     ring(&mut tabs[0], seat);
     let mut next = attention::Places::default();
     one_turn(&mut tabs, 1, false, &mut next);
-    let state = tabs[0].mark_state(false, now, Motion::Full, &palette);
+    let state = crate::test_support::with_attended(|registry| {
+        tabs[0].mark_state(registry, false, now, Motion::Full, &palette)
+    });
     assert!(
         state.dot.is_some_and(|dot| dot.hollow),
         "the bell is on screen, hollow and warn"
     );
     assert_eq!(state.pulse, None, "and it carries no breath");
     assert!(
-        !tabs[0].mark_is_animating(now, Motion::Full),
+        !crate::test_support::with_attended(|registry| tabs[0].mark_is_animating(
+            registry,
+            now,
+            Motion::Full
+        )),
         "so the window stays asleep with a warn dot showing — §7.1.5b: bell 的橙点明确不脉动"
     );
 }
@@ -2018,7 +2034,9 @@ fn a_tab_with_no_shell_wears_no_dot_no_ring_and_no_breath() {
 
     let palette = bt_render::chrome_palette();
     for active in [false, true] {
-        let mark = torn.mark_state(active, Instant::now(), Motion::Full, &palette);
+        let mark = crate::test_support::with_attended(|registry| {
+            torn.mark_state(registry, active, Instant::now(), Motion::Full, &palette)
+        });
         assert_eq!(mark.dot, None, "no ledger, no dot (active = {active})");
         assert!(mark.ring.is_none(), "and no ring");
         assert_eq!(

@@ -232,6 +232,7 @@ impl<B: Backend> Runtime<'_, B> {
         // the claim a leaf makes here is the same fact the strip computes from
         // the same ledger, arrived at the same way.
         let tab_is_active = index == self.window.active_tab;
+        let registry = &self.app.session_registry;
         let leaves: Vec<peek_strip::PeekLeaf> = tab
             .seats
             .tree()
@@ -256,8 +257,10 @@ impl<B: Backend> Runtime<'_, B> {
                 // and folding the fleet a second time is how the two start
                 // disagreeing (§7.1.6b′: 不新写第二套聚合).
                 let claim = session
-                    .map(|TerminalPane { session: leaf, .. }| {
-                        leaf.session_facts(tab_is_active).claim()
+                    .map(|pane| {
+                        pane.session
+                            .session_facts(pane.awaiting(registry), tab_is_active)
+                            .claim()
                     })
                     .unwrap_or_default();
                 let ring = status.and_then(|status| status.progress).map(|state| {

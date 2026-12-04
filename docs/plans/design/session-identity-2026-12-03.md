@@ -952,6 +952,73 @@ does not prove an old path is gone, so the A3b brief lists the deleted items.
     restore through `Registry::restore`, tombstones and reminting (§2.5) —
     stays A3d's: until then a pane restored from a file is `New`, as §2.7
     has a pane read without an id.
+48. Decided by A4: the child's attention is one value, `ChildAttention` (its
+    ledger and its `WaitClock`), held in the child's record in the registry: a
+    commit starts a fresh one, and a superseded child's goes with it.
+    `AttentionAccount` keeps only `bell_reported`. Every event goes in through
+    one door, `Registry::attend`, which mirrors the clock (a wait arms its
+    owner's deadline, a clear forgets its owner's, `LeafGone` forgets all) and
+    refuses a `Run(e)` wait when `e` is not the child's open run — a wait cannot
+    outlive the run that owns it. `WaitClock` became crate-private; `bt-app`
+    reads `ChildAttention::{held_ledger, next_expiry}` through
+    `Registry::child_attention_at`. Its methods have names of their own, none
+    the ledger's, so no call to one is ambiguous.
+49. Decided by A4: a line's owner is decided where the registry places it
+    (`HeardLine::owner`): `Run(epoch)` for a line placed in a run — the open one,
+    or an ended one whose span its stamp falls in — unless the line names a
+    conversation that is not the run's own (a foreign agent's end), which is the
+    pane's; every other line is `Pane`, including a line in a scope with no open
+    run. So a `Pane` wait raised before a run opens is not cleared by that run's
+    end: it goes with an answer, its ten minutes, the child's end or the pane's.
+50. Decided by A4: a run's end removes its waits inside the registry, in the
+    step that ends it; the lines it writes wait in `Registry::take_attention_lines`
+    and are written at the head of `deliver_attention` and of `settle_attention`.
+    A clear's `ClearScope::All` is all of its owner's; an answer answers every
+    owner; the per-pane bound evicts across owners (it bounds the pane, not a
+    run). Trace lines carry no `owner=`: the `reason=` of a clear says why.
+51. Decided by A4, on §2.9's "the incarnation's end removes all": a child's exit
+    first ends its runs (their waits go with `reason=run-end`) and then removes
+    every strong wait left, the pane's included, with the new
+    `reason=child-end`, and every deadline; the weak lane stays the pane's. The
+    attention plan's trace vocabulary gains `run-end` and `child-end`.
+52. Decided by A4: the trace names the child as `session=<32 hex>
+    incarnation=<n>`; the process writes `boot=<id>` once, after the registry is
+    made and before any other line. The toast-open line adds the child's site
+    beside its seat (`session=- incarnation=-` for a pane that shows none);
+    `claim` and the jump line keep `tab=` (and `seat=`), since they are about the
+    view. `bt-workbench` drops its `bt-layout` edge and is layer 0.
+53. Decided by A4: the cross-window surrender (`transfer_tab`) and
+    `expire_leaf_attention` (from `end_leaves_of`, before the session ends) go
+    through the registry; `Places` stays the window's. The WebView2 generations
+    (§3.6) are listed in the A4 report and left unchanged.
+54. Decided by A3d: the saved id travels on the seed (`LeafSeed::saved_session`,
+    read by `revive_plan_with` with `SessionId::parse`) and is read only by
+    `create_leaf_session`'s `New` construction, through `readmitted_session`:
+    `Kept` is the pane's session; `Reminted` writes one `diagnostics.log` line
+    with the first eight hex digits of each id (`reminted_line`) and the layout
+    writes the new id at the next save, as it writes the id the pane holds; a
+    refused restore builds the pane `New`. A `Rebuild` or `Successor` already
+    has its session and never reads the seed's. A restored resume brings back
+    its session and its record, and no run, connection or wait.
+55. Decided by A4 (fix round, review T-05-05C item 1): a session end names its
+    conversation whatever its reason. The verb reads the end's id apart from its
+    reason: `ended` crosses as `{"id": …}` with `how` only for a reason the row
+    declares, so an end for `other` or for no reason is `EndedUnsaid` (it ends no
+    run) and still names the conversation its line's owner is judged by. A
+    foreign agent's end of any reason clears only the pane's waits.
+56. Decided by A4 (fix round, review T-05-05C item 2): a run began at the earliest
+    start of a conversation of its own (`RunOpening::At`), or before every line
+    when an OSC row opened it (`RunOpening::Row`). A line sent clearly before the
+    run began is not the run's, so item 49's pre-run `Pane` wait is the pane's
+    whether the request and the start arrive in one hearing, in two, or held and
+    replayed together; a request between one run's `Left` and the next start is
+    no run's.
+57. Decided by A3d (fix round, review T-05-05C item 3): every window takes its
+    first picture as it is dressed (`dress_new_window`, the step both doors that
+    open a window take), the first window included, whose paragraph was the
+    file's until something else changed. A pane reminted as it was built is
+    therefore in the assembled document at once, and the store owes a write
+    exactly when that document differs from the one it holds.
 
 ## 8. Architecture impact
 

@@ -5599,6 +5599,7 @@ pub(crate) fn new_tab_leaf_seed(
         prefill: None,
         carried_environment: None,
         agent: crate::agent_resume::SeedAgent::None,
+        saved_session: None,
     }
 }
 

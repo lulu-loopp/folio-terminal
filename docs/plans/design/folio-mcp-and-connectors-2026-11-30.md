@@ -782,6 +782,46 @@ documentation, says or implies more than that.
   printed, pasted, synced with a transcript or committed — not a deliberate
   program running as the person.
 
+### 6.2a The secret store as built (T-05-SECRET-STORE, 2026-12-03)
+
+`bt_platform::secret_store` (its module documentation is the full account),
+after Codex's review of the ticket:
+
+- **Where.** Windows: one DPAPI blob per key in the data folder's `secrets`,
+  with the data folder's inherited permissions; it follows the data folder
+  wherever that is synchronised, and decrypts on another machine only under a
+  roaming profile. macOS: one item per key in the **login keychain** of the
+  account's home, named on every add and every query, so the default keychain
+  and the search list do not move it. An item's service, account (the typed
+  key) and label are readable without its value by any program of the account,
+  so they carry nothing but the key; the ids are Folio's own, never a mail
+  address.
+- **Who.** The item's access list trusts the program that made it at first;
+  a replacement keeps the list as it is. A Developer-ID-signed release keeps its
+  access across moves and upgrades while its designated requirement matches
+  (Apple's documented behaviour, not yet observed); an ad-hoc build is matched
+  by its code hash — a moved copy reads and a copy of another code hash is
+  refused with prompts forbidden (observed by the ticket's tests), so a
+  rebuilt one is another program (expected from its hash, not tried).
+- **Which roads remove the secrets.** Every road that runs Folio's cleanup:
+  `uninstall.cmd` and `--uninstall` (the program kept when any row refuses),
+  Scoop's `pre_uninstall` (a refused blob stays in the data folder Scoop keeps,
+  and the hook's output names it), and Homebrew's `zap`, whose cleanup now runs
+  with `must_succeed: true`, so a running Folio or a refused row stops the zap
+  with Homebrew's error and the cask stays installed to zap again. **Two roads
+  run no code of Folio's and remove no secret**: a plain `brew uninstall` (no
+  zap; Homebrew runs a cask's `uninstall` steps on upgrades too) and an app
+  dragged to the Trash. After them the items stay in the login keychain; the
+  recovery is the cleanup before the app goes
+  (`Folio.app/Contents/MacOS/folio --uninstall-cleanup`, or
+  `brew uninstall --zap folio`), or afterwards
+  `security delete-generic-password -s io.github.lulu-loopp.folio.secrets "$HOME/Library/Keychains/login.keychain-db"`
+  (the login keychain named: without it `security` searches only the search
+  list, which may leave the login keychain out and then reports no item while
+  every one remains), run again while it answers 0 until it answers 44 (item
+  not found) — any other answer is an error and the items may remain — or
+  Keychain Access (the items labelled `Folio: `). §9's "every uninstall" is this narrower contract.
+
 ### 6.3 Hosted third-party servers
 
 - **The list** is `mcp-servers.json` in Folio's data folder: per server a name,

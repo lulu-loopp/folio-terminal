@@ -62,6 +62,10 @@ enum Remover {
     /// The switch's sign-in entry (0.4.10 plan row 22a): `HKCU\...\Run\Folio` and Windows' own
     /// Startup-apps switch of the same name.
     StartAtSignIn,
+    /// **The connectors' secrets** (0.5.0 ticket T-05-SECRET-STORE; MCN §9): every value of
+    /// `bt_platform::secret_store` — the DPAPI blobs in the data folder's `secrets` on Windows,
+    /// the Keychain items of Folio's service on macOS — removed on every run, `--purge` or not.
+    Secrets,
     Absent,
     RecoverySnapshots,
     RuntimeClaims,
@@ -283,6 +287,23 @@ const INVENTORY: &[Mark] = &[
         remover: Remover::Absent,
         writer: "../bt-platform/src/hotkey.rs:register (process lifetime)",
         carry: &[CarryRule::Process { held: None }],
+    },
+    // The connectors' secrets (0.5.0 ticket T-05-SECRET-STORE; MCN §9): removed by every run of
+    // the door, with or without `--purge` — a token left behind is worse than a sign-in lost.
+    // The account's, not a copy's: the data folder every copy shares holds the Windows blobs, and
+    // the Keychain matches the signature, not the path.
+    Mark {
+        name: "Connector secrets",
+        says: Text::CleanupMarkSecrets,
+        kind: Kind::PerAccount,
+        remover: Remover::Secrets,
+        writer: "../bt-platform/src/secret_store.rs:SecretStore::store_secret",
+        // Found by its key in the store every copy of the account shares, and read by the one
+        // reader every build has; no start writes it, so no trial writer holds it.
+        carry: &[CarryRule::Document {
+            readers: &["../bt-platform/src/secret_store.rs:SecretStore::fetch_secret"],
+            writers: &[],
+        }],
     },
     Mark {
         name: "Roaming data",
@@ -831,6 +852,9 @@ struct Scope {
     journal: Option<PathBuf>,
     /// The system's temporary directory (`Base::Temp`'s head).
     temp: PathBuf,
+    /// The account's home (`USERPROFILE`, `HOME`): on macOS the login keychain the connector
+    /// secrets are in is in its `Library/Keychains` (`SecretStore::for_account`).
+    home: PathBuf,
     /// A private random child directory is made below this per-user root for
     /// the native remover ([`REMOVER_HOME`]). It is inside no purge root: the
     /// remover is running from it when the purge runs. In a sandbox the
@@ -994,6 +1018,7 @@ impl Scope {
             remover_home,
             sandbox: sandbox.then(|| temp.clone()),
             temp,
+            home,
             lang: Lang::English,
         })
     }
@@ -1300,9 +1325,11 @@ fn execute_over<T>(
                     ));
                 }
             }
-            Remover::Explorer | Remover::Toast | Remover::Entrance | Remover::StartAtSignIn => {
-                entries.extend(system(mark.remover))
-            }
+            Remover::Explorer
+            | Remover::Toast
+            | Remover::Entrance
+            | Remover::StartAtSignIn
+            | Remover::Secrets => entries.extend(system(mark.remover)),
             Remover::UpdateEntrances => {
                 entries.extend(update_entrances(&label, scope.launch_agents.as_deref()));
             }
@@ -1768,6 +1795,85 @@ fn system_remove(worker: &WorkerCtx, remover: Remover, exe: &Path, lang: Lang) -
     }
 }
 
+/// **The connector secrets' row, run**: the mail accounts `settings.json` in the data folder
+/// `data` names, read before anything of the folder goes; then the store of the account whose
+/// data folder is `data` and whose home is `home` cleared on the door's worker
+/// (`bt_platform::secret_store::SecretStore::clear_secrets`); said by [`secret_entries`].
+fn secret_entries_in(worker: &WorkerCtx, data: &Path, home: &Path, lang: Lang) -> Vec<Entry> {
+    let accounts = crate::persist::SettingsStore::peek_mail_accounts(data);
+    secret_entries(
+        lang,
+        &accounts,
+        bt_platform::secret_store::SecretStore::for_account(data, home).clear_secrets(worker),
+    )
+}
+
+/// **The connector secrets' row** (0.5.0 ticket T-05-SECRET-STORE): one line per secret the
+/// store held, named by its key — never its value — and, for a mail account's, by the account's
+/// address and incoming server, with what came of its removal; what stood in the store's folder
+/// and is not the store's, left and said; or the row's `not present`. Then **one line per mail
+/// account** `accounts` names (0.5.0 T-05-CONNECTOR-ACCOUNTS; MCN revision (l) §9): its address
+/// and its provider's server, and that its app password still works there until the person
+/// revokes it — whatever the store held, since the provider issued the password either way.
+fn secret_entries(
+    lang: Lang,
+    accounts: &[bt_persist::MailAccountV1],
+    cleared: Result<
+        bt_platform::secret_store::SecretsCleared,
+        bt_platform::secret_store::SecretError,
+    >,
+) -> Vec<Entry> {
+    let label = label(mark_of(Remover::Secrets), lang);
+    let named = |account: &bt_persist::MailAccountV1| {
+        format!("{} ({})", account.address, account.imap.host)
+    };
+    let revoke = accounts.iter().map(|account| {
+        Entry::new(
+            format!("{label}: {}", named(account)),
+            Fate::Kept(Text::CleanupMailRevoke),
+        )
+    });
+    let cleared = match cleared {
+        Ok(cleared) => cleared,
+        Err(error) => {
+            let mut entries = vec![Entry::new(
+                &label,
+                Fate::Refused(Why::Other(error.to_string())),
+            )];
+            entries.extend(revoke);
+            return entries;
+        }
+    };
+    let mut entries: Vec<Entry> = cleared
+        .items
+        .into_iter()
+        .map(|(name, removed)| {
+            let account = accounts.iter().find(|account| {
+                crate::connector_accounts::password_key_of(&account.id)
+                    .is_ok_and(|key| key.to_string() == name)
+            });
+            Entry::new(
+                match account {
+                    Some(account) => format!("{label}: {name} {}", named(account)),
+                    None => format!("{label}: {name}"),
+                },
+                removed.map_or_else(
+                    |error| Fate::Refused(Why::Other(error.to_string())),
+                    |()| Fate::Removed,
+                ),
+            )
+        })
+        .collect();
+    if !cleared.left.is_empty() {
+        entries.push(Entry::new(&label, Fate::LeftNotOurs(cleared.left)));
+    }
+    if entries.is_empty() {
+        entries.push(Entry::new(&label, Fate::Absent));
+    }
+    entries.extend(revoke);
+    entries
+}
+
 /// **The sign-in entry's row** (0.4.10 plan row 22a): the switch's `Run\Folio` value, removed with
 /// Windows' own Startup-apps switch of its name when it names this copy or a program that is gone
 /// (`start_at_sign_in::uninstall_sign_in_in`); another copy's is left and said, another program's
@@ -1921,7 +2027,11 @@ fn run_within(worker: &WorkerCtx, door: crate::cli::UninstallDoor) -> i32 {
         Err(e) => Report::new(vec![Entry::new("Folio", Fate::Refused(Why::of(&e)))]),
         Ok(scope) => {
             let system = |scope: &Scope, remover| {
-                if scope.sandbox.is_some() {
+                if remover == Remover::Secrets {
+                    // In a sandbox too: the store's places are the sandbox's data folder and
+                    // home, so the door the package managers run is the one a test runs.
+                    secret_entries_in(worker, &scope.data[0], &scope.home, scope.lang)
+                } else if scope.sandbox.is_some() {
                     vec![Entry::new(format!("{remover:?} (sandbox)"), Fate::Absent)]
                 } else if remover == Remover::UpdateHome {
                     // The recorded update homes, beside this copy's own (row 68e).

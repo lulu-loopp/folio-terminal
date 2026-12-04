@@ -64,9 +64,10 @@ fn the_attention_queue_serves_the_oldest_then_walks_on_and_wraps() {
 /// own functions — a real message naming a real pane's capability, looked up in the shipped
 /// Claude Code rows — and reads the answer the loop reads, `attention_ledger_deadline`.
 ///
-/// MUTATION: drop the `arm` arm in `deliver_attention` and the first assertion goes red; drop the
-/// `forget` arm and the second does; take the `due` loop out of `settle_attention` and the last
-/// pair does.
+/// MUTATION: drop the `arm` arm in `ChildAttention::take_event` (`bt-workbench`; since A4 the
+/// clock is the child's, beside its ledger, and the window's roads reach it through the registry)
+/// and the first assertion goes red; drop the `forget` arm and the second does; take the
+/// `expired_waits` loop out of `settle_attention` and the last pair does.
 #[test]
 fn a_waits_ten_minutes_are_armed_on_arrival_forgotten_on_its_clear_and_spent_when_they_run_out() {
     use attention::expiry::WAIT_TTL;
@@ -110,27 +111,33 @@ fn a_waits_ten_minutes_are_armed_on_arrival_forgotten_on_its_clear_and_spent_whe
         );
     };
     let settle = |tabs: &mut [TabState], places: &mut attention::Places, now: Instant| {
-        settle_attention(
-            tabs,
-            1,
-            on_a_screen(false),
-            BOTH_NOTIFICATION_ROWS_ON,
-            places,
-            now,
-            None,
-            &mut Vec::new(),
-        );
+        crate::test_support::with_attended(|registry| {
+            settle_attention(
+                tabs,
+                registry,
+                1,
+                on_a_screen(false),
+                BOTH_NOTIFICATION_ROWS_ON,
+                places,
+                now,
+                None,
+                &mut Vec::new(),
+            )
+        });
+    };
+    let deadline = |tabs: &[TabState]| {
+        crate::test_support::with_attended(|registry| attention_ledger_deadline(tabs, registry))
     };
 
     deliver(&mut tabs, &mut places, "PermissionRequest");
     assert_eq!(
-        attention_ledger_deadline(&tabs),
+        deadline(&tabs),
         Some(start + WAIT_TTL),
         "a wait that arrives starts its ten minutes"
     );
     deliver(&mut tabs, &mut places, "Stop");
     assert_eq!(
-        attention_ledger_deadline(&tabs),
+        deadline(&tabs),
         None,
         "the clear that ends it takes its clock with it"
     );
@@ -142,18 +149,18 @@ fn a_waits_ten_minutes_are_armed_on_arrival_forgotten_on_its_clear_and_spent_whe
         start + WAIT_TTL - Duration::from_secs(1),
     );
     assert_ne!(
-        tabs[0].sessions[&seat].session.attention.ledger.state(),
+        crate::test_support::attended_state(&tabs[0].sessions[&seat]),
         attention::State::Idle,
         "a second before the ten minutes are up, the pane is still asking"
     );
     settle(&mut tabs, &mut places, start + WAIT_TTL);
     assert_eq!(
-        attention_ledger_deadline(&tabs),
+        deadline(&tabs),
         None,
         "a clock that ran out is spent, not repeated"
     );
     assert_eq!(
-        tabs[0].sessions[&seat].session.attention.ledger.state(),
+        crate::test_support::attended_state(&tabs[0].sessions[&seat]),
         attention::State::Idle,
         "and the wait it stood for is over"
     );
@@ -185,9 +192,9 @@ fn a_window_of_two_asking_panes() -> (Vec<TabState>, attention::Places) {
     let mut places = attention::Places::default();
     one_turn(&mut tabs, 0, false, &mut places);
     for tab in &tabs {
-        for (seat, leaf) in tab.leaves() {
+        for (seat, pane) in &tab.sessions {
             assert_ne!(
-                leaf.attention.ledger.state(),
+                crate::test_support::attended_state(pane),
                 attention::State::Idle,
                 "the fixture's own precondition: {seat:?} holds a request"
             );
@@ -204,19 +211,39 @@ fn end_and_count<'t>(
     moving: Option<&DragSource>,
     places: &mut attention::Places,
     counts: &mut BTreeMap<(usize, SeatId), usize>,
+    trace: Option<&crate::trace::Trace>,
 ) {
     let place = on_a_screen(false);
-    for site in end_leaves_of(
-        tabs,
-        &mut crate::test_support::fixture_registry(),
-        None,
-        moving,
-        |index| notify::desktop_reach(index == 0, place),
-        places,
-        Instant::now(),
-        None,
-    ) {
-        *counts.entry((site.tab, site.seat)).or_default() += 1;
+    // A site names a child, not a seat; each is read back to the seat that shows it.
+    let tabs: Vec<(usize, &mut TabState)> = tabs.into_iter().collect();
+    let seats: Vec<(attention::Site, (usize, SeatId))> = tabs
+        .iter()
+        .flat_map(|(index, tab)| {
+            tab.panes()
+                .filter_map(move |(seat, pane)| Some((pane.attention_site()?, (*index, *seat))))
+        })
+        .collect();
+    // **The registry that holds these panes' children** — the thread's attended one, where the
+    // fixture's requests were raised — so a count is of `LeafGone`s that reached a ledger
+    // (review T-05-05C item 4).
+    let given_up = crate::test_support::with_attended(|registry| {
+        end_leaves_of(
+            tabs,
+            registry,
+            None,
+            moving,
+            |index| notify::desktop_reach(index == 0, place),
+            places,
+            Instant::now(),
+            trace,
+        )
+    });
+    for site in given_up {
+        let (_, seat) = seats
+            .iter()
+            .find(|(at, _)| *at == site)
+            .expect("every site given up is a pane's of these tabs");
+        *counts.entry(*seat).or_default() += 1;
     }
 }
 
@@ -234,8 +261,13 @@ fn end_and_count<'t>(
 /// The roads' own calls into this step are not driven here: a `Runtime` is a window, and no test
 /// builds one (`docs/plans/structural-debt.md`, the ending-step row).
 ///
+/// (i) is read in the registry that holds the panes' children: each child's `LeafGone` is written
+/// once (`expire`/`drop … reason=leaf-gone`), its session is retired, and no wait or deadline of
+/// it is left (review T-05-05C item 4).
+///
 /// MUTATIONS: drop the `attention_ended` mark and (ii) goes red at 2; ignore `moving` and (iii)
-/// goes red on the tab in flight; pass over a pane in birth and (i) goes red on it.
+/// goes red on the tab in flight; pass over a pane in birth and (i) goes red on it; hand the step
+/// a registry that holds none of these children and (i) counts nothing.
 #[test]
 fn every_road_that_ends_a_pane_emits_leaf_gone_once() {
     use bt_pty::test_shell::TestShell;
@@ -247,12 +279,85 @@ fn every_road_that_ends_a_pane_emits_leaf_gone_once() {
         .enumerate()
         .flat_map(|(index, tab)| tab.leaves().map(move |(seat, _)| (index, *seat)))
         .collect();
+    // Each pane's session and the child it shows, read before the end takes them.
+    let children: Vec<(
+        (usize, SeatId),
+        bt_workbench::session::SessionId,
+        attention::Site,
+    )> = panes
+        .iter()
+        .map(|&(index, seat)| {
+            let pane = &tabs[index].sessions[&seat];
+            let at = pane
+                .attention_site()
+                .expect("the fixture's own precondition: each pane shows its child");
+            ((index, seat), pane.identity, at)
+        })
+        .collect();
+    let path = std::env::temp_dir().join(format!(
+        "{}.log",
+        bt_testpath::unique_name("bt-attention-trace-leaf-gone")
+    ));
+    let _ = std::fs::remove_file(&path);
+    let capture = crate::trace_sink::Capture::new();
+    let trace = crate::trace::Trace::create(&path, "# pin", capture.queue());
     let mut counts = BTreeMap::new();
-    end_and_count(tabs.iter_mut().enumerate(), None, &mut places, &mut counts);
+    end_and_count(
+        tabs.iter_mut().enumerate(),
+        None,
+        &mut places,
+        &mut counts,
+        Some(&trace),
+    );
     for pane in &panes {
         assert_eq!(counts.get(pane), Some(&1), "(i) {pane:?} is ended once");
     }
-    end_and_count(tabs.iter_mut().enumerate(), None, &mut places, &mut counts);
+    capture.write_out();
+    let written: Vec<String> = std::fs::read_to_string(&path)
+        .unwrap_or_default()
+        .lines()
+        .skip(1)
+        .filter_map(|line| {
+            line.trim_start()
+                .split_once(' ')
+                .map(|(_, rest)| rest.to_owned())
+        })
+        .collect();
+    let _ = std::fs::remove_file(&path);
+    for (pane, session, at) in &children {
+        let gone = written
+            .iter()
+            .filter(|line| {
+                line.ends_with(" reason=leaf-gone")
+                    && (line.starts_with(&format!("expire {at} "))
+                        || line.starts_with(&format!("drop {at} ")))
+            })
+            .count();
+        assert_eq!(
+            gone, 1,
+            "(i) {pane:?}'s child gives its place up in one line: {written:?}"
+        );
+        crate::test_support::with_attended(|registry| {
+            assert!(
+                !registry.is_live(*session),
+                "(i) {pane:?}'s session is retired"
+            );
+            assert!(
+                registry.child_attention_at(*at).is_none_or(|attention| {
+                    attention.held_ledger().state() == attention::State::Idle
+                        && attention.next_expiry().is_none()
+                }),
+                "(i) and {pane:?}'s child holds no wait and no deadline"
+            );
+        });
+    }
+    end_and_count(
+        tabs.iter_mut().enumerate(),
+        None,
+        &mut places,
+        &mut counts,
+        None,
+    );
     for pane in &panes {
         assert_eq!(
             counts.get(pane),
@@ -270,6 +375,7 @@ fn every_road_that_ends_a_pane_emits_leaf_gone_once() {
         Some(&moving),
         &mut places,
         &mut counts,
+        None,
     );
     let staying = (0, tabs[0].seats.terminals()[0]);
     let moved = tabs[1].seats.terminals()[0];
@@ -280,7 +386,7 @@ fn every_road_that_ends_a_pane_emits_leaf_gone_once() {
         "(iii) the tab in flight is not ending"
     );
     assert_ne!(
-        tabs[1].sessions[&moved].session.attention.ledger.state(),
+        crate::test_support::attended_state(&tabs[1].sessions[&moved]),
         attention::State::Idle,
         "(iii) and still holds its request"
     );
@@ -288,7 +394,7 @@ fn every_road_that_ends_a_pane_emits_leaf_gone_once() {
     let mut landed = tabs.remove(1);
     let mut there = attention::Places::default();
     let mut counts = BTreeMap::new();
-    end_and_count([(0, &mut landed)], None, &mut there, &mut counts);
+    end_and_count([(0, &mut landed)], None, &mut there, &mut counts, None);
     assert_eq!(
         counts.get(&(0, moved)),
         Some(&1),
@@ -317,7 +423,7 @@ fn every_road_that_ends_a_pane_emits_leaf_gone_once() {
     let mut places = attention::Places::default();
     one_turn(&mut tabs, 0, false, &mut places);
     let mut counts = BTreeMap::new();
-    end_and_count([(0, &mut tabs[0])], None, &mut places, &mut counts);
+    end_and_count([(0, &mut tabs[0])], None, &mut places, &mut counts, None);
     assert_eq!(
         counts.get(&(0, seat)),
         Some(&1),
@@ -420,7 +526,7 @@ fn the_pane_is_painted(tabs: &mut [TabState], seat: SeatId) {
 
 /// The dot tab 0 wears while it is not the tab on screen.
 fn background_dot(tabs: &[TabState]) -> StatusClaim {
-    tabs[0].fleet_claim_for(false)
+    crate::test_support::with_attended(|registry| tabs[0].fleet_claim_for(registry, false))
 }
 
 /// RED (row 75) — **a resumed agent's pane wears no dot for what it draws, and wears one for a
@@ -748,10 +854,13 @@ fn every_hook_that_reaches_a_pane_writes_a_hear_line() {
         .map(str::to_owned)
         .collect();
     let _ = std::fs::remove_file(&path);
+    let at = tabs[0].sessions[&seat]
+        .attention_site()
+        .expect("an attended pane shows its child");
     assert_eq!(
         heard,
         ["UserPromptSubmit", "PostToolUse", "Stop", "Stop"]
-            .map(|event| format!("hear tab=0 seat={seat:?} episode=- event=claude-code:{event}"))
+            .map(|event| format!("hear {at} episode=- event=claude-code:{event}"))
     );
 }
 

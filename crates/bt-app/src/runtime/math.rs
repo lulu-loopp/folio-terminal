@@ -431,6 +431,24 @@ impl<B: Backend> Runtime<'_, B> {
                 command: &summon_command,
                 command_caret: summon_command_caret,
             };
+            // **The mail form's fields** (0.5.0 T-05-CONNECTOR-ACCOUNTS), the password as its
+            // bullets: what each shows and the caret of the one holding the keyboard.
+            let mail_form = self.window.settings.mail_form();
+            let mail_shown: Vec<(settings::SettingsRow, String)> =
+                mail_form.map_or_else(Vec::new, |form| {
+                    settings::MAIL_FORM_ROWS
+                        .into_iter()
+                        .filter_map(|row| form.shown(row).map(|shown| (row, shown)))
+                        .collect()
+                });
+            let mail_caret = mail_form
+                .and(self.window.settings.caret_of(focus_for_caret))
+                .filter(|(held, _, _)| mail_form.is_some_and(|form| form.field_of(*held).is_some()))
+                .map(field_caret);
+            let mail = settings::MailInk {
+                shown: &mail_shown,
+                caret: mail_caret,
+            };
             let (gpu, renderer) = (&mut self.app.gpu, &mut self.window.renderer);
             let mut measure = |text: &str, size: f32| renderer.measure_chrome_text(gpu, text, size);
             let built = settings::build(
@@ -444,6 +462,7 @@ impl<B: Backend> Runtime<'_, B> {
                 recording,
                 editor,
                 summon,
+                mail,
                 &mut measure,
             );
             // Every field the page drew, as it drew it, for a press to read (row 180).

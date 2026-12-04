@@ -28,7 +28,8 @@
 //! in, are §11.1.5's field contract; the two that matter most to a reader are that
 //! `withdraw`/`expire` always carry a `ticket=` and `clear`/`drop`/`mint` never do.
 //!
-//! Two stations are the window's own rather than the ledger's, and are formatted here:
+//! Two stations are the window's own rather than the ledger's, and are formatted here (with the
+//! process's `boot=<id>`, written once when its session registry is born, before any other line):
 //!
 //! * `claim tab=<i> episode=<e|-> was=<claim> now=<claim>` — what the pass did to the dot the tab
 //!   wears. Emitted only when the pass changed it, which is the only kind of claim change this file
@@ -36,8 +37,8 @@
 //!   because most claim changes are unread, bell or work in flight and belong to no request.
 //! * `jump queue=<k> from=<ticket|none> to=tab=<i>,seat=<n>,ticket=<k>` —
 //!   `Ctrl+Shift+A` walking the queue, which consumes nothing.
-//! * `hear tab=<i> seat=<n> episode=- event=<family>:<event>` — **a hook's line reached a pane** (0.4.10
-//!   plan row 75), every time, whether or not anything was decided. The one station written on an
+//! * `hear session=<id> incarnation=<n> episode=- event=<family>:<event>` — **a hook's line
+//!   reached a pane** (0.4.10 plan row 75), every time, whether or not anything was decided. The one station written on an
 //!   arrival rather than on a decision, and the exception is the point: the decisions above record
 //!   a turn's end once per turn and a prompt only when it clears something, so without it the gap
 //!   between a turn's end and whatever the agent does next is in no file at all. One line per hook
@@ -73,6 +74,14 @@ pub fn line(message: impl FnOnce() -> String) {
     emit(global(), message);
 }
 
+/// **The `boot` station's line**: the process's boot, written once before its first line, because
+/// the file is appended across launches and every `session=` and `incarnation=` after it is this
+/// process's (C1; the note's §3.2).
+#[must_use]
+pub(crate) fn boot_line(boot: bt_workbench::session::Boot) -> String {
+    format!("boot={boot}")
+}
+
 /// **The `hear` station's line**: which hook reached which pane (0.4.10 plan row 75). Formatted
 /// here and emitted by `deliver_attention`, so its exact bytes are pinned without a terminal.
 #[must_use]
@@ -84,18 +93,26 @@ pub(crate) fn hear_line(at: crate::attention::Site, family: &str, event: &str) -
 mod tests {
     use super::*;
 
-    /// The `hear` line, byte for byte: the pane by the same `tab=`/`seat=` every other station
-    /// writes, `episode=-` because an arrival is no request's (every line names one, or says it
-    /// names none), and the arrival by the `<family>:<event>` the hook's own command line carries.
+    /// The `hear` line, byte for byte: the child by the same `session=`/`incarnation=` every
+    /// other station writes, `episode=-` because an arrival is no request's (every line names one,
+    /// or says it names none), and the arrival by the `<family>:<event>` the hook's own command
+    /// line carries.
     #[test]
     fn the_hear_line_names_the_pane_and_the_hook() {
-        let at = crate::attention::Site {
-            tab: 2,
-            seat: bt_layout::SeatId(3),
-        };
+        let at = crate::test_support::attention_site(0x2a, 3);
         assert_eq!(
             hear_line(at, "claude-code", "Stop"),
-            "hear tab=2 seat=SeatId(3) episode=- event=claude-code:Stop"
+            "hear session=0000000000000000000000000000002a incarnation=3 episode=- event=claude-code:Stop"
+        );
+    }
+
+    /// The `boot` line, byte for byte: the process's boot as 32 lowercase hex digits, the spelling
+    /// every `session=` after it shares.
+    #[test]
+    fn the_boot_line_names_the_process() {
+        assert_eq!(
+            boot_line(bt_workbench::session::Boot::from_bits(0x2a)),
+            "boot=0000000000000000000000000000002a"
         );
     }
 }

@@ -1030,8 +1030,8 @@ folder and keeps the reader's settings and data.
 | **marker** | `post_install` writes `folio-install.json` into `$dir`, the version folder: `{"v":1,"manager":"scoop","uninstall_hook":true}` | `postflight_steps` (a `run` step: `/usr/bin/xattr -w`, the bundle at `{{appdir}}/Folio.app`) writes the attribute `io.github.lulu-loopp.folio.install` on the installed `Folio.app`: `{"v":1,"manager":"homebrew","uninstall_hook":false}` |
 | **written again** | at every install and every `scoop update` (into the new version folder) | at every install, `brew upgrade` and `brew reinstall` — a copy made without extended attributes loses it, and the next of these puts it back |
 | **cleanup** | `pre_uninstall`, on `scoop uninstall` only | `zap`, on `brew uninstall --zap` only |
-| **the door's exit 2** (a Folio is running; nothing changed) | the hook throws and scoop stops with the app intact | cannot stop anything: Homebrew removes the app whatever a zap's `script:` answers (before it since Homebrew 7.0.10, after it earlier); the zap goes on |
-| **exit 1** (a removal was refused) | the uninstall goes on; scoop's output has the door's lines | the zap goes on (`must_succeed: false`) |
+| **the door's exit 2** (a Folio is running; nothing changed) | the hook throws and scoop stops with the app intact | the zap stops with Homebrew's error (`must_succeed: true`): since Homebrew 7.0.10 before the app and the data are removed; earlier after the app is removed (moved back to the Caskroom) and before the data are; the cask stays installed to zap again |
+| **exit 1** (a removal was refused) | the uninstall goes on; scoop's output has the door's lines, and the data folder — a refused connector secret's blob with it — stays, as on every scoop uninstall | the zap stops, as for exit 2: a connector secret the door could not remove is in the login keychain, which no later step reaches |
 
 **Why the cleanup is not run on an update.** scoop runs `pre_uninstall` on
 `scoop update` too, before the new version's `post_install`; the hook runs the
@@ -1067,6 +1067,24 @@ its own `trash:` list, as `#{appdir}/.Folio.app.folio-update` (`appdir` is the
 folder the installed cask's config put the app in), which runs after the app is
 removed in both orders. It is `trash:`, not `delete:`: Homebrew runs a `delete:`
 through `sudo`, and the home is this account's.
+
+**Why the zap's cleanup must succeed (0.5.0 T-05-SECRET-STORE).** The
+cleanup is the one step of a zap that removes the connector secrets, which
+on macOS are items of the login keychain (`bt_platform::secret_store`): the
+zap's `trash:` takes `~/Library/Application Support/Folio` and nothing of the
+keychain. With `must_succeed: false` a zap while a Folio runs (exit 2) or with
+a refused row (exit 1) went on to remove the app and the data and left the
+secrets behind with nothing to say so. With `must_succeed: true` Homebrew's
+`AbstractUninstall#uninstall_script` raises on any exit but 0 (`command.run`,
+its `must_succeed`), which ends `Installer#zap` before `purge_caskroom_path`:
+the cask stays installed, the door's lines say what stayed and why, and
+`brew uninstall --zap folio` runs again once that is put right. The two roads
+that run no code of Folio's — a plain `brew uninstall` and an app dragged to
+the Trash — leave the items; the store's documentation names the recovery
+(`security delete-generic-password -s io.github.lulu-loopp.folio.secrets "$HOME/Library/Keychains/login.keychain-db"`,
+naming the login keychain because the search list may leave it out, run again
+while it answers 0 until it answers 44, item not found — any other answer is an
+error and the items may remain — or Keychain Access).
 
 **The hooks run the door with `--uninstall-cleanup` and nothing else**: the
 door's grammar answers any other word with its usage line and exit 1, which a

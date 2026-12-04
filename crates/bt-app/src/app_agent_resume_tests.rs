@@ -255,6 +255,79 @@ fn a_saved_agent_pane_with_a_recorded_session_is_born_through_its_vendors_resume
     )));
 }
 
+/// RED (A3d; the note's §2.5 and §2.6) — **a restore brings back the session and the resume,
+/// and no standing**: a saved agent pane, revived with its session id and its record, is the same
+/// session again and its child is born as the vendor's resume holding the record — but no run is
+/// open until the resumed agent's own start, so a tool connection its child makes is a program in
+/// the pane with no run's grants, and nothing waits on its fresh ledger.
+///
+/// MUTATION: open a run for a resume's child at its commit (the report's plant 4) and the
+/// connection is bound to it.
+#[test]
+fn a_restored_resume_brings_back_its_session_and_no_grant() {
+    let saved = bt_workbench::session::SessionId::parse("5ea55ed0000000000000000000a3d004")
+        .expect("thirty-two hex digits");
+    let mut tab = saved_agent_tab("claude", "", Some(claude_record()));
+    if let LayoutNodeV1::Leaf(LeafNodeV1::Term(leaf)) = &mut tab.root {
+        leaf.session = Some(saved.to_string());
+    }
+    let seed = revived_seed(&tab, RESUMING);
+    let SeedAgent::Resume(resume) = &seed.agent else {
+        panic!("the saved record is resumed: {:?}", seed.agent);
+    };
+    let mut registry = crate::test_support::fixture_registry();
+    let session = readmitted_session(&mut registry, seed.saved_session).expect("readmitted");
+    assert_eq!(session, saved, "the same session again");
+    // The child `create_leaf_session` reserves for this seed's spawn.
+    let token = registry
+        .reserve_child(
+            session,
+            bt_workbench::session::ChildPurpose::Spawn,
+            crate::fresh_child_credentials(),
+            crate::agent_resume::child_program(Path::new("claude.exe")),
+            Some(crate::agent_resume::resume_as_seed(resume)),
+        )
+        .expect("a readmitted session takes its first child");
+    let incarnation = registry
+        .commit_child(token, ChildLanding::Running)
+        .expect("the token is the reservation")
+        .incarnation;
+    assert!(
+        registry.is_resumed(session, incarnation),
+        "born as the resume"
+    );
+    assert_eq!(
+        registry
+            .record(session, incarnation)
+            .map(crate::agent_resume::persisted_record),
+        Some(claude_record()),
+        "holding the record"
+    );
+    assert_eq!(
+        registry.run(session, incarnation),
+        None,
+        "no run is open before the agent's own start"
+    );
+    let connection = registry
+        .connect(session, incarnation)
+        .expect("a running child connects");
+    assert_eq!(
+        registry.connection(connection),
+        bt_workbench::session::ConnectionStanding::ProgramInPane,
+        "a program in the pane, with no run's grants"
+    );
+    assert_eq!(
+        registry
+            .child_attention_at(attention::Site {
+                session,
+                incarnation,
+            })
+            .map(|attention| attention.held_ledger().state()),
+        Some(attention::State::Idle),
+        "and nothing waits"
+    );
+}
+
 /// RED (row 195) — **the switch off, a pane comes back as its shell**, exactly as before this
 /// row: its own profile, its own folder, and its last typed line owed to its prompt, on Windows
 /// and on a Mac alike (T-AGENT-RESUME-ON-MACOS). And on a platform this build does not resume on
@@ -1331,6 +1404,141 @@ fn stop(session: &str, cwd: &str) -> serde_json::Value {
         "cwd": cwd,
         "hook_event_name": "Stop",
     })
+}
+
+/// **Claude Code's `PermissionRequest` payload** for `session`: the hook that raises a wait.
+fn permission_request(session: &str) -> serde_json::Value {
+    serde_json::json!({
+        "session_id": session,
+        "transcript_path": format!(r"{FOLDER}\{session}.jsonl"),
+        "cwd": FOLDER,
+        "hook_event_name": "PermissionRequest",
+    })
+}
+
+/// What the one pane's child's clock owes the loop next.
+fn deadline_of(tabs: &[TabState], seat: SeatId) -> Option<Instant> {
+    crate::test_support::attended_attention(&tabs[0].sessions[&seat], |attention| {
+        attention.next_expiry()
+    })
+    .flatten()
+}
+
+/// RED (A4; the session-identity note's §5 case 21, the window's half) — **a foreign agent's end
+/// cannot clear the run's wait**: the agent in the pane asks for permission, and another
+/// conversation's `SessionEnd` arrives on the pane's capability — an agent a command inside it
+/// started, which left. Through the verb's reading of each payload and the window's delivery, the
+/// end is the pane's line and not the run's, so it clears the pane's waits and the run's wait
+/// stands, with its ten minutes, and the run with it — whether the end gave a reason its row
+/// declares (`prompt_input_exit`), one no row declares (`other`, the system's), or none at all: the
+/// reason decides only whether an end may end a run, never whose the end is (review T-05-05C
+/// item 1).
+///
+/// MUTATION: drop the owner test from `strong_clear`'s `removes` (`bt-workbench`; the report's
+/// plant 1) and the foreign end takes the run's wait; have `session_ended` read the id only for a
+/// declared reason (plant 6) and the `other` and reasonless ends take it.
+#[test]
+fn a_foreign_agents_end_leaves_the_runs_wait_standing() {
+    let mut reasonless = session_end(NEXT_SESSION, "");
+    reasonless
+        .as_object_mut()
+        .expect("a payload is an object")
+        .remove("reason");
+    for (case, end) in [
+        (
+            "a declared reason",
+            session_end(NEXT_SESSION, "prompt_input_exit"),
+        ),
+        (
+            "a reason no row declares",
+            session_end(NEXT_SESSION, "other"),
+        ),
+        ("no reason", reasonless),
+    ] {
+        let (mut tabs, seat, capability) = a_claude_pane(None);
+        let _ = claude_says(
+            &mut tabs,
+            &capability,
+            "SessionStart",
+            &session_start(SESSION, "startup"),
+        );
+        let _ = claude_says(
+            &mut tabs,
+            &capability,
+            "PermissionRequest",
+            &permission_request(SESSION),
+        );
+        let asking = crate::test_support::attended_state(&tabs[0].sessions[&seat]);
+        assert_ne!(
+            asking,
+            attention::State::Idle,
+            "{case}: the fixture's own precondition: the run asks"
+        );
+        let run = crate::test_support::attended_run(&tabs[0].sessions[&seat]);
+        assert!(
+            run.is_some(),
+            "{case}: the fixture's own precondition: a run is open"
+        );
+        let _ = claude_says(&mut tabs, &capability, "SessionEnd", &end);
+        assert_eq!(
+            crate::test_support::attended_state(&tabs[0].sessions[&seat]),
+            asking,
+            "{case}: another conversation's end is not the run's: its wait stands"
+        );
+        assert!(
+            deadline_of(&tabs, seat).is_some(),
+            "{case}: and so do its ten minutes"
+        );
+        assert_eq!(
+            crate::test_support::attended_run(&tabs[0].sessions[&seat]),
+            run,
+            "{case}: and the run itself"
+        );
+        assert_eq!(
+            record_of(&tabs, seat),
+            Some(claude_record()),
+            "{case}: and its record"
+        );
+    }
+}
+
+/// RED (A4; §5 case 22, the window's half) — **a run's end removes its waits**: the person's
+/// `/exit` of the conversation the pane's agent is in ends the run, and the wait it raised goes in
+/// that step, with its deadline — nothing is left for the ten minutes to retire.
+///
+/// MUTATION: drop the `run_ended` call from the registry's `follow_runs` (`bt-workbench`) and the
+/// deadline outlives the run.
+#[test]
+fn the_runs_own_end_takes_its_wait_and_its_deadline() {
+    let (mut tabs, seat, capability) = a_claude_pane(None);
+    let _ = claude_says(
+        &mut tabs,
+        &capability,
+        "SessionStart",
+        &session_start(SESSION, "startup"),
+    );
+    let _ = claude_says(
+        &mut tabs,
+        &capability,
+        "PermissionRequest",
+        &permission_request(SESSION),
+    );
+    assert!(
+        deadline_of(&tabs, seat).is_some(),
+        "the fixture's own precondition: the wait's clock runs"
+    );
+    let _ = claude_says(
+        &mut tabs,
+        &capability,
+        "SessionEnd",
+        &session_end(SESSION, "prompt_input_exit"),
+    );
+    assert_eq!(
+        crate::test_support::attended_state(&tabs[0].sessions[&seat]),
+        attention::State::Idle,
+        "the run's end took its wait"
+    );
+    assert_eq!(deadline_of(&tabs, seat), None, "and its deadline");
 }
 
 /// RED (row 195, review F2) — **a typed agent's record belongs to its command**: heard in the

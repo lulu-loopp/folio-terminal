@@ -7915,7 +7915,8 @@ pub(crate) fn rail_overlay_layer(rail: &seats::ChromeGroup, fold: f32) -> marks:
 /// tombstone for the rest of the boot. A leaf `moving` names keeps its session: it is ending
 /// nowhere, and the window it lands in ends it.
 ///
-/// Answers the places it gave up, in walk order.
+/// Answers the places it gave up, in walk order: each a site whose child's attention took the
+/// `LeafGone` (review T-05-05C item 4), so an answer counts what was applied, not what was asked.
 // Eight since T-05-SESSION-REGISTRY: the registry joined the seven, because the ending step is
 // where a session ends. Each is a different fact about one ending — what is ending, which session
 // table, which pane only, what is merely moving, how far its notice reaches, where a place is drawn
@@ -7940,6 +7941,7 @@ pub(crate) fn end_leaves_of<'t>(
                 continue;
             }
             let identity = pane.identity;
+            let site = pane.attention_site();
             let leaf = &mut pane.session;
             let moves = moving.is_some_and(|cargo| match cargo {
                 DragSource::Tab(tab) => *tab == id,
@@ -7947,13 +7949,14 @@ pub(crate) fn end_leaves_of<'t>(
                 DragSource::Row(_) => false,
             });
             if !moves && !leaf.attention_ended {
-                let at = attention::Site {
-                    tab: index,
-                    seat: *seat,
-                };
-                expire_leaf_attention(at, reach, leaf, next_place, now, trace);
+                // A pane that shows no child — one still being born, a banner — holds no ledger
+                // and has no place to give up (C1; the note's §3.2).
+                if let Some(at) = site
+                    && expire_leaf_attention(at, reach, registry, next_place, now, trace)
+                {
+                    ended.push(at);
+                }
                 leaf.attention_ended = true;
-                ended.push(at);
             }
             if !moves {
                 registry.end(identity);

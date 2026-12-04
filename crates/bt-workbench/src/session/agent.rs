@@ -48,6 +48,8 @@ use std::collections::VecDeque;
 use std::fmt;
 use std::num::NonZeroU32;
 
+use crate::attention::WaitOwner;
+
 /// **How many lines one child holds for commands its shell has not marked yet** (the note's
 /// §2.6); the oldest goes to pane level past it.
 pub const HELD_BOUND: usize = 64;
@@ -98,6 +100,12 @@ impl AgentEpoch {
     #[must_use]
     pub const fn get(self) -> u32 {
         self.0.get()
+    }
+
+    /// Run `number`, for a test that names one without walking a child to it.
+    #[cfg(test)]
+    pub(crate) fn from_number(number: u32) -> Self {
+        Self(NonZeroU32::new(number).expect("a run is numbered from 1"))
     }
 }
 
@@ -188,13 +196,16 @@ pub enum LineSays {
 }
 
 /// **One hook line, as the registry needs it**: the vendor family that sent it, what it says,
-/// the shell command it names (`FOLIO_COMMAND`) and when it was sent.
+/// the shell command it names (`FOLIO_COMMAND`), when it was sent, and the conversation its
+/// payload names whatever it says (`None`: none) — which is what decides whose its wait is
+/// ([`HeardLine::owner`]).
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct HookLine {
     pub vendor: String,
     pub says: LineSays,
     pub command: Option<u64>,
     pub sent: Option<SendStamp>,
+    pub conversation: Option<String>,
 }
 
 /// **One command mark a pane's shell wrote**, as the terminal parsed it: its id (monotonic, never
@@ -215,13 +226,30 @@ pub enum LinePlace {
     Pane,
 }
 
-/// **What a hearing did**: the lines to deliver now, each with its place, oldest first — those
-/// heard and placed, those released from being held, and those the hold's bound pushed out — and
-/// whether the child's record changed (the layout is then owed a write).
+/// **What a hearing did**: the lines to deliver now, oldest first — those heard and placed, those
+/// released from being held, and those the hold's bound pushed out — and whether the child's
+/// record changed (the layout is then owed a write).
 #[derive(Debug, Eq, PartialEq)]
 pub struct HeardLines<L> {
-    pub delivered: Vec<(L, LinePlace)>,
+    pub delivered: Vec<HeardLine<L>>,
     pub record_changed: bool,
+}
+
+/// **One line a hearing hands back**: the line, where it was placed, and whose a wait it raises or
+/// a clear it makes is (A4; the note's §2.9).
+///
+/// `Run(epoch)` for a line placed in a run — one that names no conversation, or names one of the
+/// run's own (not a foreign or a still-competing one) — judged after the hearing's fold, so a line
+/// of a run that ended in the same hearing is that run's, and a line after it the next run's.
+/// `Pane` for every other line: one at pane level, one whose scope has no run open, one naming a
+/// conversation that is not the run's, one stamped before the end of an earlier hearing's run,
+/// one stamped clearly before the run began (the earliest start of its own conversations) — so a
+/// request ahead of a start is the pane's whether the two were heard together or apart.
+#[derive(Debug, Eq, PartialEq)]
+pub struct HeardLine<L> {
+    pub line: L,
+    pub place: LinePlace,
+    pub owner: WaitOwner,
 }
 
 /// **A resume that never ran**: the vendor and the conversation that did not come back.
@@ -309,6 +337,50 @@ pub(super) struct AgentState<L> {
     /// **The record a system end kept** (review T-05-05B item 5): the run it was the record of
     /// has ended, and the record stays for the layout to write and the next start to resume.
     retained: Option<AgentRecord>,
+    /// **The runs that ended during the hearing in hand**, in the order they ended, each with its
+    /// last fold: whose a line of that hearing is ([`HeardLine::owner`]) is asked of them first.
+    ended: Vec<EndedRun>,
+}
+
+/// A run that ended during a hearing: its scope, its number, the stamp of the `Left` that ended it
+/// (`None`: its scope ended, and every line of that scope in the hearing was before it), and its
+/// conversations as last folded.
+#[derive(Debug)]
+struct EndedRun {
+    scope: RunScope,
+    epoch: AgentEpoch,
+    opened: Option<RunOpening>,
+    end: Option<SendStamp>,
+    fold: Fold,
+}
+
+/// **When a run began**, for whose a line placed in its scope is (A4; the note's §7 item 49): a
+/// line sent clearly before the run began is no line of the run, in whatever hearing it arrives.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum RunOpening {
+    /// An OSC row opened it: it began before any line it holds can be shown to have been sent.
+    Row,
+    /// Its fold opened it: it began at the earliest start of a conversation of its own.
+    At(SendStamp),
+}
+
+impl RunOpening {
+    /// Whether a line sent at `sent` is clearly before the run began.
+    fn began_clearly_after(self, sent: SendStamp) -> bool {
+        match self {
+            Self::Row => false,
+            Self::At(start) => start.clearly_after(sent),
+        }
+    }
+}
+
+/// A line placed in a scope during a hearing, waiting for the fold to say whose it is.
+struct Placed {
+    index: usize,
+    scope: RunScope,
+    sent: SendStamp,
+    vendor: String,
+    conversation: Option<String>,
 }
 
 #[derive(Debug)]
@@ -356,6 +428,8 @@ struct RunSlot {
     /// The end of the last run in this scope (`Left`): a line sent before it, or ambiguous with
     /// it, opens nothing.
     ended_at: Option<SendStamp>,
+    /// When the open run began; `None` while no run is open.
+    opened: Option<RunOpening>,
     fold: Fold,
     /// The resume's record, taken by this run as its fixed facts.
     seeded: Option<AgentRecord>,
@@ -443,6 +517,7 @@ impl<L> AgentState<L> {
             unplaceable: 0,
             events: Vec::new(),
             retained: None,
+            ended: Vec::new(),
         }
     }
 
@@ -509,7 +584,9 @@ impl<L> AgentState<L> {
     /// **Hear lines of this child**, oldest first.
     pub(super) fn hear(&mut self, lines: Vec<(L, HookLine)>) -> HeardLines<L> {
         let before = self.record();
+        self.ended.clear();
         let mut delivered = Vec::new();
+        let mut placed = Vec::new();
         let mut touched = false;
         for (line, hook) in lines {
             // **Any hook from the pane says its resumed agent ran** — all but an end nobody is
@@ -524,14 +601,15 @@ impl<L> AgentState<L> {
                 Placement::Scope(scope) => {
                     touched = true;
                     let place = self.log_in(scope, &hook);
-                    delivered.push((line, place));
+                    self.deliver_placed(line, place, &hook, &mut delivered, &mut placed);
                 }
-                Placement::Pane => delivered.push((line, LinePlace::Pane)),
+                Placement::Pane => delivered.push(pane_line(line)),
             }
         }
         if touched {
             self.settle();
         }
+        self.own_lines(&mut delivered, placed);
         HeardLines {
             delivered,
             record_changed: self.record() != before,
@@ -542,6 +620,7 @@ impl<L> AgentState<L> {
     /// lines whose command is now known are placed.
     pub(super) fn observe_commands(&mut self, marks: &[ObservedMark]) -> HeardLines<L> {
         let before = self.record();
+        self.ended.clear();
         self.commands.observe(marks);
         if let Some(RunSlot {
             scope: RunScope::Command(mark),
@@ -552,6 +631,7 @@ impl<L> AgentState<L> {
             self.end_slot();
         }
         let mut delivered = Vec::new();
+        let mut placed = Vec::new();
         let mut touched = false;
         for (line, hook) in std::mem::take(&mut self.held) {
             match self.place(&hook) {
@@ -559,14 +639,15 @@ impl<L> AgentState<L> {
                 Placement::Scope(scope) => {
                     touched = true;
                     let place = self.log_in(scope, &hook);
-                    delivered.push((line, place));
+                    self.deliver_placed(line, place, &hook, &mut delivered, &mut placed);
                 }
-                Placement::Pane => delivered.push((line, LinePlace::Pane)),
+                Placement::Pane => delivered.push(pane_line(line)),
             }
         }
         if touched {
             self.settle();
         }
+        self.own_lines(&mut delivered, placed);
         HeardLines {
             delivered,
             record_changed: self.record() != before,
@@ -598,6 +679,7 @@ impl<L> AgentState<L> {
             && let Some(epoch) = mint_epoch(last_epoch)
         {
             slot.epoch = Some(epoch);
+            slot.opened = Some(RunOpening::Row);
             events.push(RunEvent::Opened(epoch));
         }
         LinePlace::Scope(scope)
@@ -611,6 +693,8 @@ impl<L> AgentState<L> {
         self.held.clear();
         let record = self.record();
         self.end_slot();
+        // No line of this child is heard after its end, so nothing asks whose one is.
+        self.ended.clear();
         if cause == ExitCause::System {
             self.retained = record;
             return ChildEnd::Unchanged;
@@ -662,13 +746,79 @@ impl<L> AgentState<L> {
         }
     }
 
-    fn hold(&mut self, line: L, hook: HookLine, delivered: &mut Vec<(L, LinePlace)>) {
+    fn hold(&mut self, line: L, hook: HookLine, delivered: &mut Vec<HeardLine<L>>) {
         if self.held.len() >= HELD_BOUND
             && let Some((oldest, _)) = self.held.pop_front()
         {
-            delivered.push((oldest, LinePlace::Pane));
+            delivered.push(pane_line(oldest));
         }
         self.held.push_back((line, hook));
+    }
+
+    /// A line `log_in` placed: at pane level it is the pane's; in a scope its owner waits for the
+    /// hearing's fold ([`Self::own_lines`]).
+    fn deliver_placed(
+        &self,
+        line: L,
+        place: LinePlace,
+        hook: &HookLine,
+        delivered: &mut Vec<HeardLine<L>>,
+        placed: &mut Vec<Placed>,
+    ) {
+        if let (LinePlace::Scope(scope), Some(sent)) = (place, hook.sent) {
+            placed.push(Placed {
+                index: delivered.len(),
+                scope,
+                sent,
+                vendor: hook.vendor.clone(),
+                conversation: hook.conversation.clone(),
+            });
+        }
+        delivered.push(HeardLine {
+            line,
+            place,
+            owner: WaitOwner::Pane,
+        });
+    }
+
+    /// **Whose each line placed in a scope is**, now that the hearing has folded
+    /// ([`HeardLine::owner`]): the runs that ended in it are asked first, in the order they
+    /// ended, then the scope's open run.
+    fn own_lines(&mut self, delivered: &mut [HeardLine<L>], placed: Vec<Placed>) {
+        let ended = std::mem::take(&mut self.ended);
+        for line in placed {
+            let named = line
+                .conversation
+                .as_deref()
+                .map(|id| (line.vendor.as_str(), id));
+            // Sent clearly before a run began: no line of that run (the note's §7 item 49), in
+            // whatever hearing the run's start and the line arrived — together, apart, or the
+            // line held and replayed.
+            let owner = ended
+                .iter()
+                .find(|run| {
+                    run.scope == line.scope
+                        && !sent_before_it_began(run.opened, line.sent)
+                        && run.end.is_none_or(|end| !line.sent.clearly_after(end))
+                })
+                .map(|run| run_owner(run.epoch, &run.fold, named))
+                .or_else(|| {
+                    let slot = self.slot.as_ref().filter(|slot| slot.scope == line.scope)?;
+                    if slot
+                        .ended_at
+                        .is_some_and(|end| !line.sent.clearly_after(end))
+                    {
+                        // Stamped before an earlier hearing's run ended: no run's.
+                        return None;
+                    }
+                    if sent_before_it_began(slot.opened, line.sent) {
+                        return None;
+                    }
+                    Some(run_owner(slot.epoch?, &slot.fold, named))
+                })
+                .unwrap_or(WaitOwner::Pane);
+            delivered[line.index].owner = owner;
+        }
     }
 
     /// The slot of `scope`, made when there is none; a slot of another scope ended first.
@@ -680,8 +830,17 @@ impl<L> AgentState<L> {
     }
 
     fn end_slot(&mut self) {
-        if let Some(epoch) = self.slot.take().and_then(|slot| slot.epoch) {
+        if let Some(slot) = self.slot.take()
+            && let Some(epoch) = slot.epoch
+        {
             self.events.push(RunEvent::Ended(epoch));
+            self.ended.push(EndedRun {
+                scope: slot.scope,
+                epoch,
+                opened: slot.opened,
+                end: None,
+                fold: slot.fold,
+            });
         }
     }
 
@@ -736,13 +895,14 @@ impl<L> AgentState<L> {
             seed,
             last_epoch,
             events,
+            ended,
             ..
         } = self;
         let Some(slot) = slot.as_mut() else {
             return;
         };
         loop {
-            if !Self::settle_once(slot, seed, last_epoch, events) {
+            if !Self::settle_once(slot, seed, last_epoch, events, ended) {
                 return;
             }
         }
@@ -755,6 +915,7 @@ impl<L> AgentState<L> {
         seed: &mut Option<AgentRecord>,
         last_epoch: &mut u32,
         events: &mut Vec<RunEvent>,
+        ended: &mut Vec<EndedRun>,
     ) -> bool {
         slot.refold();
         if let Some(end) = slot.fold.left {
@@ -767,8 +928,16 @@ impl<L> AgentState<L> {
                 events.push(RunEvent::Opened(epoch));
                 slot.epoch = Some(epoch);
             }
+            slot.note_the_opening();
             if let Some(epoch) = slot.epoch.take() {
                 events.push(RunEvent::Ended(epoch));
+                ended.push(EndedRun {
+                    scope: slot.scope,
+                    epoch,
+                    opened: slot.opened,
+                    end: Some(end),
+                    fold: slot.fold.clone(),
+                });
             }
             if slot.scope == RunScope::Child {
                 *seed = None;
@@ -808,7 +977,38 @@ impl<L> AgentState<L> {
         {
             slot.seeded = seed.take();
         }
+        slot.note_the_opening();
         false
+    }
+}
+
+/// A line at pane level: the pane's.
+const fn pane_line<L>(line: L) -> HeardLine<L> {
+    HeardLine {
+        line,
+        place: LinePlace::Pane,
+        owner: WaitOwner::Pane,
+    }
+}
+
+/// Whether a line sent at `sent` is clearly before the run that `opened` describes began; a slot
+/// with no run open bounds nothing.
+fn sent_before_it_began(opened: Option<RunOpening>, sent: SendStamp) -> bool {
+    opened.is_some_and(|at| at.began_clearly_after(sent))
+}
+
+/// Whose a line placed in run `epoch` is: the run's, unless it names a conversation that is not
+/// one of the run's own (a foreign one, or one still competing to be current).
+fn run_owner(epoch: AgentEpoch, fold: &Fold, named: Option<(&str, &str)>) -> WaitOwner {
+    let own = named.is_none_or(|(vendor, id)| {
+        fold.spans
+            .iter()
+            .any(|span| !span.foreign && span.vendor == vendor && span.id == id)
+    });
+    if own {
+        WaitOwner::Run(epoch)
+    } else {
+        WaitOwner::Pane
     }
 }
 
@@ -878,6 +1078,7 @@ impl RunSlot {
             checkpoint: Fold::default(),
             checkpoint_at: None,
             ended_at: None,
+            opened: None,
             fold: Fold::default(),
             seeded: None,
         }
@@ -896,6 +1097,29 @@ impl RunSlot {
             self.checkpoint.prune();
             self.checkpoint_at = Some(oldest.sent);
         }
+    }
+
+    /// **When the open run began**, as its fold now says: the earliest start of a conversation of
+    /// its own (not a foreign one). A line that arrives late may move it earlier, never later;
+    /// a run an OSC row opened began before any line.
+    fn note_the_opening(&mut self) {
+        if self.epoch.is_none() || self.opened == Some(RunOpening::Row) {
+            return;
+        }
+        let Some(start) = self
+            .fold
+            .spans
+            .iter()
+            .filter(|span| !span.foreign)
+            .map(|span| span.started)
+            .min()
+        else {
+            return;
+        };
+        self.opened = Some(match self.opened {
+            Some(RunOpening::At(earlier)) => RunOpening::At(earlier.min(start)),
+            _ => RunOpening::At(start),
+        });
     }
 
     fn refold(&mut self) {

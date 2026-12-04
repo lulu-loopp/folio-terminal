@@ -126,11 +126,15 @@ fn a_seed_is_read_from_the_first_terminal_in_the_tree() {
 }
 
 fn ledger_strong_wait(kind: attention::WaitKind) -> attention::Event {
-    attention::Event::StrongWait(attention::WaitSlot::Level(kind))
+    attention::Event::StrongWait {
+        owner: attention::WaitOwner::Pane,
+        slot: attention::WaitSlot::Level(kind),
+    }
 }
 
 fn ledger_clear_all(reason: attention::ClearReason) -> attention::Event {
     attention::Event::StrongClear {
+        owner: attention::WaitOwner::Pane,
         selector: attention::ClearSelector::All,
         class: attention::ClearClass::Boundary,
         reason,
@@ -163,25 +167,29 @@ fn one_pane_two_producers_and_one_episode_between_them() {
         .expect("a rising edge");
     assert_eq!(
         pane.at(rose),
-        ["mint tab=1 seat=SeatId(2) episode=1 src=osc gen=1 grounds=requested prev=-"]
+        [
+            "mint session=0000000000000000000000000000000a incarnation=1 episode=1 src=osc gen=1 grounds=requested prev=-"
+        ]
     );
     assert_eq!(
         pane.at(ledger_strong_wait(attention::WaitKind::Permission)),
-        ["upgrade tab=1 seat=SeatId(2) episode=1 grounds=awaiting src=pipe gen=1"],
+        [
+            "upgrade session=0000000000000000000000000000000a incarnation=1 episode=1 grounds=awaiting src=pipe gen=1"
+        ],
         "the same request, confirmed by the other producer"
     );
     assert_eq!(
         pane.away(),
         [
-            "admit tab=1 seat=SeatId(2) ticket=0 episode=1 grounds=awaiting active=0 focused=0",
-            "toast tab=1 seat=SeatId(2) why=awaiting ticket=0 episode=1 reach=flash",
+            "admit session=0000000000000000000000000000000a incarnation=1 ticket=0 episode=1 grounds=awaiting active=0 focused=0",
+            "toast session=0000000000000000000000000000000a incarnation=1 why=awaiting ticket=0 episode=1 reach=flash",
         ]
     );
     assert_eq!(
         pane.at(ledger_clear_all(attention::ClearReason::Hook)),
         [
-            "clear tab=1 seat=SeatId(2) episode=1 src=pipe gen=1 reason=hook",
-            "downgrade tab=1 seat=SeatId(2) ticket=0 episode=1 grounds=requested src=pipe \
+            "clear session=0000000000000000000000000000000a incarnation=1 episode=1 src=pipe gen=1 reason=hook",
+            "downgrade session=0000000000000000000000000000000a incarnation=1 ticket=0 episode=1 grounds=requested src=pipe \
              reason=clear",
         ],
         "the strong layer withdrew; the weak one is still up, so the place stays and the wording \
@@ -196,7 +204,9 @@ fn one_pane_two_producers_and_one_episode_between_them() {
         .expect("a falling edge");
     assert_eq!(
         pane.at(fell),
-        ["withdraw tab=1 seat=SeatId(2) ticket=0 episode=1 reason=program src=osc"]
+        [
+            "withdraw session=0000000000000000000000000000000a incarnation=1 ticket=0 episode=1 reason=program src=osc"
+        ]
     );
     assert_eq!(pane.state(), attention::State::Idle);
 }
@@ -235,7 +245,10 @@ fn the_look_that_spends_a_latch_is_the_runtimes_own_call() {
         claim_after_a_look(latched(), true, true),
         StatusClaim::Silent
     );
-    assert_eq!(tabs[0].fleet_claim_for(true), StatusClaim::Silent);
+    assert_eq!(
+        crate::test_support::with_attended(|registry| tabs[0].fleet_claim_for(registry, true)),
+        StatusClaim::Silent
+    );
 }
 
 /// PIN (v2 ④) — **a ref verb git refused is one card carrying git's own

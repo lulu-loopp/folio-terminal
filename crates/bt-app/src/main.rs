@@ -65,6 +65,7 @@ mod clipboard_picture;
 mod cmdrail;
 mod coalesce;
 mod computation_lane;
+mod connector_accounts;
 mod context_menu;
 mod copy_back;
 mod diagnostics;
@@ -129,6 +130,7 @@ mod launch_wire;
 mod layout_tables;
 mod linebreak;
 mod locale_declaration;
+mod mail_connector;
 mod marks;
 mod menubar;
 mod mouse_trace;
@@ -766,6 +768,12 @@ enum AppEvent {
     /// entry starts this copy moved. Owed a wake for [`Self::ExplorerPackageChanged`]'s reason:
     /// the row lives behind a modal, and nothing else asks for the frame that shows the answer.
     SignInPressed,
+    /// **An errand of the Connectors page was answered** (0.5.0 T-05-CONNECTOR-ACCOUNTS): a mail
+    /// account's password kept or deleted, or its test ended. The answers wait in
+    /// `connector_accounts::ConnectorDoor`'s queue; the handler adopts them into the records and
+    /// the rows, writes `settings.json` when a record came or went, and redraws every window.
+    /// Owed a wake for [`Self::SignInPressed`]'s reason: the page lives behind a modal.
+    ConnectorAnswered,
     /// **The machine listed its monospaced families** (GitHub issue #3).
     ///
     /// The tenth of the same family, and it is owed a wake for
@@ -1108,6 +1116,7 @@ impl AppEvent {
             | Self::ExplorerPackageChanged
             | Self::CarryPassAnswered
             | Self::SignInPressed
+            | Self::ConnectorAnswered
             | Self::FontsScanned
             | Self::TaskbarAnswered
             | Self::ProgramsAnswered
@@ -6810,6 +6819,7 @@ fn cli_leaf_seed(plan: &cli::CliPlan) -> LeafSeed {
         // command line asked for it, and the account's otherwise.
         carried_environment: plan.carried_environment.clone(),
         agent: crate::agent_resume::SeedAgent::None,
+        saved_session: None,
     }
 }
 
@@ -8207,35 +8217,14 @@ struct LaunchFacts {
 /// (`docs/plans/design/ownership-contract-2026-10-11.md` §3.3), nested in [`ShellSession`] as
 /// [`ShellSession::attention`] with the leaf's own lifetime (ticket O-4a).
 ///
-/// One fact in the census, written by the attention roads that wrote its four parts on the
-/// leaf; each road goes on calling the ledger's and the clock's own methods, which are their
-/// doors. Plain data: the type has no methods. Whether a road that ends the pane has already
-/// given its place up stays on the leaf ([`ShellSession::attention_ended`]): the road that sets
-/// it is not one of the account's writers.
+/// **The ledger and its clock left it with A4** (C1; the session-identity note's §2.8, §3.2):
+/// they are the committed child's record in the session registry
+/// ([`bt_workbench::attention::ChildAttention`]), fresh at each commit, so a restart's ledger is
+/// the new child's and a line names `{session, incarnation}`. What stays is the pane's own edge on
+/// its terminal's bell. Whether a road that ends the pane has already given its place up stays on
+/// the leaf ([`ShellSession::attention_ended`]): the road that sets it is not one of the account's
+/// writers.
 struct AttentionAccount {
-    /// **This pane's attention ledger, and with it the place it holds in this window's queue**
-    /// (`attention` plan §11.1; §7.1.5b P1-8).
-    ///
-    /// The ledger is where both producers' credentials land, it is the one thing that can tell a
-    /// restatement from a genuinely new request, and — since A2 — it is the only source the orange
-    /// dot is drawn from. What it hands out is a **monotonic serial and not a clock**, which is the
-    /// ruling's own wording (时间戳用单调序号, mock 可确定重放): the queue is walked oldest-first,
-    /// so ordering by a counter makes the walk a function of the order things happened rather than
-    /// of what the clock read while they happened. Two panes that ask in the same millisecond still
-    /// have an order, and a replay of the same events gives the same one.
-    ///
-    /// **On the leaf, so it dies with the leaf.** A queue kept as a table beside the tabs would
-    /// need pruning every time a pane closed or moved, and the way to get that wrong is to forget
-    /// once; here a tear-out carries the account with the shell ([`LaunchFacts::profile`]'s own
-    /// argument) and a close takes it away with no bookkeeping at all.
-    ///
-    /// **What puts a place here and what takes it away are different events**, which is the whole
-    /// of 看一眼阻塞的 agent 不解除阻塞. [`attention::Event::Settle`] hands one out, and only three
-    /// things give it back: a user action **in this very seat**
-    /// ([`Runtime::answer_attention`]), the program withdrawing what it asked, or the pane going
-    /// away. Looking at the tab is not one of them —
-    /// [`attention::Event::MarkSeen`] is the arrival with nothing to say.
-    ledger: attention::AttentionLedger,
     /// **Whether the bell this pane currently has latched has already been announced** (`attention`
     /// plan §11.7's fourth source).
     ///
@@ -8248,8 +8237,6 @@ struct AttentionAccount {
     /// It goes back down whenever the latch does, so a pane that rings, is read, and rings again
     /// announces twice. That is the correct number: two turns ended.
     bell_reported: bool,
-    /// When each of this pane's standing credentials runs out.
-    clock: attention_wire::WaitClock,
 }
 
 /// **A terminal pane's shell, in the one phase it is in** — the ownership contract's M6
@@ -9444,6 +9431,10 @@ struct App<B: Backend = Native> {
     /// **Which window pressed the sign-in switch, and how it asked to be told**, until the
     /// press's worker answers: [`Self::explorer_package_asked_by`]'s reason.
     sign_in_asked_by: Option<(WindowId, Announce)>,
+    /// **The Connectors page's state between a press and its answer** (0.5.0
+    /// T-05-CONNECTOR-ACCOUNTS): each account's note, whether an add is out and which window asked for it. On `App`, as the
+    /// records are: every window's page shows the same accounts.
+    connector_rows: connector_accounts::ConnectorRows,
     /// **Which place that press asked for**, carried beside the address for the
     /// address's own reason (user ruling 2026-09-07).
     ///
@@ -10096,6 +10087,7 @@ impl<B: Backend> App<B> {
             explorer_package_asked_by: None,
             start_at_sign_in: start_at_sign_in::SignInRow::Unknown,
             sign_in_asked_by: None,
+            connector_rows: connector_accounts::ConnectorRows::default(),
             explorer_package_asked_place: explorer_menu::ExplorerPlace::default(),
             explorer_package_announce: Announce::Everything,
             agent_takeovers: Default::default(),
@@ -12010,8 +12002,9 @@ struct WindowRuntime<B: Backend = Native> {
     /// the reason the badge is per title bar: a queue is a claim on *your*
     /// attention in *this* window, and two windows sharing one counter would make
     /// "who has been waiting longest" a question about a program rather than
-    /// about a screen. Never reset, never reused — see
-    /// [`AttentionAccount::ledger`] for why it is a serial and not a clock.
+    /// about a screen. Never reset, never reused — see the ledger the child's attention holds
+    /// ([`bt_workbench::attention::ChildAttention`], in the session registry since A4, reached
+    /// through [`bt_workbench::session::Registry::attend`]) for why it is a serial and not a clock.
     ///
     /// **One counter, since A2.** A3 ran a second one beside it while the ledger and the bell-fed
     /// queue were both alive, precisely so that neither could renumber the other; taking the bell
@@ -14475,7 +14468,7 @@ mod tab_identity_tests {
                  never read again",
             ),
             (
-                ".surrender_place(",
+                ".leave_the_queue(",
                 "a place in one window's queue is not a place in another's — and the \
                  credentials behind it travel, so the pane is admitted again by the \
                  window it landed in rather than falling silent",
@@ -17080,15 +17073,18 @@ impl ShellSession {
     ///
     /// `tab_is_active` is passed in rather than read here because it is the one
     /// fact in the set that is not about this shell at all: it is about the tab
-    /// holding it, and a leaf has no way to ask. See [`fleet_claim`] for the
-    /// aggregation these feed.
-    fn session_facts(&self, tab_is_active: bool) -> SessionFacts {
+    /// holding it, and a leaf has no way to ask. `awaiting` too, for its own
+    /// reason: the place in the queue is the ledger's, and the ledger is the
+    /// child's record in the session registry (A4) — the pane asks it
+    /// ([`TerminalPane::awaiting`]). See [`fleet_claim`] for the aggregation
+    /// these feed.
+    fn session_facts(&self, awaiting: bool, tab_is_active: bool) -> SessionFacts {
         SessionFacts {
             status: self.session.status(),
             output_revision: self.output_revision,
             last_seen_revision: self.last_seen_revision,
             tab_is_active,
-            awaiting: self.attention.ledger.ticket().is_some(),
+            awaiting,
             turn: self.turn_account.agent_turn(),
         }
     }
@@ -23551,12 +23547,14 @@ fn attention_delivery(
 }
 
 /// **One arrived attention message, and the child the registry says sent it** (C1; the note's
-/// §3.3): the session and the incarnation its capability names, what the registry says that
-/// child's program is (for the turn account's question "whose hook is this"), and whether hearing
-/// it changed the child's agent record — the layout is then owed a write (§2.7).
+/// §3.3): the session and the incarnation its capability names, whose the line is — the run it was
+/// placed in, or the pane (§2.9) — what the registry says that child's program is (for the turn
+/// account's question "whose hook is this"), and whether hearing it changed the child's agent
+/// record — the layout is then owed a write (§2.7).
 struct AttentionArrival {
     session: SessionId,
     incarnation: Incarnation,
+    owner: attention::WaitOwner,
     message: attention_wire::Message,
     program: bt_workbench::session::ChildProgram,
     recorded: bool,
@@ -23619,7 +23617,8 @@ fn hear_attention(
         .filter_map(|message| {
             // The rows a line asks of are this build's own; the installed ones decide only the
             // ledger event's mode, which nothing here reads.
-            let asks = attention_wire::asks_of(&[], &message);
+            // Asked of emptiness and of the session step only, which no owner changes.
+            let asks = attention_wire::asks_of(&[], &message, attention::WaitOwner::Pane);
             (!asks.is_empty()).then(|| {
                 let hook = agent_resume::hook_line(&message, asks.session);
                 (message, hook)
@@ -23648,10 +23647,11 @@ fn heard_arrivals(
     heard
         .delivered
         .into_iter()
-        .map(|(message, _)| AttentionArrival {
+        .map(|line| AttentionArrival {
             session,
             incarnation,
-            message,
+            owner: line.owner,
+            message: line.line,
             program: program.clone(),
             recorded: heard.record_changed,
         })
@@ -23677,18 +23677,24 @@ fn installed_attention_rows() -> Vec<attention::MappingRow> {
 ///
 /// Both lanes are read for every message. `Stop` is on both, and dropping either half of it would
 /// lose something nothing else produces.
-// Eight, and `create_leaf_session`'s allowance for its own reason: every one of them is a
-// different question about one delivery — where the panes are, which of them the user is looking
-// at, what serial to draw a place from, what arrived, what this machine has installed, when now is,
-// and where the lines go. A struct would move the list rather than shorten it, and would put a
-// name in front of `tabs` that no caller reads back.
+// Eleven, and `create_leaf_session`'s allowance for its own reason: every one of them is a
+// different question about one delivery — where the panes are, whose ledgers they are (the
+// registry's, A4), which of them the user is looking at, what serial to draw a place from, what
+// arrived, what this machine has installed, when now is, and where the lines go. A struct would
+// move the list rather than shorten it, and would put a name in front of `tabs` that no caller
+// reads back.
 ///
 /// **Answers whether a pane's agent record changed** (row 195), which the caller owes the layout a
 /// write for: the registry heard the arrival before any window was asked ([`hear_attention`]),
 /// and says so on it, so a window answers for the panes it holds.
+///
+/// **The ledger is the child's, in the registry** (A4): the frame is charged there, the event goes
+/// in through the registry's one door ([`bt_workbench::session::Registry::attend`]) as a line of
+/// the arrival's owner, and a turn's end is announced there.
 #[allow(clippy::too_many_arguments)]
 fn deliver_attention(
     tabs: &mut [TabState],
+    registry: &mut SessionRegistry,
     active_tab: usize,
     place: notify::WindowPlace,
     switches: attention::NotificationSwitches,
@@ -23699,10 +23705,13 @@ fn deliver_attention(
     trace: Option<&attention_trace::Trace>,
     raised: &mut Vec<AttentionDelivery>,
 ) -> bool {
+    // **A run the registry ended while hearing these arrivals has its waits gone already** (A4;
+    // the note's §2.9): its lines are written before this delivery's own, in the order it happened.
+    emit_attention_lines(trace, registry.take_attention_lines());
     let mut recorded = false;
     for arrival in arrivals {
         let message = &arrival.message;
-        let asks = attention_wire::asks_of(installed, message);
+        let asks = attention_wire::asks_of(installed, message, arrival.owner);
         if asks.is_empty() {
             continue;
         }
@@ -23718,8 +23727,11 @@ fn deliver_attention(
                 continue;
             };
             let seat = *seat;
+            let at = attention::Site {
+                session: arrival.session,
+                incarnation: arrival.incarnation,
+            };
             let leaf = &mut pane.session;
-            let at = attention::Site { tab: index, seat };
             // **The session the agent is in was heard by the registry** (C1; the note's §2.6,
             // §2.7): its start, its turns and the person ending it are folded into the child's
             // run before any window is asked ([`hear_attention`]), so the record has moved whether
@@ -23733,7 +23745,10 @@ fn deliver_attention(
             // named its child, and the line above found the pane showing it — so it is where the
             // bound that has a name in it belongs. `break` and not `continue`: the message named this pane and no other, so
             // the walk over the remaining tabs has nothing left to find.
-            if !leaf.attention.ledger.admits_a_frame(now) {
+            let Some(attention) = registry.child_attention_at_mut(at) else {
+                break;
+            };
+            if !attention.spend_a_frame(now) {
                 emit_attention_lines(
                     trace,
                     vec![format!(
@@ -23767,21 +23782,11 @@ fn deliver_attention(
                     leaf.output_revision,
                 );
             }
-            if let Some(event) = asks.ledger.clone() {
-                // The clock mirrors the arrival rather than the ledger's answer, and deliberately:
-                // an event the ledger treats as a restatement changes nothing, and re-arming its
-                // ten minutes is exactly right — the producer has just said it is still waiting.
-                match &event {
-                    attention::Event::StrongWait(slot) => leaf.attention.clock.arm(slot, now),
-                    attention::Event::StrongClear { selector, .. } => {
-                        leaf.attention.clock.forget(selector);
-                    }
-                    _ => {}
-                }
-                let outcome = leaf
-                    .attention
-                    .ledger
-                    .apply(at, reach, event, next_place, now);
+            // The clock mirrors the arrival, in the registry's door: a wait arms its owner's ten
+            // minutes, a clear forgets its owner's.
+            if let Some(event) = asks.ledger.clone()
+                && let Some(outcome) = registry.attend(at, reach, event, next_place, now)
+            {
                 emit_attention_lines(trace, outcome.lines);
                 allowed.extend(outcome.raised.map(|one| (seat, one)));
             }
@@ -23792,16 +23797,18 @@ fn deliver_attention(
                 // declared, already cleaned and bounded. `None` is the ordinary answer and the one
                 // every row had until this slice: the toast then says it in its own voice, out of
                 // the i18n table, exactly as before.
-                let outcome = leaf.attention.ledger.announce_turn_end(
-                    at,
-                    reach,
-                    switches,
-                    attention_map::PIPE_TRANSPORT,
-                    via,
-                    message.text.as_deref(),
-                );
-                emit_attention_lines(trace, outcome.lines);
-                allowed.extend(outcome.raised.map(|one| (seat, one)));
+                if let Some(attention) = registry.child_attention_at_mut(at) {
+                    let outcome = attention.announce_the_turn_end(
+                        at,
+                        reach,
+                        switches,
+                        attention_map::PIPE_TRANSPORT,
+                        via,
+                        message.text.as_deref(),
+                    );
+                    emit_attention_lines(trace, outcome.lines);
+                    allowed.extend(outcome.raised.map(|one| (seat, one)));
+                }
             }
             for (seat, one) in allowed {
                 raised.push(attention_delivery(tab, tab_id, seat, None, one));
@@ -29531,12 +29538,13 @@ impl TabState {
     /// reading it draws can never come from two different shells.
     fn mark_state(
         &self,
+        registry: &SessionRegistry,
         tab_is_active: bool,
         now: Instant,
         motion: Motion,
         palette: &ChromePalette,
     ) -> seats::TabMarkState {
-        let claim = self.fleet_claim_for(tab_is_active);
+        let claim = self.fleet_claim_for(registry, tab_is_active);
         let ring = self.fleet_progress().map(|state| {
             let arc = ring_arc(
                 state,
@@ -29588,12 +29596,11 @@ impl TabState {
     /// ([`TabState::mark_state`]) and the before/after either side of
     /// [`runtime::attention::settle_attention`]'s pass, which is how `BT_ATTENTION_TRACE` reports a
     /// claim change without inventing a second opinion about what the claim is.
-    fn fleet_claim_for(&self, tab_is_active: bool) -> StatusClaim {
-        fleet_claim(
-            self.sessions
-                .values()
-                .map(|TerminalPane { session: leaf, .. }| leaf.session_facts(tab_is_active)),
-        )
+    fn fleet_claim_for(&self, registry: &SessionRegistry, tab_is_active: bool) -> StatusClaim {
+        fleet_claim(self.sessions.values().map(|pane| {
+            pane.session
+                .session_facts(pane.awaiting(registry), tab_is_active)
+        }))
     }
 
     /// How long this tab's animations have been running.
@@ -29608,10 +29615,8 @@ impl TabState {
     /// [`TabState::fleet_working`] is asked: "anyone here", never "the focused
     /// one" — a card is the whole tab, so a queue place on a background pane is
     /// still the tab's.
-    fn fleet_awaiting(&self) -> bool {
-        self.sessions
-            .values()
-            .any(|TerminalPane { session: leaf, .. }| leaf.attention.ledger.ticket().is_some())
+    fn fleet_awaiting(&self, registry: &SessionRegistry) -> bool {
+        self.sessions.values().any(|pane| pane.awaiting(registry))
     }
 
     /// Whether anything in this tab's mark slot is moving under its own steam,
@@ -29623,7 +29628,7 @@ impl TabState {
     /// background pane would otherwise be drawn breathing and never scheduled to
     /// breathe, which is a mark frozen mid-fade — the exact failure
     /// [`tab_owes_frame`] exists to describe.
-    fn mark_is_animating(&self, now: Instant, motion: Motion) -> bool {
+    fn mark_is_animating(&self, registry: &SessionRegistry, now: Instant, motion: Motion) -> bool {
         if motion == Motion::Reduced {
             // Everything that moves has been stood down; only the tween
             // survives, and the mock-up's reduced-motion block leaves it alone.
@@ -29638,7 +29643,7 @@ impl TabState {
             // Above the `Reduced` early return on purpose: under reduced motion
             // `wait_pulse` moves nothing at all, so there is nothing to
             // schedule and this must not wake the loop.
-            || self.fleet_awaiting()
+            || self.fleet_awaiting(registry)
     }
 
     /// Notice a new progress reading and start the arc easing toward it.
@@ -30219,6 +30224,9 @@ fn revive_plan_with(
                         .filter(|it| !it.is_empty() && !resuming),
                     carried_environment: None,
                     agent,
+                    // The sixth fact read out of the same saved leaf in the same pass (A3d): the
+                    // id the reader already checked is thirty-two lowercase hex digits, or none.
+                    saved_session: leaf.session.as_deref().and_then(SessionId::parse),
                 },
             )
         })
@@ -30697,6 +30705,12 @@ struct LeafSeed {
     /// restored pane's record asks for ([`agent_resume::revived`]), the failure line a hand-back
     /// shell opens with, or nothing — which is every seed that is not a restore's.
     agent: agent_resume::SeedAgent,
+    /// **The session the saved pane was written with** (C1; the session-identity note's §2.5,
+    /// schema 18; A3d): a revived pane asks the registry to readmit it ([`readmitted_session`])
+    /// and is that session again, unless this process has already issued the id. `None` for every
+    /// seed that is not a restore's and for a pane saved without one. It names the session and
+    /// nothing else: no grant, no run and no attention comes back with it.
+    saved_session: Option<SessionId>,
 }
 
 /// **The profile a saved pane comes back as, and the id its banner names** — one reading of a
@@ -32002,6 +32016,7 @@ impl SplitSeed {
                 prefill: None,
                 carried_environment: None,
                 agent: crate::agent_resume::SeedAgent::None,
+                saved_session: None,
             },
             Self::Profile(profile) => LeafSeed {
                 profile: profile.clone(),
@@ -32018,6 +32033,7 @@ impl SplitSeed {
                 prefill: None,
                 carried_environment: None,
                 agent: crate::agent_resume::SeedAgent::None,
+                saved_session: None,
             },
             // The chooser answers with a Windows path, because
             // `FOS_FORCEFILESYSTEM` is what makes it answer with a path at all —
@@ -32038,6 +32054,7 @@ impl SplitSeed {
                 prefill: None,
                 carried_environment: None,
                 agent: crate::agent_resume::SeedAgent::None,
+                saved_session: None,
             },
         }
     }
@@ -32954,6 +32971,7 @@ mod shell_birth_tests {
             prefill: None,
             carried_environment: None,
             agent: crate::agent_resume::SeedAgent::None,
+            saved_session: None,
         }
     }
 
@@ -33862,6 +33880,49 @@ enum Construction {
     },
 }
 
+/// **The session a new pane is, minted or read back** (C1; the session-identity note's §2.5; A3d).
+///
+/// A pane with no saved id is a new session under fresh bits. A pane revived with one asks the
+/// registry to readmit it, in one step: an id this process never issued is the pane's again; an
+/// id it has issued — live in another pane (a copied data directory, one document restored
+/// twice) or ended earlier in this boot (a window reopened from the session file after its pane
+/// closed) — is replaced by fresh bits, said once in `diagnostics.log` ([`reminted_line`]), and
+/// the layout writes the new id at the next save, since it writes the id the pane holds. A
+/// restore refused because the fresh bits were themselves issued builds the pane as a new one;
+/// there is no retry loop beyond that.
+fn readmitted_session(
+    registry: &mut SessionRegistry,
+    saved: Option<SessionId>,
+) -> Result<SessionId> {
+    if let Some(persisted) = saved
+        && let Ok(readmission) =
+            registry.restore(persisted, bt_platform::attention_pipe::unguessable_bits())
+    {
+        return Ok(match readmission {
+            bt_workbench::session::Readmission::Kept(session) => session,
+            bt_workbench::session::Readmission::Reminted { from, to } => {
+                diagnostics::note(&reminted_line(from, to));
+                to
+            }
+        });
+    }
+    registry
+        .create(bt_platform::attention_pipe::unguessable_bits())
+        .map_err(|_| anyhow::anyhow!("a fresh session id was already issued"))
+}
+
+/// **The one line a reminted session leaves in `diagnostics.log`**, naming neither id in full (the
+/// note's §2.5): the first eight hex digits of each are enough to match the line to a saved
+/// document.
+fn reminted_line(from: SessionId, to: SessionId) -> String {
+    let (from, to) = (from.to_string(), to.to_string());
+    format!(
+        "Folio: a restored pane's session {}… was already issued in this run; it continues as {}…",
+        &from[..8],
+        &to[..8]
+    )
+}
+
 /// **The three variables a child is told about its pane** — `FOLIO_PANE`, the endpoint, and the
 /// attention capability the registry minted for `token`'s child — as a spawn's environment
 /// lays them down (`attention_wire::pane_environment`; none of them when `endpoint` is absent),
@@ -34056,9 +34117,7 @@ fn create_leaf_session(
     let wake = LeafWake::bound_to(wake);
     let (identity, purpose) = match construction {
         Construction::New => (
-            registry
-                .create(bt_platform::attention_pipe::unguessable_bits())
-                .map_err(|_| anyhow::anyhow!("a fresh session id was already issued"))?,
+            readmitted_session(registry, seed.saved_session)?,
             bt_workbench::session::ChildPurpose::Spawn,
         ),
         Construction::Rebuild { session, purpose }
@@ -34469,10 +34528,8 @@ fn bare_leaf(
             pending_typing: seed.prefill.clone().map(|command| (command, false)),
             session,
             attention: AttentionAccount {
-                // Nobody has asked for anything yet.
-                ledger: attention::AttentionLedger::default(),
+                // No bell has rung yet.
                 bell_reported: false,
-                clock: attention_wire::WaitClock::default(),
             },
             attention_ended: false,
             // Nothing marked yet, so nothing told.
@@ -34870,6 +34927,34 @@ enum BirthDue {
 }
 
 impl TerminalPane {
+    /// **The child this pane shows, as the attention ledger names it** (C1; the note's §3.2): its
+    /// session and its committed incarnation. `None` for a pane that shows no child — a probe, a
+    /// banner, a pane whose child is still being born — which has no ledger to ask.
+    fn attention_site(&self) -> Option<attention::Site> {
+        match self.child {
+            PaneChild::Committed(incarnation) => Some(attention::Site {
+                session: self.identity,
+                incarnation,
+            }),
+            PaneChild::None | PaneChild::Reserved(_) => None,
+        }
+    }
+
+    /// **The attention of the child this pane shows**, as the registry holds it (A4): `None` for
+    /// a pane that shows no committed child.
+    fn child_attention<'r>(
+        &self,
+        registry: &'r SessionRegistry,
+    ) -> Option<&'r bt_workbench::attention::ChildAttention> {
+        registry.child_attention_at(self.attention_site()?)
+    }
+
+    /// **Whether the child this pane shows holds a place in its window's queue.**
+    fn awaiting(&self, registry: &SessionRegistry) -> bool {
+        self.child_attention(registry)
+            .is_some_and(|attention| attention.held_ledger().ticket().is_some())
+    }
+
     /// **Which shell this pane is now**: its session and the child it is waiting for or showing.
     fn child_key(&self) -> ChildKey {
         ChildKey {
@@ -35150,6 +35235,7 @@ fn create_tab_state<G: Glass>(
                     prefill: None,
                     carried_environment: None,
                     agent: crate::agent_resume::SeedAgent::None,
+                    saved_session: None,
                 }),
                 seed.carried_environment.as_ref(),
             ),
@@ -36444,6 +36530,21 @@ impl Runtime<'_, Native> {
                 let _ = proxy.send_event(AppEvent::SignInPressed);
             });
         }
+        // **And the Connectors page's door** (0.5.0 T-05-CONNECTOR-ACCOUNTS): the mail door over
+        // this account's secret store, its answers woken onto the loop. The product's alone — a
+        // window built for a test has no door, so no test reaches the person's secret store. The
+        // store is the account's whose data folder this is and whose home the environment names
+        // (on macOS its login keychain); with no home named there is no store to name, so no
+        // door, and the page's verbs answer nothing.
+        if let Some(home) = profiles::home_directory(&bt_pty::SystemShellEnvironment) {
+            let proxy = proxy.clone();
+            connector_accounts::install_connector_door(connector_accounts::ConnectorDoor::new(
+                mail_connector::MailErrands::for_the_product(&persist::storage_dir(), &home),
+                move || {
+                    let _ = proxy.send_event(AppEvent::ConnectorAnswered);
+                },
+            ));
+        }
         // **And the sixth's** (GitHub issue #3), which is the only one of them
         // that is started by a *press* rather than by startup or by a pane: the
         // gear asks the machine for its monospaced families, and the picker is
@@ -37120,6 +37221,11 @@ impl Runtime<'_, Native> {
                         SessionRegistry::new(bt_workbench::session::Boot::from_bits(
                             bt_platform::attention_pipe::unguessable_bits(),
                         ));
+                    // **The attention trace is appended across launches**, and a site's
+                    // `{session, incarnation}` is this process's: each process writes its boot
+                    // before its first line, and a reader qualifies what follows by it (the
+                    // note's §3.2).
+                    attention_trace::line(|| attention_trace::boot_line(session_registry.boot()));
                     let mut tabs = Vec::with_capacity(restored_roots.len());
                     let mut conpty_sources = Vec::with_capacity(restored_roots.len());
                     for (index, (seats, seed, leaves, files, preview)) in
@@ -37387,7 +37493,9 @@ impl Runtime<'_, Native> {
             // It is seeded with what this window was *built from* rather than
             // left empty, so the two postures that have no rectangle of their own
             // — minimized, maximized — have the rectangle the file gave them to
-            // fall back to before this window has measured itself once.
+            // fall back to before this window has measured itself once. Dressing
+            // replaces it with the window's own picture (`dress_new_window`), so
+            // a pane reminted as it was built is written under its new id.
             window_pictures: vec![(window.id(), opening.clone())],
             update_job: the_update_job,
         });
@@ -45495,7 +45603,8 @@ mod quit_transaction_tests {
     /// `Runtime::open_window` — so the claim follows the door rather than this file.
     ///
     /// Red gate: delete the `record_window` call, or move it below `new_window_runtime`, and this
-    /// goes red. Move the snapshot after `show_new_window` and the last assertion does — a
+    /// goes red. Move the dressing (which takes the snapshot, `dress_new_window`) after
+    /// `show_new_window`, or take the snapshot out of the dressing, and the last assertions do — a
     /// maximized window photographed after `SW_MAXIMIZE` has no normal rectangle left to measure.
     #[test]
     fn a_window_is_in_the_vault_before_it_is_asked_what_it_looks_like() {
@@ -45506,9 +45615,18 @@ mod quit_transaction_tests {
         let built = door
             .find("new_window_runtime::<Native>(NewWindowParts {")
             .expect("and then builds the window runtime around it");
+        // The first full picture is taken by the dressing both doors take (review T-05-05C
+        // item 3), so the door's own step is the dressing, and the dressing takes the picture.
         let photographed = door
-            .find("runtime.mark_session_dirty(")
-            .expect("and takes this window's first full picture");
+            // Spelled in two halves so the doors' own count of dressings
+            // (`every_window_this_process_opens_wears_its_band_before_it_is_shown`) does not count
+            // this needle as a third door.
+            .find(concat!("runtime.dress_new_window", "()?;"))
+            .expect("and dresses the window, which takes its first full picture");
+        assert!(
+            method_body("Runtime", "dress_new_window").contains("self.mark_session_dirty("),
+            "the dressing no longer takes the window's first full picture"
+        );
         let shown = door
             .find("runtime.show_new_window(maximized)?;")
             .expect("and only then puts it on the glass");
@@ -48120,7 +48238,7 @@ impl<B: Backend> FolioApp<B> {
                 target.web_thumbs.put(*leaf, picture);
             }
         }
-        for (_seat, leaf) in carried.panes_mut() {
+        for (_, leaf) in carried.panes_mut() {
             // **The wake-up is re-pointed here and nowhere else** — see
             // [`LeafWake`] for what a shell nudging the bit of a window that has
             // closed costs, which is silence rather than a wrong picture.
@@ -48142,17 +48260,17 @@ impl<B: Backend> FolioApp<B> {
             // A place in a queue this pane has left — see this function's own doc, and
             // `AttentionLedger::surrender_place` for why the serial cannot travel. The credentials
             // are untouched, so a pane that is still asking is admitted again, with a place drawn
-            // from the serial of the window it arrived in.
-            let lines = leaf
-                .session
-                .attention
-                .ledger
-                .surrender_place(attention::Site {
-                    tab: index,
-                    seat: *_seat,
-                })
-                .lines;
-            emit_attention_lines(attention_trace::global(), lines);
+            // from the serial of the window it arrived in. The ledger is the child's and stays in
+            // the session registry; only its place in this window's queue is given up.
+            if let Some(at) = leaf.attention_site()
+                && let Some(attention) = self
+                    .app
+                    .as_mut()
+                    .and_then(|app| app.session_registry.child_attention_at_mut(at))
+            {
+                let lines = attention.leave_the_queue(at).lines;
+                emit_attention_lines(attention_trace::global(), lines);
+            }
         }
         target.tabs.push(carried);
         target.active_tab = target.tabs.len() - 1;
@@ -49027,6 +49145,11 @@ impl<B: Backend> FolioApp<B> {
     /// tab of a put-away window read as a tab nobody looks at (R3) — and its working reading
     /// ([`tray_fold::tray_reads_working`], the fold's one call of it).
     fn tray_sights(&mut self) -> Vec<tray_fold::TabSight> {
+        // A window's tabs are an application's: with no application there is no tab to read.
+        let Some(app) = self.app.as_ref() else {
+            return Vec::new();
+        };
+        let registry = &app.session_registry;
         self.windows
             .in_order_mut()
             .into_iter()
@@ -49039,7 +49162,7 @@ impl<B: Backend> FolioApp<B> {
                     .iter()
                     .enumerate()
                     .map(move |(index, tab)| tray_fold::TabSight {
-                        claim: tab.fleet_claim_for(index == active && looked_at),
+                        claim: tab.fleet_claim_for(registry, index == active && looked_at),
                         working: tray_fold::tray_reads_working(tab),
                     })
             })
@@ -51002,7 +51125,10 @@ impl<B: Backend> FolioApp<B> {
             app.session_store.take_receipts();
         }
         self.answer_storage().1?;
-        self.take_the_documents_answers()
+        self.take_the_documents_answers()?;
+        // A write of `settings.json` answered: the Connectors page's accounts move on what the
+        // file now holds (0.5.0 T-05-CONNECTOR-ACCOUNTS, Codex review P1).
+        self.answer_connectors()
     }
 
     /// **What the storage worker answered the four documents, said by the first standing
@@ -51290,6 +51416,34 @@ impl<B: Backend> FolioApp<B> {
                     None,
                     text.clone(),
                 )?;
+            }
+            if runtime.refresh_chrome() {
+                runtime.present_chrome_change()
+            } else {
+                Ok(())
+            }
+        })
+    }
+
+    /// **A turn of the Connectors page** (0.5.0 T-05-CONNECTOR-ACCOUNTS,
+    /// `connector_accounts::connectors_turn`): every queued answer adopted into the records and
+    /// the rows, every account moved on what `settings.json` is known to hold, the records stored
+    /// when they changed, the form whose add ended in an account the file holds closed, and the
+    /// windows redrawn when the page shows anything new. Run when an errand answers, when the
+    /// storage worker answers a write, and once at the start. Reads nothing of the machine: the
+    /// answers are the workers', the file's state the store's.
+    fn answer_connectors(&mut self) -> Result<()> {
+        let Some(app) = self.app.as_mut() else {
+            return Ok(());
+        };
+        let turned =
+            connector_accounts::connectors_turn(&mut app.settings_store, &mut app.connector_rows);
+        if !turned.redraw {
+            return Ok(());
+        }
+        self.for_each_window(|runtime| {
+            if turned.form_done == Some(runtime.window_id()) {
+                runtime.window.settings.close_mail_form();
             }
             if runtime.refresh_chrome() {
                 runtime.present_chrome_change()
@@ -54151,6 +54305,10 @@ impl ApplicationHandler<AppEvent> for FolioApp {
                 let id = window.window.id();
                 self.app = Some(app);
                 self.windows.insert(id, window);
+                // **And the Connectors page's accounts settled once** (0.5.0
+                // T-05-CONNECTOR-ACCOUNTS, Codex review P1): an add or a removal a run before did
+                // not finish is moved on from what the start read, on the loop's next turn.
+                let _ = self.proxy.send_event(AppEvent::ConnectorAnswered);
                 // **And the close witness keeps its closes for it from now on** (0.4.10 plan row 103,
                 // review P2-3 and N9): after the constructor's last fallible step and after the insert,
                 // so a window that never joined the registry is never watched, and no close is kept for
@@ -54532,6 +54690,9 @@ impl ApplicationHandler<AppEvent> for FolioApp {
             // **A press of the sign-in switch, answered by its worker** (row 22a): the row, the
             // card on the window that pressed, every window redrawn.
             AppEvent::SignInPressed => self.answer_sign_in_press(event_loop),
+            // **The Connectors page's errands, answered by their workers** (0.5.0
+            // T-05-CONNECTOR-ACCOUNTS): the records, `settings.json`, every window redrawn.
+            AppEvent::ConnectorAnswered => self.answer_connectors(),
             // **The one place the family list moves onto the screen.** The walk
             // finished on a worker and left its answer in `settings`' mailbox;
             // this is between two frames, which is the whole reason the worker
@@ -63371,8 +63532,17 @@ mod palette_wiring_tests {
             text.contains("Ime::Preedit(text, _) => state.field_mut().set_preedit(text)"),
             "a pre-edit is set, never inserted"
         );
+        // The arm is a block since `insert` answers whether a masked field had room
+        // (T-05-CONNECTOR-ACCOUNTS); the palette's field is never masked, so the answer is
+        // dropped and the commit is still an ordinary insert.
+        let commit = text
+            .find("Ime::Commit(text) => {")
+            .expect("and a commit has its arm");
         assert!(
-            text.contains("Ime::Commit(text) => state.field_mut().insert(text)"),
+            text[commit..]
+                .trim_start_matches("Ime::Commit(text) => {")
+                .trim_start()
+                .starts_with("state.field_mut().insert(text);"),
             "and a commit is an ordinary insert"
         );
         // **The re-query is unconditional and below the whole `match`.** Asked
@@ -63498,7 +63668,7 @@ mod palette_wiring_tests {
         // And the composition ladder, which is a second function and the same
         // rule: the palette's arm returns, so no pre-edit and no commit reaches
         // the `write_pty_input` at the bottom of `ime_input`.
-        let ime = method_body("Runtime", "ime_input");
+        let ime = method_body("Runtime", "route_ime_input");
         let palette = ime
             .find("ImeOwner::Palette => {")
             .expect("a composition has a palette arm");
@@ -63513,7 +63683,7 @@ mod palette_wiring_tests {
             "the palette answers before the shell does, and returns"
         );
         assert!(
-            ime[palette..shell].contains("self.palette_ime(&event)?;")
+            ime[palette..shell].contains("self.palette_ime(event)?;")
                 && ime[palette..shell].contains("return Ok(());"),
             "and it returns rather than falling through"
         );
@@ -66817,7 +66987,7 @@ mod clipboard_path_tests {
                 "{notice:?} reached the ruling, which is one way to lose the origin"
             );
         }
-        let door = method_body("Runtime", "ime_input");
+        let door = method_body("Runtime", "route_ime_input");
         assert_eq!(
             door.matches("self.window.composing_in = ").count(),
             1,
@@ -66929,7 +67099,7 @@ mod clipboard_path_tests {
         }
         // **And the rule stands in front of the ladder, not inside one of its
         // arms**, which is the placement every row above depends on.
-        let door = method_body("Runtime", "ime_input");
+        let door = method_body("Runtime", "route_ime_input");
         let (ruled, routed) = (
             door.find("composition_ruling(&self.window.composing_in"),
             door.find("match ime_owner(self.keyboard_owner())"),

@@ -176,6 +176,7 @@ impl<B: Backend> Runtime<'_, B> {
                     pane_count,
                     tab.tab_mark(&page_seats),
                     tab.mark_state(
+                        &self.app.session_registry,
                         index == self.window.active_tab,
                         now,
                         self.app.motion,

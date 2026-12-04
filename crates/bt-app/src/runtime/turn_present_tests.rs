@@ -514,19 +514,24 @@ fn a_halo_whose_credential_runs_out_between_two_looks_goes_out_on_that_turn() {
         let runtime = folio.runtime();
         let reach = crate::notify::desktop_reach(false, runtime.window.observed_place);
         let places = &mut runtime.window.attention_next_place;
-        let leaf = &mut runtime.window.tabs[1]
+        let pane = runtime.window.tabs[1]
             .sessions
             .get_mut(&waiting)
-            .expect("the background tab's pane")
-            .session;
-        leaf.attention.clock.arm(&slot, armed);
-        let _ = leaf.attention.ledger.apply(
-            bt_workbench::attention::Site {
-                tab: 1,
-                seat: waiting,
-            },
+            .expect("the background tab's pane");
+        // The wait is a running child's (C1), so the pane shows one.
+        let _ = crate::test_support::admit_fixture(&mut runtime.app.session_registry, pane);
+        let at = pane
+            .attention_site()
+            .expect("an admitted pane shows its child");
+        // Through the registry's door, as a hook's line goes: the child's clock is armed beside
+        // its ledger (A4).
+        let _ = runtime.app.session_registry.attend(
+            at,
             reach,
-            bt_workbench::attention::Event::StrongWait(slot),
+            bt_workbench::attention::Event::StrongWait {
+                owner: bt_workbench::attention::WaitOwner::Pane,
+                slot,
+            },
             places,
             armed,
         );
@@ -539,7 +544,7 @@ fn a_halo_whose_credential_runs_out_between_two_looks_goes_out_on_that_turn() {
     folio.window.cursor_blink.reset(looked, folio.app.motion);
     turn_at(&mut folio, looked);
     assert!(
-        folio.window.tabs[1].fleet_awaiting(),
+        folio.window.tabs[1].fleet_awaiting(&folio.app.session_registry),
         "the fixture's own precondition: the background tab holds a place"
     );
     assert!(
@@ -567,7 +572,7 @@ fn a_halo_whose_credential_runs_out_between_two_looks_goes_out_on_that_turn() {
     folio.window.cursor_blink.reset(due, folio.app.motion);
     let (_, effects) = turn_at(&mut folio, due);
     assert!(
-        !folio.window.tabs[1].fleet_awaiting(),
+        !folio.window.tabs[1].fleet_awaiting(&folio.app.session_registry),
         "the fixture's own precondition: the credential ran out and took the place with it"
     );
     assert!(

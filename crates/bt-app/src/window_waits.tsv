@@ -74,9 +74,15 @@
 ## here is refused, and so is a listed one that is gone; counts taken from the code (A1e).
 ## Windows's undocumented `MessageBoxTimeoutW` has no `windows` 0.62.2 binding, so
 ## `windows_impl::message_box` owns its one narrow declaration and link attribute.
+## 2026-12-03, 0.5.0 ticket T-05-SECRET-STORE: `secret_store::arm` (the macOS arm, `macos_keychain.rs`)
+## declares Security.framework's `SecItem*`/`SecAccessCreate` and CoreFoundation's dictionary, array,
+## data and string calls in its own two `extern` blocks, because no package in the lock file binds them.
 ## 2026-11-04, 0.4.10 plan row 17: `macos_app::the_quit_events_reason` sends the one
 ## `attributeDescriptorForKeyword:` by name, because `objc2-foundation` 0.3.2 types it only behind
 ## `objc2-core-services`, a package no other item needs; its other three calls are typed.
+## 2026-12-03, 0.5.0 T-05-TLS-SOCKET: the macOS TLS socket (`tls::arm`, `macos_tls.rs`) declares
+## Network.framework, Security, Core Foundation and libdispatch in its own four `extern` blocks,
+## because no package the workspace carries binds them and the ticket adds none (§4.6).
 ##
 ## `# completions` — the side-effects contract's ledger (design note 2026-10-11, §3.1, revisions
 ## (b)1 and (c)1; ticket S-1): one line per request protocol — the item a request enters by
@@ -294,11 +300,15 @@ bt-platform	[unix]	crate::instance::sweep_stale_claims_in	std::fs::read_dir 1	wo
 bt-platform	[windows]	crate::windows_impl::program_path_directory	std::fs::metadata 1, windows::Win32::Storage::FileSystem::GetDriveTypeW 1	worker-door-body	WorkerCtx	
 bt-platform	[windows]	crate::windows_impl::DirWatchSet::enlist	std::sync::mpsc::Receiver::recv 1	worker-door-body	WorkerCtx	
 bt-platform	[windows]	crate::windows_impl::DirWatchSet::retire_within	std::thread::JoinHandle::join 1	worker-door-body	WorkerCtx	
+bt-platform	[windows]	crate::secret_store::arm::Place::store	std::fs::create_dir_all 1, std::fs::rename 1	worker-door-body	WorkerCtx	
+bt-platform	[windows]	crate::secret_store::arm::write_new	std::fs::File::sync_all 1	worker-door-body	WorkerCtx	
+bt-platform	[windows]	crate::secret_store::arm::Place::entries	std::fs::read_dir 1	worker-door-body	WorkerCtx	
 bt-platform	[windows]	crate::video::shutdown_media_session	std::sync::Condvar::wait_timeout 1	owner-door-body	WaitToken	MediaQuiet
 bt-platform	[target_os = "macos"]	crate::macos_impl::program_path_directory_in	std::fs::metadata 1	worker-door-body	WorkerCtx	
 bt-platform	[target_os = "macos"]	crate::macos_watch::DirWatchSet::enlist	std::sync::mpsc::Receiver::recv 1	worker-door-body	WorkerCtx	
 bt-platform	[target_os = "macos"]	crate::macos_watch::DirWatchSet::open	std::sync::mpsc::Receiver::recv 1, std::thread::JoinHandle::join 2	worker-door-body	WorkerCtx	
 bt-platform	[target_os = "macos"]	crate::macos_watch::DirWatchSet::retire_within	std::thread::JoinHandle::join 1	worker-door-body	WorkerCtx	
+bt-platform	[target_os = "macos"]	crate::tls::arm::Shared::wait_for	std::sync::Condvar::wait_timeout_while 1	worker-door-body	WorkerCtx	
 bt-platform	[target_os = "macos"]	crate::macos_watch::resolve	std::fs::canonicalize 1, std::fs::metadata 1	worker-door-body	WorkerCtx	
 bt-platform	[target_os = "macos"]	crate::webview::macos::WebHost::request_environment	std::fs::create_dir_all 1	owner-door-body	WaitToken	WebEnvironment
 bt-platform	[windows]	crate::blank_keeper::read_records	std::fs::read_dir 1	worker-door-body	WorkerCtx	
@@ -334,6 +344,8 @@ construct	owner	count
 #[link]	bt-platform crate::macos_dialogs	1
 #[link]	bt-platform crate::macos_impl	1
 #[link]	bt-platform crate::macos_watch	1
+#[link]	bt-platform crate::secret_store::arm	2
+#[link]	bt-platform crate::tls::arm	3
 #[link]	bt-platform crate::windows_impl::message_box	1
 extern block	bt-platform crate::hotkey::macos_hotkey	1
 extern block	bt-platform crate::launch_pipe::peer_executable	1
@@ -342,6 +354,8 @@ extern block	bt-platform crate::macos_app	1
 extern block	bt-platform crate::macos_dialogs	1
 extern block	bt-platform crate::macos_impl	1
 extern block	bt-platform crate::macos_watch	1
+extern block	bt-platform crate::secret_store::arm	2
+extern block	bt-platform crate::tls::arm	4
 extern block	bt-platform crate::windows_impl::message_box	1
 msg_send!	bt-platform crate::http::DownloadTransport::new	1
 msg_send!	bt-platform crate::http::Transport::new	1
@@ -477,6 +491,7 @@ window focus	Runtime::open_from_notification	window	return	a refusal is discarde
 where the window is	Runtime::observe_window_place	window (row 13)	return	a refusal keeps the last answer	once per turn	—	D-94
 font family lookup	settings::monospace_family_files	window (row 5)	return	a refusal reads as no files	one per stored face	—	owner-thread
 watch steward	EarHandle::want	watch-steward	WatchStewardAnswered	a failed start is a member's report; a refused spawn leaves the work marked, one line; a panic in the steward is contained (`contained_panic::contain`): the worker is marked gone and the next request starts another, which serves every open ear; a watch the steward retires has its directory handle closed before the round's reports are published — but a watcher still inside the kernel past `bt_platform::DIR_WATCH_RETIRE_BUDGET`, which is let go with its handles, never closed under it (D-40), and said once (T-ANSWER-AFTER-THE-FILE-IS-CLOSED)	the wanted set; the worker serves the current state	a closed ear's reports are removed	D-86
+a mail errand (0.5.0 T-05-MAIL-CLIENTS)	MailErrands::begin_mail_errand	folio-mail	ConnectorAnswered	a full house (`ERRANDS_CEILING` errands out) or a refused spawn is the door's synchronous refusal and its terminal, and the answer is never called; every admitted errand is owed exactly one terminal, the answer called once on its worker with `Ok` or with the errand's `Err` (no app password kept, the secret store's refusal, the connection, its TLS, the server's refusal, a cut answer, a frozen record that no longer matches); the worker fetches the account's app password from the secret store (`SecretStore::fetch_secret`) and the keep-password errand stores the pasted one (`SecretStore::store_secret`) and the forget-password errand deletes it (`SecretStore::delete_secret`), both on the worker's `WorkerCtx`; a panic ends the process under the resident hook	one worker per errand, at most `ERRANDS_CEILING` out; none coalesced, none superseded	the requester's answer, a callback it handed the door, called once on the folio-mail worker; a requester that has gone drops it there. 2026-12-03 (review P2-7): not `detached` — an admitted errand owes its requester that answer. The signal words have none for an answer handed to a callback on the worker; `return` is the closest: the errand's result is its worker's return, handed whole to the answer. 2026-12-03 (T-05-CONNECTOR-ACCOUNTS): the first window requester is the Connectors page, whose door (`connector_accounts::ConnectorDoor`) queues each answer and wakes the window with `ConnectorAnswered`; the handler adopts every queued answer, and a window that has closed leaves nothing owed	conforms
 
 ## `# request-doors` — the C1 guard's rows (T-REQUEST-DOOR-GUARD, side-effects contract (b)2): one line
 ## per `# completions` door whose thread is not the window's or `main`'s own, by `door` (held equal both
@@ -527,6 +542,7 @@ request_font_walk	window	std::sync::Condvar::notify_one, bt_platform::spawn_at_p
 taskbar_lane::request	window	std::sync::Condvar::notify_one, bt_platform::spawn_at_priority_with_stack@3, lane::Executor::start_worker@2	taskbar_lane::ask_the_shell	lane::lock, taskbar_lane::TaskbarLane::ask, lane::Coalescing::ask, lane::Ledger::earliest_owed, lane::Ledger::mint, lane::Ledger::publish, lane::Ledger::say_not_started, lane::Ledger::worker_ended
 install_channel::begin	window	bt_platform::spawn_at_priority@2, bt_platform::spawn_at_priority_with_stack@3	—	lane::lock
 recovered::ask	window	bt_platform::spawn_at_priority@2, bt_platform::spawn_at_priority_with_stack@3	—	lane::lock
+MailErrands::begin_mail_errand	window	bt_platform::spawn_at_priority@2, bt_platform::spawn_at_priority_with_stack@3	—	lane::lock
 explorer_menu::request	window	bt_platform::spawn_at_priority_with_stack@3, lane::Executor::start_worker@2	—	lane::lock, explorer_menu::state, lane::Ledger::earliest_owed, lane::Ledger::worker_ended
 carry_pass::begin_carry_pass	window	bt_platform::spawn_at_priority_with_stack@3, lane::Executor::start_worker@2	carry_pass::run_carry_steps	lane::lock, lane::Ledger::earliest_owed, lane::Ledger::worker_ended
 start_at_sign_in::begin_sign_in_press	window	bt_platform::spawn_at_priority_with_stack@3, lane::Executor::start_worker@2	—	lane::lock, lane::Ledger::earliest_owed, lane::Ledger::worker_ended
