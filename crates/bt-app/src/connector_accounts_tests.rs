@@ -191,8 +191,9 @@ fn every_way_an_errand_ends_is_one_of_the_four_words() {
 }
 
 /// RED — **the form makes a record with nothing secret in it**: the address and the two servers
-/// are required, a server is `host:port`, the name and the login fall back to the address, and the
-/// first field that refuses is the one named.
+/// are required, the address is a mail address and a server `host:port` with a DNS name or an IP
+/// address (Codex review of T-05-11b, P2), the name and the login fall back to the address, the
+/// record starts `Keeping`, and the first field that refuses is the one named.
 #[test]
 fn the_form_makes_a_record_with_nothing_secret_in_it() {
     let record = draft_record(&full_form(true), 7).expect("a whole form");
@@ -261,67 +262,369 @@ fn the_form_makes_a_record_with_nothing_secret_in_it() {
             },
             DraftRefusal::NotHostAndPort(MailField::Outgoing),
         ),
+        (
+            MailForm {
+                address: "not-an-address",
+                ..full_form(true)
+            },
+            DraftRefusal::NotAnAddress(MailField::Address),
+        ),
+        (
+            MailForm {
+                incoming: "/:993",
+                ..full_form(true)
+            },
+            DraftRefusal::NotHostAndPort(MailField::Incoming),
+        ),
+        (
+            MailForm {
+                outgoing: "smtp_mail.example.com:465",
+                ..full_form(true)
+            },
+            DraftRefusal::NotHostAndPort(MailField::Outgoing),
+        ),
         (full_form(false), DraftRefusal::Missing(MailField::Password)),
     ] {
         assert_eq!(draft_record(&form, 1), Err(refusal));
     }
 }
 
-/// A record for the answers below.
+/// A record for the answers below, its password kept.
 fn record(id: &str) -> MailAccountV1 {
     MailAccountV1 {
         id: id.to_owned(),
+        state: MailAccountStateV1::Kept,
         ..draft_record(&full_form(true), 1).unwrap()
     }
 }
 
-/// RED — **a record is written only after its password is kept, and goes only after its password
-/// is gone**: `NotKept` writes nothing, `Kept` appends and marks its number handed out,
-/// `NotRemoved` keeps the record and says so, `Removed` takes it; a test's word lands only on the
-/// generation it ran on and only while the row is waiting for it.
+/// The window whose form asks in the tests below.
+fn asking_window() -> winit::window::WindowId {
+    winit::window::WindowId::from(1_u64)
+}
+
+/// The state the records give `id`.
+fn state_of(connectors: &ConnectorsV1, id: &str) -> Option<MailAccountStateV1> {
+    state_on_disk(connectors, id)
+}
+
+impl TestConnectors {
+    /// **Keep `PASSWORD` for `record` in the door's store**, as an add that finished did.
+    fn keep_for(&self, record: &MailAccountV1) {
+        self.door
+            .begin_keep(record, MailSecret::from_pasted(PASSWORD.to_owned()))
+            .expect("the door starts the errand");
+        assert!(
+            matches!(self.next_answer(), ConnectorAnswer::Kept { .. }),
+            "the store keeps it"
+        );
+    }
+
+    /// **One turn of the page's** over `connectors`, the file holding `on_disk`: every answer the
+    /// workers queue adopted until none is out, then the accounts moved on.
+    fn settle(
+        &self,
+        connectors: &mut ConnectorsV1,
+        on_disk: &ConnectorsV1,
+        write_refused: bool,
+        rows: &mut ConnectorRows,
+    ) -> Moved {
+        let mut moved = advance_connectors(connectors, on_disk, write_refused, rows, &self.door);
+        while rows.notes.values().any(|note| note.is_out())
+            || rows
+                .add
+                .as_ref()
+                .is_some_and(|add| matches!(add.stage, AddStage::Keeping))
+        {
+            self.woken.recv().expect("the worker wakes the window");
+            for answer in self.door.take_answers() {
+                let one = adopt_connector_answer(connectors, rows, answer);
+                moved.records_changed |= one.records_changed;
+                moved.form_done = moved.form_done.or(one.form_done);
+            }
+        }
+        moved
+    }
+}
+
+/// RED (Codex review of T-05-11b, P1) — **an add keeps the password only once the file holds its
+/// record, and closes the form only once the file holds it as kept**: the record is stored
+/// `Keeping` with nothing kept; a turn before the write lands keeps nothing; the write landed,
+/// the password is kept and the record says `Kept`; the form closes only when the file says so.
+/// Nothing of the password reaches the record, `settings.json` or a log line.
+///
+/// MUTATION (plant a): write the password into the record's login, or into the errand's line —
+/// the record's JSON or the lines carry it. MUTATION: begin the keep at the press — the store
+/// holds a password the file names no account for.
+#[test]
+fn an_add_keeps_the_password_only_once_the_file_holds_its_record() {
+    let connectors = TestConnectors::new();
+    let mut settings = bt_persist::SettingsV1::default();
+    let mut rows = ConnectorRows::default();
+    let number = settings.connectors.next_number().unwrap();
+    let added = draft_record(&full_form(true), number).unwrap();
+    assert_eq!(added.state, MailAccountStateV1::Keeping);
+    rows.begin_add(
+        &mut settings.connectors,
+        added.clone(),
+        MailSecret::from_pasted(PASSWORD.to_owned()),
+        asking_window(),
+    );
+    assert_eq!(settings.connectors.minted, 1);
+    assert!(rows.add_is_out());
+
+    // The write is on its way: nothing is kept yet.
+    let empty = ConnectorsV1::default();
+    let moved = connectors.settle(&mut settings.connectors, &empty, false, &mut rows);
+    assert_eq!(moved, Moved::default());
+    assert!(
+        connectors.lines.lock().unwrap().is_empty(),
+        "nothing was kept"
+    );
+
+    // The file holds the record as `Keeping`: the password is kept, the record says `Kept`.
+    let on_disk = settings.connectors.clone();
+    let moved = connectors.settle(&mut settings.connectors, &on_disk, false, &mut rows);
+    assert!(
+        moved.records_changed && moved.form_done.is_none(),
+        "{moved:?}"
+    );
+    assert_eq!(
+        state_of(&settings.connectors, "m1"),
+        Some(MailAccountStateV1::Kept)
+    );
+    assert!(rows.add_is_out(), "the form waits for the file");
+
+    // The file holds `Kept`: the form that asked is done.
+    let on_disk = settings.connectors.clone();
+    let moved = connectors.settle(&mut settings.connectors, &on_disk, false, &mut rows);
+    assert_eq!(moved.form_done, Some(asking_window()));
+    assert!(!rows.add_is_out() && rows.add_refused().is_none());
+
+    let written = serde_json::to_string_pretty(&settings).expect("settings serialise");
+    assert!(written.contains("\"connectors\""), "{written}");
+    assert!(written.contains("imap.example.com"), "{written}");
+    assert!(
+        !written.contains(PASSWORD),
+        "the password is in settings.json"
+    );
+    let lines = connectors.lines.lock().unwrap().clone();
+    assert_eq!(
+        lines,
+        vec!["mail: keep-password at the secret store: kept".to_owned()]
+    );
+    for line in &lines {
+        assert!(!line.contains(PASSWORD), "{line}");
+    }
+    assert!(
+        connectors.forget_answers_one_was_kept(&settings.connectors.mail[0]),
+        "the password is kept under the key the door fetches by"
+    );
+}
+
+/// RED (Codex review of T-05-11b, P1) — **a refused write of the record ends the add before the
+/// password is kept**: the record and the password go, the form says settings could not be
+/// saved, and the store holds nothing.
+///
+/// MUTATION: keep the password on a refused write — the store holds a password for an account
+/// the file never named.
+#[test]
+fn a_refused_write_ends_the_add_before_anything_is_kept() {
+    let connectors = TestConnectors::new();
+    let mut settings = bt_persist::SettingsV1::default();
+    let mut rows = ConnectorRows::default();
+    let added = draft_record(&full_form(true), 1).unwrap();
+    rows.begin_add(
+        &mut settings.connectors,
+        added.clone(),
+        MailSecret::from_pasted(PASSWORD.to_owned()),
+        asking_window(),
+    );
+    let moved = connectors.settle(
+        &mut settings.connectors,
+        &ConnectorsV1::default(),
+        true,
+        &mut rows,
+    );
+    assert!(
+        moved.records_changed && moved.form_done.is_none(),
+        "{moved:?}"
+    );
+    assert!(settings.connectors.mail.is_empty());
+    assert_eq!(rows.add_refused(), Some(AddRefusal::NotWritten));
+    assert_eq!(
+        AddRefusal::NotWritten.text(),
+        Text::MailAddNotWritten.text()
+    );
+    assert!(!rows.add_is_out());
+    assert_eq!(settings.connectors.minted, 1, "the number stays handed out");
+    assert!(
+        !connectors.forget_answers_one_was_kept(&added),
+        "a password was kept for an account the file never named"
+    );
+}
+
+/// RED (Codex review of T-05-11b, P1) — **a start that finds an add unfinished asks the store**:
+/// interrupted before the password was kept, the record becomes `NotKept` and its row says to add
+/// it again; interrupted after, it becomes `Kept`. Each is asked once a run.
+///
+/// MUTATION: settle a pending record as `Kept` without asking — an account whose password was
+/// never kept reads as ready.
+#[test]
+fn a_start_settles_an_unfinished_add_by_asking_the_store() {
+    let connectors = TestConnectors::new();
+    let mut before = record("m1");
+    before.state = MailAccountStateV1::Keeping;
+    let mut after = record("m2");
+    after.state = MailAccountStateV1::Keeping;
+    connectors.keep_for(&after);
+    let mut file = ConnectorsV1 {
+        mail: vec![before, after],
+        minted: 2,
+    };
+    let on_disk = file.clone();
+    let mut rows = ConnectorRows::default();
+    assert_eq!(
+        rows.line_of(&file.mail[0]),
+        (Some(Text::MailNoteAdding.text()), true)
+    );
+    let moved = connectors.settle(&mut file, &on_disk, false, &mut rows);
+    assert!(moved.records_changed);
+    assert_eq!(state_of(&file, "m1"), Some(MailAccountStateV1::NotKept));
+    assert_eq!(state_of(&file, "m2"), Some(MailAccountStateV1::Kept));
+    assert_eq!(
+        rows.line_of(&file.mail[0]),
+        (Some(Text::MailNoteNotKept.text()), false)
+    );
+    assert_eq!(rows.line_of(&file.mail[1]), (None, false));
+    let lines = connectors.lines.lock().unwrap().clone();
+    assert!(
+        lines.contains(&"mail: has-password at the secret store: none is kept".to_owned())
+            && lines.contains(&"mail: has-password at the secret store: one is kept".to_owned()),
+        "{lines:?}"
+    );
+
+    // A record still `Keeping` after its answer (the file not yet written) is not asked again.
+    let mut again = on_disk.clone();
+    let moved = connectors.settle(&mut again, &on_disk, false, &mut rows);
+    assert_eq!(moved, Moved::default());
+}
+
+/// RED (Codex review of T-05-11b, P1) — **a removal deletes the password only once the file holds
+/// the record as `Removing`, and the record goes only after the delete**: a turn before the write
+/// lands deletes nothing; a refused write puts the record back as the file holds it and its row
+/// says so; a start that finds a record `Removing` deletes again, whether the password is still
+/// there or already gone.
+///
+/// MUTATION (plant b): run any errand but the delete for Remove — the password stays behind.
+/// MUTATION: delete at the press — the file names an account as kept whose password is gone.
+#[test]
+fn a_removal_deletes_the_password_only_once_the_file_holds_it() {
+    let connectors = TestConnectors::new();
+    let kept = record("m3");
+    connectors.keep_for(&kept);
+    let mut settings = ConnectorsV1 {
+        mail: vec![kept.clone()],
+        minted: 3,
+    };
+    let mut rows = ConnectorRows::default();
+    let file_before = settings.clone();
+    assert!(rows.press_remove(&mut settings, "m3"));
+    assert_eq!(
+        state_of(&settings, "m3"),
+        Some(MailAccountStateV1::Removing)
+    );
+    assert_eq!(
+        rows.line_of(&settings.mail[0]),
+        (Some(Text::MailNoteRemoving.text()), true)
+    );
+
+    // The write is on its way: nothing is deleted.
+    let moved = connectors.settle(&mut settings, &file_before, false, &mut rows);
+    assert_eq!(moved, Moved::default());
+    // The write was refused: the record is put back, and its row says the removal was refused.
+    let moved = connectors.settle(&mut settings, &file_before, true, &mut rows);
+    assert!(moved.records_changed);
+    assert_eq!(state_of(&settings, "m3"), Some(MailAccountStateV1::Kept));
+    assert_eq!(rows.notes["m3"], AccountNote::NotRemoved);
+    assert!(
+        connectors.lines.lock().unwrap().len() == 1,
+        "nothing was deleted"
+    );
+
+    // Pressed again, and the file holds `Removing`: the password goes, then the record.
+    assert!(rows.press_remove(&mut settings, "m3"));
+    let on_disk = settings.clone();
+    let moved = connectors.settle(&mut settings, &on_disk, false, &mut rows);
+    assert!(moved.records_changed);
+    assert!(settings.mail.is_empty());
+    assert!(rows.notes.is_empty());
+    assert_eq!(settings.minted, 3, "a number is never handed out again");
+    assert!(
+        !connectors.forget_answers_one_was_kept(&kept),
+        "the password was left behind"
+    );
+
+    // A start that finds the record still `Removing` (the record's removal never landed) deletes
+    // again — nothing is there now — and the record goes.
+    let mut removing = kept.clone();
+    removing.state = MailAccountStateV1::Removing;
+    let mut file = ConnectorsV1 {
+        mail: vec![removing],
+        minted: 3,
+    };
+    let on_disk = file.clone();
+    let moved = connectors.settle(&mut file, &on_disk, false, &mut ConnectorRows::default());
+    assert!(moved.records_changed && file.mail.is_empty(), "{file:?}");
+    let lines = connectors.lines.lock().unwrap().clone();
+    assert!(
+        lines.contains(&"mail: forget-password at the secret store: deleted".to_owned())
+            && lines
+                .contains(&"mail: forget-password at the secret store: none was kept".to_owned()),
+        "{lines:?}"
+    );
+}
+
+/// RED — **every answer moves the records and the rows as it says**: `NotKept` drops the add's
+/// record and says why; `NotRemoved` keeps the record as `Kept` and says so; a test's word lands
+/// only on the generation it ran on and only while the row is waiting for it.
 ///
 /// MUTATION: remove the record on `NotRemoved` — the record goes while its secret may be kept.
 #[test]
 fn a_record_follows_its_secret_in_and_out() {
     let mut connectors = ConnectorsV1::default();
-    let mut rows = ConnectorRows {
-        keeping: true,
-        ..ConnectorRows::default()
-    };
-    let adopted = adopt_connector_answer(&mut connectors, &mut rows, ConnectorAnswer::NotKept);
-    assert_eq!(adopted, Adopted::default());
-    assert!(connectors.mail.is_empty());
-    assert!(!rows.keeping && rows.keep_refused);
-
-    rows.keeping = true;
-    let adopted = adopt_connector_answer(
+    let mut rows = ConnectorRows::default();
+    rows.begin_add(
+        &mut connectors,
+        draft_record(&full_form(true), 1).unwrap(),
+        MailSecret::from_pasted(PASSWORD.to_owned()),
+        asking_window(),
+    );
+    rows.add.as_mut().unwrap().stage = AddStage::Keeping;
+    let moved = adopt_connector_answer(
         &mut connectors,
         &mut rows,
-        ConnectorAnswer::Kept(record("m3")),
+        ConnectorAnswer::NotKept {
+            id: "m1".to_owned(),
+        },
     );
-    assert_eq!(
-        adopted,
-        Adopted {
-            records_changed: true,
-            added: true,
-            asked_by: None,
-        }
-    );
-    assert_eq!(connectors.mail.len(), 1);
-    assert_eq!(connectors.minted, 3);
-    assert_eq!(next_account_number(&connectors), 4);
-    assert!(!rows.keeping && !rows.keep_refused);
+    assert!(moved.records_changed);
+    assert!(connectors.mail.is_empty());
+    assert!(!rows.add_is_out());
+    assert_eq!(rows.add_refused(), Some(AddRefusal::NotKept));
 
+    connectors.mail.push(record("m3"));
     rows.notes.insert("m3".to_owned(), AccountNote::Removing);
-    let adopted = adopt_connector_answer(
+    connectors.mail[0].state = MailAccountStateV1::Removing;
+    adopt_connector_answer(
         &mut connectors,
         &mut rows,
         ConnectorAnswer::NotRemoved {
             id: "m3".to_owned(),
         },
     );
-    assert_eq!(adopted, Adopted::default());
     assert_eq!(connectors.mail.len(), 1, "the record stays");
+    assert_eq!(connectors.mail[0].state, MailAccountStateV1::Kept);
     assert_eq!(rows.notes["m3"], AccountNote::NotRemoved);
     assert_eq!(
         AccountNote::NotRemoved.text(),
@@ -345,111 +648,84 @@ fn a_record_follows_its_secret_in_and_out() {
             "generation {generation}"
         );
     }
+}
 
-    let adopted = adopt_connector_answer(
+/// RED (Codex review of T-05-11b, P1) — **a worker that ends without answering leaves the record
+/// pending for the next start**: an errand whose worker panics answers `Lost` through the answer
+/// it owed; the add ends with its form saying it did not finish, the record keeps `Keeping`, and
+/// this run does not ask about it again. A door that refuses to start an errand owes nothing.
+///
+/// MUTATION: drop the `Owed` guard — a panicking worker answers nothing, and the add waits
+/// forever.
+#[test]
+fn a_worker_that_ends_without_answering_leaves_the_record_pending() {
+    let answers = Arc::new(Mutex::new(Vec::new()));
+    let owed = Owed {
+        answers: Arc::clone(&answers),
+        wake: Arc::new(|| {}),
+        id: Some("m1".to_owned()),
+    };
+    let worker = bt_platform::spawn_at_priority(
+        "connector-lost-test",
+        bt_platform::ThreadPriority::Normal,
+        move |_| {
+            let _owed = owed;
+            panic!("a worker that panics (planted by this test)");
+        },
+    )
+    .expect("a thread");
+    let _ = worker.join();
+    let queued = std::mem::take(&mut *answers.lock().unwrap());
+    assert!(
+        matches!(queued.as_slice(), [ConnectorAnswer::Lost { id }] if id == "m1"),
+        "{queued:?}"
+    );
+    drop(Owed {
+        answers: Arc::clone(&answers),
+        wake: Arc::new(|| {}),
+        id: Some("m2".to_owned()),
+    });
+    assert!(
+        answers.lock().unwrap().is_empty(),
+        "a refused start owes nothing"
+    );
+
+    let mut connectors = ConnectorsV1::default();
+    let mut rows = ConnectorRows::default();
+    rows.begin_add(
+        &mut connectors,
+        draft_record(&full_form(true), 1).unwrap(),
+        MailSecret::from_pasted(PASSWORD.to_owned()),
+        asking_window(),
+    );
+    rows.add.as_mut().unwrap().stage = AddStage::Keeping;
+    let moved = adopt_connector_answer(
         &mut connectors,
         &mut rows,
-        ConnectorAnswer::Removed {
-            id: "m3".to_owned(),
+        ConnectorAnswer::Lost {
+            id: "m1".to_owned(),
         },
     );
-    assert!(adopted.records_changed);
-    assert!(connectors.mail.is_empty());
-    assert!(rows.notes.is_empty());
-    assert_eq!(connectors.minted, 3, "a number is never handed out again");
-}
-
-/// RED — **Add keeps the pasted password under the key the door fetches by, and nothing of it
-/// reaches the record, `settings.json` or a log line.** The record comes back only after the
-/// store answered.
-///
-/// MUTATION (plant a): write the password into the record's login, or into the errand's line —
-/// the record's JSON or the lines carry it.
-#[test]
-fn add_keeps_the_password_in_the_store_and_nowhere_else() {
-    let connectors = TestConnectors::new();
-    let mut settings = bt_persist::SettingsV1::default();
-    let number = next_account_number(&settings.connectors);
-    let added = draft_record(&full_form(true), number).unwrap();
-    connectors
-        .door
-        .begin_keep(added.clone(), MailSecret::from_pasted(PASSWORD.to_owned()))
-        .expect("the door starts the errand");
-    let answer = connectors.next_answer();
-    assert!(
-        matches!(&answer, ConnectorAnswer::Kept(kept) if *kept == added),
-        "{answer:?}"
-    );
-    let mut rows = ConnectorRows {
-        keeping: true,
-        ..ConnectorRows::default()
-    };
-    let adopted = adopt_connector_answer(&mut settings.connectors, &mut rows, answer);
-    assert!(adopted.added);
-
-    let written = serde_json::to_string_pretty(&settings).expect("settings serialise");
-    assert!(written.contains("\"connectors\""), "{written}");
-    assert!(written.contains("imap.example.com"), "{written}");
-    assert!(
-        !written.contains(PASSWORD),
-        "the password is in settings.json"
-    );
-    let lines = connectors.lines.lock().unwrap().clone();
+    assert!(!moved.records_changed);
     assert_eq!(
-        lines,
-        vec!["mail: keep-password at the secret store: kept".to_owned()]
+        state_of(&connectors, "m1"),
+        Some(MailAccountStateV1::Keeping)
     );
-    for line in &lines {
-        assert!(!line.contains(PASSWORD), "{line}");
-    }
-    assert!(
-        connectors.forget_answers_one_was_kept(&settings.connectors.mail[0]),
-        "the password is kept under the key the door fetches by"
-    );
-}
-
-/// RED — **Remove deletes the secret before the record goes**: the answer that lets the record
-/// go comes after the store's delete, and nothing is kept under the account's key after it.
-///
-/// MUTATION (plant b): run any errand but the delete for Remove — the password stays behind.
-#[test]
-fn remove_deletes_the_secret_before_the_record_goes() {
-    let connectors = TestConnectors::new();
-    let mut settings = bt_persist::SettingsV1::default();
-    let added = draft_record(&full_form(true), 1).unwrap();
-    connectors
-        .door
-        .begin_keep(added, MailSecret::from_pasted(PASSWORD.to_owned()))
-        .unwrap();
-    let mut rows = ConnectorRows::default();
-    adopt_connector_answer(
-        &mut settings.connectors,
-        &mut rows,
-        connectors.next_answer(),
-    );
-    let kept = settings.connectors.mail[0].clone();
-
-    connectors.door.begin_remove(&kept).unwrap();
-    let answer = connectors.next_answer();
-    assert!(
-        matches!(&answer, ConnectorAnswer::Removed { id } if *id == kept.id),
-        "{answer:?}"
-    );
-    adopt_connector_answer(&mut settings.connectors, &mut rows, answer);
-    assert!(settings.connectors.mail.is_empty());
-    assert!(
-        !connectors.forget_answers_one_was_kept(&kept),
-        "the password was left behind"
-    );
-    let lines = connectors.lines.lock().unwrap().clone();
+    assert!(!rows.add_is_out());
+    assert_eq!(rows.add_refused(), Some(AddRefusal::Unfinished));
     assert_eq!(
-        lines[1], "mail: forget-password at the secret store: deleted",
-        "{lines:?}"
+        rows.line_of(&connectors.mail[0]),
+        (Some(Text::MailNoteUnfinished.text()), false)
     );
+    let doors = TestConnectors::new();
+    let on_disk = connectors.clone();
+    let moved = advance_connectors(&mut connectors, &on_disk, false, &mut rows, &doors.door);
+    assert_eq!(moved, Moved::default(), "this run does not ask again");
+    assert!(doors.lines.lock().unwrap().is_empty());
 }
 
-/// RED — **Test against a server nobody runs says Unreachable**, one of the four words, through
-/// the door's own connect errand.
+/// RED — **Test runs only on an account whose password is kept**, and against a server nobody
+/// runs says Unreachable, one of the four words, through the door's own connect errand.
 #[test]
 fn test_against_no_server_says_unreachable() {
     let connectors = TestConnectors::new();
@@ -457,15 +733,20 @@ fn test_against_no_server_says_unreachable() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a loopback listener");
         listener.local_addr().unwrap().port()
     };
-    let mut added = draft_record(&full_form(true), 1).unwrap();
+    let mut added = record("m1");
     added.imap.host = "127.0.0.1".to_owned();
     added.imap.port = port;
-    connectors
-        .door
-        .begin_keep(added.clone(), MailSecret::from_pasted(PASSWORD.to_owned()))
-        .unwrap();
-    let _ = connectors.next_answer();
-    connectors.door.begin_test(&added).unwrap();
+    connectors.keep_for(&added);
+    let mut rows = ConnectorRows::default();
+    let mut pending = added.clone();
+    pending.state = MailAccountStateV1::NotKept;
+    rows.press_test(&connectors.door, &pending);
+    assert!(
+        rows.notes.is_empty(),
+        "no test of an account with no password kept"
+    );
+    rows.press_test(&connectors.door, &added);
+    assert_eq!(rows.notes["m1"], AccountNote::Testing);
     let answer = connectors.next_answer();
     assert!(
         matches!(

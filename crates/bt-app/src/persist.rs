@@ -3480,6 +3480,19 @@ impl SettingsStore {
         settings.language
     }
 
+    /// **The mail accounts `settings.json` in `directory` names**, read as
+    /// [`Self::peek_language`] reads the language — read-only, nobody asked — for the uninstall's
+    /// notice, which names each account whose app password the person may want to revoke at the
+    /// provider before the data folder goes (0.5.0 T-05-CONNECTOR-ACCOUNTS; MCN revision (l) §9).
+    /// None on every failure.
+    pub(crate) fn peek_mail_accounts(directory: &Path) -> Vec<bt_persist::MailAccountV1> {
+        let (settings, _) = read_settings_keeping(
+            &settings_write_path(directory, SETTINGS_FILE_NAME),
+            bt_persist::Keeping::Owed,
+        );
+        settings.connectors.mail
+    }
+
     /// Take the sentence this store owes the reader — [`SessionStore::take_fault`]
     /// and every other store's, one file over.
     pub fn take_fault(&mut self) -> Option<String> {
@@ -3527,6 +3540,25 @@ impl SettingsStore {
     #[cfg(test)]
     pub(crate) fn lane(&self) -> &StorageLane {
         self.document.lane()
+    }
+
+    /// **What `settings.json` is known to hold** — what was read, or what the last write that
+    /// landed wrote — as against [`Self::loaded`], what is in force. Settings ▸ Connectors moves an
+    /// account's secret only once this holds the record's state before the step (0.5.0
+    /// T-05-CONNECTOR-ACCOUNTS, Codex review P1).
+    pub(crate) fn on_disk(&self) -> &SettingsV1 {
+        &self.document.revision().document
+    }
+
+    /// **Whether the last write of `settings.json` was refused**, until the next one is sent.
+    pub(crate) fn write_refused(&self) -> bool {
+        self.document.write_refused()
+    }
+
+    /// **Whether this process writes `settings.json`**: a second launch over the same data
+    /// folder does not, and what it stores never reaches the file.
+    pub(crate) fn writes_the_file(&self) -> bool {
+        self.document.writes_the_file()
     }
 
     /// What `settings.json` is known to hold.

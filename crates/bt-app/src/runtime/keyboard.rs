@@ -2482,7 +2482,7 @@ impl<B: Backend> Runtime<'_, B> {
                 // an ordinary insert, written through as a typed character is
                 // (T-SETTINGS-FIELDS-IME-POSITION).
                 ImeOwner::SettingsField => {
-                    self.settings_field_ime(&event)?;
+                    self.settings_field_ime(event)?;
                     return Ok(());
                 }
                 ImeOwner::Shell => {}
@@ -2743,12 +2743,14 @@ impl<B: Backend> Runtime<'_, B> {
                 let Some(text) = event.text.as_ref() else {
                     return Ok(false);
                 };
-                let text: String = text.chars().filter(|glyph| !glyph.is_control()).collect();
+                // Overwritten once the field has it: the field may be the mail form's password
+                // (0.5.0 T-05-CONNECTOR-ACCOUNTS).
+                let mut text: String = text.chars().filter(|glyph| !glyph.is_control()).collect();
                 if text.is_empty() {
                     return Ok(false);
                 }
-                field.insert(&text);
-                edited = true;
+                edited = field.insert(&text);
+                text_field::wipe_string(&mut text);
             }
             // A chord this field has no verb for. Swallowed, as every key is
             // while the caret is in a field of this dialog.

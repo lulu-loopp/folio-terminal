@@ -1649,6 +1649,16 @@ impl<T: StoredDocument> DocumentState<T> {
         &self.revision
     }
 
+    /// **Whether the last write was refused**, until the next write is sent.
+    pub(crate) fn write_refused(&self) -> bool {
+        self.refusal.is_some()
+    }
+
+    /// Whether this process writes the file (§6).
+    pub(crate) fn writes_the_file(&self) -> bool {
+        self.writer_of_record
+    }
+
     /// The version of [`Self::desired`].
     #[cfg(test)]
     pub(crate) fn version(&self) -> u64 {

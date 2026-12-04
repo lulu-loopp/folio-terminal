@@ -3589,6 +3589,20 @@ text_entries! {
     MailRefusalMissing,
     /// A server row's line while it is not host:port.
     MailRefusalHostPort,
+    /// The address row's line while it is not a mail address.
+    MailRefusalAddress,
+    /// The password row's line when settings.json could not take the new account.
+    MailAddNotWritten,
+    /// The password row's line when every account number has been handed out.
+    MailAddNoNumber,
+    /// An account's line while the secret store is asked about an add a start found unfinished.
+    MailNoteChecking,
+    /// An account's line when an unfinished add turned out to have kept no password.
+    MailNoteNotKept,
+    /// An account's line, or the password row's, when an errand's worker ended without an answer.
+    MailNoteUnfinished,
+    /// The uninstall line under a mail account: its app password outlives Folio at the provider.
+    CleanupMailRevoke,
     /// The TLS picker: TLS from the first byte. A protocol name, the same in both columns.
     MailOptionTls,
     /// The TLS picker: STARTTLS after the greeting. A protocol name, the same in both columns.
@@ -7156,6 +7170,42 @@ impl Text {
             Self::MailRefusalHostPort => {
                 pick(lang, "Write it as host:port.", "Write it as host:port.")
             }
+            // zh: pending T-05-CONNECTOR-ACCOUNTS
+            Self::MailRefusalAddress => {
+                pick(lang, "Write it as name@domain.", "Write it as name@domain.")
+            }
+            // zh: pending T-05-CONNECTOR-ACCOUNTS
+            Self::MailAddNotWritten => pick(
+                lang,
+                "Settings could not be saved. Nothing was added.",
+                "Settings could not be saved. Nothing was added.",
+            ),
+            // zh: pending T-05-CONNECTOR-ACCOUNTS
+            Self::MailAddNoNumber => pick(
+                lang,
+                "No more accounts can be added.",
+                "No more accounts can be added.",
+            ),
+            // zh: pending T-05-CONNECTOR-ACCOUNTS
+            Self::MailNoteChecking => pick(lang, "Checking…", "Checking…"),
+            // zh: pending T-05-CONNECTOR-ACCOUNTS
+            Self::MailNoteNotKept => pick(
+                lang,
+                "No app password is kept. Remove the account and add it again.",
+                "No app password is kept. Remove the account and add it again.",
+            ),
+            // zh: pending T-05-CONNECTOR-ACCOUNTS
+            Self::MailNoteUnfinished => pick(
+                lang,
+                "Did not finish. Folio checks again at its next start.",
+                "Did not finish. Folio checks again at its next start.",
+            ),
+            // zh: pending T-05-CONNECTOR-ACCOUNTS
+            Self::CleanupMailRevoke => pick(
+                lang,
+                "Its app password still works at the provider until you revoke it there.",
+                "Its app password still works at the provider until you revoke it there.",
+            ),
             Self::MailOptionTls => pick(lang, "TLS", "TLS"),
             Self::MailOptionStartTls => pick(lang, "STARTTLS", "STARTTLS"),
             Self::UpdateCardRestartMissed => {
@@ -7510,6 +7560,27 @@ impl Text {
             (Text::MailRefusalHostPort, Windows),
             (Text::MailRefusalHostPort, MacOs),
             (Text::MailRefusalHostPort, OtherUnix),
+            (Text::MailRefusalAddress, Windows),
+            (Text::MailRefusalAddress, MacOs),
+            (Text::MailRefusalAddress, OtherUnix),
+            (Text::MailAddNotWritten, Windows),
+            (Text::MailAddNotWritten, MacOs),
+            (Text::MailAddNotWritten, OtherUnix),
+            (Text::MailAddNoNumber, Windows),
+            (Text::MailAddNoNumber, MacOs),
+            (Text::MailAddNoNumber, OtherUnix),
+            (Text::MailNoteChecking, Windows),
+            (Text::MailNoteChecking, MacOs),
+            (Text::MailNoteChecking, OtherUnix),
+            (Text::MailNoteNotKept, Windows),
+            (Text::MailNoteNotKept, MacOs),
+            (Text::MailNoteNotKept, OtherUnix),
+            (Text::MailNoteUnfinished, Windows),
+            (Text::MailNoteUnfinished, MacOs),
+            (Text::MailNoteUnfinished, OtherUnix),
+            (Text::CleanupMailRevoke, Windows),
+            (Text::CleanupMailRevoke, MacOs),
+            (Text::CleanupMailRevoke, OtherUnix),
         ]
     };
 }

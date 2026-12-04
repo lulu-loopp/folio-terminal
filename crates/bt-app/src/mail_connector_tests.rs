@@ -398,6 +398,8 @@ mod against_loopback_servers {
     struct Peer {
         session: TestSession,
         buffer: Vec<u8>,
+        /// Every line the client ended with a bare line feed rather than `CRLF`.
+        bare: Vec<String>,
     }
 
     impl Peer {
@@ -405,6 +407,7 @@ mod against_loopback_servers {
             Self {
                 session,
                 buffer: Vec::new(),
+                bare: Vec::new(),
             }
         }
 
@@ -426,7 +429,11 @@ mod against_loopback_servers {
                 if let Some(end) = self.buffer.iter().position(|byte| *byte == b'\n') {
                     let line: Vec<u8> = self.buffer.drain(..=end).collect();
                     let text = String::from_utf8_lossy(&line);
-                    return Some(text.trim_end_matches(['\r', '\n']).to_owned());
+                    let text = text.trim_end_matches(['\r', '\n']).to_owned();
+                    if !line.ends_with(b"\r\n") {
+                        self.bare.push(text.clone());
+                    }
+                    return Some(text);
                 }
                 if !self.more() {
                     return None;
@@ -554,6 +561,8 @@ mod against_loopback_servers {
     struct Heard {
         clear: Vec<String>,
         secured: Vec<String>,
+        /// The secured lines the client ended with a bare line feed (SMTP's server only).
+        bare: Vec<String>,
         appended: Vec<Vec<u8>>,
         message: Vec<u8>,
     }
@@ -794,6 +803,7 @@ mod against_loopback_servers {
                 return heard;
             };
             heard.secured.push(line.clone());
+            heard.bare.append(&mut peer.bare);
             let upper = line.to_ascii_uppercase();
             let login_reply = |refuse: &Option<String>| match refuse {
                 Some(words) => format!("535 5.7.8 {words}\r\n"),
@@ -1928,6 +1938,13 @@ mod against_loopback_servers {
         let secured = &sent[0].secured;
         assert!(secured[1].starts_with("AUTH PLAIN "), "{secured:?}");
         assert_eq!(secured.last().map(String::as_str), Some("QUIT"));
+        // MUTATION: send `QUIT` with a bare line feed — a strict server waits for the `CRLF`
+        // until the deadline, and this list names it.
+        assert!(
+            sent[0].bare.is_empty(),
+            "every line ends in CRLF: {:?}",
+            sent[0].bare
+        );
         assert!(!secured.iter().any(|line| line.starts_with("MAIL FROM")));
         let read = heard_by(imap);
         let secured = &read[0].secured;

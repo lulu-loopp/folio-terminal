@@ -177,7 +177,10 @@ pub(crate) enum Ask {
 }
 
 /// **What the clipboard answered**, for the ask it answers.
-#[derive(Clone, Debug, Eq, PartialEq)]
+///
+/// Its `Debug` says how long a text is and never what it says (Codex review of T-05-11b, P1):
+/// the text may be a password on its way into the mail form.
+#[derive(Clone, Eq, PartialEq)]
 pub(crate) enum Reply {
     Text(String),
     /// What a terminal paste reads, and the clipboard's own count of its changes at the read
@@ -188,6 +191,20 @@ pub(crate) enum Reply {
         payload: ClipboardPayload,
     },
     Written,
+}
+
+impl std::fmt::Debug for Reply {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Text(text) => write!(f, "Text(<{} bytes>)", text.len()),
+            Self::Payload { sequence, payload } => f
+                .debug_struct("Payload")
+                .field("sequence", sequence)
+                .field("payload", payload)
+                .finish(),
+            Self::Written => f.write_str("Written"),
+        }
+    }
 }
 
 /// How one request ended: the clipboard's answer when it was done; the door's refusal, in its own
@@ -1335,5 +1352,13 @@ mod tests {
             ),
             "{serve}"
         );
+    }
+
+    /// RED (Codex review of T-05-11b, P1) — **a clipboard reply's `Debug` says how long its text
+    /// is and never what it says**: the text may be a password on its way into the mail form.
+    #[test]
+    fn a_replys_debug_never_says_its_text() {
+        let said = format!("{:?}", Reply::Text("zqxw plnt pass word".to_owned()));
+        assert_eq!(said, "Text(<19 bytes>)");
     }
 }

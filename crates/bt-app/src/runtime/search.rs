@@ -844,7 +844,9 @@ impl<B: Backend> Runtime<'_, B> {
                 }
                 return Ok(());
             }
-            Ime::Commit(text) => self.window.search.field_mut().insert(&text),
+            Ime::Commit(text) => {
+                self.window.search.field_mut().insert(&text);
+            }
             Ime::Enabled | Ime::Disabled => return Ok(()),
         }
         self.window.search_revision = self.window.search_revision.wrapping_add(1);

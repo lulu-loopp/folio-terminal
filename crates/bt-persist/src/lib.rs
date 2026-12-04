@@ -113,9 +113,10 @@ pub use settings::{
     DEFAULT_QUAKE_TOP_GAP, DEFAULT_QUAKE_WIDTH, DEFAULT_SCROLLBACK_LINES,
     DEFAULT_TERMINAL_FONT_FAMILY, DEFAULT_TERMINAL_FONT_SIZE, FirstHideToastV1, FirstRunCardV1,
     LanguageV1, LaunchOpensV1, MAXIMUM_QUAKE_TOP_GAP, MINIMUM_BACKGROUND_OPACITY,
-    MINIMUM_QUAKE_HEIGHT, MINIMUM_QUAKE_WIDTH, MailAccountV1, MailSecurityV1, MailServerV1,
-    MinimumContrastV1, QuakeRestoreV1, SETTINGS_SCHEMA_VERSION, SearchEngineV1, SettingsV1,
-    SplitDirectionV1, ThemeModeV1, WebColorSchemeV1, WebPagesUsedV1,
+    MINIMUM_QUAKE_HEIGHT, MINIMUM_QUAKE_WIDTH, MailAccountStateV1, MailAccountV1, MailSecurityV1,
+    MailServerV1, MinimumContrastV1, QuakeRestoreV1, SETTINGS_SCHEMA_VERSION, SearchEngineV1,
+    SettingsV1, SplitDirectionV1, ThemeModeV1, WebColorSchemeV1, WebPagesUsedV1, is_mail_address,
+    is_mail_host, mail_account_number,
 };
 pub use update::{UPDATE_CHECK_SCHEMA_VERSION, UpdateCheckV1};
 pub use write_tracker::{WriteAlertAction, WriteFailureTracker};

@@ -96,6 +96,7 @@ fn settings_write_then_read_round_trips_a_non_default_value() {
                     port: 587,
                     security: bt_persist::MailSecurityV1::StartTls,
                 },
+                state: bt_persist::MailAccountStateV1::Kept,
             }],
             minted: 1,
         },

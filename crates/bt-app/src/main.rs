@@ -50624,7 +50624,10 @@ impl<B: Backend> FolioApp<B> {
             app.session_store.take_receipts();
         }
         self.answer_storage().1?;
-        self.take_the_documents_answers()
+        self.take_the_documents_answers()?;
+        // A write of `settings.json` answered: the Connectors page's accounts move on what the
+        // file now holds (0.5.0 T-05-CONNECTOR-ACCOUNTS, Codex review P1).
+        self.answer_connectors()
     }
 
     /// **What the storage worker answered the four documents, said by the first standing
@@ -50921,34 +50924,24 @@ impl<B: Backend> FolioApp<B> {
         })
     }
 
-    /// **The Connectors page's answers adopted** (0.5.0 T-05-CONNECTOR-ACCOUNTS): every queued
-    /// answer into the records and the rows, `settings.json` written when a record came or went,
-    /// the form that asked for an added account closed, and every window redrawn. Reads nothing
-    /// of the machine: the answers are the workers'.
+    /// **A turn of the Connectors page** (0.5.0 T-05-CONNECTOR-ACCOUNTS,
+    /// `connector_accounts::connectors_turn`): every queued answer adopted into the records and
+    /// the rows, every account moved on what `settings.json` is known to hold, the records stored
+    /// when they changed, the form whose add ended in an account the file holds closed, and the
+    /// windows redrawn when the page shows anything new. Run when an errand answers, when the
+    /// storage worker answers a write, and once at the start. Reads nothing of the machine: the
+    /// answers are the workers', the file's state the store's.
     fn answer_connectors(&mut self) -> Result<()> {
         let Some(app) = self.app.as_mut() else {
             return Ok(());
         };
-        let Some(door) = connector_accounts::connector_door() else {
+        let turned =
+            connector_accounts::connectors_turn(&mut app.settings_store, &mut app.connector_rows);
+        if !turned.redraw {
             return Ok(());
-        };
-        let mut settings = app.settings_store.loaded().clone();
-        let mut records_changed = false;
-        let mut asked_by = None;
-        for answer in door.take_answers() {
-            let one = connector_accounts::adopt_connector_answer(
-                &mut settings.connectors,
-                &mut app.connector_rows,
-                answer,
-            );
-            records_changed |= one.records_changed;
-            asked_by = asked_by.or(one.asked_by);
-        }
-        if records_changed {
-            app.settings_store.store(settings);
         }
         self.for_each_window(|runtime| {
-            if asked_by == Some(runtime.window_id()) {
+            if turned.form_done == Some(runtime.window_id()) {
                 runtime.window.settings.close_mail_form();
             }
             if runtime.refresh_chrome() {
@@ -53811,6 +53804,10 @@ impl ApplicationHandler<AppEvent> for FolioApp {
                 let id = window.window.id();
                 self.app = Some(app);
                 self.windows.insert(id, window);
+                // **And the Connectors page's accounts settled once** (0.5.0
+                // T-05-CONNECTOR-ACCOUNTS, Codex review P1): an add or a removal a run before did
+                // not finish is moved on from what the start read, on the loop's next turn.
+                let _ = self.proxy.send_event(AppEvent::ConnectorAnswered);
                 // **And the close witness keeps its closes for it from now on** (0.4.10 plan row 103,
                 // review P2-3 and N9): after the constructor's last fallible step and after the insert,
                 // so a window that never joined the registry is never watched, and no close is kept for

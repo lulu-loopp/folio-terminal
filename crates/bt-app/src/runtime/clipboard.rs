@@ -875,11 +875,19 @@ impl<B: Backend> Runtime<'_, B> {
                 | Terminal::Joined { .. } => Ok(()),
             },
             PasteInto::Field(field) => match ended {
-                Terminal::Done(Reply::Text(text))
+                // The clipboard's text is overwritten once the field has it: the field may be the
+                // mail form's password (0.5.0 T-05-CONNECTOR-ACCOUNTS).
+                Terminal::Done(Reply::Text(mut text))
                     if menubar::paste_seat(self.clipboard_focus())
                         == menubar::ClipboardSeat::Field(field) =>
                 {
-                    self.apply_clipboard_text_to_field(field, &text)
+                    let applied = self.apply_clipboard_text_to_field(field, &text);
+                    text_field::wipe_string(&mut text);
+                    applied
+                }
+                Terminal::Done(Reply::Text(mut text)) => {
+                    text_field::wipe_string(&mut text);
+                    Ok(())
                 }
                 _ => Ok(()),
             },

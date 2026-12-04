@@ -965,6 +965,7 @@ mod tests {
                 port: 587,
                 security: bt_persist::MailSecurityV1::StartTls,
             },
+            state: bt_persist::MailAccountStateV1::Kept,
         });
         let plan = plan_settings(&current, &imported, bt_platform::HostPlatform::Windows);
         assert!(

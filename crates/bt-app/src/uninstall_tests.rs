@@ -4730,6 +4730,7 @@ fn the_connector_secrets_go_on_every_uninstall_purge_or_not() {
             if remover == Remover::Secrets {
                 secret_entries(
                     Lang::English,
+                    &[],
                     Ok(SecretsCleared {
                         items: vec![("mail:m1".to_owned(), Ok(()))],
                         left: Vec::new(),
@@ -4775,6 +4776,7 @@ fn the_secrets_row_says_each_secret_by_its_key() {
     };
     let refused = secret_entries(
         Lang::English,
+        &[],
         Ok(SecretsCleared {
             items: vec![(
                 mail.to_string(),
@@ -4798,11 +4800,16 @@ fn the_secrets_row_says_each_secret_by_its_key() {
     );
     assert!(said[1].contains("notes.txt"), "{said:?}");
     assert_eq!(
-        lines(secret_entries(Lang::English, Ok(SecretsCleared::default()))),
+        lines(secret_entries(
+            Lang::English,
+            &[],
+            Ok(SecretsCleared::default())
+        )),
         ["Connector secrets (per-account): not present\n"]
     );
     let unreadable = secret_entries(
         Lang::English,
+        &[],
         Err(SecretError::Refused {
             key: None,
             step: SecretStep::Clear,
@@ -4811,6 +4818,72 @@ fn the_secrets_row_says_each_secret_by_its_key() {
     );
     assert_eq!(unreadable.len(), 1);
     assert!(matches!(unreadable[0].fate, Fate::Refused(_)));
+}
+
+/// RED (0.5.0 T-05-CONNECTOR-ACCOUNTS; MCN revision (l) §9; Codex review of T-05-11b, P2) —
+/// **the uninstall names each mail account whose app password the person may want to revoke**:
+/// the accounts are read from the data folder's `settings.json` before the row runs, the cleared
+/// secret's line names its account's address and server, and one line per account — a password
+/// the store held or not — says the password still works at the provider until it is revoked
+/// there. No line carries a password.
+///
+/// MUTATION: read the accounts after the folder is cleared, or name only the store's key — no
+/// address or server is said.
+#[test]
+fn the_uninstall_names_each_mail_account_to_revoke() {
+    use bt_platform::secret_store::SecretsCleared;
+    let (root, scope) = sandbox("secrets-mail-accounts");
+    fs::create_dir_all(&scope.data[0]).unwrap();
+    let account = |id: &str, address: &str, host: &str| bt_persist::MailAccountV1 {
+        id: id.to_owned(),
+        generation: 1,
+        name: address.to_owned(),
+        address: address.to_owned(),
+        login: address.to_owned(),
+        imap: bt_persist::MailServerV1 {
+            host: host.to_owned(),
+            port: 993,
+            security: bt_persist::MailSecurityV1::Implicit,
+        },
+        smtp: bt_persist::MailServerV1 {
+            host: host.replace("imap", "smtp"),
+            port: 465,
+            security: bt_persist::MailSecurityV1::Implicit,
+        },
+        state: bt_persist::MailAccountStateV1::Kept,
+    };
+    let mut settings = bt_persist::SettingsV1::default();
+    settings.connectors.mail = vec![
+        account("m1", "someone@example.com", "imap.example.com"),
+        account("m2", "other@example.org", "imap.example.org"),
+    ];
+    settings.connectors.minted = 2;
+    bt_persist::write_settings_atomic(&scope.data[0].join("settings.json"), &settings).unwrap();
+    let accounts = crate::persist::SettingsStore::peek_mail_accounts(&scope.data[0]);
+    assert_eq!(accounts, settings.connectors.mail);
+    let said: Vec<String> = secret_entries(
+        Lang::English,
+        &accounts,
+        Ok(SecretsCleared {
+            items: vec![("mail:m1".to_owned(), Ok(()))],
+            left: Vec::new(),
+        }),
+    )
+    .iter()
+    .map(|entry| entry.line(Lang::English))
+    .collect();
+    let revoke = Text::CleanupMailRevoke.in_lang(Lang::English);
+    let line =
+        |name: &str, said: &str| format!("Connector secrets (per-account): {name}: {said}\n");
+    assert_eq!(
+        said,
+        [
+            line("mail:m1 someone@example.com (imap.example.com)", "removed"),
+            line("someone@example.com (imap.example.com)", revoke),
+            line("other@example.org (imap.example.org)", revoke),
+        ]
+    );
+    let _ = fs::remove_dir_all(root);
 }
 
 /// RED (0.5.0 ticket T-05-SECRET-STORE) — **the uninstall's log names each secret and never its

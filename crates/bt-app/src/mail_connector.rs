@@ -183,7 +183,11 @@ impl Drop for MailSecret {
         // the write is not dropped as one nobody reads. A courtesy to the memory, not a
         // boundary: this crate has no `unsafe` for a volatile write, and a copy the system
         // made while sending is out of its reach.
-        self.0.fill(0);
+        // The whole allocation, its spare room included: a pasted password arrives in the
+        // buffer a masked field held, which is larger than the password.
+        let room = self.0.capacity();
+        self.0.clear();
+        self.0.resize(room, 0);
         std::hint::black_box(&self.0);
     }
 }
@@ -318,6 +322,10 @@ pub(crate) enum MailErrand {
     },
     /// **Delete the password kept under the account's key**: the account is being removed.
     ForgetPassword,
+    /// **Whether a password is kept under the account's key**, read from the store's list of
+    /// keys and never fetched: an add a start found unfinished is settled by it (Codex review
+    /// of T-05-11b, P1).
+    HasPassword,
     /// **Log in to both servers and leave** (0.5.0 T-05-CONNECTOR-ACCOUNTS): the incoming one,
     /// then the outgoing one, each on the road every other errand takes to its login.
     Connect,
@@ -333,6 +341,7 @@ impl MailErrand {
             Self::Send { .. } => "send",
             Self::KeepPassword { .. } => "keep-password",
             Self::ForgetPassword => "forget-password",
+            Self::HasPassword => "has-password",
             Self::Connect => "connect",
         }
     }
@@ -356,6 +365,8 @@ pub(crate) enum MailAnswer {
     PasswordKept,
     /// No app password is kept under the account's key any more; `true` when one was there.
     PasswordForgotten(bool),
+    /// Whether an app password is kept under the account's key.
+    PasswordThere(bool),
     /// Both servers took the login.
     Connected,
 }
@@ -678,9 +689,9 @@ impl MailErrands {
                 let word = errand.errand_word();
                 let host = match errand {
                     MailErrand::Send { .. } => account.smtp.host.clone(),
-                    MailErrand::KeepPassword { .. } | MailErrand::ForgetPassword => {
-                        "the secret store".to_owned()
-                    }
+                    MailErrand::KeepPassword { .. }
+                    | MailErrand::ForgetPassword
+                    | MailErrand::HasPassword => "the secret store".to_owned(),
                     _ => account.imap.host.clone(),
                 };
                 let outcome = run_mail_errand(worker, &road, &secrets, &account, errand);
@@ -720,6 +731,10 @@ fn run_mail_errand(
         MailErrand::ForgetPassword => secrets
             .delete_secret(worker, &account.password_key)
             .map(MailAnswer::PasswordForgotten)
+            .map_err(MailError::SecretStore),
+        MailErrand::HasPassword => secrets
+            .secret_keys(worker)
+            .map(|keys| MailAnswer::PasswordThere(keys.contains(&account.password_key)))
             .map_err(MailError::SecretStore),
         MailErrand::Connect => {
             let (credentials, redactor) = session()?;
@@ -799,6 +814,8 @@ fn outcome_line(word: &str, host: &str, outcome: &Result<MailAnswer, MailError>)
         Ok(MailAnswer::PasswordKept) => "kept".to_owned(),
         Ok(MailAnswer::PasswordForgotten(true)) => "deleted".to_owned(),
         Ok(MailAnswer::PasswordForgotten(false)) => "none was kept".to_owned(),
+        Ok(MailAnswer::PasswordThere(true)) => "one is kept".to_owned(),
+        Ok(MailAnswer::PasswordThere(false)) => "none is kept".to_owned(),
         Ok(MailAnswer::Connected) => "connected".to_owned(),
         Err(error) => format!("failed: {}", error.outcome_word()),
     };

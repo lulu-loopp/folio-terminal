@@ -322,12 +322,7 @@ pub(crate) fn check_smtp_login(
     redactor: &Redactor,
 ) -> Result<(), MailError> {
     let mut secured = open_smtp_session(worker, road, credentials, redactor)?;
-    let _ = smtp_command(
-        &mut Wire::Secured(&mut secured),
-        "QUIT",
-        b"QUIT
-",
-    );
+    let _ = smtp_command(&mut Wire::Secured(&mut secured), "QUIT", b"QUIT\r\n");
     secured.close_secured();
     Ok(())
 }

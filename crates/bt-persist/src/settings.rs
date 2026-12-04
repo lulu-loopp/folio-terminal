@@ -632,7 +632,8 @@ pub const DEFAULT_FOCUS_CARD_HEIGHT: u32 = 160;
 ///   "first_hide_toast": "NotShown" | "Shown",
 ///   "connectors": { "mail": [ { "id": "m1", "generation": 1, "name": "…", "address": "…",
 ///                               "login": "…", "imap": { "host": "…", "port": 993,
-///                               "security": "Implicit" | "StartTls" }, "smtp": { … } } ],
+///                               "security": "Implicit" | "StartTls" }, "smtp": { … },
+///                               "state": "Kept" | "Keeping" | "NotKept" | "Removing" } ],
 ///                   "minted": 1 }
 /// }
 /// ```
@@ -1731,7 +1732,14 @@ pub enum FirstHideToastV1 {
 /// **Records, never secrets.** An account's app password is kept in the system's secret store
 /// (`bt_platform::secret_store`) under the key `mail:<id>`; this document holds what is needed to
 /// find it and to reach the servers, and nothing an agent could log in with.
+///
+/// **Read through [`ConnectorsV1::accepted`]** (Codex review of T-05-11b, P2): every document this
+/// build reads — the start's, a re-read, a merge's, an import's — goes through serde, and serde
+/// builds this type only from what it accepts. A record that is not well formed
+/// ([`MailAccountV1::is_well_formed`]) or repeats an id is dropped, and `minted` is raised past
+/// every number a record of the file carries, so a number is never handed out a second time.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "ConnectorsRead")]
 pub struct ConnectorsV1 {
     /// The mail accounts, in the order they were added.
     #[serde(default)]
@@ -1741,6 +1749,117 @@ pub struct ConnectorsV1 {
     /// (a grant names an account by its id, MCN §5).
     #[serde(default)]
     pub minted: u64,
+}
+
+/// [`ConnectorsV1`] as a file says it, before [`ConnectorsV1::accepted`].
+#[derive(Deserialize)]
+struct ConnectorsRead {
+    #[serde(default)]
+    mail: Vec<MailAccountV1>,
+    #[serde(default)]
+    minted: u64,
+}
+
+impl From<ConnectorsRead> for ConnectorsV1 {
+    fn from(read: ConnectorsRead) -> Self {
+        Self {
+            mail: read.mail,
+            minted: read.minted,
+        }
+        .accepted()
+    }
+}
+
+impl ConnectorsV1 {
+    /// **The accounts this build accepts**: `minted` raised to the highest number any record
+    /// carries, the records kept and dropped alike, and then every record dropped that is not well
+    /// formed or repeats an earlier record's id.
+    #[must_use]
+    pub fn accepted(mut self) -> Self {
+        let highest = self
+            .mail
+            .iter()
+            .filter_map(|record| mail_account_number(&record.id))
+            .max()
+            .unwrap_or(0);
+        self.minted = self.minted.max(highest);
+        let mut seen = std::collections::BTreeSet::new();
+        self.mail
+            .retain(|record| record.is_well_formed() && seen.insert(record.id.clone()));
+        self
+    }
+
+    /// **The number the next account takes**: one past every number handed out, or `None` once
+    /// every number has been — an add is refused then, rather than given a number an account had.
+    #[must_use]
+    pub fn next_number(&self) -> Option<u64> {
+        self.minted.checked_add(1)
+    }
+}
+
+/// **The number in a mail account's id**: `m<number>`, the number from 1 and written without a
+/// leading zero, so one number has one id.
+#[must_use]
+pub fn mail_account_number(id: &str) -> Option<u64> {
+    let digits = id.strip_prefix('m')?;
+    let number: u64 = digits.parse().ok()?;
+    (number > 0 && digits == number.to_string()).then_some(number)
+}
+
+/// **A host a mail server can be reached at**: an IP address, or a DNS name — dot-separated
+/// labels of letters, digits and hyphens, each 1 to 63 bytes and neither starting nor ending with
+/// a hyphen, 253 bytes in all at most.
+#[must_use]
+pub fn is_mail_host(host: &str) -> bool {
+    if host.parse::<std::net::IpAddr>().is_ok() {
+        return true;
+    }
+    !host.is_empty()
+        && host.len() <= 253
+        && host.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        })
+}
+
+/// **A mail address**: `local@domain`, the local part 1 to 64 bytes with no space or control
+/// character and no `@`, the domain a DNS name ([`is_mail_host`]), 254 bytes in all at most.
+#[must_use]
+pub fn is_mail_address(address: &str) -> bool {
+    let Some((local, domain)) = address.split_once('@') else {
+        return false;
+    };
+    address.len() <= 254
+        && !local.is_empty()
+        && local.len() <= 64
+        && !local
+            .chars()
+            .any(|glyph| glyph.is_whitespace() || glyph.is_control() || glyph == '@')
+        && domain.parse::<std::net::IpAddr>().is_err()
+        && is_mail_host(domain)
+}
+
+/// **Where an account stands between its record and its secret** (Codex review of T-05-11b, P1):
+/// the record is written before its password is kept and before its password is deleted, so a
+/// start that finds one of the two pending states knows a step may not have finished, and asks
+/// the secret store.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum MailAccountStateV1 {
+    /// The password is kept. A record without the key is one: no build wrote another state
+    /// without writing the key.
+    #[default]
+    Kept,
+    /// The record was written and its password is being kept, or was.
+    Keeping,
+    /// The password was found not kept after an add that did not finish.
+    NotKept,
+    /// The person asked for the account to go: its password is being deleted, or was.
+    Removing,
 }
 
 /// **One mail account**: IMAP and SMTP with an app password (MCN §6.1).
@@ -1761,6 +1880,25 @@ pub struct MailAccountV1 {
     pub imap: MailServerV1,
     /// Where mail is sent.
     pub smtp: MailServerV1,
+    /// Where the record stands with its secret.
+    #[serde(default)]
+    pub state: MailAccountStateV1,
+}
+
+impl MailAccountV1 {
+    /// **Whether this build takes the record**: an id `m<number>`, a generation from 1, a mail
+    /// address, a login with no control character, and two well-formed servers.
+    #[must_use]
+    pub fn is_well_formed(&self) -> bool {
+        mail_account_number(&self.id).is_some()
+            && self.generation > 0
+            && is_mail_address(&self.address)
+            && !self.login.is_empty()
+            && !self.login.chars().any(char::is_control)
+            && !self.name.chars().any(char::is_control)
+            && self.imap.is_well_formed()
+            && self.smtp.is_well_formed()
+    }
 }
 
 /// One server of a mail account.
@@ -1772,6 +1910,14 @@ pub struct MailServerV1 {
     pub port: u16,
     /// How the port speaks TLS.
     pub security: MailSecurityV1,
+}
+
+impl MailServerV1 {
+    /// A host this build can reach ([`is_mail_host`]) and a port from 1 to 65535.
+    #[must_use]
+    pub fn is_well_formed(&self) -> bool {
+        is_mail_host(&self.host) && self.port > 0
+    }
 }
 
 /// **How a mail server's port speaks TLS**: from the first byte, or after `STARTTLS`.
@@ -2270,5 +2416,126 @@ mod tests {
         let read: SettingsV1 = serde_json::from_str(&text).unwrap();
         assert_eq!(read.background_opacity, 7);
         assert_eq!(read.background_image_opacity, 200);
+    }
+
+    /// A mail account record with id `id`, well formed.
+    fn mail_account(id: &str) -> MailAccountV1 {
+        MailAccountV1 {
+            id: id.to_owned(),
+            generation: 1,
+            name: "Work".to_owned(),
+            address: "someone@example.com".to_owned(),
+            login: "someone@example.com".to_owned(),
+            imap: MailServerV1 {
+                host: "imap.example.com".to_owned(),
+                port: 993,
+                security: MailSecurityV1::Implicit,
+            },
+            smtp: MailServerV1 {
+                host: "smtp.example.com".to_owned(),
+                port: 587,
+                security: MailSecurityV1::StartTls,
+            },
+            state: MailAccountStateV1::Kept,
+        }
+    }
+
+    /// RED (0.5.0 T-05-CONNECTOR-ACCOUNTS; Codex review of T-05-11b, P2) — **a file's accounts are
+    /// accepted only well formed and once each, and `minted` is never behind a record's number**:
+    /// a port 0, a host that is no DNS name or IP address, an address that is not one, an id that
+    /// is not `m<number>` and a repeated id are each dropped where the document is read, and a
+    /// file whose `minted` is behind its records (or missing) reads with `minted` at the highest
+    /// number any record carried — so the next add never takes an id a record had.
+    ///
+    /// MUTATION: drop the `#[serde(from = …)]` — the port 0 and the repeat read, and the next add
+    /// reuses `m7`.
+    #[test]
+    fn a_files_mail_accounts_are_accepted_well_formed_once_each_and_never_behind_minted() {
+        let mut port_zero = mail_account("m2");
+        port_zero.smtp.port = 0;
+        let mut slash_host = mail_account("m3");
+        slash_host.imap.host = "/".to_owned();
+        let mut not_an_address = mail_account("m4");
+        not_an_address.address = "not-an-address".to_owned();
+        let bad_id = mail_account("m05");
+        let mut repeat = mail_account("m1");
+        repeat.name = "Second".to_owned();
+        let mut ip_host = mail_account("m6");
+        ip_host.imap.host = "192.0.2.7".to_owned();
+        ip_host.smtp.host = "::1".to_owned();
+        let mut value = serde_json::to_value(SettingsV1::default()).unwrap();
+        value["connectors"] = serde_json::json!({
+            "mail": [
+                mail_account("m1"), port_zero, slash_host, not_an_address, bad_id, repeat,
+                ip_host, mail_account("m7"),
+            ],
+        });
+        let read: SettingsV1 = serde_json::from_value(value).unwrap();
+        let ids: Vec<&str> = read
+            .connectors
+            .mail
+            .iter()
+            .map(|record| record.id.as_str())
+            .collect();
+        assert_eq!(ids, ["m1", "m6", "m7"]);
+        assert_eq!(
+            read.connectors.mail[0].name, "Work",
+            "the first of a repeated id stands"
+        );
+        assert_eq!(
+            read.connectors.minted, 7,
+            "minted is raised past every record's number"
+        );
+        assert_eq!(read.connectors.next_number(), Some(8));
+        let exhausted = ConnectorsV1 {
+            mail: Vec::new(),
+            minted: u64::MAX,
+        };
+        assert_eq!(
+            exhausted.next_number(),
+            None,
+            "an add is refused, not given a used number"
+        );
+
+        for (host, accepted) in [
+            ("imap.example.com", true),
+            ("localhost", true),
+            ("xn--bcher-kva.example", true),
+            ("::1", true),
+            ("", false),
+            ("/", false),
+            ("imap..example.com", false),
+            ("-imap.example.com", false),
+            ("imap_mail.example.com", false),
+            ("imap example.com", false),
+        ] {
+            assert_eq!(is_mail_host(host), accepted, "{host:?}");
+        }
+        for (address, accepted) in [
+            ("someone@example.com", true),
+            ("first.last+tag@mail.example.org", true),
+            ("not-an-address", false),
+            ("@example.com", false),
+            ("someone@", false),
+            ("some one@example.com", false),
+            ("a@b@example.com", false),
+            ("someone@192.0.2.7", false),
+        ] {
+            assert_eq!(is_mail_address(address), accepted, "{address:?}");
+        }
+        assert_eq!(mail_account_number("m12"), Some(12));
+        for id in ["m0", "m012", "x1", "m", "m-1"] {
+            assert_eq!(mail_account_number(id), None, "{id:?}");
+        }
+    }
+
+    /// A record from before the state was written reads as `Kept`: only an add or a removal of
+    /// this build writes another state, and it writes it before the secret moves.
+    #[test]
+    fn a_mail_account_without_a_state_reads_as_kept() {
+        let mut value = serde_json::to_value(mail_account("m1")).unwrap();
+        value.as_object_mut().unwrap().remove("state");
+        let read: MailAccountV1 = serde_json::from_value(value).unwrap();
+        assert_eq!(read.state, MailAccountStateV1::Kept);
     }
 }

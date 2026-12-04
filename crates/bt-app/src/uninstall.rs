@@ -1791,41 +1791,68 @@ fn system_remove(worker: &WorkerCtx, remover: Remover, exe: &Path, lang: Lang) -
     }
 }
 
-/// **The connector secrets' row, run**: the store of the data folder `data` cleared on the door's
-/// worker (`bt_platform::secret_store::SecretStore::clear_secrets`), said by [`secret_entries`].
+/// **The connector secrets' row, run**: the mail accounts `settings.json` in the data folder
+/// `data` names, read before anything of the folder goes; then the folder's store cleared on the
+/// door's worker (`bt_platform::secret_store::SecretStore::clear_secrets`); said by
+/// [`secret_entries`].
 fn secret_entries_in(worker: &WorkerCtx, data: &Path, lang: Lang) -> Vec<Entry> {
+    let accounts = crate::persist::SettingsStore::peek_mail_accounts(data);
     secret_entries(
         lang,
+        &accounts,
         bt_platform::secret_store::SecretStore::for_data_folder(data).clear_secrets(worker),
     )
 }
 
 /// **The connector secrets' row** (0.5.0 ticket T-05-SECRET-STORE): one line per secret the
-/// store held, named by its key — never its value — with what came of its removal; what stood
-/// in the store's folder and is not the store's, left and said; or the row's `not present`.
+/// store held, named by its key — never its value — and, for a mail account's, by the account's
+/// address and incoming server, with what came of its removal; what stood in the store's folder
+/// and is not the store's, left and said; or the row's `not present`. Then **one line per mail
+/// account** `accounts` names (0.5.0 T-05-CONNECTOR-ACCOUNTS; MCN revision (l) §9): its address
+/// and its provider's server, and that its app password still works there until the person
+/// revokes it — whatever the store held, since the provider issued the password either way.
 fn secret_entries(
     lang: Lang,
+    accounts: &[bt_persist::MailAccountV1],
     cleared: Result<
         bt_platform::secret_store::SecretsCleared,
         bt_platform::secret_store::SecretError,
     >,
 ) -> Vec<Entry> {
     let label = label(mark_of(Remover::Secrets), lang);
+    let named = |account: &bt_persist::MailAccountV1| {
+        format!("{} ({})", account.address, account.imap.host)
+    };
+    let revoke = accounts.iter().map(|account| {
+        Entry::new(
+            format!("{label}: {}", named(account)),
+            Fate::Kept(Text::CleanupMailRevoke),
+        )
+    });
     let cleared = match cleared {
         Ok(cleared) => cleared,
         Err(error) => {
-            return vec![Entry::new(
-                label,
+            let mut entries = vec![Entry::new(
+                &label,
                 Fate::Refused(Why::Other(error.to_string())),
             )];
+            entries.extend(revoke);
+            return entries;
         }
     };
     let mut entries: Vec<Entry> = cleared
         .items
         .into_iter()
         .map(|(name, removed)| {
+            let account = accounts.iter().find(|account| {
+                crate::connector_accounts::password_key_of(&account.id)
+                    .is_ok_and(|key| key.to_string() == name)
+            });
             Entry::new(
-                format!("{label}: {name}"),
+                match account {
+                    Some(account) => format!("{label}: {name} {}", named(account)),
+                    None => format!("{label}: {name}"),
+                },
                 removed.map_or_else(
                     |error| Fate::Refused(Why::Other(error.to_string())),
                     |()| Fate::Removed,
@@ -1837,8 +1864,9 @@ fn secret_entries(
         entries.push(Entry::new(&label, Fate::LeftNotOurs(cleared.left)));
     }
     if entries.is_empty() {
-        entries.push(Entry::new(label, Fate::Absent));
+        entries.push(Entry::new(&label, Fate::Absent));
     }
+    entries.extend(revoke);
     entries
 }
 

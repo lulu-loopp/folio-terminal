@@ -43,7 +43,7 @@ use bt_render::{
     rounded_overlay_fill, rounded_overlay_shadow,
 };
 
-use crate::connector_accounts::{DraftRefusal, MailField};
+use crate::connector_accounts::{AddRefusal, DraftRefusal, MailField};
 use crate::explorer_menu::ExplorerPlace;
 use crate::first_run::Capability;
 use crate::i18n::Text;
@@ -6664,8 +6664,8 @@ pub struct MailFormFacts {
     pub refusal: Option<DraftRefusal>,
     /// An add is out: the store has not answered.
     pub keeping: bool,
-    /// The last add's password was not kept.
-    pub keep_refused: bool,
+    /// Why the last add ended without an account.
+    pub add_refused: Option<AddRefusal>,
 }
 
 impl ConnectorsPage {
@@ -6681,7 +6681,10 @@ impl ConnectorsPage {
     fn password_line(&self) -> &'static str {
         match self.form {
             Some(form) if form.keeping => Text::MailNoteAdding.text(),
-            Some(form) if form.keep_refused => Text::MailKeepRefused.text(),
+            Some(MailFormFacts {
+                add_refused: Some(refused),
+                ..
+            }) => refused.text(),
             _ => self
                 .refusal_of(MailField::Password)
                 .unwrap_or(Text::DescMailPassword.text()),
@@ -6704,7 +6707,10 @@ pub fn refused_row(refusal: DraftRefusal) -> SettingsRow {
 /// pickers' answers, and the field its last `Add` refused.
 ///
 /// The password is a masked [`TextField`]: drawn as bullets, withheld from `Debug`, never
-/// selected out, and overwritten when it is taken ([`Self::take_password`]) or dropped.
+/// selected out, and overwritten when it is taken ([`Self::take_password`]) or dropped. The
+/// form's `Clone` and `Debug` are its fields': a clone of the form holds an empty password field
+/// (a masked field clones empty) and its `Debug` says how long the password is and nothing else
+/// (Codex review of T-05-11b, P1).
 #[derive(Clone, Debug, PartialEq)]
 pub struct MailAccountForm {
     name: TextField,
@@ -6810,13 +6816,13 @@ impl MailAccountForm {
 
     /// The facts the page's rows read, with the application's word on the add.
     #[must_use]
-    pub fn facts(&self, keeping: bool, keep_refused: bool) -> MailFormFacts {
+    pub fn facts(&self, keeping: bool, add_refused: Option<AddRefusal>) -> MailFormFacts {
         MailFormFacts {
             incoming: self.incoming_security,
             outgoing: self.outgoing_security,
             refusal: self.refusal,
             keeping,
-            keep_refused,
+            add_refused,
         }
     }
 
@@ -37000,7 +37006,7 @@ mod tests {
             outgoing: bt_persist::MailSecurityV1::StartTls,
             refusal: None,
             keeping: false,
-            keep_refused: false,
+            add_refused: None,
         };
         let (layout, values) = connectors_layout(ConnectorsPage {
             accounts: vec![account_line("work", false)],
@@ -37036,12 +37042,12 @@ mod tests {
     /// add is doing or why it did not.
     #[test]
     fn a_refused_field_says_why_on_its_own_row() {
-        let facts = |refusal, keeping, keep_refused| MailFormFacts {
+        let facts = |refusal, keeping, add_refused| MailFormFacts {
             incoming: bt_persist::MailSecurityV1::Implicit,
             outgoing: bt_persist::MailSecurityV1::Implicit,
             refusal,
             keeping,
-            keep_refused,
+            add_refused,
         };
         let with = |facts: MailFormFacts| SettingsValues {
             connectors: ConnectorsPage {
@@ -37053,7 +37059,7 @@ mod tests {
         let refused = with(facts(
             Some(DraftRefusal::NotHostAndPort(MailField::Incoming)),
             false,
-            false,
+            None,
         ));
         assert_eq!(
             SettingsRow::MailIncoming.description(&refused),
@@ -37065,12 +37071,24 @@ mod tests {
             "only the refused row says it"
         );
         assert_eq!(
-            SettingsRow::MailPassword.description(&with(facts(None, true, false))),
+            SettingsRow::MailPassword.description(&with(facts(None, true, None))),
             Text::MailNoteAdding.text()
         );
         assert_eq!(
-            SettingsRow::MailPassword.description(&with(facts(None, false, true))),
+            SettingsRow::MailPassword.description(&with(facts(
+                None,
+                false,
+                Some(AddRefusal::NotKept)
+            ))),
             Text::MailKeepRefused.text()
+        );
+        assert_eq!(
+            SettingsRow::MailPassword.description(&with(facts(
+                None,
+                false,
+                Some(AddRefusal::NotWritten)
+            ))),
+            Text::MailAddNotWritten.text()
         );
         assert_eq!(
             refused_row(DraftRefusal::Missing(MailField::Password)),

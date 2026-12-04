@@ -65,7 +65,14 @@ pub enum TextMove {
 /// **A masked field** ([`Self::masked`], 0.5.0 T-05-CONNECTOR-ACCOUNTS) holds a password: it is
 /// drawn as one bullet per character, its `Debug` withholds the text, its word motions take the
 /// whole line as one word, and its bytes are overwritten when it is cleared, taken or dropped.
-#[derive(Clone, Default, Eq, PartialEq)]
+///
+/// **Its buffer never moves** (Codex review of T-05-11b, P1): a masked field's text and
+/// composition live in allocations of [`MASKED_CAPACITY`] bytes taken up front, an edit that
+/// would not fit is refused rather than let the `String` grow (a grown `String` leaves its old
+/// allocation behind, unzeroed), and every edit that shortens it zeroes the bytes it gave up
+/// ([`wipe_spare`]), so nothing of a password outlives its place in the field. Its clone is an
+/// empty masked field: `Clone` never copies a password.
+#[derive(Default, Eq, PartialEq)]
 pub struct TextField {
     text: String,
     /// Byte index, on a character boundary.
@@ -91,9 +98,49 @@ pub struct TextField {
 /// What a masked field draws for each character it holds.
 pub const MASK_BULLET: char = '\u{2022}';
 
-/// The room a masked field takes up front, so typing a password never moves it: a `String`
-/// that grows leaves its old allocation behind unzeroed.
-const MASKED_CAPACITY: usize = 256;
+/// **The room a masked field has, and its limit**: taken up front, so a password never moves
+/// (a `String` that grows leaves its old allocation behind unzeroed), and never exceeded — an edit
+/// that would need more is refused. An app password is a few dozen bytes.
+pub(crate) const MASKED_CAPACITY: usize = 256;
+
+/// **Zeros over every byte `buffer`'s allocation holds**, its spare room included, leaving it
+/// empty with the allocation kept. The zeros are written as characters pushed into room the
+/// `String` already has, so nothing is reallocated, and handed to `black_box` so the write is not
+/// dropped as one nobody reads. A courtesy to the memory, not a boundary: this crate has no
+/// `unsafe` for a volatile write.
+pub(crate) fn wipe_string(buffer: &mut String) {
+    let room = buffer.capacity();
+    buffer.clear();
+    buffer.extend(std::iter::repeat_n('\0', room));
+    std::hint::black_box(buffer.as_str());
+    buffer.clear();
+}
+
+/// **Zeros over the bytes past `buffer`'s end**, up to its capacity: what an edit that shortened
+/// it, or moved its tail down, left behind.
+fn wipe_spare(buffer: &mut String) {
+    let length = buffer.len();
+    let spare = buffer.capacity() - length;
+    buffer.extend(std::iter::repeat_n('\0', spare));
+    std::hint::black_box(buffer.as_str());
+    buffer.truncate(length);
+}
+
+impl Clone for TextField {
+    /// A masked field's clone is an empty masked field: no copy of a password is ever made.
+    fn clone(&self) -> Self {
+        if self.masked {
+            return Self::masked();
+        }
+        Self {
+            text: self.text.clone(),
+            caret: self.caret,
+            anchor: self.anchor,
+            preedit: self.preedit.clone(),
+            masked: false,
+        }
+    }
+}
 
 impl std::fmt::Debug for TextField {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -150,25 +197,25 @@ impl TextField {
         text
     }
 
-    /// Zeros over the text and the composition, then both emptied.
+    /// Zeros over the text's and the composition's whole allocations, then both emptied.
     fn overwrite(&mut self) {
-        for buffer in [&mut self.text, &mut self.preedit] {
-            let mut bytes = std::mem::take(buffer).into_bytes();
-            bytes.fill(0);
-            std::hint::black_box(&bytes);
-        }
+        wipe_string(&mut self.text);
+        wipe_string(&mut self.preedit);
     }
 
-    /// The composition emptied, overwritten first when the field is masked.
+    /// The composition emptied, its whole allocation overwritten first when the field is masked.
     fn clear_preedit(&mut self) {
         if self.masked {
-            let mut bytes = std::mem::take(&mut self.preedit).into_bytes();
-            bytes.fill(0);
-            std::hint::black_box(&bytes);
-            self.preedit = String::with_capacity(MASKED_CAPACITY);
+            wipe_string(&mut self.preedit);
         } else {
             self.preedit.clear();
         }
+    }
+
+    /// Whether `incoming` bytes fit where `replaced` bytes of the text go, for a masked field
+    /// (any edit fits an ordinary one).
+    fn fits(&self, replaced: usize, incoming: usize) -> bool {
+        !self.masked || self.text.len() - replaced + incoming <= self.text.capacity()
     }
 
     /// A byte offset of the text, as an offset into what a masked field draws.
@@ -338,8 +385,13 @@ impl TextField {
     }
 
     /// What the IME is composing right now, or nothing when it has finished.
+    ///
+    /// A masked field refuses a composition longer than its room, and composes nothing.
     pub fn set_preedit(&mut self, text: &str) {
         self.clear_preedit();
+        if self.masked && text.len() > self.preedit.capacity() {
+            return;
+        }
         self.preedit.push_str(text);
     }
 
@@ -347,12 +399,24 @@ impl TextField {
     ///
     /// The one door every character comes through — a keystroke, an IME commit,
     /// a paste — so "typing replaces the selection" is one rule written once.
-    pub fn insert(&mut self, text: &str) {
+    ///
+    /// **A masked field refuses what would not fit in its room** ([`MASKED_CAPACITY`]) and
+    /// answers `false`: the field keeps what it held, and its allocation never moves. Whatever the
+    /// edit shortened or moved down is zeroed.
+    pub fn insert(&mut self, text: &str) -> bool {
         let range = self.selection();
+        if !self.fits(range.len(), text.len()) {
+            self.clear_preedit();
+            return false;
+        }
         self.text.replace_range(range.clone(), text);
+        if self.masked {
+            wipe_spare(&mut self.text);
+        }
         self.caret = range.start + text.len();
         self.anchor = self.caret;
         self.clear_preedit();
+        true
     }
 
     /// Backspace: the selection if there is one, otherwise the character behind.
@@ -401,6 +465,9 @@ impl TextField {
             return false;
         }
         self.text.replace_range(range.clone(), "");
+        if self.masked {
+            wipe_spare(&mut self.text);
+        }
         self.caret = range.start;
         self.anchor = range.start;
         self.clear_preedit();
@@ -446,11 +513,7 @@ impl TextField {
     /// Empty the field and the composition with it.
     pub fn clear(&mut self) {
         if self.masked {
-            let mut bytes =
-                std::mem::replace(&mut self.text, String::with_capacity(MASKED_CAPACITY))
-                    .into_bytes();
-            bytes.fill(0);
-            std::hint::black_box(&bytes);
+            wipe_string(&mut self.text);
         }
         self.text.clear();
         self.caret = 0;
@@ -734,6 +797,114 @@ pub fn one_line(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// RED (Codex review of T-05-11b, P1) — **a masked field's buffer never moves**: its text and
+    /// its composition stay in the allocations they were born with through typing, shortening,
+    /// deleting and composing; an insert or a composition past [`MASKED_CAPACITY`] is refused and
+    /// the field keeps what it held; and `take_text` hands over that very allocation, leaving a
+    /// fresh one of the same room behind.
+    ///
+    /// MUTATION: drop the room check in `insert` — the oversized paste lands, the `String` grows
+    /// and its old allocation, password and all, goes back to the allocator unzeroed.
+    #[test]
+    fn a_masked_fields_buffer_never_moves_and_refuses_what_would_not_fit() {
+        let mut field = TextField::masked();
+        let (text_at, preedit_at) = (field.text.as_ptr(), field.preedit.as_ptr());
+        let unmoved = |field: &TextField| {
+            assert_eq!(field.text.as_ptr(), text_at, "the text moved");
+            assert_eq!(field.preedit.as_ptr(), preedit_at, "the composition moved");
+            assert_eq!(field.text.capacity(), MASKED_CAPACITY);
+            assert_eq!(field.preedit.capacity(), MASKED_CAPACITY);
+        };
+        assert!(field.insert(&"p".repeat(200)));
+        assert!(
+            !field.insert(&"q".repeat(MASKED_CAPACITY - 199)),
+            "an insert past the room"
+        );
+        assert_eq!(field.text().len(), 200, "the field keeps what it held");
+        assert!(field.insert(&"r".repeat(MASKED_CAPACITY - 200)));
+        assert_eq!(field.text().len(), MASKED_CAPACITY);
+        unmoved(&field);
+
+        // Shortened by a shorter password over the whole, then by deletes.
+        field.select_all();
+        assert!(field.insert("short pass"));
+        assert!(field.backspace());
+        field.step(TextMove::Home, false);
+        assert!(field.delete());
+        assert_eq!(field.text(), "hort pas");
+        field.select_all();
+        assert!(field.delete());
+        assert!(field.is_empty());
+        unmoved(&field);
+
+        // A composition past the room composes nothing; one within it composes.
+        field.set_preedit(&"x".repeat(MASKED_CAPACITY + 1));
+        assert!(field.preedit.is_empty());
+        field.set_preedit("abc");
+        assert_eq!(field.preedit, "abc");
+        assert!(field.insert("abc"), "the commit");
+        assert!(field.preedit.is_empty());
+        unmoved(&field);
+
+        let taken = field.take_text();
+        assert_eq!(taken, "abc");
+        assert_eq!(
+            taken.as_ptr(),
+            text_at,
+            "the allocation itself is handed over"
+        );
+        assert_eq!(taken.capacity(), MASKED_CAPACITY);
+        assert!(field.is_empty());
+        assert_eq!(
+            field.text.capacity(),
+            MASKED_CAPACITY,
+            "a fresh room behind"
+        );
+
+        // An ordinary field takes any length.
+        let mut plain = TextField::default();
+        assert!(plain.insert(&"q".repeat(MASKED_CAPACITY * 2)));
+    }
+
+    /// RED (Codex review of T-05-11b, P1) — **`wipe_string` leaves the allocation where it was,
+    /// empty**: the input temporaries a password passes through (a paste's line, the clipboard's
+    /// reply, an IME event's text, a keystroke's filtered text) are wiped in place, not dropped as
+    /// they were.
+    #[test]
+    fn wipe_string_empties_a_buffer_in_place() {
+        let mut buffer = String::with_capacity(64);
+        buffer.push_str("zqxw plnt pass word");
+        let at = buffer.as_ptr();
+        wipe_string(&mut buffer);
+        assert!(buffer.is_empty());
+        assert_eq!(buffer.as_ptr(), at);
+        assert_eq!(buffer.capacity(), 64);
+        let mut empty = String::new();
+        wipe_string(&mut empty);
+        assert_eq!(empty.capacity(), 0, "nothing allocated for nothing");
+    }
+
+    /// RED (Codex review of T-05-11b, P1) — **a masked field's clone holds no password, and its
+    /// `Debug` none either**: `Clone` gives an empty masked field, and `Debug` says how many
+    /// characters there are.
+    ///
+    /// MUTATION: derive `Clone` — the clone carries the password.
+    #[test]
+    fn a_masked_fields_clone_and_debug_hold_no_password() {
+        let mut field = TextField::masked();
+        field.insert("zqxw plnt");
+        let clone = field.clone();
+        assert!(clone.is_empty() && clone.masked);
+        assert_eq!(clone.text.capacity(), MASKED_CAPACITY);
+        let said = format!("{field:?}");
+        assert!(
+            !said.contains("zqxw") && said.contains("<9 characters>"),
+            "{said}"
+        );
+        let plain = TextField::holding("visible");
+        assert_eq!(plain.clone().text(), "visible");
+    }
 
     /// RED — **a masked field shows bullets and nothing of its text**: one bullet per character
     /// drawn, the caret and a press counted in bullets, no selection handed out, `Debug` without

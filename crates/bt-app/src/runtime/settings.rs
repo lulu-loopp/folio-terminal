@@ -773,16 +773,25 @@ impl<B: Backend> Runtime<'_, B> {
     /// A path is the one value in this dialog nobody types out, and the
     /// clipboard is where it comes from. Newlines are dropped rather than turned
     /// into a second line: the field holds one.
+    ///
+    /// The one-line copy this makes is overwritten once the field has it: the field may be the
+    /// mail form's password (0.5.0 T-05-CONNECTOR-ACCOUNTS).
     pub(crate) fn paste_into_settings_field(&mut self, text: &str) -> Result<()> {
-        let text = text.replace(['\r', '\n'], "");
-        let Some(target) = self.window.settings.focus() else {
+        let mut text = text.replace(['\r', '\n'], "");
+        let target = self.window.settings.focus();
+        let inserted = target.is_some_and(|target| {
+            !text.is_empty()
+                && self
+                    .window
+                    .settings
+                    .text_field_mut(target)
+                    .is_some_and(|field| field.insert(&text))
+        });
+        text_field::wipe_string(&mut text);
+        let Some(target) = target else {
             return Ok(());
         };
-        let Some(field) = self.window.settings.text_field_mut(target) else {
-            return Ok(());
-        };
-        if !text.is_empty() {
-            field.insert(&text);
+        if inserted {
             self.write_editor_field(target)?;
         }
         if self.refresh_chrome() {
@@ -791,22 +800,16 @@ impl<B: Backend> Runtime<'_, B> {
         Ok(())
     }
 
-    /// **Everything the Profiles page's editor does to the table**, whichever
-    /// door it came through — a press or an `Enter` on the ring.
-    ///
-    /// One function for both, which is `apply_settings_choice`'s founding rule:
-    /// a verb reachable two ways whose body lives on one of them is a verb that
-    /// half works. Every arm that changes the table goes through
-    /// [`Self::store_profiles`], the one door the file, the programs probe and
-    /// the window's measurements move through together.
     /// **A press on the Connectors page** (0.5.0 T-05-CONNECTOR-ACCOUNTS): the form opened and
-    /// closed, a TLS chosen, and the three errands begun — an add, a test, a removal. Each errand's
-    /// answer comes back on the loop (`AppEvent::ConnectorAnswered`); nothing here waits.
+    /// closed, a TLS chosen, and the three verbs — an add, a test, a removal. Each errand's answer
+    /// comes back on the loop (`AppEvent::ConnectorAnswered`), and each step waits for
+    /// `settings.json` to hold the record before the secret moves
+    /// (`connector_accounts::advance_connectors`); nothing here waits.
     fn apply_connector_choice(&mut self, target: settings::SettingsTarget) {
         use settings::{SettingsRow as Row, SettingsTarget as Target};
         match target {
             Target::Link(Row::MailAccounts) => {
-                self.app.connector_rows.keep_refused = false;
+                self.app.connector_rows.forget_add_refusal();
                 self.window.settings.open_mail_form();
                 self.window.settings_scroll = 0.0;
             }
@@ -834,16 +837,22 @@ impl<B: Backend> Runtime<'_, B> {
     }
 
     /// **`Add`**: the form made into a record, or the first field that refuses said on its row;
-    /// then the password moved out of its field and kept, and the record written only when the
-    /// store has answered (`connector_accounts::ConnectorDoor::begin_keep`). One add at a time,
-    /// so two never take one number.
+    /// then the record stored as `Keeping` with the password moved out of its field to wait for
+    /// the file to hold it (`connector_accounts::ConnectorRows::begin_add`). One add at a time, so
+    /// two never take one number; none when this process does not write `settings.json`, or
+    /// every number has been handed out.
     fn add_mail_account(&mut self) {
-        if self.app.connector_rows.keeping {
+        if self.app.connector_rows.add_is_out() {
             return;
         }
-        let number =
-            connector_accounts::next_account_number(&self.app.settings_store.loaded().connectors);
         let window = self.window_id();
+        let mut settings = self.app.settings_store.loaded().clone();
+        let writes = self.app.settings_store.writes_the_file();
+        let rows = &mut self.app.connector_rows;
+        let Some(number) = settings.connectors.next_number() else {
+            rows.refuse_add(connector_accounts::AddRefusal::NoNumber);
+            return;
+        };
         let Some(form) = self.window.settings.mail_form_mut() else {
             return;
         };
@@ -855,15 +864,16 @@ impl<B: Backend> Runtime<'_, B> {
             }
         };
         form.refusal = None;
-        let Some(door) = connector_accounts::connector_door() else {
+        if connector_accounts::connector_door().is_none() {
             return;
-        };
+        }
+        if !writes {
+            rows.refuse_add(connector_accounts::AddRefusal::NotWritten);
+            return;
+        }
         let password = form.take_password();
-        let started = door.begin_keep(record, password).is_ok();
-        let rows = &mut self.app.connector_rows;
-        rows.keeping = started;
-        rows.keep_refused = !started;
-        rows.asked_by = started.then_some(window);
+        rows.begin_add(&mut settings.connectors, record, password, window);
+        self.app.settings_store.store(settings);
     }
 
     /// **`Test`** on the account at `index`: its two servers logged in to on a worker, the row
@@ -872,62 +882,34 @@ impl<B: Backend> Runtime<'_, B> {
         let Some(door) = connector_accounts::connector_door() else {
             return;
         };
-        let Some(record) = self
-            .app
-            .settings_store
-            .loaded()
-            .connectors
-            .mail
-            .get(index)
-            .cloned()
-        else {
-            return;
-        };
-        let rows = &mut self.app.connector_rows;
-        if rows
-            .notes
-            .get(&record.id)
-            .is_some_and(|state| state.is_out())
-        {
-            return;
-        }
-        if door.begin_test(&record).is_ok() {
-            rows.notes
-                .insert(record.id, connector_accounts::AccountNote::Testing);
+        if let Some(record) = self.app.settings_store.loaded().connectors.mail.get(index) {
+            self.app.connector_rows.press_test(door, record);
         }
     }
 
-    /// **`Remove`** on the account at `index`: its password deleted on a worker, and the record
-    /// taken only when the delete has answered; a refused start leaves the record and says so.
+    /// **`Remove`** on the account at `index`: its record stored as `Removing`; the password is
+    /// deleted once the file holds that, and the record taken once the delete has answered.
     fn remove_mail_account(&mut self, index: usize) {
-        let Some(door) = connector_accounts::connector_door() else {
+        if connector_accounts::connector_door().is_none() {
             return;
-        };
-        let Some(record) = self
-            .app
-            .settings_store
-            .loaded()
+        }
+        let mut settings = self.app.settings_store.loaded().clone();
+        let Some(id) = settings
             .connectors
             .mail
             .get(index)
-            .cloned()
+            .map(|record| record.id.clone())
         else {
             return;
         };
         let rows = &mut self.app.connector_rows;
-        if rows
-            .notes
-            .get(&record.id)
-            .is_some_and(|state| state.is_out())
-        {
+        if !self.app.settings_store.writes_the_file() {
+            rows.refuse_remove(&id);
             return;
         }
-        let state = if door.begin_remove(&record).is_ok() {
-            connector_accounts::AccountNote::Removing
-        } else {
-            connector_accounts::AccountNote::NotRemoved
-        };
-        rows.notes.insert(record.id, state);
+        if rows.press_remove(&mut settings.connectors, &id) {
+            self.app.settings_store.store(settings);
+        }
     }
 
     /// **What the Connectors page shows**: each account's name, its address with its state after
@@ -943,14 +925,14 @@ impl<B: Backend> Runtime<'_, B> {
                 .mail
                 .iter()
                 .map(|record| {
-                    let state = rows.notes.get(&record.id).copied();
+                    let (said, busy) = rows.line_of(record);
                     settings::MailAccountLine {
                         name: record.name.clone(),
-                        detail: state.map_or_else(
+                        detail: said.map_or_else(
                             || record.address.clone(),
-                            |state| format!("{} \u{b7} {}", record.address, state.text()),
+                            |said| format!("{} \u{b7} {said}", record.address),
                         ),
-                        busy: state.is_some_and(connector_accounts::AccountNote::is_out),
+                        busy,
                     }
                 })
                 .collect(),
@@ -958,10 +940,18 @@ impl<B: Backend> Runtime<'_, B> {
                 .window
                 .settings
                 .mail_form()
-                .map(|form| form.facts(rows.keeping, rows.keep_refused)),
+                .map(|form| form.facts(rows.add_is_out(), rows.add_refused())),
         }
     }
 
+    /// **Everything the Profiles page's editor does to the table**, whichever
+    /// door it came through — a press or an `Enter` on the ring.
+    ///
+    /// One function for both, which is `apply_settings_choice`'s founding rule:
+    /// a verb reachable two ways whose body lives on one of them is a verb that
+    /// half works. Every arm that changes the table goes through
+    /// [`Self::store_profiles`], the one door the file, the programs probe and
+    /// the window's measurements move through together.
     fn apply_editor_choice(&mut self, target: settings::SettingsTarget) -> Result<()> {
         let editor_index = self.window.settings.editor().map(|editor| editor.index);
         match target {
@@ -1297,7 +1287,7 @@ impl<B: Backend> Runtime<'_, B> {
                 form.refusal = None;
             }
             if target == settings::SettingsTarget::Field(settings::SettingsRow::MailPassword) {
-                self.app.connector_rows.keep_refused = false;
+                self.app.connector_rows.forget_add_refusal();
             }
             return Ok(());
         }
@@ -2172,27 +2162,16 @@ impl<B: Backend> Runtime<'_, B> {
     /// to this field (`Tab`, a press) must not leave its letters drawn in the one it
     /// left. Whether a commit belongs here at all was decided above the ladder, by
     /// the field the composition began in ([`crate::CompositionOrigin::Settings`]).
-    pub(in crate::runtime) fn settings_field_ime(&mut self, event: &Ime) -> Result<()> {
-        let Some(target) = self.window.settings.focus() else {
+    ///
+    /// **The event is this function's, and its text is overwritten once the field has it**: the
+    /// field may be the mail form's password (0.5.0 T-05-CONNECTOR-ACCOUNTS).
+    pub(in crate::runtime) fn settings_field_ime(&mut self, mut event: Ime) -> Result<()> {
+        let landed = self.settings_field_ime_into(&event);
+        if let Ime::Preedit(text, _) | Ime::Commit(text) = &mut event {
+            text_field::wipe_string(text);
+        }
+        let Some((target, wrote)) = landed else {
             return Ok(());
-        };
-        let wrote = match event {
-            Ime::Preedit(text, _) => {
-                self.window.settings.clear_preedits();
-                if let Some(field) = self.window.settings.text_field_mut(target) {
-                    field.set_preedit(text);
-                }
-                false
-            }
-            Ime::Commit(text) => {
-                self.window.settings.clear_preedits();
-                let Some(field) = self.window.settings.text_field_mut(target) else {
-                    return Ok(());
-                };
-                field.insert(text);
-                true
-            }
-            Ime::Enabled | Ime::Disabled => return Ok(()),
         };
         if wrote {
             self.write_editor_field(target)?;
@@ -2201,6 +2180,27 @@ impl<B: Backend> Runtime<'_, B> {
             self.present_chrome_change()?;
         }
         Ok(())
+    }
+
+    /// [`Self::settings_field_ime`]'s edit: the field the event landed in, and whether it
+    /// committed text there; `None` when no field holds the keyboard or the event carries none.
+    fn settings_field_ime_into(&mut self, event: &Ime) -> Option<(settings::SettingsTarget, bool)> {
+        let target = self.window.settings.focus()?;
+        match event {
+            Ime::Preedit(text, _) => {
+                self.window.settings.clear_preedits();
+                if let Some(field) = self.window.settings.text_field_mut(target) {
+                    field.set_preedit(text);
+                }
+                Some((target, false))
+            }
+            Ime::Commit(text) => {
+                self.window.settings.clear_preedits();
+                let field = self.window.settings.text_field_mut(target)?;
+                Some((target, field.insert(text)))
+            }
+            Ime::Enabled | Ime::Disabled => None,
+        }
     }
 
     /// **The caret of the settings field that holds the keyboard**, in window pixels
