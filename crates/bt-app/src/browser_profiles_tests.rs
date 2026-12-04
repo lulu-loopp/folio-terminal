@@ -306,11 +306,7 @@ fn a_profile_in_use_or_running_is_not_deleted() {
 /// no pane opened on has no folder yet.
 #[test]
 fn a_deleted_profiles_folder_is_removed_and_a_missing_one_is_no_error() {
-    let folder = std::env::temp_dir().join(format!(
-        "bt-profile-folder-{}-{}",
-        std::process::id(),
-        mint_blank_id()
-    ));
+    let folder = bt_testpath::temp_path("bt-app-profile-folder");
     std::fs::create_dir_all(folder.join("EBWebView").join("Default")).expect("a folder");
     std::fs::write(
         folder.join("EBWebView").join("Default").join("Cookies"),

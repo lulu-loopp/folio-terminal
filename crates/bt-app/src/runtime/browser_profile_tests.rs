@@ -2,13 +2,20 @@
 //! page's ⌄ menu with its `Open in profile ▸` row and list, and the Settings block — each pressed
 //! through the runtime's own doors and drawn into the window's overlay.
 
-use crate::browser_profiles::{self, PaneProfile};
+use crate::browser_profiles;
+#[cfg(windows)]
+use crate::browser_profiles::PaneProfile;
 use crate::headless::HeadlessFolio;
 use crate::i18n::Text;
-use crate::settings::{SettingsCategory, SettingsRow, SettingsTarget};
-use crate::test_support::{buffer_saying, leaf_saying, tab_holding, tab_with_a_preview};
+use crate::settings::SettingsRow;
+#[cfg(windows)]
+use crate::settings::{SettingsCategory, SettingsTarget};
+use crate::test_support::{buffer_saying, tab_with_a_preview};
+#[cfg(windows)]
+use crate::test_support::{leaf_saying, tab_holding};
 use crate::{LeafId, TabId};
 use std::time::Instant;
+#[cfg(windows)]
 use winit::event::Ime;
 
 /// One expose frame composed and drawn, then one turn of the window.
@@ -43,6 +50,7 @@ fn drawn_words(folio: &mut HeadlessFolio) -> Vec<String> {
         .collect()
 }
 
+#[cfg(windows)]
 fn centre(rect: [f32; 4]) -> (f64, f64) {
     (
         f64::from((rect[0] + rect[2]) / 2.0),
@@ -50,18 +58,9 @@ fn centre(rect: [f32; 4]) -> (f64, f64) {
     )
 }
 
-/// RED — **a page's ⌄ menu offers its browser profiles, through the frame**: under the buffer
-/// rows, `Open in profile ▸` with the profile the page is on as its hint; pressed, the list beside
-/// it — Folio's own, Blank, each named profile, `New profile…` — drawn and hit where it is drawn.
-/// The profile the page is on, chosen, changes nothing and shuts the menu; `New profile…` opens
-/// Settings on the name form, holding the page that asked. Where this machine opens no profile
-/// but Folio's own (macOS until ticket 14), the menu has no such row.
-///
-/// MUTATION: `preview_profile_section` answers `None` — no row is drawn and nothing is hit.
-///
-/// Run on macOS too: `cargo test -p bt-app --bin folio -- browser_profile_tests::a_pages_menu_offers_its_browser_profiles_through_the_frame`.
-#[test]
-fn a_pages_menu_offers_its_browser_profiles_through_the_frame() {
+/// A page (a Markdown file's preview) holding a web seat with no engine, a named profile on
+/// record, and the page's ⌄ menu up.
+fn a_page_with_its_menu_up() -> (HeadlessFolio, usize) {
     let (tab, seat) = tab_with_a_preview(1, vec![buffer_saying("notes.md", "notes.md", "x")]);
     let mut folio = HeadlessFolio::with_tabs("browser-profiles-menu", vec![tab], 0);
     folio.runtime().store_browser_profiles(|browser| {
@@ -84,22 +83,57 @@ fn a_pages_menu_offers_its_browser_profiles_through_the_frame() {
         .runtime()
         .toggle_preview_menu(seat)
         .expect("the menu opens");
+    (folio, seat)
+}
+
+/// **Where no profile opens, a page's menu offers none** (0.5.0 T-05-BROWSER-PROFILES; macOS
+/// until ticket 14): no section is laid out and no row is drawn.
+///
+/// Run on macOS: `cargo test -p bt-app --bin folio -- browser_profile_tests::a_pages_menu_offers_no_profile_where_none_opens`.
+#[cfg(not(windows))]
+#[test]
+fn a_pages_menu_offers_no_profile_where_none_opens() {
+    let (mut folio, _) = a_page_with_its_menu_up();
     let layout = folio
         .runtime()
         .preview_menu_layout()
         .expect("the menu is up");
     paint(&mut folio);
     let words = drawn_words(&mut folio);
-    if !browser_profiles::profiles_open_here() {
-        assert_eq!(layout.profile_boxes(), None, "no profile section here");
-        assert!(
-            !words
-                .iter()
-                .any(|word| word == Text::BrowserOpenInProfile.text()),
-            "no row offers a profile here: {words:?}"
-        );
-        return;
-    }
+    assert!(!browser_profiles::profiles_open_here());
+    assert_eq!(layout.profile_boxes(), None, "no profile section here");
+    assert!(
+        !words
+            .iter()
+            .any(|word| word == Text::BrowserOpenInProfile.text()),
+        "no row offers a profile here: {words:?}"
+    );
+}
+
+/// RED — **a page's ⌄ menu offers its browser profiles, through the frame**: under the buffer
+/// rows, `Open in profile ▸` with the profile the page is on as its hint; pressed, the list beside
+/// it — Folio's own, Blank, each named profile, `New profile…` — drawn and hit where it is drawn.
+/// The profile the page is on, chosen, changes nothing and shuts the menu; `New profile…` opens
+/// Settings on the name form, holding the page that asked.
+///
+/// MUTATION: `preview_profile_section` answers `None` — no row is drawn and nothing is hit.
+///
+/// Windows only (macOS opens no profile but Folio's own until ticket 14); on macOS its
+/// counterpart runs: `cargo test -p bt-app --bin folio -- browser_profile_tests::a_pages_menu_offers_no_profile_where_none_opens`.
+#[cfg(windows)]
+#[test]
+fn a_pages_menu_offers_its_browser_profiles_through_the_frame() {
+    let (mut folio, seat) = a_page_with_its_menu_up();
+    let leaf = LeafId {
+        tab: TabId(1),
+        seat,
+    };
+    let layout = folio
+        .runtime()
+        .preview_menu_layout()
+        .expect("the menu is up");
+    paint(&mut folio);
+    let words = drawn_words(&mut folio);
     assert!(
         words
             .iter()
@@ -192,6 +226,24 @@ fn a_pages_menu_offers_its_browser_profiles_through_the_frame() {
     );
 }
 
+/// **Where no profile opens, Settings has no block** (0.5.0 T-05-BROWSER-PROFILES; macOS until
+/// ticket 14).
+///
+/// Run on macOS: `cargo test -p bt-app --bin folio -- browser_profile_tests::settings_has_no_profile_block_where_none_opens`.
+#[cfg(not(windows))]
+#[test]
+fn settings_has_no_profile_block_where_none_opens() {
+    assert!(!browser_profiles::profiles_open_here());
+    assert!(
+        !crate::settings::visible_rows_for(
+            bt_platform::host_platform(),
+            crate::seats::TabLayoutMode::Vertical
+        )
+        .contains(&SettingsRow::BrowserProfiles),
+        "no block where no profile opens"
+    );
+}
+
 /// RED — **the Settings block names, switches and deletes a browser profile, through the frame**:
 /// `New profile…` opens the name form, a typed name and `Add` write one record and bring the list
 /// back with its line drawn — the name, the two switches with their words, `Rename…` and
@@ -201,20 +253,12 @@ fn a_pages_menu_offers_its_browser_profiles_through_the_frame() {
 ///
 /// MUTATION: `browser_lines_showing` answers no lines — the record is written and nothing draws it.
 ///
-/// Run on macOS too: `cargo test -p bt-app --bin folio -- browser_profile_tests::the_settings_block_names_switches_and_deletes_a_profile_through_the_frame`.
+/// Windows only (macOS until ticket 14); on macOS its counterpart runs:
+/// `cargo test -p bt-app --bin folio -- browser_profile_tests::settings_has_no_profile_block_where_none_opens`.
+#[cfg(windows)]
 #[test]
 fn the_settings_block_names_switches_and_deletes_a_profile_through_the_frame() {
-    if !browser_profiles::profiles_open_here() {
-        assert!(
-            !crate::settings::visible_rows_for(
-                bt_platform::host_platform(),
-                crate::seats::TabLayoutMode::Vertical
-            )
-            .contains(&SettingsRow::BrowserProfiles),
-            "no block where no profile opens"
-        );
-        return;
-    }
+    assert!(browser_profiles::profiles_open_here());
     let mut folio = HeadlessFolio::with_tabs(
         "browser-profiles-block",
         vec![tab_holding(leaf_saying("PS> "))],
