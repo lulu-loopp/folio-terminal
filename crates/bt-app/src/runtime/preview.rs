@@ -2737,10 +2737,11 @@ impl<B: Backend> Runtime<'_, B> {
         // The buffer itself stays in the pool — it belongs to the tab, not to the
         // pane — so switching back finds it whole, and so does the view of it.
         self.leave_preview_buffer(surface);
-        self.preview_pane_mut(surface).show_picture(path.clone());
+        let shown = path.clone();
+        self.preview_pane_mut(surface).show_picture(path);
         // The surface holds the picture now: that is the open the tab's activity
         // is told about, and nothing before it (T-05-RECENT-MODEL).
-        self.note_preview_open(surface, &path);
+        self.note_preview_open(surface, &shown);
         // A new picture arrives fit to the pane. The zoom is the *view of one
         // picture* and not a setting of the surface: inheriting 250% and a pan
         // from the screenshot you were reading a moment ago would open the next
