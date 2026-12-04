@@ -4,7 +4,7 @@
 # name) with the number of calls behind it. Held equal to the tree by bt-source's call_graph test;
 # shrink-only against the merge base by scripts/ci/check-unfollowed-edges.ps1 - a key added or grown
 # carries a reason 'YYYY-MM-DD: <why>'. Never edit a key or a count by hand.
-# Ambiguous calls with exactly one candidate, not listed by site above or below (bt_source::call_graph::Unresolved::sole_candidate; a guard naming a callee's callers counts each as a call of its one candidate): 1852. A call whose name is renamed to one only one item declares leaves the list and is counted here.
+# Ambiguous calls with exactly one candidate, not listed by site above or below (bt_source::call_graph::Unresolved::sole_candidate; a guard naming a callee's callers counts each as a call of its one candidate): 1854. A call whose name is renamed to one only one item declares leaves the list and is counted here.
 file	item	kind	name	sites	reason
 crates/bt-app/src/agent_hooks_step.rs	bt-app crate::agent_hooks_step::AgentHooksStep::say_changed	Ambiguous	as_deref	1	2026-11-08: T-UPDATE-CARRIES-EVERYTHING-FOLIO-WROTE (0.4.10 plan row 68a, R-D); a family's line compared with the last one said for it in this process, under the memory's lock (Option::as_deref, String::as_str, clone, iter_mut, zip, the lock's unwrap_or_else for a poisoned lock); in-memory, no wait
 crates/bt-app/src/agent_hooks_step.rs	bt-app crate::agent_hooks_step::AgentHooksStep::say_changed	Ambiguous	as_str	1	2026-11-08: T-UPDATE-CARRIES-EVERYTHING-FOLIO-WROTE (0.4.10 plan row 68a, R-D); a family's line compared with the last one said for it in this process, under the memory's lock (Option::as_deref, String::as_str, clone, iter_mut, zip, the lock's unwrap_or_else for a poisoned lock); in-memory, no wait
@@ -2583,8 +2583,12 @@ crates/bt-app/src/main.rs	bt-app crate::apply_stored_terminal_font	Ambiguous	is_
 crates/bt-app/src/main.rs	bt-app crate::apply_stored_terminal_font	Ambiguous	len	1	
 crates/bt-app/src/main.rs	bt-app crate::birth_unless_gone	Ambiguous	then	1	2026-11-03: T-AGENT-RESUME-AFTER-RESTART (plan row 195, review folds); a gone folder's alternative is composed only for a birth that is not a resume (bool::then, review F3); an in-memory read of values the call already holds, no wait
 crates/bt-app/src/main.rs	bt-app crate::birth_unless_gone	Dynamic	compose	1	2026-11-03: T-AGENT-RESUME-AFTER-RESTART (plan row 195, review folds); the gone folder's alternative composed by the caller's closure, the composition create_leaf_session already did inline before the fold (shell_integration shell_command over the row's own facts); an in-memory read of values the call already holds, no wait
+crates/bt-app/src/main.rs	bt-app crate::child_pane_environment	Ambiguous	clone	1	2026-12-03: T-05-SESSION-REGISTRY fix round (0.5.0 plan ticket 5, A3b); every name the reservation owns, said or taken off: the told list searched for each of the three names (Option map/unwrap_or_default, iter, find, clone)
 crates/bt-app/src/main.rs	bt-app crate::child_pane_environment	Ambiguous	collect	1	2026-12-03: T-05-SESSION-REGISTRY (0.5.0 plan ticket 5, A3b); the pane variables a reserved child is told: its pane, the endpoint and the capability, mapped into the environment pairs
-crates/bt-app/src/main.rs	bt-app crate::child_pane_environment	Ambiguous	map	1	2026-12-03: T-05-SESSION-REGISTRY (0.5.0 plan ticket 5, A3b); the pane variables a reserved child is told: its pane, the endpoint and the capability, mapped into the environment pairs
+crates/bt-app/src/main.rs	bt-app crate::child_pane_environment	Ambiguous	find	1	2026-12-03: T-05-SESSION-REGISTRY fix round (0.5.0 plan ticket 5, A3b); every name the reservation owns, said or taken off: the told list searched for each of the three names (Option map/unwrap_or_default, iter, find, clone)
+crates/bt-app/src/main.rs	bt-app crate::child_pane_environment	Ambiguous	iter	1	2026-12-03: T-05-SESSION-REGISTRY fix round (0.5.0 plan ticket 5, A3b); every name the reservation owns, said or taken off: the told list searched for each of the three names (Option map/unwrap_or_default, iter, find, clone)
+crates/bt-app/src/main.rs	bt-app crate::child_pane_environment	Ambiguous	map	2	2026-12-03: T-05-SESSION-REGISTRY (0.5.0 plan ticket 5, A3b); the pane variables a reserved child is told: its pane, the endpoint and the capability, mapped into the environment pairs; 2026-12-03: T-05-SESSION-REGISTRY fix round (0.5.0 plan ticket 5, A3b); every name the reservation owns, said or taken off: the told list searched for each of the three names (Option map/unwrap_or_default, iter, find, clone)
+crates/bt-app/src/main.rs	bt-app crate::child_pane_environment	Ambiguous	unwrap_or_default	1	2026-12-03: T-05-SESSION-REGISTRY fix round (0.5.0 plan ticket 5, A3b); every name the reservation owns, said or taken off: the told list searched for each of the three names (Option map/unwrap_or_default, iter, find, clone)
 crates/bt-app/src/main.rs	bt-app crate::choose_restored_placement	Ambiguous	height	1	
 crates/bt-app/src/main.rs	bt-app crate::choose_restored_placement	Ambiguous	map	1	
 crates/bt-app/src/main.rs	bt-app crate::choose_restored_placement	Ambiguous	or_else	1	
@@ -5138,7 +5142,7 @@ crates/bt-app/src/runtime/tabs.rs	bt-app crate::runtime::tabs::Runtime::reap_exi
 crates/bt-app/src/runtime/tabs.rs	bt-app crate::runtime::tabs::Runtime::reap_exited_tabs	Ambiguous	is_some	1	2026-12-03: T-05-SESSION-REGISTRY (0.5.0 plan ticket 5, A3b); the reaper reports each exit to the session registry and takes its effect (Option and_then, unwrap_or and is_some over the pane's child and the effect)
 crates/bt-app/src/runtime/tabs.rs	bt-app crate::runtime::tabs::Runtime::reap_exited_tabs	Ambiguous	map_or_else	1	
 crates/bt-app/src/runtime/tabs.rs	bt-app crate::runtime::tabs::Runtime::reap_exited_tabs	Ambiguous	rev	1	
-crates/bt-app/src/runtime/tabs.rs	bt-app crate::runtime::tabs::Runtime::reap_exited_tabs	Ambiguous	then	1	
+crates/bt-app/src/runtime/tabs.rs	bt-app crate::runtime::tabs::Runtime::reap_exited_tabs	Ambiguous	then	2	2026-12-03: T-05-SESSION-REGISTRY fix round (0.5.0 plan ticket 5, A3b); a predecessor's exit reported while its successor is born: its code read as the other exits read it (bool::then)
 crates/bt-app/src/runtime/tabs.rs	bt-app crate::runtime::tabs::Runtime::reap_exited_tabs	Ambiguous	to_string	1	
 crates/bt-app/src/runtime/tabs.rs	bt-app crate::runtime::tabs::Runtime::reap_exited_tabs	Ambiguous	unwrap_or	1	2026-12-03: T-05-SESSION-REGISTRY (0.5.0 plan ticket 5, A3b); the reaper reports each exit to the session registry and takes its effect (Option and_then, unwrap_or and is_some over the pane's child and the effect)
 crates/bt-app/src/runtime/tabs.rs	bt-app crate::runtime::tabs::Runtime::row_adopt_fits	Ambiguous	is_some	2	2026-10-26: T-SPLIT-2B batch 16; the same site, moved by K2 batch 16 with `row_adopt_fits` from main.rs into runtime/tabs.rs: K2 moves the item, not the call
@@ -11238,6 +11242,7 @@ crates/bt-pty/src/lib.rs	bt-pty crate::OutputRing::push_read	Ambiguous	unwrap_or
 crates/bt-pty/src/lib.rs	bt-pty crate::OutputRing::push_read	Ambiguous	unwrap_or_else	1	
 crates/bt-pty/src/lib.rs	bt-pty crate::OutputRing::state	Ambiguous	into_inner	1	
 crates/bt-pty/src/lib.rs	bt-pty crate::OutputRing::state	Ambiguous	unwrap_or_else	1	
+crates/bt-pty/src/lib.rs	bt-pty crate::PtyCommand::composed_environment	Ambiguous	retain	1	2026-12-03: T-05-SESSION-REGISTRY fix round (0.5.0 plan ticket 5, A3b); a name the reservation says nothing for is taken off the composed environment (Vec::retain)
 crates/bt-pty/src/lib.rs	bt-pty crate::PtyCommand::new	Dynamic	into	1	
 crates/bt-pty/src/lib.rs	bt-pty crate::PtyDump::from_paths	Ambiguous	push	1	
 crates/bt-pty/src/lib.rs	bt-pty crate::PtyDump::from_paths	Dynamic	clock	1	
@@ -11257,14 +11262,12 @@ crates/bt-pty/src/lib.rs	bt-pty crate::PtySession::spawn	Ambiguous	as_mut	2
 crates/bt-pty/src/lib.rs	bt-pty crate::PtySession::spawn	Ambiguous	clone	1	
 crates/bt-pty/src/lib.rs	bt-pty crate::PtySession::spawn	Ambiguous	close	1	
 crates/bt-pty/src/lib.rs	bt-pty crate::PtySession::spawn	Ambiguous	expect	2	2026-10-25: T-IDLE-TURN-COST: the pty reader and writer threads named through thread::Builder
-crates/bt-pty/src/lib.rs	bt-pty crate::PtySession::spawn	Ambiguous	is_some	1	
 crates/bt-pty/src/lib.rs	bt-pty crate::PtySession::spawn	Ambiguous	map_err	4	
 crates/bt-pty/src/lib.rs	bt-pty crate::PtySession::spawn	Ambiguous	openpty	1	
 crates/bt-pty/src/lib.rs	bt-pty crate::PtySession::spawn	Ambiguous	spawn	2	2026-10-25: T-IDLE-TURN-COST: the pty reader and writer threads named through thread::Builder
 crates/bt-pty/src/lib.rs	bt-pty crate::PtySession::spawn	Ambiguous	spawn_command	1	
 crates/bt-pty/src/lib.rs	bt-pty crate::PtySession::spawn	Ambiguous	take_writer	1	
 crates/bt-pty/src/lib.rs	bt-pty crate::PtySession::spawn	Ambiguous	try_clone_reader	1	
-crates/bt-pty/src/lib.rs	bt-pty crate::PtySession::spawn	Ambiguous	unwrap_or_else	1	
 crates/bt-pty/src/lib.rs	bt-pty crate::PtySession::spawn	Dynamic	wake	1	
 crates/bt-pty/src/lib.rs	bt-pty crate::PtySession::spawn_interactive_with	Ambiguous	clone	1	
 crates/bt-pty/src/lib.rs	bt-pty crate::PtySession::spawn_interactive_with	Ambiguous	fold	1	
