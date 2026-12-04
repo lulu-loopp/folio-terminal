@@ -936,13 +936,13 @@ fn read_port_file(
 ///
 /// Why the folder is not this pane's, or the record could not be written.
 pub(crate) fn reserve_fresh(
-    _worker: &WorkerCtx,
+    worker: &WorkerCtx,
     path: &Path,
     record: &BlankRecord,
     beside: &[PathBuf],
     between: &mut dyn FnMut(),
 ) -> Result<(), String> {
-    aliased_beside(&record.folder, beside)?;
+    aliased_beside(worker, &record.folder, beside)?;
     if let Some(root) = path.parent() {
         std::fs::create_dir_all(root).map_err(|error| format!("{}: {error}", root.display()))?;
     }
@@ -953,7 +953,7 @@ pub(crate) fn reserve_fresh(
         )
     })?;
     between();
-    write_new_record(path, record).inspect_err(|_| {
+    write_new_record(worker, path, record).inspect_err(|_| {
         // Empty and this keeper's own, made a moment ago: nothing else is in it.
         let _ = std::fs::remove_dir(&record.folder);
     })
@@ -962,7 +962,7 @@ pub(crate) fn reserve_fresh(
 /// **Create the record where none was**, whole: an existing record is refused,
 /// never replaced. A record this call created and could not finish is removed
 /// before the error is answered, so none is left naming a folder about to go.
-fn write_new_record(path: &Path, record: &BlankRecord) -> Result<(), String> {
+fn write_new_record(_worker: &WorkerCtx, path: &Path, record: &BlankRecord) -> Result<(), String> {
     use std::io::Write as _;
     let text = record.to_text()?;
     let mut file = std::fs::OpenOptions::new()
@@ -991,7 +991,7 @@ fn write_new_record(path: &Path, record: &BlankRecord) -> Result<(), String> {
 /// through (`std::fs::canonicalize`, which is `GetFinalPathNameByHandleW` on the
 /// opened directory) — with the components below it that do not exist yet put
 /// back. A path with no ancestor that resolves is answered as it was given.
-fn resolved_folder(folder: &Path) -> PathBuf {
+fn resolved_folder(_worker: &WorkerCtx, folder: &Path) -> PathBuf {
     let mut below = Vec::new();
     let mut at = folder;
     loop {
@@ -1016,10 +1016,10 @@ fn resolved_folder(folder: &Path) -> PathBuf {
 /// # Errors
 ///
 /// The other profile's folder it overlaps, or a folder that cannot be named.
-fn aliased_beside(folder: &Path, beside: &[PathBuf]) -> Result<(), String> {
-    let mine = FolderKey::of(&resolved_folder(folder))?;
+fn aliased_beside(worker: &WorkerCtx, folder: &Path, beside: &[PathBuf]) -> Result<(), String> {
+    let mine = FolderKey::of(&resolved_folder(worker, folder))?;
     for other in beside {
-        let theirs = FolderKey::of(&resolved_folder(other))?;
+        let theirs = FolderKey::of(&resolved_folder(worker, other))?;
         if theirs.overlaps(&mine) {
             return Err(format!(
                 "{} is, through the file system, in or around {}, another profile's folder, so \
