@@ -354,6 +354,32 @@ fn lines_that_could_not_be_written_are_said_once_by_the_next() {
     finished(log, writer);
 }
 
+/// **A completion that never reached the writer is counted, not dropped** (the review's P2): a
+/// slot whose writer has ended counts its line unsent, and a writer finding lines counted unsent
+/// says so with its next line.
+#[test]
+fn a_completion_that_cannot_reach_the_writer_is_counted_lost() {
+    let (orders, gone) = channel();
+    drop(gone);
+    let unsent = Arc::new(AtomicU64::new(0));
+    line_slot(orders, Arc::clone(&unsent), 1, SlotLife::default()).complete(record(1));
+    assert_eq!(unsent.load(Ordering::Acquire), 1);
+
+    let folder = scratch("unsent");
+    let (log, writer) = started(&folder, PRODUCT_BOUNDS);
+    log.unsent_lines.fetch_add(2, Ordering::AcqRel);
+    reserved(&log).expect("a slot").complete(record(2));
+    let _ = reserved(&log).expect("a fence");
+    reserved(&log).expect("a slot").complete(record(3));
+    let _ = reserved(&log).expect("a fence");
+    let lines = lines_in(&folder, ACTION_LOG_FILE_NAME);
+    assert_eq!(lines.len(), 3, "{lines:?}");
+    assert!(lines[0].ends_with(" lost=2"), "{lines:?}");
+    assert!(lines[1].starts_with(&record(2)), "{lines:?}");
+    assert!(lines[2].starts_with(&record(3)), "{lines:?}");
+    finished(log, writer);
+}
+
 /// **A write that fails part way leaves no fragment** (the review's P2): the record's first bytes
 /// go down, the rest is refused — the file is cut back to the line before it, the record is
 /// counted lost, and the next line says so on a line of its own.
