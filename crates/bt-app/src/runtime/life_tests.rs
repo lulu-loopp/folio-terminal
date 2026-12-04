@@ -1028,6 +1028,86 @@ fn a_predecessor_that_exits_while_its_successor_is_born_ends_nothing_else() {
     );
 }
 
+/// RED (T-05-SESSION-REGISTRY second pass) — **a resumed agent that ends while its pane's successor
+/// is born leaves the saved session**: its end asks for a hand-back, which the restart on its way
+/// already answers, but the end has cleared the pane's agent record, so the reaper schedules the
+/// save — the document stops naming the agent, and a crash while the successor waits does not
+/// resume it.
+///
+/// MUTATION (plant-05-05-P12): take only a `Cleared` end as a change in the restarting arm of
+/// `reap_exited_tabs` — the document keeps the ended agent and no save is due.
+#[test]
+fn a_resumed_predecessor_that_ends_while_its_successor_is_born_leaves_the_saved_session() {
+    let resume_id = "6d1f0c2e-8a7b-4e3d-9c5b-1a2f3e4d5c6b";
+    let seed = crate::agent_resume::SeedAgent::Resume(crate::agent_resume::Resume {
+        record: bt_persist::AgentRecordV1 {
+            vendor: crate::attention_map::CLAUDE_CODE.to_owned(),
+            resume_id: resume_id.to_owned(),
+            cwd: r"C:\work\resume".to_owned(),
+            home: None,
+            launch: None,
+        },
+        hand_back: Some(crate::profiles::fallback_profile_id().to_owned()),
+    });
+    // Two panes, so an exited one is a pane the reaper could close on its own.
+    let mut tab = test_support::ringing_tab(1, 2);
+    let seat = tab.seats.terminals()[0];
+    {
+        let leaf = tab.sessions.get_mut(&seat).expect("the first pane");
+        // `fake`: exited, code 23 — an end that is not the system's.
+        leaf.session.life = life_in(Name::Live);
+        leaf.session.launch.program = Some(PathBuf::from("claude.exe"));
+        leaf.session.agent = crate::agent_resume::AgentAccount::born(&seed, true);
+    }
+    let mut folio = HeadlessFolio::with_tabs("session-predecessor-hands-back", vec![tab], 0);
+    let mut runtime = folio.runtime();
+    {
+        let (pane, registry) = pane_and_registry(&mut runtime, seat);
+        commit_a_child(registry, pane);
+    }
+    runtime
+        .restart_shell(seat)
+        .expect("the restart is asked for");
+    let gate = Arc::new(Hold::default());
+    gate.hold();
+    let (shell, _heard) = asked(Arc::clone(&gate));
+    {
+        let (pane, registry) = pane_and_registry(&mut runtime, seat);
+        born_in_place_of(registry, pane, shell);
+    }
+    let names_the_agent = |runtime: &crate::Runtime<'_, crate::headless::Headless>| {
+        format!("{:?}", runtime.app.session_store.loaded()).contains(resume_id)
+    };
+    let before = Instant::now();
+    runtime.mark_session_dirty(before);
+    assert!(
+        names_the_agent(&runtime),
+        "the fixture's own precondition: the saved session holds the resumed agent"
+    );
+    let due = runtime.app.session_store.deadline();
+    runtime
+        .reap_exited_tabs(before + Duration::from_secs(1))
+        .expect("the reaper's pass");
+    assert!(
+        runtime.sessions[&seat].restart_in_flight(),
+        "the pane still waits for its successor"
+    );
+    assert!(
+        runtime.sessions[&seat].session.agent.record().is_none(),
+        "the predecessor's end cleared the pane's agent record"
+    );
+    assert!(
+        !names_the_agent(&runtime),
+        "the saved session no longer holds the agent that ended"
+    );
+    assert_ne!(
+        runtime.app.session_store.deadline(),
+        due,
+        "and its write is scheduled from the reaper's pass"
+    );
+    gate.release();
+}
+
 /// RED (T-05-SESSION-REGISTRY fix round, review item 2; the note's case 3) — **a child dead at its
 /// landing replays nothing it parked**: a resumed Claude Code pane's `SessionStart`, sent while its
 /// child was being born and parked in the reservation, is dropped when the landing finds the child

@@ -3833,7 +3833,10 @@ impl<B: Backend> Runtime<'_, B> {
                     // successor's to land into, so neither it nor its tab is retired here. Its
                     // shell is retired with it when the successor takes the seat
                     // (`take_the_seat`); a hand-back its end asks for is the restart already on
-                    // its way.
+                    // its way, so its shell is not asked for again — but the end cleared the
+                    // pane's agent record as a `Cleared` end does, and the saved session must
+                    // stop holding it either way, or a crash while the successor waits (or after
+                    // its refusal) resumes the agent that ended.
                     Some(status) if restarting => {
                         if let Some(incarnation) = committed {
                             let code = status.signal().is_none().then(|| status.exit_code());
@@ -3841,8 +3844,10 @@ impl<B: Backend> Runtime<'_, B> {
                             registry.child_exited(identity, incarnation, || {
                                 child_end_outcome(agent, code)
                             });
-                            if let Some(crate::agent_resume::Ended::Cleared) =
-                                registry.take_effect(identity, incarnation)
+                            if let Some(
+                                crate::agent_resume::Ended::Cleared
+                                | crate::agent_resume::Ended::HandBack { .. },
+                            ) = registry.take_effect(identity, incarnation)
                             {
                                 records_ended = true;
                             }
