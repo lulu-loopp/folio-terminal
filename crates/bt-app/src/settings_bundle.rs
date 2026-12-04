@@ -998,6 +998,7 @@ mod tests {
                 used: 0,
                 ask_before_acting: true,
                 social: false,
+                state: bt_persist::BrowserProfileStateV1::Ready,
             });
         let plan = plan_settings(&current, &imported, bt_platform::HostPlatform::Windows);
         assert!(

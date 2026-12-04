@@ -1103,12 +1103,35 @@ impl<B: Backend> Runtime<'_, B> {
     /// (`webhost::WebSeat::move_to_profile`). A named profile's record notes when a pane last
     /// opened on it. A profile this machine cannot name a folder for is said on `stderr`, as a
     /// page with no profile is, and the page stays where it is.
+    ///
+    /// **Only onto a named profile that is ready, and only from the Folio that writes
+    /// `settings.json`** (Codex review of the branch, P1): a profile whose number is not yet in
+    /// the file, or whose deletion has begun, is opened on by nobody; and a Folio that does not
+    /// write the file opens no named profile at all, because the writer could not ask its browsers
+    /// before deleting one. The folders are the application's door's
+    /// (`browser_profiles::ProfileFolders`), never read off the machine here.
     pub(crate) fn move_web_page_to_profile(
         &mut self,
         leaf: LeafId,
         profile: &browser_profiles::PaneProfile,
     ) -> Result<()> {
-        let Some(web_folder) = webhost::user_data_folder() else {
+        if let browser_profiles::PaneProfile::Named(id) = profile {
+            let ready = self.app.settings_store.writes_the_file()
+                && self
+                    .app
+                    .settings_store
+                    .loaded()
+                    .browser
+                    .profiles
+                    .iter()
+                    .any(|record| {
+                        record.id == *id && record.state == bt_persist::BrowserProfileStateV1::Ready
+                    });
+            if !ready {
+                return Ok(());
+            }
+        }
+        let Some(web_folder) = self.app.profile_folders.web_folder().map(Path::to_path_buf) else {
             return Ok(());
         };
         let request = match browser_profiles::environment_request(profile, &web_folder) {

@@ -5697,6 +5697,24 @@ impl<B: Backend> Runtime<'_, B> {
         if self.hide_file_peek() && self.refresh_overlay() {
             self.present_chrome_change()?;
         }
+        // **A notch over a page's browser profile list scrolls it** (Codex review of
+        // T-05-BROWSER-PROFILES, P2; the dropdown rule): the smallest scroller under the hand
+        // takes the notch, and the list stands over whatever is under it.
+        if let Some(position) = self.window.pointer_position
+            && let Some(frame) = self
+                .preview_menu_layout()
+                .and_then(|layout| layout.profile_list_frame())
+            && position.x as f32 >= frame[0]
+            && position.x as f32 <= frame[2]
+            && position.y as f32 >= frame[1]
+            && position.y as f32 <= frame[3]
+        {
+            let travel = self.vertical_wheel_travel(delta, frame[3] - frame[1]);
+            if self.scroll_preview_profiles(travel)? {
+                self.mouse_trace(|| "wheel_route taken=overlay at=profile-list".to_owned());
+                return Ok(());
+            }
+        }
         // A notch behind the scrim is nobody's — scrolling the terminal under a
         // modal is the same violation as clicking it. But the dialog's content
         // no longer always fits: `max-height` plus `overflow-y` is a scroller,

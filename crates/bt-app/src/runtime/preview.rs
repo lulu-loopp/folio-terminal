@@ -12080,33 +12080,127 @@ impl<B: Backend> Runtime<'_, B> {
         }
         let current = self.window.web.get(&self.leaf_here(seat))?.pane_profile();
         let mut hint = String::new();
-        let choices = browser_profiles::profile_list(&self.app.settings_store.loaded().browser)
-            .into_iter()
-            .map(|(item, name)| {
-                let on_it = item == browser_profiles::ProfileListItem::Open(current.clone());
-                if on_it {
-                    hint.clone_from(&name);
-                }
-                profiles::PreviewProfileChoice {
-                    name,
-                    current: on_it,
-                }
-            })
-            .collect();
+        let choices = browser_profiles::profile_list(
+            &self.app.settings_store.loaded().browser,
+            self.app.settings_store.writes_the_file(),
+        )
+        .into_iter()
+        .map(|(item, name)| {
+            let on_it = item == browser_profiles::ProfileListItem::Open(current.clone());
+            if on_it {
+                hint.clone_from(&name);
+            }
+            profiles::PreviewProfileChoice {
+                name,
+                current: on_it,
+            }
+        })
+        .collect();
+        let menu = self.window.preview_menu;
         Some(profiles::PreviewProfileSection {
             current: hint,
             choices,
-            open: self.window.preview_menu.profiles_open(),
+            open: menu.profiles_open(),
+            first: menu.profiles_first(),
+            key: menu.profiles_key(),
         })
     }
 
-    /// **`Open in profile ▸`**: the list out beside the menu, or taken in.
+    /// **Where the page the ⌄ menu hangs under stands in its profile list**: the index of the
+    /// profile it is on, and how many items the list has — `None` where the menu offers no list.
+    fn preview_profile_spot(&self) -> Option<(usize, usize)> {
+        if !browser_profiles::profiles_open_here() {
+            return None;
+        }
+        let current = self
+            .window
+            .web
+            .get(&self.window.preview_menu.leaf()?)?
+            .pane_profile();
+        let list = browser_profiles::profile_list(
+            &self.app.settings_store.loaded().browser,
+            self.app.settings_store.writes_the_file(),
+        );
+        let at = list
+            .iter()
+            .position(|(item, _)| *item == browser_profiles::ProfileListItem::Open(current.clone()))
+            .unwrap_or(0);
+        Some((at, list.len()))
+    }
+
+    /// **`Open in profile ▸`**: the list out beside the menu with the profile the page is on in
+    /// view, or taken in.
     pub(in crate::runtime) fn toggle_preview_profiles(&mut self) -> Result<()> {
-        self.window.preview_menu.toggle_profiles();
+        let Some((current, count)) = self.preview_profile_spot() else {
+            return Ok(());
+        };
+        self.window.preview_menu.toggle_profiles(current, count);
         if self.refresh_chrome() {
             self.present_chrome_change()?;
         }
         Ok(())
+    }
+
+    /// **A key while a page's ⌄ menu is up** (Codex review of the branch, P2): the profile list is
+    /// the keyboard's as much as the pointer's. `→` puts the list out with the keyboard on the
+    /// profile the page is on; with it out `↓` and `↑` move the keyboard's item, the list following
+    /// it no further than it must, `Enter` chooses it as a press would, and `←` or `Esc` take the
+    /// list in and leave the menu up — one layer per press. Answers whether the key was the
+    /// menu's; every other key is left to the rungs below, as it always was.
+    pub(in crate::runtime) fn preview_profiles_key(
+        &mut self,
+        key: &winit::keyboard::Key,
+    ) -> Result<bool> {
+        use winit::keyboard::{Key, NamedKey};
+        let Some(leaf) = self.window.preview_menu.leaf() else {
+            return Ok(false);
+        };
+        let Some((current, count)) = self.preview_profile_spot() else {
+            return Ok(false);
+        };
+        let menu = &mut self.window.preview_menu;
+        let out = menu.profiles_open();
+        match key {
+            Key::Named(NamedKey::ArrowRight) if !out => {
+                menu.put_out_profiles_by_key(current, count);
+            }
+            Key::Named(NamedKey::ArrowDown) if out => {
+                menu.move_profile_key(true, current, count);
+            }
+            Key::Named(NamedKey::ArrowUp) if out => {
+                menu.move_profile_key(false, current, count);
+            }
+            Key::Named(NamedKey::Enter) if out => {
+                let index = menu.profiles_key().unwrap_or(current);
+                self.choose_preview_profile(leaf.seat, index)?;
+                return Ok(true);
+            }
+            Key::Named(NamedKey::ArrowLeft | NamedKey::Escape) if out => {
+                menu.take_in_profiles();
+            }
+            _ => return Ok(false),
+        }
+        if self.refresh_chrome() {
+            self.present_chrome_change()?;
+        }
+        Ok(true)
+    }
+
+    /// **A notch over the profile list scrolls it** (the dropdown rule: a notch over a picker is
+    /// the picker's), by whole items. Answers whether the notch was the list's.
+    pub(in crate::runtime) fn scroll_preview_profiles(&mut self, travel: f32) -> Result<bool> {
+        let Some((_, count)) = self.preview_profile_spot() else {
+            return Ok(false);
+        };
+        let scale = self.window.renderer.scale_factor() as f32;
+        let item = (profiles::ITEM_HEIGHT_LOGICAL_PX * scale).round().max(1.0);
+        // Positive travel is back up the list (`vertical_wheel_travel`).
+        #[allow(clippy::cast_possible_truncation)]
+        let rows = -(travel / item).round() as isize;
+        if self.window.preview_menu.scroll_profiles(rows, count) && self.refresh_chrome() {
+            self.present_chrome_change()?;
+        }
+        Ok(true)
     }
 
     /// **An item of the list, chosen**: the page moves to that profile — nothing when it is on it
@@ -12122,10 +12216,13 @@ impl<B: Backend> Runtime<'_, B> {
             .web
             .get(&leaf)
             .map(webhost::WebSeat::pane_profile);
-        let chosen = browser_profiles::profile_list(&self.app.settings_store.loaded().browser)
-            .into_iter()
-            .nth(index)
-            .map(|(item, _)| item);
+        let chosen = browser_profiles::profile_list(
+            &self.app.settings_store.loaded().browser,
+            self.app.settings_store.writes_the_file(),
+        )
+        .into_iter()
+        .nth(index)
+        .map(|(item, _)| item);
         self.close_preview_menu()?;
         match (chosen, current) {
             (Some(browser_profiles::ProfileListItem::Open(profile)), Some(current))

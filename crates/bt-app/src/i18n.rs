@@ -3631,7 +3631,8 @@ text_entries! {
     BrowserProfileAsk,
     /// A profile's switch: the person uses it for social sites.
     BrowserProfileSocial,
-    /// A profile's line when its delete was refused: a browser of it is still open.
+    /// A profile's line when its delete was refused: a page of some window or a browser of it is
+    /// still open.
     BrowserProfileNotDeleted,
     /// The form's one row.
     RowBrowserProfileName,
@@ -3649,6 +3650,17 @@ text_entries! {
     BrowserProfileNameTaken,
     /// The name row's line when every profile number has been handed out.
     BrowserProfileNoNumber,
+    /// The name row's line when `settings.json` could not take the new profile's record.
+    BrowserProfileAddNotWritten,
+    /// A profile's line, and the name row's, in a Folio that does not write `settings.json`.
+    BrowserProfileNotThisFolio,
+    /// A profile's line while its folder is being removed.
+    BrowserProfileDeleting,
+    /// A profile's line when its folder could not be removed: it stays marked, and Delete tries
+    /// again.
+    BrowserProfileFolderLeft,
+    /// A profile's line when `settings.json` could not take its deletion.
+    BrowserProfileDeleteNotWritten,
 
     // ── the grant card: Allow · Deny · Always allow (0.5.0 T-05-CARD, V6a and C5) ──
     /// Its first answer: this operation, once.
@@ -7261,8 +7273,8 @@ impl Text {
             Self::BrowserProfileSocial => pick(lang, "Social sites", "社交网站"),
             Self::BrowserProfileNotDeleted => pick(
                 lang,
-                "A browser of this profile is still open, so it stays.",
-                "A browser of this profile is still open, so it stays.",
+                "A page or browser of this profile is still open, so it stays.",
+                "A page or browser of this profile is still open, so it stays.",
             ),
             Self::RowBrowserProfileName => pick(lang, "Name", "名称"),
             Self::DescBrowserProfileName => pick(
@@ -7287,6 +7299,27 @@ impl Text {
                 lang,
                 "No more profiles can be added.",
                 "No more profiles can be added.",
+            ),
+            Self::BrowserProfileAddNotWritten => pick(
+                lang,
+                "Settings could not be saved. No profile was added.",
+                "Settings could not be saved. No profile was added.",
+            ),
+            Self::BrowserProfileNotThisFolio => pick(
+                lang,
+                "Another Folio is running. Add and delete profiles there.",
+                "Another Folio is running. Add and delete profiles there.",
+            ),
+            Self::BrowserProfileDeleting => pick(lang, "Deleting…", "Deleting…"),
+            Self::BrowserProfileFolderLeft => pick(
+                lang,
+                "Its folder could not be deleted. Delete tries again.",
+                "Its folder could not be deleted. Delete tries again.",
+            ),
+            Self::BrowserProfileDeleteNotWritten => pick(
+                lang,
+                "Settings could not be saved, so it stays.",
+                "Settings could not be saved, so it stays.",
             ),
             // The three answers' words are the owner's (C5, 2026-11-03: 允许 · 拒绝 · 始终允许);
             // the rest of the card's Chinese is drafted for the Chinese pass.
@@ -7616,6 +7649,17 @@ impl Text {
         (Self::BrowserProfileNameTaken, HostPlatform::MacOs),
         (Self::BrowserProfileNoNumber, HostPlatform::Windows),
         (Self::BrowserProfileNoNumber, HostPlatform::MacOs),
+        // The fix round of the same ticket (Codex review, 2026-12-04): the builder's English.
+        (Self::BrowserProfileAddNotWritten, HostPlatform::Windows),
+        (Self::BrowserProfileAddNotWritten, HostPlatform::MacOs),
+        (Self::BrowserProfileNotThisFolio, HostPlatform::Windows),
+        (Self::BrowserProfileNotThisFolio, HostPlatform::MacOs),
+        (Self::BrowserProfileDeleting, HostPlatform::Windows),
+        (Self::BrowserProfileDeleting, HostPlatform::MacOs),
+        (Self::BrowserProfileFolderLeft, HostPlatform::Windows),
+        (Self::BrowserProfileFolderLeft, HostPlatform::MacOs),
+        (Self::BrowserProfileDeleteNotWritten, HostPlatform::Windows),
+        (Self::BrowserProfileDeleteNotWritten, HostPlatform::MacOs),
     ];
 }
 

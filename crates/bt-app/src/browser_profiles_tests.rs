@@ -214,8 +214,7 @@ fn names_are_trimmed_unique_and_ids_never_reused() {
         rename_profile(&mut browser, "p1", "Work"),
         Err(ProfileNameRefusal::Taken)
     );
-    let removed = delete_browser_profile(&mut browser, "p2", |_| Ok(())).expect("unused");
-    assert_eq!(removed.name, "work");
+    browser.profiles.retain(|record| record.id != "p2");
     assert_eq!(
         add_profile(&mut browser, "work", 4),
         Ok("p3".to_owned()),
@@ -264,42 +263,553 @@ fn a_social_mark_brings_ask_before_acting_and_the_doors_read_both() {
     assert_eq!(browser.profiles[1].used, 42);
 }
 
-/// RED (plant P1) — **a profile a pane uses, or whose browser still runs, is not deleted**: the
-/// platform's answer is asked before the record goes, and its refusal leaves the record exactly as
-/// it was — the folder is never removed under a running browser (BMI §4).
-///
-/// MUTATION (P1): `delete_browser_profile` takes the record without asking — the running
-/// profile's record goes.
-///
-/// Run on macOS too: `cargo test -p bt-app --bin folio -- browser_profiles::tests::a_profile_in_use_or_running_is_not_deleted`.
-#[test]
-fn a_profile_in_use_or_running_is_not_deleted() {
-    let mut browser = browser_with(&["school Canvas", "work"]);
-    let before = browser.clone();
-    let asked = std::cell::RefCell::new(Vec::new());
-    for refusal in [
-        RemovalRefusal::BrowserRunning,
-        RemovalRefusal::InUse { panes: 2 },
-    ] {
-        let answer = delete_browser_profile(&mut browser, "p1", |profile| {
-            asked.borrow_mut().push(profile.clone());
-            Err(refusal.clone())
-        });
-        assert_eq!(answer, Err(BrowserDeleteRefusal::InUse(refusal)));
-        assert_eq!(browser, before, "nothing changed");
+// ── Between a press and the file (Codex review of the branch, P1) ──────────────────────────────
+
+/// **A test's door to the profiles' folders**: Folio's own web folder under a scratch folder of
+/// the test's own, a remover the test answers, and a count of the loop's wakes. The scratch
+/// folder goes with the rig.
+struct Rig {
+    folders: ProfileFolders,
+    removals: HeldRemovals,
+    woken: Arc<std::sync::atomic::AtomicUsize>,
+    root: PathBuf,
+}
+
+impl Drop for Rig {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
     }
+}
+
+fn rig(tag: &str) -> Rig {
+    let root = bt_testpath::temp_path(tag);
+    let removals = HeldRemovals::default();
+    let woken = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let folders = ProfileFolders::new(
+        Some(root.join("Folio").join("WebView2")),
+        Box::new(removals.clone()),
+        {
+            let woken = Arc::clone(&woken);
+            move || {
+                woken.fetch_add(1, Ordering::SeqCst);
+            }
+        },
+    );
+    Rig {
+        folders,
+        removals,
+        woken,
+        root,
+    }
+}
+
+impl Rig {
+    /// The folder the named profile `id` has under this rig's scratch folder — what a delete may
+    /// remove, and nothing else.
+    fn named(&self, id: &str) -> PathBuf {
+        self.root
+            .join("Folio")
+            .join("BrowserProfiles")
+            .join("Named")
+            .join(id)
+    }
+
+    /// One turn, the file holding `on_disk`, nothing of any window on a profile, the platform
+    /// answering `platform`.
+    fn turn(
+        &self,
+        browser: &mut BrowserV1,
+        on_disk: &BrowserV1,
+        write_refused: bool,
+        rows: &mut ProfileRows,
+        platform: &PlatformAnswers<'_>,
+    ) -> ProfilesMoved {
+        advance_browser_profiles(
+            browser,
+            on_disk,
+            write_refused,
+            rows,
+            &self.folders,
+            &|_| false,
+            platform,
+        )
+    }
+}
+
+/// The platform's answer where no browser of any profile runs.
+fn nothing_runs(_: &BrowserProfile) -> Result<(), RemovalRefusal> {
+    Ok(())
+}
+
+const FREE: PlatformAnswers<'static> = PlatformAnswers {
+    may_remove: &nothing_runs,
+    retire: &nothing_runs,
+};
+
+fn window() -> winit::window::WindowId {
+    winit::window::WindowId::from(7_u64)
+}
+
+fn page() -> crate::LeafId {
+    crate::LeafId {
+        tab: crate::TabId(3),
+        seat: bt_layout::SeatId(1),
+    }
+}
+
+/// The state the records give `id`.
+fn profile_state_in(browser: &BrowserV1, id: &str) -> Option<BrowserProfileStateV1> {
+    state_on_file(browser, id)
+}
+
+/// RED (Codex review of the branch, P1; plant P5) — **an add's number is in the file before
+/// anything opens on it**: the press stores the record `Reserving` with its number taken, and it
+/// is in no page's list; a turn before the write lands moves nothing; once the file holds the
+/// reservation the record is `Ready`, and only then are its form and its page told — the page
+/// moves to a profile the file names.
+///
+/// MUTATION (P5): answer the add at the press, as the build before this round did — the page
+/// moves onto a number the file may never hold.
+///
+/// Run on macOS too: `cargo test -p bt-app --bin folio -- browser_profiles::tests::an_adds_number_is_in_the_file_before_anything_opens_on_it`.
+#[test]
+fn an_adds_number_is_in_the_file_before_anything_opens_on_it() {
+    let rig = rig("bt-app-profile-add");
+    let mut browser = BrowserV1::default();
+    let mut rows = ProfileRows::default();
+    assert_eq!(
+        rows.begin_add(
+            &mut browser,
+            "school Canvas",
+            1,
+            (window(), Some(page())),
+            true
+        ),
+        Ok(true)
+    );
+    assert_eq!(browser.minted, 1);
+    assert_eq!(
+        profile_state_in(&browser, "p1"),
+        Some(BrowserProfileStateV1::Reserving)
+    );
+    assert!(rows.add_is_out());
+    assert_eq!(
+        profile_list(&browser, true).len(),
+        3,
+        "Folio, Blank, New profile… — not the reservation"
+    );
+    assert_eq!(
+        rows.begin_add(&mut browser, "work", 1, (window(), None), true),
+        Ok(false),
+        "one add at a time"
+    );
+
+    let moved = rig.turn(&mut browser, &BrowserV1::default(), false, &mut rows, &FREE);
+    assert!(
+        moved.added.is_none() && !moved.records_changed,
+        "the write is on its way"
+    );
+    assert!(rows.add_is_out());
+
+    let on_disk = browser.clone();
+    let moved = rig.turn(&mut browser, &on_disk, false, &mut rows, &FREE);
+    assert_eq!(moved.added, Some((window(), Some(page()), "p1".to_owned())));
+    assert!(moved.records_changed, "the record is stored ready");
+    assert_eq!(
+        profile_state_in(&browser, "p1"),
+        Some(BrowserProfileStateV1::Ready)
+    );
+    assert!(!rows.add_is_out());
+    assert!(
+        profile_list(&browser, true)
+            .iter()
+            .any(|(item, _)| *item == ProfileListItem::Open(PaneProfile::Named("p1".into()))),
+        "and now the list offers it"
+    );
+}
+
+/// RED (Codex review of the branch, P1) — **a refused write takes the reservation back out**: the
+/// record goes, the form's row says settings could not be saved, and the number is not handed out
+/// again in this run — and since no folder was ever opened on it, nothing on disk names it.
+///
+/// MUTATION: keep the record when the write was refused — a profile the file never held is
+/// offered, and opened on.
+///
+/// Run on macOS too: `cargo test -p bt-app --bin folio -- browser_profiles::tests::a_refused_write_takes_the_reservation_back_out`.
+#[test]
+fn a_refused_write_takes_the_reservation_back_out() {
+    let rig = rig("bt-app-profile-refused-add");
+    let mut browser = BrowserV1::default();
+    let mut rows = ProfileRows::default();
+    rows.begin_add(
+        &mut browser,
+        "school Canvas",
+        1,
+        (window(), Some(page())),
+        true,
+    )
+    .expect("a fresh name");
+    let moved = rig.turn(&mut browser, &BrowserV1::default(), true, &mut rows, &FREE);
+    assert_eq!(moved.added, None, "no page moves");
+    assert_eq!(
+        moved.add_refused,
+        Some((window(), AddProfileRefusal::NotWritten))
+    );
+    assert!(moved.records_changed);
+    assert!(browser.profiles.is_empty(), "the reservation is gone");
+    assert!(!rows.add_is_out());
+    assert_eq!(
+        AddProfileRefusal::NotWritten.text(),
+        crate::i18n::Text::BrowserProfileAddNotWritten.text()
+    );
+    assert_eq!(
+        add_profile(&mut browser, "school Canvas", 2),
+        Ok("p2".to_owned()),
+        "its number is not handed out again"
+    );
+    assert!(
+        rig.removals.folders().is_empty(),
+        "and no folder was ever asked about"
+    );
+}
+
+/// RED (Codex review of the branch, P1) — **a start that finds a reservation the file holds makes
+/// it ready**: the person's add stood, whatever happened to the Folio that made it; one the file
+/// does not hold is left for its own add's turn.
+///
+/// MUTATION: skip reservations nobody's add is waiting for — a profile the person added is never
+/// offered.
+///
+/// Run on macOS too: `cargo test -p bt-app --bin folio -- browser_profiles::tests::a_start_that_finds_a_reservation_the_file_holds_makes_it_ready`.
+#[test]
+fn a_start_that_finds_a_reservation_the_file_holds_makes_it_ready() {
+    let rig = rig("bt-app-profile-restart-add");
+    let mut browser = BrowserV1::default();
+    add_profile(&mut browser, "school Canvas", 1).expect("a fresh name");
+    let on_disk = browser.clone();
+    let mut rows = ProfileRows::default();
+    let moved = rig.turn(&mut browser, &on_disk, false, &mut rows, &FREE);
+    assert!(moved.records_changed);
+    assert_eq!(moved.added, None, "no form and no page wait for it");
+    assert_eq!(
+        profile_state_in(&browser, "p1"),
+        Some(BrowserProfileStateV1::Ready)
+    );
+}
+
+/// RED (Codex review of the branch, P1) — **a Folio that does not write `settings.json` adds and
+/// deletes nothing, and opens no named profile**: the add is refused before anything is stored,
+/// a delete only says why on its line, and its list offers Folio's own and Blank alone — the
+/// writer, which decides a delete, could never ask this Folio's browsers.
+///
+/// MUTATION: offer the named profiles in every Folio — a second Folio holds a browser over a
+/// folder the first one removes.
+///
+/// Run on macOS too: `cargo test -p bt-app --bin folio -- browser_profiles::tests::a_folio_that_does_not_write_adds_deletes_and_opens_no_named_profile`.
+#[test]
+fn a_folio_that_does_not_write_adds_deletes_and_opens_no_named_profile() {
+    let mut browser = browser_with(&["school Canvas"]);
+    browser.profiles[0].state = BrowserProfileStateV1::Ready;
+    let mut rows = ProfileRows::default();
+    let mut scratch = browser.clone();
+    assert_eq!(
+        rows.begin_add(&mut scratch, "work", 1, (window(), None), false),
+        Err(AddProfileRefusal::NotThisFolio)
+    );
+    assert!(!rows.add_is_out());
+    rows.ask_delete("p1", false);
+    assert_eq!(rows.note("p1"), Some(ProfileNote::NotThisFolio));
+    assert!(rows.deletes.is_empty(), "nothing is decided");
+    let items: Vec<ProfileListItem> = profile_list(&browser, false)
+        .into_iter()
+        .map(|(item, _)| item)
+        .collect();
+    assert_eq!(
+        items,
+        vec![
+            ProfileListItem::Open(PaneProfile::Own),
+            ProfileListItem::Open(PaneProfile::Blank),
+        ]
+    );
+    rows.forget_passing_notes();
+    assert_eq!(rows.note("p1"), None, "the next press takes the line away");
+}
+
+/// What the platform was asked, in order: `may_remove` and `retire`, each with its profile's id.
+type Asked = std::cell::RefCell<Vec<(&'static str, String)>>;
+
+fn named_id(profile: &BrowserProfile) -> String {
+    match profile {
+        BrowserProfile::Named(id) => id.clone(),
+        other => panic!("only a named profile is asked about: {other}"),
+    }
+}
+
+/// RED (Codex review of the branch, P1; plants P1 and P6) — **a delete is marked, then the
+/// environment retired, then the folder removed, and the record goes last**: the press decides
+/// nothing; the turn asks the platform and marks the record `Removing`, which takes it out of
+/// every list; nothing is retired or removed until the file holds the mark; then the platform
+/// retires the environment and the exact folder under the profile's root is asked for, once; the
+/// record stays until the removal answers, and goes when it does.
+///
+/// MUTATION (P1): skip `may_remove` at the mark — a running profile is marked. MUTATION (P6):
+/// take the record at the mark — the record is gone while its folder is still there.
+///
+/// Run on macOS too: `cargo test -p bt-app --bin folio -- browser_profiles::tests::a_delete_is_marked_then_retired_then_removed_and_the_record_goes_last`.
+#[test]
+fn a_delete_is_marked_then_retired_then_removed_and_the_record_goes_last() {
+    let rig = rig("bt-app-profile-delete");
+    let mut browser = browser_with(&["school Canvas", "work"]);
+    for record in &mut browser.profiles {
+        record.state = BrowserProfileStateV1::Ready;
+    }
+    let mut rows = ProfileRows::default();
+    let asked = Asked::default();
+    let platform = PlatformAnswers {
+        may_remove: &|profile| {
+            asked.borrow_mut().push(("may_remove", named_id(profile)));
+            Ok(())
+        },
+        retire: &|profile| {
+            asked.borrow_mut().push(("retire", named_id(profile)));
+            Ok(())
+        },
+    };
+    rows.ask_delete("p1", true);
+    assert_eq!(
+        profile_state_in(&browser, "p1"),
+        Some(BrowserProfileStateV1::Ready),
+        "the press decides nothing"
+    );
+
+    let on_disk = browser.clone();
+    let moved = rig.turn(&mut browser, &on_disk, false, &mut rows, &platform);
+    assert!(moved.records_changed, "the mark is stored");
+    assert_eq!(
+        profile_state_in(&browser, "p1"),
+        Some(BrowserProfileStateV1::Removing)
+    );
+    assert_eq!(rows.note("p1"), Some(ProfileNote::Deleting));
+    assert_eq!(*asked.borrow(), vec![("may_remove", "p1".to_owned())]);
+    assert!(
+        rig.removals.folders().is_empty(),
+        "nothing goes before the file holds the mark"
+    );
+    assert!(
+        !profile_list(&browser, true)
+            .iter()
+            .any(|(item, _)| *item == ProfileListItem::Open(PaneProfile::Named("p1".into()))),
+        "nothing opens on it from now on"
+    );
+
+    let on_disk = browser.clone();
+    let moved = rig.turn(&mut browser, &on_disk, false, &mut rows, &platform);
+    assert!(
+        !moved.records_changed,
+        "the record stays while its folder is removed"
+    );
     assert_eq!(
         *asked.borrow(),
-        vec![BrowserProfile::Named("p1".into()); 2],
-        "the platform is asked about the profile by its id"
+        vec![("may_remove", "p1".to_owned()), ("retire", "p1".to_owned())]
     );
     assert_eq!(
-        delete_browser_profile(&mut browser, "p9", |_| Ok(())),
-        Err(BrowserDeleteRefusal::Unknown)
+        rig.removals.folders(),
+        vec![rig.named("p1")],
+        "the exact folder"
     );
-    let taken = delete_browser_profile(&mut browser, "p1", |_| Ok(())).expect("free");
-    assert_eq!(taken.id, "p1");
-    assert_eq!(browser.profiles.len(), 1);
+    assert!(
+        rig.named("p1").starts_with(&rig.root),
+        "under the test's own folder"
+    );
+    let moved = rig.turn(&mut browser, &on_disk, false, &mut rows, &platform);
+    assert!(!moved.records_changed);
+    assert_eq!(rig.removals.folders().len(), 1, "begun once");
+    rows.ask_delete("p1", true);
+    let _ = rig.turn(&mut browser, &on_disk, false, &mut rows, &platform);
+    assert_eq!(
+        rig.removals.folders().len(),
+        1,
+        "a press while it is out begins nothing"
+    );
+
+    std::fs::create_dir_all(rig.named("p1").join("EBWebView")).expect("its folder");
+    let woken = rig.woken.load(Ordering::SeqCst);
+    rig.removals.finish(None);
+    assert!(
+        rig.woken.load(Ordering::SeqCst) > woken,
+        "the answer wakes the loop"
+    );
+    assert!(!rig.named("p1").exists());
+    let moved = rig.turn(&mut browser, &on_disk, false, &mut rows, &platform);
+    assert!(moved.records_changed);
+    assert_eq!(
+        profile_state_in(&browser, "p1"),
+        None,
+        "the record goes last"
+    );
+    assert_eq!(rows.note("p1"), None);
+    assert_eq!(
+        profile_state_in(&browser, "p2"),
+        Some(BrowserProfileStateV1::Ready),
+        "the other stays"
+    );
+    assert!(rig.named("p2").starts_with(&rig.root));
+}
+
+/// RED (Codex review of the branch, P1) — **a profile a page of any window is on, or whose browser
+/// runs, is not deleted**: refused at the mark with the line saying why and the record as it was;
+/// and a browser that came up between the mark and the file holding it — the platform refusing
+/// the retirement — puts the profile back, said the same way, with nothing removed.
+///
+/// MUTATION: ask only the platform at the mark — a page in another window, whose engine has not
+/// come up, loses its profile's folder.
+///
+/// Run on macOS too: `cargo test -p bt-app --bin folio -- browser_profiles::tests::a_profile_open_anywhere_or_running_is_not_deleted`.
+#[test]
+fn a_profile_open_anywhere_or_running_is_not_deleted() {
+    let rig = rig("bt-app-profile-in-use");
+    let mut browser = browser_with(&["school Canvas"]);
+    browser.profiles[0].state = BrowserProfileStateV1::Ready;
+    let before = browser.clone();
+    let mut rows = ProfileRows::default();
+
+    rows.ask_delete("p1", true);
+    let moved = advance_browser_profiles(
+        &mut browser,
+        &before,
+        false,
+        &mut rows,
+        &rig.folders,
+        &|id| id == "p1",
+        &FREE,
+    );
+    assert!(!moved.records_changed);
+    assert_eq!(browser, before, "a page in some window is on it");
+    assert_eq!(rows.note("p1"), Some(ProfileNote::InUse));
+
+    rows.forget_passing_notes();
+    rows.ask_delete("p1", true);
+    let running = PlatformAnswers {
+        may_remove: &|_| Err(RemovalRefusal::BrowserRunning),
+        retire: &|_| Err(RemovalRefusal::BrowserRunning),
+    };
+    let _ = rig.turn(&mut browser, &before, false, &mut rows, &running);
+    assert_eq!(browser, before, "its browser runs");
+    assert_eq!(rows.note("p1"), Some(ProfileNote::InUse));
+
+    rows.ask_delete("p1", true);
+    let _ = rig.turn(&mut browser, &before, false, &mut rows, &FREE);
+    let on_disk = browser.clone();
+    let started = PlatformAnswers {
+        may_remove: &|_| Ok(()),
+        retire: &|_| Err(RemovalRefusal::InUse { panes: 1 }),
+    };
+    let moved = rig.turn(&mut browser, &on_disk, false, &mut rows, &started);
+    assert!(moved.records_changed);
+    assert_eq!(
+        profile_state_in(&browser, "p1"),
+        Some(BrowserProfileStateV1::Ready),
+        "put back"
+    );
+    assert_eq!(rows.note("p1"), Some(ProfileNote::InUse));
+    assert!(rig.removals.folders().is_empty(), "nothing removed");
+}
+
+/// RED (Codex review of the branch, P1) — **a folder that could not be removed keeps its record,
+/// says so, and `Delete` begins it again**: the record stays `Removing` and out of every list, no
+/// turn begins it again by itself, a press does — and a removal whose worker ended without an
+/// answer (a panic, a worker that could not start) is the same failure, never one left out for
+/// good.
+///
+/// MUTATION: take the record on any answer — a folder left on disk names no profile, and nothing
+/// ever removes it.
+///
+/// Run on macOS too: `cargo test -p bt-app --bin folio -- browser_profiles::tests::a_folder_left_keeps_its_record_and_delete_begins_it_again`.
+#[test]
+fn a_folder_left_keeps_its_record_and_delete_begins_it_again() {
+    let rig = rig("bt-app-profile-folder-left");
+    let mut browser = browser_with(&["school Canvas"]);
+    browser.profiles[0].state = BrowserProfileStateV1::Removing;
+    let on_disk = browser.clone();
+    let mut rows = ProfileRows::default();
+
+    let _ = rig.turn(&mut browser, &on_disk, false, &mut rows, &FREE);
+    assert_eq!(
+        rig.removals.folders(),
+        vec![rig.named("p1")],
+        "a start begins it again"
+    );
+    rig.removals.finish(Some("access is denied"));
+    let moved = rig.turn(&mut browser, &on_disk, false, &mut rows, &FREE);
+    assert!(!moved.records_changed);
+    assert_eq!(
+        profile_state_in(&browser, "p1"),
+        Some(BrowserProfileStateV1::Removing)
+    );
+    assert_eq!(rows.note("p1"), Some(ProfileNote::FolderLeft));
+    assert!(
+        profile_list(&browser, true).len() == 3,
+        "still offered nowhere"
+    );
+    let _ = rig.turn(&mut browser, &on_disk, false, &mut rows, &FREE);
+    assert!(
+        rig.removals.folders().is_empty(),
+        "not begun again by itself"
+    );
+
+    rows.ask_delete("p1", true);
+    let _ = rig.turn(&mut browser, &on_disk, false, &mut rows, &FREE);
+    assert_eq!(
+        rig.removals.folders(),
+        vec![rig.named("p1")],
+        "Delete begins it again"
+    );
+    rig.removals.abandon();
+    let _ = rig.turn(&mut browser, &on_disk, false, &mut rows, &FREE);
+    assert_eq!(
+        rows.note("p1"),
+        Some(ProfileNote::FolderLeft),
+        "an answer that never came"
+    );
+
+    rows.ask_delete("p1", true);
+    let _ = rig.turn(&mut browser, &on_disk, false, &mut rows, &FREE);
+    rig.removals.finish(None);
+    let moved = rig.turn(&mut browser, &on_disk, false, &mut rows, &FREE);
+    assert!(moved.records_changed);
+    assert!(browser.profiles.is_empty(), "gone at last");
+}
+
+/// RED (Codex review of the branch, P1) — **a mark the file refused puts the profile back**: the
+/// record is what the file holds again, its line says settings could not be saved, and nothing
+/// was retired or removed.
+///
+/// MUTATION: begin the removal at the mark — the folder goes while the file still names the
+/// profile ready.
+///
+/// Run on macOS too: `cargo test -p bt-app --bin folio -- browser_profiles::tests::a_mark_the_file_refused_puts_the_profile_back`.
+#[test]
+fn a_mark_the_file_refused_puts_the_profile_back() {
+    let rig = rig("bt-app-profile-mark-refused");
+    let mut browser = browser_with(&["school Canvas"]);
+    browser.profiles[0].state = BrowserProfileStateV1::Ready;
+    let on_disk = browser.clone();
+    let mut rows = ProfileRows::default();
+    rows.ask_delete("p1", true);
+    let _ = rig.turn(&mut browser, &on_disk, true, &mut rows, &FREE);
+    assert_eq!(
+        profile_state_in(&browser, "p1"),
+        Some(BrowserProfileStateV1::Removing),
+        "a refusal of a write before the mark is not the mark's"
+    );
+    let moved = rig.turn(&mut browser, &on_disk, true, &mut rows, &FREE);
+    assert!(moved.records_changed);
+    assert_eq!(
+        profile_state_in(&browser, "p1"),
+        Some(BrowserProfileStateV1::Ready)
+    );
+    assert_eq!(rows.note("p1"), Some(ProfileNote::NotWritten));
+    assert!(rig.removals.folders().is_empty());
 }
 
 /// **A deleted profile's folder is removed, and one that was never made is no error**: a profile

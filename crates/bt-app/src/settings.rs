@@ -6888,8 +6888,8 @@ pub struct BrowserProfilesBlock {
     pub form: Option<BrowserFormFacts>,
 }
 
-/// **One named profile's line**: its name; under it its two switches; and the sentence its last
-/// refused delete left, until the next press on the block.
+/// **One named profile's line**: its name; under it its two switches; and the sentence that says
+/// where its deletion stands, or why its last press was refused until the next press on the block.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BrowserProfileLine {
     /// The name the person gave it.
@@ -6898,8 +6898,8 @@ pub struct BrowserProfileLine {
     pub ask_before_acting: bool,
     /// *Social sites*.
     pub social: bool,
-    /// Its delete was refused: a browser of it is still open.
-    pub delete_refused: bool,
+    /// What the line says under its switches (`browser_profiles::ProfileNote`), if anything.
+    pub note: Option<&'static str>,
 }
 
 /// **The name form's facts**: whether it renames a profile or names a new one, and why its last
@@ -7866,9 +7866,6 @@ pub struct SettingsPanel {
     /// **The Connectors page's browser profile name form**, while it is the view that is up
     /// (0.5.0 T-05-BROWSER-PROFILES): [`Self::mail_form`]'s kind of state.
     browser_form: Option<BrowserProfileForm>,
-    /// **The named profile whose delete was refused**, by its id, for its line to say so until
-    /// the next press on the block (0.5.0 T-05-BROWSER-PROFILES).
-    browser_refused: Option<String>,
     /// **How far the focused field's text is pushed left inside its box**, and which field that
     /// is (0.4.9 plan row 180, ruling 2): kept from frame to frame and moved only as far as the
     /// caret needs ([`settle_field_scroll`]), so a press that puts the caret on a letter in a
@@ -8297,7 +8294,6 @@ impl SettingsPanel {
         self.row_menu = None;
         self.mail_form = None;
         self.browser_form = None;
-        self.browser_refused = None;
         self.focus = Some(SettingsTarget::Nav(category));
         true
     }
@@ -8333,7 +8329,6 @@ impl SettingsPanel {
         self.editor = None;
         self.mail_form = None;
         self.browser_form = None;
-        self.browser_refused = None;
         self.row_menu = None;
         self.category = content.first_category();
         self.focus = self
@@ -8432,7 +8427,6 @@ impl SettingsPanel {
         self.editor = None;
         self.mail_form = None;
         self.browser_form = None;
-        self.browser_refused = None;
         self.row_menu = None;
     }
 
@@ -8570,7 +8564,6 @@ impl SettingsPanel {
         self.row_menu = None;
         self.menu = None;
         self.menu_scroll = 0.0;
-        self.browser_refused = None;
         self.focus = Some(SettingsTarget::Field(SettingsRow::BrowserProfileName));
         self.browser_form = Some(form);
     }
@@ -8583,17 +8576,6 @@ impl SettingsPanel {
         if self.browser_form.take().is_some() {
             self.focus = Some(SettingsTarget::Link(SettingsRow::BrowserProfiles));
         }
-    }
-
-    /// **The named profile whose delete was refused**, by its id.
-    #[must_use]
-    pub fn browser_refused(&self) -> Option<&str> {
-        self.browser_refused.as_deref()
-    }
-
-    /// Say on `id`'s line that its delete was refused, or nothing on any line (`None`).
-    pub fn set_browser_refused(&mut self, id: Option<String>) {
-        self.browser_refused = id;
     }
 
     /// Leave the editor for the list, putting the keyboard back on the row that
@@ -14230,7 +14212,7 @@ impl StackMetrics {
     /// switches, and one line of sentence more while a refused delete says why.
     fn browser_line_height(&self, line: &BrowserProfileLine) -> f32 {
         self.row_height
-            + if line.delete_refused {
+            + if line.note.is_some() {
                 ROW_DESC_LINE_LOGICAL_PX * self.scale
             } else {
                 0.0
@@ -16467,7 +16449,7 @@ pub fn build(
 /// control on a smaller surface. At rest only: a popup is up for a second or two
 /// and a hover state inside one would be a third thing lighting under a pointer
 /// that is already lighting an item.
-fn push_menu_bar(
+pub(crate) fn push_menu_bar(
     quads: &mut Vec<OverlayQuad>,
     bar: crate::preview::ScrollBar,
     palette: bt_render::ChromePalette,
@@ -17301,10 +17283,10 @@ fn push_browser_lines(
                 stack.quads.extend(focus_ring(rect, scale, palette.accent));
             }
         }
-        if line.delete_refused {
+        if let Some(note) = line.note {
             stack.labels.push(label(
                 placed.note,
-                Text::BrowserProfileNotDeleted.text(),
+                note,
                 px(ROW_DESC_FONT_LOGICAL_PX),
                 palette.dialog_muted_text,
                 measure,

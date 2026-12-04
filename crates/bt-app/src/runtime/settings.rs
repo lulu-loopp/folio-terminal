@@ -926,9 +926,10 @@ impl<B: Backend> Runtime<'_, B> {
     }
 
     /// **A press on the Browser profiles block** (0.5.0 T-05-BROWSER-PROFILES): the name form
-    /// opened, closed and saved; a profile's two switches; its `Rename…`; and its `Delete`, refused
-    /// while a page or a browser of it is still open — the line says so until the next press on
-    /// the block. Every change is one store of `settings.json` through
+    /// opened, closed and saved; a profile's two switches; its `Rename…`; and its `Delete`, decided
+    /// at the application's turn, which can ask every window (`AppEvent::BrowserProfilesAnswered`;
+    /// `browser_profiles::advance_browser_profiles`). A line that says how a press went says it
+    /// until the next press on the block. Every change is a store of `settings.json` through
     /// [`crate::browser_profiles`]'s writers.
     fn apply_browser_profile_choice(&mut self, target: settings::SettingsTarget) -> Result<()> {
         use settings::{SettingsRow as Row, SettingsTarget as Target};
@@ -952,7 +953,7 @@ impl<B: Backend> Runtime<'_, B> {
             | Target::BrowserSocial(index) => index,
             _ => return Ok(()),
         };
-        self.window.settings.set_browser_refused(None);
+        self.app.browser_profile_rows.forget_passing_notes();
         let Some(record) = self
             .app
             .settings_store
@@ -988,7 +989,11 @@ impl<B: Backend> Runtime<'_, B> {
                     browser_profiles::set_social(browser, &record.id, !record.social)
                 });
             }
-            Target::BrowserDelete(_) => self.delete_named_browser_profile(&record.id),
+            Target::BrowserDelete(_) => {
+                let writes = self.app.settings_store.writes_the_file();
+                self.app.browser_profile_rows.ask_delete(&record.id, writes);
+                self.app.profile_folders.ask_for_a_turn();
+            }
             _ => {}
         }
         Ok(())
@@ -1006,45 +1011,12 @@ impl<B: Backend> Runtime<'_, B> {
         }
     }
 
-    /// **`Delete`**: the record taken out and stored, then the profile's folder removed on a
-    /// worker — or, while a page or a browser of it is still open, nothing but the line saying so.
-    ///
-    /// **And nothing at all from a Folio that does not write `settings.json`** (a second launch
-    /// over the same data folder): the Folio that does may have the profile open, and this one
-    /// cannot ask its browsers — so it treats the profile as open, which is the one answer that
-    /// never removes a folder from under a browser.
-    fn delete_named_browser_profile(&mut self, id: &str) {
-        let mut settings = self.app.settings_store.loaded().clone();
-        let answer = if self.app.settings_store.writes_the_file() {
-            browser_profiles::delete_browser_profile(
-                &mut settings.browser,
-                id,
-                bt_platform::may_remove_browser_profile,
-            )
-        } else {
-            Err(browser_profiles::BrowserDeleteRefusal::InUse(
-                bt_platform::RemovalRefusal::BrowserRunning,
-            ))
-        };
-        match answer {
-            Ok(_) => {
-                self.app.settings_store.store(settings);
-                if let Some(folder) = browser_profiles::named_folder_here(id) {
-                    browser_profiles::remove_profile_folder(folder);
-                }
-            }
-            Err(browser_profiles::BrowserDeleteRefusal::InUse(_)) => {
-                self.window
-                    .settings
-                    .set_browser_refused(Some(id.to_owned()));
-            }
-            Err(browser_profiles::BrowserDeleteRefusal::Unknown) => {}
-        }
-    }
-
     /// **The name form's foot verb**: `Add` names a new profile and `Rename` renames the one the
-    /// form holds; a refused name is said on the form's row. A profile added from a page's ⌄
-    /// (`New profile…`) takes that page to it.
+    /// form holds; a refused name is said on the form's row. An add is stored `Reserving` and the
+    /// form stays up until `settings.json` holds it: then the application's turn closes the form
+    /// and takes the page that asked (`New profile…` in its ⌄) to the profile
+    /// (`FolioApp::answer_browser_profiles`). Nothing is added by a Folio that does not write the
+    /// file, nor while another add is on its way.
     fn save_browser_profile_form(&mut self) -> Result<()> {
         let Some(form) = self.window.settings.browser_form() else {
             return Ok(());
@@ -1057,32 +1029,31 @@ impl<B: Backend> Runtime<'_, B> {
         let mut settings = self.app.settings_store.loaded().clone();
         let answer = match &renaming {
             Some(id) => browser_profiles::rename_profile(&mut settings.browser, id, &typed)
-                .map(|()| id.clone())
+                .map(|()| true)
                 .map_err(browser_profiles::AddProfileRefusal::Name),
-            None => browser_profiles::add_profile(
-                &mut settings.browser,
-                &typed,
-                browser_profiles::now_seconds(),
-            ),
-        };
-        match answer {
-            Err(refusal) => {
-                if let Some(form) = self.window.settings.browser_form_mut() {
-                    form.refusal = Some(refusal);
-                }
-                Ok(())
+            None => {
+                let writes = self.app.settings_store.writes_the_file();
+                let asker = (self.window_id(), for_page);
+                self.app.browser_profile_rows.begin_add(
+                    &mut settings.browser,
+                    &typed,
+                    browser_profiles::now_seconds(),
+                    asker,
+                    writes,
+                )
             }
-            Ok(id) => {
-                self.app.settings_store.store(settings);
+        };
+        if let Some(form) = self.window.settings.browser_form_mut() {
+            form.refusal = answer.as_ref().err().copied();
+        }
+        if answer == Ok(true) {
+            self.app.settings_store.store(settings);
+            if renaming.is_some() {
                 self.window.settings.close_browser_form();
                 self.window.settings_scroll = 0.0;
-                match for_page {
-                    Some(leaf) => self
-                        .move_web_page_to_profile(leaf, &browser_profiles::PaneProfile::Named(id)),
-                    None => Ok(()),
-                }
             }
         }
+        Ok(())
     }
 
     /// **The settings dialog on the browser profile name form, for a page** — `New profile…` in
@@ -1107,7 +1078,7 @@ impl<B: Backend> Runtime<'_, B> {
     /// **What the Browser profiles block shows**: each named profile's name and switches, the
     /// refused delete's line on the one it names, and the name form's facts while it is up.
     fn browser_profiles_block(&self) -> settings::BrowserProfilesBlock {
-        let refused = self.window.settings.browser_refused();
+        let rows = &self.app.browser_profile_rows;
         settings::BrowserProfilesBlock {
             lines: self
                 .app
@@ -1120,7 +1091,9 @@ impl<B: Backend> Runtime<'_, B> {
                     name: record.name.clone(),
                     ask_before_acting: record.ask_before_acting,
                     social: record.social,
-                    delete_refused: refused == Some(record.id.as_str()),
+                    note: rows
+                        .note(&record.id)
+                        .map(browser_profiles::ProfileNote::text),
                 })
                 .collect(),
             form: self
