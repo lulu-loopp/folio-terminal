@@ -303,7 +303,8 @@ fn a_record_follows_its_secret_in_and_out() {
         adopted,
         Adopted {
             records_changed: true,
-            added: true
+            added: true,
+            asked_by: None,
         }
     );
     assert_eq!(connectors.mail.len(), 1);

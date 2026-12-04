@@ -863,7 +863,7 @@ impl<B: Backend> Runtime<'_, B> {
         let rows = &mut self.app.connector_rows;
         rows.keeping = started;
         rows.keep_refused = !started;
-        self.app.connector_add_asked_by = started.then_some(window);
+        rows.asked_by = started.then_some(window);
     }
 
     /// **`Test`** on the account at `index`: its two servers logged in to on a worker, the row
@@ -884,7 +884,11 @@ impl<B: Backend> Runtime<'_, B> {
             return;
         };
         let rows = &mut self.app.connector_rows;
-        if rows.notes.get(&record.id).is_some_and(|note| note.is_out()) {
+        if rows
+            .notes
+            .get(&record.id)
+            .is_some_and(|state| state.is_out())
+        {
             return;
         }
         if door.begin_test(&record).is_ok() {
@@ -911,18 +915,22 @@ impl<B: Backend> Runtime<'_, B> {
             return;
         };
         let rows = &mut self.app.connector_rows;
-        if rows.notes.get(&record.id).is_some_and(|note| note.is_out()) {
+        if rows
+            .notes
+            .get(&record.id)
+            .is_some_and(|state| state.is_out())
+        {
             return;
         }
-        let note = if door.begin_remove(&record).is_ok() {
+        let state = if door.begin_remove(&record).is_ok() {
             connector_accounts::AccountNote::Removing
         } else {
             connector_accounts::AccountNote::NotRemoved
         };
-        rows.notes.insert(record.id, note);
+        rows.notes.insert(record.id, state);
     }
 
-    /// **What the Connectors page shows**: each account's name, its address with its note after
+    /// **What the Connectors page shows**: each account's name, its address with its state after
     /// it, and whether an errand of its is out; and the form's facts while the form is up.
     fn connectors_page(&self) -> settings::ConnectorsPage {
         let rows = &self.app.connector_rows;
@@ -935,14 +943,14 @@ impl<B: Backend> Runtime<'_, B> {
                 .mail
                 .iter()
                 .map(|record| {
-                    let note = rows.notes.get(&record.id).copied();
+                    let state = rows.notes.get(&record.id).copied();
                     settings::MailAccountLine {
                         name: record.name.clone(),
-                        detail: note.map_or_else(
+                        detail: state.map_or_else(
                             || record.address.clone(),
-                            |note| format!("{} \u{b7} {}", record.address, note.text()),
+                            |state| format!("{} \u{b7} {}", record.address, state.text()),
                         ),
-                        busy: note.is_some_and(connector_accounts::AccountNote::is_out),
+                        busy: state.is_some_and(connector_accounts::AccountNote::is_out),
                     }
                 })
                 .collect(),

@@ -9401,12 +9401,9 @@ struct App<B: Backend = Native> {
     /// press's worker answers: [`Self::explorer_package_asked_by`]'s reason.
     sign_in_asked_by: Option<(WindowId, Announce)>,
     /// **The Connectors page's state between a press and its answer** (0.5.0
-    /// T-05-CONNECTOR-ACCOUNTS): each account's note, and whether an add is out. On `App`, as the
+    /// T-05-CONNECTOR-ACCOUNTS): each account's note, whether an add is out and which window asked for it. On `App`, as the
     /// records are: every window's page shows the same accounts.
     connector_rows: connector_accounts::ConnectorRows,
-    /// **Which window's form asked for the add that is out**: its form is the one an added
-    /// account closes, [`Self::sign_in_asked_by`]'s reason.
-    connector_add_asked_by: Option<WindowId>,
     /// **Which place that press asked for**, carried beside the address for the
     /// address's own reason (user ruling 2026-09-07).
     ///
@@ -10057,7 +10054,6 @@ impl<B: Backend> App<B> {
             start_at_sign_in: start_at_sign_in::SignInRow::Unknown,
             sign_in_asked_by: None,
             connector_rows: connector_accounts::ConnectorRows::default(),
-            connector_add_asked_by: None,
             explorer_package_asked_place: explorer_menu::ExplorerPlace::default(),
             explorer_package_announce: Announce::Everything,
             agent_takeovers: Default::default(),
@@ -50937,24 +50933,20 @@ impl<B: Backend> FolioApp<B> {
             return Ok(());
         };
         let mut settings = app.settings_store.loaded().clone();
-        let mut adopted = connector_accounts::Adopted::default();
+        let mut records_changed = false;
+        let mut asked_by = None;
         for answer in door.take_answers() {
             let one = connector_accounts::adopt_connector_answer(
                 &mut settings.connectors,
                 &mut app.connector_rows,
                 answer,
             );
-            adopted.records_changed |= one.records_changed;
-            adopted.added |= one.added;
+            records_changed |= one.records_changed;
+            asked_by = asked_by.or(one.asked_by);
         }
-        if adopted.records_changed {
+        if records_changed {
             app.settings_store.store(settings);
         }
-        let asked_by = if adopted.added {
-            app.connector_add_asked_by.take()
-        } else {
-            None
-        };
         self.for_each_window(|runtime| {
             if asked_by == Some(runtime.window_id()) {
                 runtime.window.settings.close_mail_form();

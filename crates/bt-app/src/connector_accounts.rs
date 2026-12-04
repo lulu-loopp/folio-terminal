@@ -354,6 +354,9 @@ pub(crate) struct ConnectorRows {
     pub keeping: bool,
     /// Whether the last add's password was not kept: the form's password row says so.
     pub keep_refused: bool,
+    /// **Which window's form asked for the add that is out**: its form is the one an added
+    /// account closes.
+    pub asked_by: Option<winit::window::WindowId>,
 }
 
 /// **What adopting one answer did.**
@@ -363,6 +366,8 @@ pub(crate) struct Adopted {
     pub records_changed: bool,
     /// An add has ended in a record: the form that asked is done.
     pub added: bool,
+    /// The window whose form asked for that add, if one did.
+    pub asked_by: Option<winit::window::WindowId>,
 }
 
 /// **Adopt one answer** into the records and the rows.
@@ -391,11 +396,13 @@ pub(crate) fn adopt_connector_answer(
             Adopted {
                 records_changed: true,
                 added: true,
+                asked_by: rows.asked_by.take(),
             }
         }
         ConnectorAnswer::NotKept => {
             rows.keeping = false;
             rows.keep_refused = true;
+            rows.asked_by = None;
             Adopted::default()
         }
         ConnectorAnswer::Removed { id } => {
@@ -404,7 +411,7 @@ pub(crate) fn adopt_connector_answer(
             connectors.mail.retain(|record| record.id != id);
             Adopted {
                 records_changed: connectors.mail.len() != before,
-                added: false,
+                ..Adopted::default()
             }
         }
         ConnectorAnswer::NotRemoved { id } => {
