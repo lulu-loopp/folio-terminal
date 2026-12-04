@@ -23720,6 +23720,12 @@ fn deliver_attention(
             let seat = *seat;
             let leaf = &mut pane.session;
             let at = attention::Site { tab: index, seat };
+            // **The session the agent is in was heard by the registry** (C1; the note's §2.6,
+            // §2.7): its start, its turns and the person ending it are folded into the child's
+            // run before any window is asked ([`hear_attention`]), so the record has moved whether
+            // or not the pane's allowance below admits the line's notification — the layout's
+            // write is owed either way (review T-05-05B item 1).
+            recorded |= arrival.recorded;
             // **The pane's own allowance, charged now that there is a pane** (R2-9). The endpoint
             // took this line off the wire knowing nothing about who sent it, so the bucket it
             // charged is one every pane shares and a pane whose hook is looping was spending
@@ -23748,11 +23754,6 @@ fn deliver_attention(
                     &message.event,
                 )],
             );
-            // **The session the agent is in was heard by the registry** (C1; the note's §2.6,
-            // §2.7): its start, its turns and the person ending it are folded into the child's
-            // run before any window is asked ([`hear_attention`]); what is left here is the
-            // layout's write.
-            recorded |= arrival.recorded;
             // What the registry says the pane's program is, asked once for the turn account.
             let child =
                 agent_resume::child_as_registered(&arrival.program, leaf.session.command_marks());

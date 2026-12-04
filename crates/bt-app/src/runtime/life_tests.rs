@@ -2013,3 +2013,120 @@ fn a_resume_whose_folder_is_gone_lands_and_is_handed_its_shell_with_the_line() {
         could.text()
     );
 }
+
+/// RED (review T-05-05B item 1) — **a record the registry changed is saved even when the pane's
+/// frames are spent**: the registry folds a line into the pane's run before any window is asked,
+/// so the record has moved whether or not the pane's own allowance lets the line's notification
+/// through. A Claude Code pane records conversation `A`; with its frames spent, the person's
+/// `/exit` (a `Left`) and a `/clear` into `B` (a switch) each still reach the saved session — its
+/// write is scheduled, and the document names what the registry now holds.
+///
+/// MUTATION: take `arrival.recorded` only after the frame limiter in `crate::deliver_attention`
+/// — the throttled line schedules no write and the document keeps `A`.
+#[test]
+fn a_record_changed_while_the_panes_frames_are_spent_is_still_saved() {
+    const A: &str = "1a2b3c4d-0000-4000-8000-00000000000a";
+    const B: &str = "1a2b3c4d-0000-4000-8000-00000000000b";
+    let payload = |session: &str, event: &str, field: &str, value: &str| {
+        serde_json::json!({
+            "session_id": session,
+            "transcript_path": format!(r"C:\work\agent\{session}.jsonl"),
+            "cwd": r"C:\work\agent",
+            "hook_event_name": event,
+            field: value,
+        })
+    };
+    let left = vec![(
+        "SessionEnd",
+        payload(A, "SessionEnd", "reason", "prompt_input_exit"),
+    )];
+    let switch = vec![
+        ("SessionEnd", payload(A, "SessionEnd", "reason", "clear")),
+        (
+            "SessionStart",
+            payload(B, "SessionStart", "source", "clear"),
+        ),
+    ];
+    for (name, ending, holds_b) in [("left", left, false), ("switch", switch, true)] {
+        let mut leaf = leaf_saying("");
+        leaf.session.launch.program = Some(PathBuf::from("claude.exe"));
+        let mut folio = HeadlessFolio::with_tabs(
+            &format!("record-throttled-{name}"),
+            vec![tab_holding(leaf)],
+            0,
+        );
+        let mut runtime = folio.runtime();
+        let seat = runtime.seats.identity();
+        let capability = {
+            let (pane, registry) = pane_and_registry(&mut runtime, seat);
+            commit_a_child_resuming(registry, pane, None)
+        };
+        let installed = crate::attention_map::installed_rows(
+            crate::attention_map::ROWS,
+            crate::attention_map::CLAUDE_CODE,
+            |_| true,
+        );
+        let mut sent = 1_000;
+        let mut say = |runtime: &mut crate::Runtime<'_, crate::headless::Headless>,
+                       lines: &[(&str, serde_json::Value)],
+                       now: Instant| {
+            let messages = lines
+                .iter()
+                .map(|(event, payload)| {
+                    let mut message = crate::attention_wire::message_for(
+                        capability.to_string(),
+                        crate::attention_map::CLAUDE_CODE,
+                        event,
+                        Some(payload),
+                    );
+                    sent += 1_000;
+                    message.sent = Some(sent);
+                    message
+                })
+                .collect();
+            let arrivals = crate::resolve_attention(&mut runtime.app.session_registry, messages);
+            runtime
+                .deliver_arrivals(&arrivals, &installed, now)
+                .expect("delivered");
+        };
+        let names = |runtime: &crate::Runtime<'_, crate::headless::Headless>, id: &str| {
+            format!("{:?}", runtime.app.session_store.loaded()).contains(id)
+        };
+        let start = Instant::now();
+        say(
+            &mut runtime,
+            &[(
+                "SessionStart",
+                payload(A, "SessionStart", "source", "startup"),
+            )],
+            start,
+        );
+        assert!(names(&runtime, A), "{name}: the saved session holds A");
+        let later = start + Duration::from_secs(5);
+        let active = runtime.window.active_tab;
+        let ledger = &mut runtime.window.tabs[active]
+            .sessions
+            .get_mut(&seat)
+            .expect("the pane")
+            .session
+            .attention
+            .ledger;
+        while ledger.admits_a_frame(later) {}
+        let due = runtime.app.session_store.deadline();
+        say(&mut runtime, &ending, later);
+        assert_ne!(
+            runtime.app.session_store.deadline(),
+            due,
+            "{name}: the throttled line's record change schedules the write"
+        );
+        assert!(
+            !names(&runtime, A),
+            "{name}: the saved session no longer holds A"
+        );
+        assert_eq!(
+            names(&runtime, B),
+            holds_b,
+            "{name}: and holds what the registry holds"
+        );
+    }
+}
