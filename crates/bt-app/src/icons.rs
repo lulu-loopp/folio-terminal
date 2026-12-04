@@ -2269,11 +2269,11 @@ mod tests {
         );
         let settings = module_source("crate::settings");
         assert!(
-            settings.contains("(crumb.separator, CRUMB_SEPARATOR.to_owned(), true, false),"),
+            settings.contains("(crumb.separator, CRUMB_SEPARATOR.to_owned(), true),"),
             "the editor's breadcrumb sets its separator as type",
         );
         assert!(
-            settings.contains("format!(\"{CRUMB_BACK_PREFIX}{}\", Text::CategoryProfiles.text())"),
+            settings.contains("format!(\"{CRUMB_BACK_PREFIX}{}\", layout.category.label())"),
             "and its way back carries the guillemet inside the phrase",
         );
         // And neither surface has kept a mark to draw one with: the three

@@ -27249,6 +27249,7 @@ mod tests {
                     SettingsCategory::SummonedTerminal,
                     SettingsCategory::Terminal,
                     SettingsCategory::Agents,
+                    SettingsCategory::Connectors,
                     // Last, and last in `SettingsCategory::ALL` too: the one
                     // page in the rail that holds no setting at all
                     // (T-SETTINGS-ABOUT).
@@ -27312,6 +27313,7 @@ mod tests {
                     SettingsCategory::SummonedTerminal,
                     SettingsCategory::Terminal,
                     SettingsCategory::Agents,
+                    SettingsCategory::Connectors,
                     SettingsCategory::RenderedBlocks,
                     SettingsCategory::Shortcuts,
                     SettingsCategory::About,
@@ -30760,6 +30762,8 @@ mod tests {
                 SettingsRow::CopilotHooks,
                 SettingsRow::TurnEndNotifications,
                 SettingsRow::ResumeAgents,
+                // ── Connectors (0.5.0 T-05-CONNECTOR-ACCOUNTS) ──
+                SettingsRow::MailAccounts,
                 // ── About (GitHub issue #3) ──
                 //
                 // Last, because its page is last in the rail: the two facts a
@@ -30841,6 +30845,7 @@ mod tests {
                 SettingsRow::CopilotHooks,
                 SettingsRow::TurnEndNotifications,
                 SettingsRow::ResumeAgents,
+                SettingsRow::MailAccounts,
                 SettingsRow::AboutVersion,
                 SettingsRow::AutoCheck,
                 SettingsRow::AboutPlatform,
@@ -34032,6 +34037,7 @@ mod tests {
                 SettingsCategory::Profiles,
                 SettingsCategory::Terminal,
                 SettingsCategory::Agents,
+                SettingsCategory::Connectors,
                 SettingsCategory::RenderedBlocks,
                 SettingsCategory::Shortcuts,
                 SettingsCategory::About,
