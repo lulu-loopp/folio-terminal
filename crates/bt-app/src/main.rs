@@ -45304,9 +45304,11 @@ mod pty_drain_budget_tests {
              the unbounded loop coming back"
         );
         let head = &drain[..read];
-        for spelling in ["\n        loop {", "\n        while "] {
+        for spelling in ["loop {", "while "] {
             assert!(
-                !head.contains(spelling),
+                !head
+                    .lines()
+                    .any(|line| line.trim_start().starts_with(spelling)),
                 "the read is taken once and not inside a `{}` — a loop around \
                  it is what kept the window's thread",
                 spelling.trim()
