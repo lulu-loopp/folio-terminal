@@ -73,7 +73,7 @@ pub(crate) struct ShellSession {
     /// its profile. `OSC 133;B` is the shell saying *I am reading a line now*, which is exactly the
     /// moment this is for, and it is why the third rung needs shell integration at all.
     ///
-    /// Spent once, by [`Self::drain_pty`]: a second write would be a second copy of the command.
+    /// Spent once, by [`Self::drain_shell_output`]: a second write would be a second copy of the command.
     /// Written only through [`Self::queue_typing`] and [`Self::take_typing`].
     pending_typing: Option<(String, bool)>,
     session: DualPlaneSession,
@@ -147,7 +147,7 @@ pub(crate) struct ShellSession {
     /// grid it always had. A pane is born `false`: the ledger is not restored,
     /// so a revived pane earns its rail at its first prompt like any other.
     ///
-    /// One owner: [`ShellSession::hear_first_mark`], asked in [`Self::drain_pty`]
+    /// One owner: [`ShellSession::hear_first_mark`], asked in [`Self::drain_shell_output`]
     /// where every leaf's bytes pass. It travels with the struct, so a pane torn
     /// out into its own tab keeps it.
     has_rail: bool,
@@ -669,9 +669,9 @@ impl ShellSession {
     /// `report_keyboard_focus`, revision (c)1, ticket O-3).
     ///
     /// The window and the view compute the truth — window focus, the active tab, the focused
-    /// seat ([`runtime::seat_holds_the_keyboard`]) — and the session consumes it: bt-term keeps
+    /// seat ([`crate::runtime::terminal::seat_holds_the_keyboard`]) — and the session consumes it: bt-term keeps
     /// the DEC 1004 focus-reporting state and queues the `CSI I` / `CSI O` the child is owed.
-    /// Asked once per drain, by [`Self::drain_pty`] alone, after the child's bytes are fed (they
+    /// Asked once per drain, by [`Self::drain_shell_output`] alone, after the child's bytes are fed (they
     /// may be what switched the reports on) and before the replies are collected.
     pub(crate) fn report_keyboard_focus(&mut self, holds: bool) {
         self.session.set_keyboard_focus(holds);
@@ -691,7 +691,7 @@ impl ShellSession {
     }
 
     /// **Queue a line to be typed at this shell's next prompt** (§7.54e ⑤), replacing any line
-    /// still queued; [`Self::drain_pty`] spends it through [`Self::take_typing`].
+    /// still queued; [`Self::drain_shell_output`] spends it through [`Self::take_typing`].
     pub(crate) fn queue_typing(&mut self, text: String, submit: bool) {
         self.pending_typing = Some((text, submit));
     }
@@ -1711,7 +1711,7 @@ impl ShellSession {
     /// every profile has it: a PowerShell tab is folder-named too. What made it
     /// surface now is Command Prompt, whose only report *is* the folder.
     ///
-    /// `holds_the_keyboard` is [`runtime::seat_holds_the_keyboard`] already answered for this
+    /// `holds_the_keyboard` is [`crate::runtime::terminal::seat_holds_the_keyboard`] already answered for this
     /// pane — the four bits are the window's and the tab's, and a leaf can supply
     /// none of them about itself.
     pub(crate) fn drain_shell_output(&mut self, holds_the_keyboard: bool) -> Result<DrainOutcome> {
