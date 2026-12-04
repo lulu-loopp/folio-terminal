@@ -1013,6 +1013,12 @@ does not prove an old path is gone, so the A3b brief lists the deleted items.
     whether the request and the start arrive in one hearing, in two, or held and
     replayed together; a request between one run's `Left` and the next start is
     no run's.
+57. Decided by A3d (fix round, review T-05-05C item 3): every window takes its
+    first picture as it is dressed (`dress_new_window`, the step both doors that
+    open a window take), the first window included, whose paragraph was the
+    file's until something else changed. A pane reminted as it was built is
+    therefore in the assembled document at once, and the store owes a write
+    exactly when that document differs from the one it holds.
 
 ## 8. Architecture impact
 

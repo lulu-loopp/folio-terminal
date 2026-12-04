@@ -565,3 +565,98 @@ fn a_restored_id_live_in_another_pane_is_replaced_and_the_live_one_stands() {
         "the first pane keeps its session and its child"
     );
 }
+
+/// The session id each terminal pane of `document`'s first window is written under, in order.
+fn first_window_sessions(document: &bt_persist::SessionV1) -> Vec<Option<String>> {
+    fn leaves(node: &LayoutNodeV1, into: &mut Vec<Option<String>>) {
+        match node {
+            LayoutNodeV1::Split(split) => {
+                for child in &split.children {
+                    leaves(child, into);
+                }
+            }
+            LayoutNodeV1::Leaf(LeafNodeV1::Term(leaf)) => into.push(leaf.session.clone()),
+            LayoutNodeV1::Leaf(_) => {}
+        }
+    }
+    let mut sessions = Vec::new();
+    for tab in &document.windows[0].tabs {
+        leaves(&tab.root, &mut sessions);
+    }
+    sessions
+}
+
+/// RED (A3d; review T-05-05C item 3) — **the first window's document names the id its pane was
+/// reminted to, and a write is owed at once**: the launch seeds the first window's paragraph with
+/// the file's own, and a pane revived from it whose saved session this run had already issued is
+/// reminted as it is built. Dressing the window — the step both doors that open one take — takes
+/// its picture from the panes it holds, so the assembled document names the new id and the store
+/// owes the disk a write, with no resize or other edit to prompt one.
+///
+/// MUTATION: take `mark_session_dirty` out of `dress_new_window` (the first window keeps the
+/// file's paragraph; the report's plant 8) and the document still names the duplicate id, with no
+/// write owed.
+#[test]
+fn a_first_window_built_over_a_reminted_id_writes_the_new_one_at_once() {
+    let mut folio = crate::headless::HeadlessFolio::with_tabs(
+        "first-window-remint",
+        vec![tab_holding(leaf_saying("PS> "))],
+        0,
+    );
+    let seat = folio.window.tabs[0].seats.terminals()[0];
+    let issued = folio.window.tabs[0].sessions[&seat].identity;
+    // The file this window was built from names, for its one pane, an id this run has already
+    // issued: the paragraph the launch seeds the document with.
+    let opening = folio.runtime().window_snapshot();
+    assert_eq!(
+        first_window_sessions(&bt_persist::SessionV1 {
+            windows: vec![opening.clone()],
+            ..bt_persist::SessionV1::default()
+        }),
+        [Some(issued.to_string())],
+        "the fixture's own precondition: the file names the issued id"
+    );
+    let seed = revived(&saved_with_session(Some(issued)));
+    let reminted =
+        crate::test_support::born_without_a_shell(&mut folio.app.session_registry, &seed);
+    let to = reminted.identity;
+    assert_ne!(
+        to, issued,
+        "the fixture's own precondition: the pane is reminted"
+    );
+    *folio.window.tabs[0]
+        .sessions
+        .get_mut(&seat)
+        .expect("the window's one pane") = reminted;
+    let id = folio.window.window.id();
+    folio.app.window_pictures = vec![(id, opening)];
+    let launched = folio.app.session_document();
+    assert_eq!(
+        first_window_sessions(&launched),
+        [Some(issued.to_string())],
+        "the fixture's own precondition: as launched, the document is the file's"
+    );
+    folio
+        .app
+        .session_store
+        .record(launched, std::time::Instant::now());
+    folio.app.session_store.flush();
+    assert_eq!(
+        folio.app.session_store.deadline(),
+        None,
+        "the fixture's own precondition: the store owes nothing"
+    );
+    folio
+        .runtime()
+        .dress_new_window()
+        .expect("the window is dressed");
+    assert_eq!(
+        first_window_sessions(&folio.app.session_document()),
+        [Some(to.to_string())],
+        "the document names the id the pane holds"
+    );
+    assert!(
+        folio.app.session_store.deadline().is_some(),
+        "and the store owes the disk a write"
+    );
+}

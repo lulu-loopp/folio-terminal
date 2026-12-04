@@ -37463,7 +37463,9 @@ impl Runtime<'_, Native> {
             // It is seeded with what this window was *built from* rather than
             // left empty, so the two postures that have no rectangle of their own
             // — minimized, maximized — have the rectangle the file gave them to
-            // fall back to before this window has measured itself once.
+            // fall back to before this window has measured itself once. Dressing
+            // replaces it with the window's own picture (`dress_new_window`), so
+            // a pane reminted as it was built is written under its new id.
             window_pictures: vec![(window.id(), opening.clone())],
             update_job: the_update_job,
         });
