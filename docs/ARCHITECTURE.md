@@ -938,8 +938,12 @@ windowless host (0.6).
 
 **Guarded** by `bt-source`'s census: `the_session_facade_is_the_only_writer_of_its_mechanics` (every
 write and lend of a `ShellSession` or `LaunchFacts` fact is a façade method in `session_domain`, and
-the foreground reading is written by the façade alone) and
-`the_session_facade_holds_no_view_binding`.
+the foreground reading is written by the façade alone), `the_session_facade_holds_no_view_binding`,
+and two for the parts that write through a shared reference (the pseudoconsole, a birth's typed
+bytes, the paste hold, an input target, the wake):
+`the_session_facade_lends_no_part_that_writes_through_a_shared_reference` (no product façade
+method returns one by reference) and `every_write_through_a_shared_part_is_the_facades` (every
+`&self` write of one is reached only from the façade, through whatever reference).
 
 ## 5. Execution lanes
 

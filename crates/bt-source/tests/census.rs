@@ -30,9 +30,9 @@ use std::sync::{Arc, OnceLock};
 use bt_source::call_graph::{Arms, Resolver, Target, Unresolved};
 
 use bt_source::{
-    Column, Committed, CommittedFile, DependencyMap, Difference, DiskScope, FieldCensus, Index,
-    ItemKind, MEASURED_AT, SiteRow, TargetId, TargetKind, TargetRoot, Universe, Vendor, Workspace,
-    is_vendored, report, universes,
+    Column, Committed, CommittedFile, Compilation, DependencyMap, Difference, DiskScope,
+    FieldCensus, Index, ItemKind, MEASURED_AT, SiteRow, TargetId, TargetKind, TargetRoot, Universe,
+    Vendor, Workspace, is_vendored, report, universes,
 };
 
 /// The census note's four structs, as its §1 names them — the fixtures declare
@@ -2937,6 +2937,243 @@ fn the_session_facade_holds_no_view_binding() {
     assert!(
         bound.is_empty(),
         "the session façade holds a view binding: {bound:?}"
+    );
+}
+
+/// The session's parts whose `&self` methods write (A15 fix round): `PtySession` writes, resizes,
+/// clears and drains its pseudoconsole through `&self`; `PaneBirth` and `PasteHold` hold bytes in
+/// a `RefCell`; `LeafWake` rebinds under a lock; a `PtyTarget` is a shared reference to one of the
+/// first three; `ShellLife` carries the pseudoconsole and the birth. A shared reference to any of
+/// them is a write, so the façade lends none.
+const PARTS_THAT_WRITE_THROUGH_SHARED: [&str; 6] = [
+    "LeafWake",
+    "PaneBirth",
+    "PasteHold",
+    "PtySession",
+    "PtyTarget",
+    "ShellLife",
+];
+
+/// Those `&self` writes, keyed as the call graph keys them.
+const SHARED_PART_WRITES: [&str; 12] = [
+    "bt-pty crate::PtySession::clear_host_buffer",
+    "bt-pty crate::PtySession::read_output",
+    "bt-pty crate::PtySession::read_output_slice",
+    "bt-pty crate::PtySession::resize",
+    "bt-pty crate::PtySession::write",
+    "bt-pty crate::PtySession::write_with_reason",
+    "bt-app crate::PaneBirth::hold",
+    "bt-app crate::PaneBirth::deliver",
+    "bt-app crate::clipboard_lane::PasteHold::hold",
+    "bt-app crate::clipboard_lane::PasteHold::queue_paste",
+    "bt-app crate::LeafWake::rebind",
+    "bt-app crate::LeafWake::output",
+];
+
+/// The free functions that spend a part the façade hands them and nothing else: each is reached
+/// only from the façade, so a write inside one is the façade's.
+const FACADE_HELPERS: [&str; 5] = [
+    "bt-app crate::commit_leaf_resize",
+    "bt-app crate::pty_door::resize",
+    "bt-app crate::runtime::clipboard::offer_pty_input",
+    "bt-app crate::runtime::panes::deliver_held_input",
+    "bt-app crate::runtime::terminal::write_pty_input",
+];
+
+/// Calls counted above that are not a session part's write, each with why. Held exact: a row
+/// whose call is gone fails, so the list only shrinks.
+const NOT_A_SESSION_PART: [(&str, &str, &str); 6] = [
+    (
+        "bt-app crate::LeafWake::output",
+        "bt-app crate::create_leaf_session",
+        "the wake is made before the session is, and handed to it by `born_with`",
+    ),
+    (
+        "bt-pty crate::PtySession::write",
+        "bt-app crate::shell_integration::profile_marks::lock",
+        "an untyped `write` on a profile's lock file, a candidate by name only",
+    ),
+    (
+        "bt-pty crate::PtySession::write",
+        "bt-app crate::shell_integration::profile_runtime::carry_profile_lines",
+        "an untyped `write` on a profile's text, a candidate by name only",
+    ),
+    (
+        "bt-pty crate::PtySession::write",
+        "bt-app crate::shell_integration::profile_runtime::operate_with",
+        "an untyped `write` on a profile's file, a candidate by name only",
+    ),
+    (
+        "bt-pty crate::PtySession::write",
+        "bt-app crate::shell_integration::read_profile_for_edit",
+        "an untyped `write` on a profile's file, a candidate by name only",
+    ),
+    (
+        "bt-pty crate::PtySession::write",
+        "bt-app crate::update_homes::sweep_recorded_homes",
+        "an untyped `write` on the recorded homes' file, a candidate by name only",
+    ),
+];
+
+/// The callers of `callee`, counting every edge the graph could not follow that names it as a
+/// candidate: a write through a reference the rules do not type is a write all the same.
+fn callers_counting_every_candidate(callers: &Callers, callee: &str) -> BTreeSet<String> {
+    let mut out: BTreeSet<String> = callers.of(callee).into_iter().collect();
+    out.extend(
+        callers
+            .unfollowed
+            .iter()
+            .filter(|edge| edge.candidates.iter().any(|candidate| candidate == callee))
+            .map(|edge| edge.caller.clone()),
+    );
+    out
+}
+
+/// RED (A15 fix round; Codex review 2026-12-04 P1/P2) — **the façade lends no part that writes
+/// through a shared reference.** Private fields alone do not keep the single writer: an accessor
+/// returning `&ShellLife` lends the pseudoconsole, whose `resize` and `read_output_slice` write
+/// through `&self`, and one returning `&PasteHold` or a `PtyTarget` lends a queue. So no method of
+/// `ShellSession` a product build contains returns one of those parts (a test may read them),
+/// whatever its name; the product reads them through observations and acts through named
+/// operations. A part moved out of the pane (`take_shell_birth`, `take_paste_hold`) is no longer
+/// the session's and is not a lend; a private method is the façade's own.
+///
+/// MUTATION: plant P6 of T-05-13 (lend `shell_life()` to the product again, and resize the
+/// pseudoconsole through it from `Runtime::clear_pane_screen`), and the lend is named here and the
+/// write in `every_write_through_a_shared_part_is_the_facades`.
+#[test]
+fn the_session_facade_lends_no_part_that_writes_through_a_shared_reference() {
+    let index = Index::of_package("bt-app");
+    let mut lends: Vec<String> = Vec::new();
+    let mut methods = 0;
+    for item in index.items() {
+        if item.kind() != ItemKind::AssociatedFunction
+            || item.type_owner() != Some("ShellSession")
+            || item.variant().compilation() == Compilation::NeverInProduct
+        {
+            continue;
+        }
+        methods += 1;
+        let declaration = index.text(item.declaration());
+        // A private method is the façade's own, and lends nothing.
+        if !declaration.contains("pub(crate) fn") && !declaration.contains("pub(crate) const fn") {
+            continue;
+        }
+        let returned = returned_type(declaration, item.name());
+        // A part taken off the pane (`take_shell_birth`, `take_paste_hold`) is moved out, not lent:
+        // a lend is a borrow, a reference or a target that holds one.
+        if !returned.contains('&') && !returned.contains("PtyTarget") {
+            continue;
+        }
+        let named: BTreeSet<&str> = returned
+            .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .collect();
+        for part in PARTS_THAT_WRITE_THROUGH_SHARED {
+            if named.contains(part) {
+                lends.push(format!("ShellSession::{} returns {part}", item.name()));
+            }
+        }
+    }
+    assert!(methods > 100, "the façade's methods are read ({methods})");
+    assert!(
+        lends.is_empty(),
+        "a façade method lends a part that writes through a shared reference:\n{}",
+        lends.join("\n")
+    );
+}
+
+/// What a function's declaration returns: the text after the parameter list's closing parenthesis,
+/// or nothing for a function that returns `()`.
+fn returned_type<'a>(declaration: &'a str, name: &str) -> &'a str {
+    let Some(at) = declaration.find(&format!("fn {name}")) else {
+        return "";
+    };
+    let Some(open) = declaration[at..].find('(').map(|offset| at + offset) else {
+        return "";
+    };
+    let mut depth = 0usize;
+    for (offset, c) in declaration[open..].char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    let rest = &declaration[open + offset + 1..];
+                    return rest.trim_start().strip_prefix("->").unwrap_or("");
+                }
+            }
+            _ => {}
+        }
+    }
+    ""
+}
+
+/// RED (A15 fix round; Codex review 2026-12-04 P2) — **every write through a shared part is the
+/// façade's.** Each `&self` write of a part ([`SHARED_PART_WRITES`]) is called in `bt-app` only
+/// from a method of `ShellSession` in `session_domain`, or from a helper the façade alone calls
+/// ([`FACADE_HELPERS`]), counting every edge the graph could not follow that names the write as a
+/// candidate. This holds whatever reference the write went through, so it does not lean on the
+/// fields' privacy: a part lent out and written is named here.
+///
+/// Two roads spend a hold the façade has *taken off* the pane ([`ShellSession::take_paste_hold`]):
+/// `Runtime::advance_the_hold` and `Runtime::answer_paste_card` pop and push the taken
+/// `PasteHold` and give it back; the hold is theirs while it is off, which is what makes a paste's
+/// own bytes go straight to the shell, so `pop_front`/`push_front` are not in the list.
+///
+/// MUTATION: plant P6 of T-05-13 (`Runtime::clear_pane_screen` resizes the pseudoconsole through a
+/// lent `shell_life()`), and `PtySession::resize`'s new caller is named.
+#[test]
+fn every_write_through_a_shared_part_is_the_facades() {
+    let callers = bt_app_callers();
+    let facade = app("session_domain::ShellSession::");
+    let mut strays: Vec<String> = Vec::new();
+    let mut excepted: BTreeSet<(&str, String)> = BTreeSet::new();
+    for write in SHARED_PART_WRITES {
+        let (package, path) = write.split_once(' ').expect("a package and a path");
+        let mut segments = path.rsplit("::");
+        let (name, owner) = (segments.next(), segments.next());
+        assert!(
+            Index::of_package(package)
+                .items()
+                .iter()
+                .any(|item| Some(item.name()) == name && item.type_owner() == owner),
+            "`{write}` is a method its package declares"
+        );
+        let mut pending: Vec<String> = callers_counting_every_candidate(&callers, write)
+            .into_iter()
+            .collect();
+        let mut met: BTreeSet<String> = BTreeSet::new();
+        while let Some(caller) = pending.pop() {
+            if !met.insert(caller.clone()) || caller.starts_with(&facade) {
+                continue;
+            }
+            if FACADE_HELPERS.contains(&caller.as_str()) {
+                pending.extend(callers_counting_every_candidate(&callers, &caller));
+                continue;
+            }
+            if NOT_A_SESSION_PART
+                .iter()
+                .any(|(part, road, _)| *part == write && *road == caller)
+            {
+                excepted.insert((write, caller));
+                continue;
+            }
+            strays.push(format!("{write} <- {caller}"));
+        }
+    }
+    let stale: Vec<&str> = NOT_A_SESSION_PART
+        .iter()
+        .filter(|(part, road, _)| !excepted.contains(&(*part, (*road).to_owned())))
+        .map(|(_, road, _)| *road)
+        .collect();
+    assert!(
+        stale.is_empty(),
+        "rows of `NOT_A_SESSION_PART` no call needs: {stale:?}"
+    );
+    assert!(
+        strays.is_empty(),
+        "a part's write reached from outside the session façade:\n{}",
+        strays.join("\n")
     );
 }
 
