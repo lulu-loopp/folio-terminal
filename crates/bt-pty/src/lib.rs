@@ -2662,6 +2662,14 @@ impl PtySession {
         self.shell_fallback.take()
     }
 
+    /// **Whether this session's child is the stand-in** for a program that would not start — the
+    /// record [`Self::take_shell_fallback`] takes, read without taking it: a landing tells its
+    /// session registry what the child is before the pane is finished from the record.
+    #[must_use]
+    pub fn shell_fell_back(&self) -> bool {
+        self.shell_fallback.is_some()
+    }
+
     /// Take the one delayed fallback available to a shell that dies at birth.
     pub fn take_birth_fallback(&mut self) -> Option<BirthFallback> {
         self.birth_fallback.take()
@@ -5834,9 +5842,13 @@ mod tests {
         let missing = nonexistent_program("bt-shell");
         let environment = shell::FakeShellEnvironment::new().with_var("BT_SHELL", &missing);
         let mut session = TestShell::spawn_default_with(size(40, 8), &environment).unwrap();
+        // The record is read without taking it first (a landing tells its registry the child is
+        // the stand-in), and then taken once.
+        assert!(session.shell_fell_back());
         let fallback = session
             .take_shell_fallback()
             .expect("a spawn failure on the resolved shell must leave a record of the fallback");
+        assert!(!session.shell_fell_back());
         assert_eq!(fallback.requested, missing.as_os_str());
         assert_eq!(fallback.started, WINDOWS_POWERSHELL);
         assert!(

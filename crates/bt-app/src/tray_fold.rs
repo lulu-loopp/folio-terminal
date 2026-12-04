@@ -366,7 +366,7 @@ mod tests {
     #[test]
     fn the_icon_reads_running_work_pane_by_pane() {
         use super::tray_reads_working;
-        use crate::agent_resume::{AgentAccount, Child, VENDORS};
+        use crate::agent_resume::{Child, VENDORS};
         use crate::agent_turns::TurnAccount;
         use crate::attention_map::{CLAUDE_CODE, TurnStep};
         let shaped = |shape: &dyn Fn(&mut crate::ShellSession)| {
@@ -414,7 +414,7 @@ mod tests {
                 .iter()
                 .find(|vendor| vendor.family == CLAUDE_CODE)
                 .expect("Claude Code is a vendor");
-            shell.turn_account = TurnAccount::born_beside(&AgentAccount::default());
+            shell.turn_account = TurnAccount::born_beside(false);
             shell.turn_account.hear_turn_step(
                 TurnStep::Began,
                 CLAUDE_CODE,

@@ -1702,6 +1702,11 @@ impl TestShell {
     }
 
     #[must_use]
+    pub fn shell_fell_back(&self) -> bool {
+        self.held().shell_fell_back()
+    }
+
+    #[must_use]
     pub fn conpty_kind(&self) -> crate::ConPtyKind {
         self.held().conpty_kind()
     }

@@ -881,6 +881,67 @@ does not prove an old path is gone, so the A3b brief lists the deleted items.
     would not start is the same child and is told the same layer, and none of
     the failed program's other variables; the retained birth fallback is told
     a new reservation's at `spawn_last_resort`.
+38. Decided by A3c: PowerShell, zsh and bash count the commands they run from
+    1, export the count to each as `FOLIO_COMMAND` and write it on the
+    command's `C` mark as `folio=<n>`; `bt-term` keeps the number of the `C`
+    that executed a mark (`CommandMark::shell_number`), so a later `C` in the
+    command's own output renumbers nothing, and a malformed option is a `C`
+    with no number. Folio takes `FOLIO_COMMAND` off every process it starts,
+    so only a shell's own integration says it. A shell nested in a pane's
+    shell that loads Folio's integration again numbers from 1 again, and its
+    numbers collide with the outer shell's: a named limitation, not handled.
+39. Decided by A3c: the send stamp is `bt_platform::system_ticks()` —
+    `QueryPerformanceCounter` on Windows, `CLOCK_UPTIME_RAW` on macOS,
+    `CLOCK_MONOTONIC` elsewhere — read by the hook verb as the last thing
+    before its send, and never persisted. `AMBIGUITY_TICKS` is 2. A line with
+    no stamp (an older verb) is pane-level for run state: nothing can order
+    it.
+40. Decided by A3c: command starts and OSC rows carry no stamp; command
+    numbers and stream order order them. An OSC row is placed by the command
+    its terminal parsed it under (`TerminalNotification::command`), never the
+    command running when the drain is told; it opens an anonymous run only in
+    a live scope with no run, and never in a scope whose run has ended. Only
+    rows the OSC lane takes as `Announced` are told.
+41. Decided by A3c: a child holds at most `HELD_BOUND` (64) lines for numbers
+    its shell has not marked yet; past the bound the oldest goes to pane
+    level. A held line is placed when its number's mark is parsed, goes to
+    pane level when a newer number is marked without it, and is dropped at the
+    child's end. A line with no number is pane-level.
+42. Decided by A3c: the fold's log keeps `LOG_BOUND` (32) events per run and
+    folds older ones into a checkpoint; a line sent before the checkpoint is
+    pane-level. A run whose start and `Left` are folded in one hearing is
+    opened and ended at once (its epoch is minted). A fork's start while the
+    run's conversation is open, with no `Moved` before it, is another
+    conversation's start and foreign (case 7's rule): row 19's "a fork
+    replaces the record" is withdrawn.
+43. Decided by A3c: the registry is `Registry<L>`; item 23's effect parameter
+    and outcome closures go, since the run state is the registry's. A child's
+    end is reported with `ExitCause` (`Own`, `System`), the adapter's reading
+    of its exit code (`runtime::tabs::exit_cause`); `ChildLanding::Exited`
+    carries it, and `ChildLanding::StoodIn` says `bt-pty`'s stand-in runs in a
+    resume's place (`PtySession::shell_fell_back`), which empties the run
+    state. `take_the_seat` reports a replaced child's end as `Own` and
+    discards its effect (item 31).
+44. Decided by A3c: the hand-back is its reservation. The purpose a birth was
+    begun under is carried through a wait on its rows or its locale
+    (`BirthWait::Programs`, `BirthWait::Locale`) into
+    `Construction::Rebuild { session, purpose }`, so a hand-back that waited is
+    reserved `HandBack` (item 31's caveat closed). The pane holds its tab as
+    the successor it waits for (the reaper's restarting arm); a refused
+    landing aborts the reservation, and nothing else ends a hand-back. The
+    last resort's reservation is a shell with no seed.
+45. Decided by A3c: the drain tells the registry, before the OSC lane reads
+    its rows, the command marks — only when `command_marks_revision` moved
+    since it last told it (`ShellSession::marks_told`) — and the rows; the
+    lines a mark releases are delivered through `deliver_arrivals`, and a
+    record that moved marks the session dirty. The reaper no longer settles
+    commands.
+46. Decided by A3c: a tool connection is named by the registry
+    (`ConnectionId`) and stands as `Run`, `ProgramInPane` or `Gone`: bound at
+    `connect` to the open run, or to the first run that opens after it, and
+    never rebound; it is gone when its run ends, its child is superseded or
+    exits, or its session ends. A connection made after a run ended is a
+    program in the pane with none of that run's standing.
 
 ## 8. Architecture impact
 

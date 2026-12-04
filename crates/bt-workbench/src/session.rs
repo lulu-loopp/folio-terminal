@@ -11,6 +11,9 @@
 //! | a [`SessionId`] | [`Registry::create`], [`Registry::restore`] | [`Registry::end`]; never reissued in the boot |
 //! | an [`Incarnation`] | [`Registry::reserve_child`] | [`Registry::abort_child`], [`Registry::child_exited`], the next [`Registry::commit_child`] |
 //! | an [`AttentionCap`], a [`ToolCap`] | [`Registry::reserve_child`], beside the incarnation | with the incarnation |
+//! | an [`AgentEpoch`] (a run) | [`Registry::hear`], [`Registry::observe_commands`], [`Registry::osc_row`] | the run's `Left`, its scope's end, the child's end |
+//! | an [`AgentRecord`] | the run's fold, or the [`ResumeSeed`] the child was reserved with | the run's end, the child's own end ([`ChildEnd`]) |
+//! | a [`ConnectionId`] | [`Registry::connect`] | its run's end, its child's end |
 //!
 //! **The state machine** (the note's §2.3). A session is live until [`Registry::end`], then a
 //! tombstone for the rest of the boot. A child is `Reserved` → `Current` → `Exited`, or
@@ -21,17 +24,31 @@
 //! wrong state changes nothing and says so.
 //!
 //! **Effects are consumed once.** A transition that ends a child — an exit, or a landing that found
-//! the child already dead or never started — runs the caller's outcome once, when the transition
-//! is admitted, and keeps what it answered as the child's one pending effect;
-//! [`Registry::take_effect`] moves it out, and a second take answers `None`.
+//! the child already dead or never started — computes what the end asks of the pane ([`ChildEnd`])
+//! from the child's own run state, once, when the transition is admitted, and keeps it as the
+//! child's one pending effect; [`Registry::take_effect`] moves it out, and a second take answers
+//! `None`.
 //!
-//! **What stays out.** The agent run state and `agent_epoch` (the note's §2.6, §2.7: A3c), the
-//! attention ledger (A4), and every view fact: a registry never learns which window, tab or seat
-//! shows a session (§1, §3.3).
+//! **The run state is each child's** (the note's §2.6, §2.7: A3c; the [`agent`] module): its
+//! program, the resume it was started as, the shell commands it marked, the lines held for a
+//! command not marked yet, its run with the conversation log, and the record that log composes.
+//! It is reserved with the child, travels with it to its commit, and ends with it.
+//!
+//! **What stays out.** The attention ledger (A4), and every view fact: a registry never learns
+//! which window, tab or seat shows a session (§1, §3.3).
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::num::NonZeroU32;
+
+pub mod agent;
+
+pub use agent::{
+    AMBIGUITY_TICKS, AgentEpoch, AgentLaunch, AgentRecord, ChildEnd, ChildProgram, ConnectionId,
+    ConnectionStanding, ConversationEnd, ExitCause, HELD_BOUND, HeardLines, HookLine, LOG_BOUND,
+    LinePlace, LineSays, NamedSession, NotResumed, ObservedMark, ResumeSeed, RunScope, SendStamp,
+};
+use agent::{AgentState, RunEvent};
 
 /// **How many attention lines one reservation holds while its child is being landed** — the
 /// endpoint inbox's own bound (`bt-app`'s `attention_wire`), so a child that speaks before its
@@ -209,8 +226,13 @@ impl Reservation {
 pub enum ChildLanding {
     /// The child is running.
     Running,
-    /// The child had already exited, with this code if it left one.
-    Exited { code: Option<u32> },
+    /// A child is running, but it is the stand-in `bt-pty` started when the program asked for
+    /// would not start: no agent the child can account for, so its resume and record go (the
+    /// note's §2.7, "the stand-in reset").
+    StoodIn,
+    /// The child had already exited, by its own end or the system's, as the adapter judged its
+    /// code.
+    Exited { cause: ExitCause },
     /// The birth produced no child (a resume whose folder was gone).
     NotStarted,
 }
@@ -330,26 +352,36 @@ pub enum Readmission {
 /// **Every session of this process, and the credentials of their children** — one per process,
 /// because panes move between windows (the note's §2.1).
 ///
-/// `L` is a line the attention routing parks for a reserved child; `E` is the effect a child's
-/// end leaves for the adapter to take once (`bt-app`'s agent resume outcome until A3c moves the
-/// run state in here).
+/// `L` is an attention line: parked for a reserved child, held for a command its shell has not
+/// marked yet, and handed back to be delivered.
 #[derive(Debug)]
-pub struct Registry<L, E> {
+pub struct Registry<L> {
     boot: Boot,
     /// Every id issued in this boot, live and ended: an ended session is a tombstone, and none of
     /// these is ever issued again.
     issued: HashSet<SessionId>,
-    live: HashMap<SessionId, LiveSession<L, E>>,
+    live: HashMap<SessionId, LiveSession<L>>,
     attention: HashMap<AttentionCap, (SessionId, Incarnation)>,
     tools: HashMap<ToolCap, (SessionId, Incarnation)>,
+    /// Every tool connection that is not gone; a gone one is forgotten, and an id it had names
+    /// nothing again.
+    connections: HashMap<ConnectionId, Connection>,
+    last_connection: u64,
 }
 
 #[derive(Debug)]
-struct LiveSession<L, E> {
+struct LiveSession<L> {
     /// The last number issued to a child of this session; 0 before the first.
     last: u32,
-    current: Option<Child<E>>,
+    current: Option<Child<L>>,
     reservation: Option<Reserved<L>>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Connection {
+    session: SessionId,
+    incarnation: Incarnation,
+    bound: Option<AgentEpoch>,
 }
 
 #[derive(Debug)]
@@ -359,27 +391,30 @@ struct Credentials {
 }
 
 #[derive(Debug)]
-struct Child<E> {
+struct Child<L> {
     incarnation: Incarnation,
     credentials: Credentials,
-    state: ChildState<E>,
+    state: ChildState,
+    agent: AgentState<L>,
 }
 
 #[derive(Debug)]
-enum ChildState<E> {
+enum ChildState {
     Current,
-    Exited { effect: Option<E> },
+    Exited { effect: Option<ChildEnd> },
 }
 
 #[derive(Debug)]
 struct Reserved<L> {
     incarnation: Incarnation,
     credentials: Credentials,
+    purpose: ChildPurpose,
     parked: VecDeque<L>,
     dropped: usize,
+    agent: AgentState<L>,
 }
 
-impl<L, E> Registry<L, E> {
+impl<L> Registry<L> {
     /// An empty registry for the process whose run is `boot`.
     #[must_use]
     pub fn new(boot: Boot) -> Self {
@@ -389,6 +424,8 @@ impl<L, E> Registry<L, E> {
             live: HashMap::new(),
             attention: HashMap::new(),
             tools: HashMap::new(),
+            connections: HashMap::new(),
+            last_connection: 0,
         }
     }
 
@@ -430,7 +467,8 @@ impl<L, E> Registry<L, E> {
         self.live.contains_key(&session)
     }
 
-    /// **Reserve the next child of `session`** and mint its credentials from `fresh`.
+    /// **Reserve the next child of `session`** and mint its credentials from `fresh`, with the run
+    /// state its launch says: what its program is, and the resume it is started as.
     ///
     /// The number is burnt from here on, whether the child lands or not. Lines its attention
     /// capability brings before the landing are parked ([`Self::park`]).
@@ -439,6 +477,8 @@ impl<L, E> Registry<L, E> {
         session: SessionId,
         purpose: ChildPurpose,
         fresh: FreshCredentials,
+        program: ChildProgram,
+        seed: Option<ResumeSeed>,
     ) -> Result<Reservation, ReserveRefusal> {
         let Some(live) = self.live.get_mut(&session) else {
             return Err(if self.issued.contains(&session) {
@@ -469,8 +509,10 @@ impl<L, E> Registry<L, E> {
         live.reservation = Some(Reserved {
             incarnation,
             credentials: Credentials { attention, tool },
+            purpose,
             parked: VecDeque::new(),
             dropped: 0,
+            agent: AgentState::new(program, seed),
         });
         Ok(Reservation {
             session,
@@ -491,14 +533,13 @@ impl<L, E> Registry<L, E> {
     /// its credentials refused, and the lines parked for it are handed back to be delivered.
     ///
     /// A landing that found the child exited or not started commits it ended in the same step:
-    /// `outcome` runs once, here, and what it answers is the child's pending effect; its parked
-    /// lines are dropped and counted, never replayed (the note's §2.3: "no parked line can open a
-    /// run"). A running child's commit never runs `outcome`.
+    /// what its end asks of the pane is computed once, here, from its run state, and kept as its
+    /// pending effect; its parked lines are dropped and counted, never replayed (the note's §2.3:
+    /// "no parked line can open a run"). A stand-in's commit empties the run state first.
     pub fn commit_child(
         &mut self,
         token: Reservation,
         landing: ChildLanding,
-        outcome: impl FnOnce() -> E,
     ) -> Result<ChildCommit<L>, StaleToken> {
         let Some(live) = self.live.get_mut(&token.session) else {
             return Err(token.stale());
@@ -513,27 +554,52 @@ impl<L, E> Registry<L, E> {
             unmap(&mut self.attention, &mut self.tools, &old.credentials);
             old.incarnation
         });
-        let ended = !matches!(landing, ChildLanding::Running);
-        let state = if ended {
-            unmap(&mut self.attention, &mut self.tools, &reserved.credentials);
-            ChildState::Exited {
-                effect: Some(outcome()),
+        if let Some(old) = superseded {
+            forget_connections(&mut self.connections, token.session, old);
+        }
+        let Reserved {
+            incarnation,
+            credentials,
+            parked,
+            dropped,
+            mut agent,
+            ..
+        } = reserved;
+        let state = match landing {
+            ChildLanding::Running => ChildState::Current,
+            ChildLanding::StoodIn => {
+                agent.stand_in();
+                ChildState::Current
             }
-        } else {
-            ChildState::Current
+            ChildLanding::Exited { cause } => ChildState::Exited {
+                effect: Some(agent.end(cause)),
+            },
+            ChildLanding::NotStarted => {
+                agent.not_started();
+                ChildState::Exited {
+                    effect: Some(agent.end(ExitCause::Own)),
+                }
+            }
         };
+        let ended = matches!(state, ChildState::Exited { .. });
+        if ended {
+            unmap(&mut self.attention, &mut self.tools, &credentials);
+        }
+        // Nothing has heard this child yet, so nothing it did is owed a connection.
+        drop(agent.take_events());
         live.current = Some(Child {
-            incarnation: reserved.incarnation,
-            credentials: reserved.credentials,
+            incarnation,
+            credentials,
             state,
+            agent,
         });
         let (replay, dropped) = if ended {
-            (Vec::new(), reserved.dropped + reserved.parked.len())
+            (Vec::new(), dropped + parked.len())
         } else {
-            (reserved.parked.into(), reserved.dropped)
+            (parked.into(), dropped)
         };
         Ok(ChildCommit {
-            incarnation: reserved.incarnation,
+            incarnation,
             superseded,
             ended,
             replay,
@@ -558,14 +624,15 @@ impl<L, E> Registry<L, E> {
         })
     }
 
-    /// **The reaper saw `{session, incarnation}` exit.** Only the current, running child is
-    /// changed: it becomes exited, its credentials are refused, and `outcome` runs once to leave
-    /// its pending effect. The exit's code is the reaper's to judge, not the registry's.
+    /// **The reaper saw `{session, incarnation}` exit**, by `cause` as the reaper judged its code.
+    /// Only the current, running child is changed: it becomes exited, its credentials and its
+    /// connections are refused, and what its end asks of the pane is computed once and kept as
+    /// its pending effect.
     pub fn child_exited(
         &mut self,
         session: SessionId,
         incarnation: Incarnation,
-        outcome: impl FnOnce() -> E,
+        cause: ExitCause,
     ) -> ExitAnswer {
         let Some(child) = self
             .live
@@ -580,8 +647,10 @@ impl<L, E> Registry<L, E> {
             ChildState::Current => {
                 unmap(&mut self.attention, &mut self.tools, &child.credentials);
                 child.state = ChildState::Exited {
-                    effect: Some(outcome()),
+                    effect: Some(child.agent.end(cause)),
                 };
+                drop(child.agent.take_events());
+                forget_connections(&mut self.connections, session, incarnation);
                 ExitAnswer::Exited
             }
         }
@@ -589,7 +658,11 @@ impl<L, E> Registry<L, E> {
 
     /// **The pending effect of an ended child, once**: a second take answers `None`, and so does
     /// a child that is running, superseded or unknown.
-    pub fn take_effect(&mut self, session: SessionId, incarnation: Incarnation) -> Option<E> {
+    pub fn take_effect(
+        &mut self,
+        session: SessionId,
+        incarnation: Incarnation,
+    ) -> Option<ChildEnd> {
         match &mut self
             .live
             .get_mut(&session)?
@@ -616,6 +689,8 @@ impl<L, E> Registry<L, E> {
         if let Some(child) = live.current {
             unmap(&mut self.attention, &mut self.tools, &child.credentials);
         }
+        self.connections
+            .retain(|_, connection| connection.session != session);
         true
     }
 
@@ -660,6 +735,210 @@ impl<L, E> Registry<L, E> {
         }
     }
 
+    /// **Whether a hand-back's shell is being born in `session`'s place** — a `HandBack`
+    /// reservation stands (the note's §2.7: the reservation *is* the hand-back): its pane holds
+    /// its tab meanwhile.
+    #[must_use]
+    pub fn hand_back_reserved(&self, session: SessionId) -> bool {
+        self.live
+            .get(&session)
+            .and_then(|live| live.reservation.as_ref())
+            .is_some_and(|reserved| reserved.purpose == ChildPurpose::HandBack)
+    }
+
+    /// **The record the layout writes for child `incarnation` of `session`** — reserved or
+    /// committed, running or ended by the system: its open run's, or the resume's it was started
+    /// as. The one place an agent record is composed (the note's §2.7).
+    #[must_use]
+    pub fn record(&self, session: SessionId, incarnation: Incarnation) -> Option<AgentRecord> {
+        self.agent(session, incarnation)?.record()
+    }
+
+    /// **The shell profile the pane was before its agent was resumed in it**, for the layout to
+    /// write in place of the profile it was launched as. `None` when the child is no resume, or
+    /// its pane's own profile is the agent's.
+    #[must_use]
+    pub fn hand_back_profile(&self, session: SessionId, incarnation: Incarnation) -> Option<&str> {
+        self.agent(session, incarnation)?.hand_back_profile()
+    }
+
+    /// Whether the child was reserved as an agent's resume (and no stand-in took its place).
+    #[must_use]
+    pub fn is_resumed(&self, session: SessionId, incarnation: Incarnation) -> bool {
+        self.agent(session, incarnation)
+            .is_some_and(AgentState::is_resumed)
+    }
+
+    /// Whether the child is a resume its birth started — not one whose folder was gone.
+    #[must_use]
+    pub fn resume_runs(&self, session: SessionId, incarnation: Incarnation) -> bool {
+        self.agent(session, incarnation)
+            .is_some_and(AgentState::resume_runs)
+    }
+
+    /// **What the child's program is**, for the question "whose hook is this".
+    #[must_use]
+    pub fn program(&self, session: SessionId, incarnation: Incarnation) -> Option<&ChildProgram> {
+        self.agent(session, incarnation).map(AgentState::program)
+    }
+
+    /// **The child's open run**, if one is open.
+    #[must_use]
+    pub fn run(&self, session: SessionId, incarnation: Incarnation) -> Option<AgentEpoch> {
+        self.agent(session, incarnation)?.run()
+    }
+
+    /// **Hear lines a running child's capability brought**, oldest first (the note's §2.6): each is
+    /// placed in a run scope, held for a command its shell has not marked yet, or put at pane
+    /// level, and its conversation event folded into its scope's run. Lines for a child that is
+    /// not running are all pane-level and change nothing.
+    pub fn hear(
+        &mut self,
+        session: SessionId,
+        incarnation: Incarnation,
+        lines: Vec<(L, HookLine)>,
+    ) -> HeardLines<L> {
+        let Some(agent) = self.running_agent(session, incarnation) else {
+            return HeardLines {
+                delivered: lines
+                    .into_iter()
+                    .map(|(line, _)| (line, LinePlace::Pane))
+                    .collect(),
+                record_changed: false,
+            };
+        };
+        let heard = agent.hear(lines);
+        let events = agent.take_events();
+        self.follow_runs(session, incarnation, &events);
+        heard
+    }
+
+    /// **The command marks a running child's shell has written** (the note's §2.6, adapter 8):
+    /// a command that ended ends its run, and the lines held for a command now marked are placed
+    /// and handed back to be delivered.
+    pub fn observe_commands(
+        &mut self,
+        session: SessionId,
+        incarnation: Incarnation,
+        marks: &[ObservedMark],
+    ) -> HeardLines<L> {
+        let Some(agent) = self.running_agent(session, incarnation) else {
+            return HeardLines {
+                delivered: Vec::new(),
+                record_changed: false,
+            };
+        };
+        let observed = agent.observe_commands(marks);
+        let events = agent.take_events();
+        self.follow_runs(session, incarnation, &events);
+        observed
+    }
+
+    /// **An OSC attention row a running child's terminal parsed while command `mark` was running**
+    /// (`None`: none was; the note's §2.6, adapter 2): placed in its live scope, where it opens an
+    /// anonymous run when none is open, or at pane level.
+    pub fn osc_row(
+        &mut self,
+        session: SessionId,
+        incarnation: Incarnation,
+        mark: Option<u64>,
+    ) -> LinePlace {
+        let Some(agent) = self.running_agent(session, incarnation) else {
+            return LinePlace::Pane;
+        };
+        let place = agent.osc_row(mark);
+        let events = agent.take_events();
+        self.follow_runs(session, incarnation, &events);
+        place
+    }
+
+    /// **A tool connection made by a running child's credential** (the note's §2.6, for MC1):
+    /// bound to the child's open run, or a program in the pane until a run opens. `None` for a
+    /// child that is not running.
+    pub fn connect(
+        &mut self,
+        session: SessionId,
+        incarnation: Incarnation,
+    ) -> Option<ConnectionId> {
+        let bound = self.running_agent(session, incarnation)?.run();
+        self.last_connection += 1;
+        let id = ConnectionId::new(self.last_connection);
+        self.connections.insert(
+            id,
+            Connection {
+                session,
+                incarnation,
+                bound,
+            },
+        );
+        Some(id)
+    }
+
+    /// **What a tool connection may act as now**: its run, a program in the pane, or gone.
+    #[must_use]
+    pub fn connection(&self, id: ConnectionId) -> ConnectionStanding {
+        match self.connections.get(&id) {
+            None => ConnectionStanding::Gone,
+            Some(Connection {
+                bound: Some(epoch), ..
+            }) => ConnectionStanding::Run(*epoch),
+            Some(Connection { bound: None, .. }) => ConnectionStanding::ProgramInPane,
+        }
+    }
+
+    /// A run that opened binds the child's unbound connections; one that ended takes its bound
+    /// connections with it, for good.
+    fn follow_runs(&mut self, session: SessionId, incarnation: Incarnation, events: &[RunEvent]) {
+        for event in events {
+            match *event {
+                RunEvent::Opened(epoch) => {
+                    for connection in self.connections.values_mut() {
+                        if connection.session == session
+                            && connection.incarnation == incarnation
+                            && connection.bound.is_none()
+                        {
+                            connection.bound = Some(epoch);
+                        }
+                    }
+                }
+                RunEvent::Ended(epoch) => self.connections.retain(|_, connection| {
+                    !(connection.session == session
+                        && connection.incarnation == incarnation
+                        && connection.bound == Some(epoch))
+                }),
+            }
+        }
+    }
+
+    fn agent(&self, session: SessionId, incarnation: Incarnation) -> Option<&AgentState<L>> {
+        let live = self.live.get(&session)?;
+        live.current
+            .as_ref()
+            .filter(|child| child.incarnation == incarnation)
+            .map(|child| &child.agent)
+            .or_else(|| {
+                live.reservation
+                    .as_ref()
+                    .filter(|reserved| reserved.incarnation == incarnation)
+                    .map(|reserved| &reserved.agent)
+            })
+    }
+
+    fn running_agent(
+        &mut self,
+        session: SessionId,
+        incarnation: Incarnation,
+    ) -> Option<&mut AgentState<L>> {
+        self.live
+            .get_mut(&session)?
+            .current
+            .as_mut()
+            .filter(|child| {
+                child.incarnation == incarnation && matches!(child.state, ChildState::Current)
+            })
+            .map(|child| &mut child.agent)
+    }
+
     fn reserved(&self, session: SessionId, incarnation: Incarnation) -> Option<&Reserved<L>> {
         self.live
             .get(&session)?
@@ -700,7 +979,7 @@ impl Reservation {
     }
 }
 
-impl<L, E> LiveSession<L, E> {
+impl<L> LiveSession<L> {
     const fn new() -> Self {
         Self {
             last: 0,
@@ -708,6 +987,16 @@ impl<L, E> LiveSession<L, E> {
             reservation: None,
         }
     }
+}
+
+fn forget_connections(
+    connections: &mut HashMap<ConnectionId, Connection>,
+    session: SessionId,
+    incarnation: Incarnation,
+) {
+    connections.retain(|_, connection| {
+        connection.session != session || connection.incarnation != incarnation
+    });
 }
 
 fn unmap(

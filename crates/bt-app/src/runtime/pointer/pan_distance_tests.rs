@@ -204,7 +204,9 @@ fn a_pan_over_a_program_reading_the_mouse_sends_one_report_per_notch_of_travel()
             seed: LeafSeed::default(),
             probe_input: None,
             typed: std::cell::RefCell::default(),
-            waiting: BirthWait::Locale,
+            waiting: BirthWait::Locale {
+                purpose: bt_workbench::session::ChildPurpose::Spawn,
+            },
         });
     let cell = cell_px(&runtime, seat);
     a_pan_parked(&runtime, at, &[cell; 6]);

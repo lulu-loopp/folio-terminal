@@ -13,26 +13,29 @@
 //! second rather than at its first turn's end. **Then at the end of every turn**, as before:
 //! Claude Code's `Stop` (`session_id`, `cwd`) and codex's `Stop` hook or `notify`
 //! (`thread-id`, `cwd`). The fields cross the attention wire as the third declared field
-//! ([`attention_map::Resume`], checked here by [`Heard::is_well_formed`]), and the window keeps
-//! them on the pane ([`AgentAccount`]) and writes them with the layout
-//! ([`bt_persist::TermLeafV1::agent`]).
+//! ([`attention_map::Resume`], checked here by [`Heard::is_well_formed`]), the process's session
+//! registry folds them into the run of the child they came from (C1, A3c:
+//! `bt_workbench::session`'s run state, which this module feeds through [`hook_line`]), and the
+//! layout writes the record the registry composes ([`bt_persist::TermLeafV1::agent`]).
 //!
 //! # Which runs are recorded, and when a record ends
 //!
 //! * **A pane whose own program is the agent** — an agent profile's tab, or a pane this module
 //!   resumed — records every hook of that vendor. Its record ends when the agent ends by itself.
-//! * **A shell pane where somebody typed the agent** records it only while a command the shell
-//!   marked (`OSC 133`) is running, and the record belongs to that command and to the first vendor
-//!   heard inside it: the shell's next prompt ends it ([`AgentAccount::settle_command`]), and a mark
-//!   retired while the command runs does not. A shell that marks nothing has no such end to read
-//!   — codex says nothing when it stops — so nothing is recorded there and the pane comes back as
-//!   its shell, as before.
+//! * **A shell pane where somebody typed the agent** records it only for the command its hook
+//!   names: Folio's shell integration numbers each command (`FOLIO_COMMAND`, `OSC 133;C;folio=<n>`)
+//!   and the hook says the number it inherited, so the line belongs to the command whose mark
+//!   carries it whatever order the pipe and the terminal deliver them in (the note's §2.6). The
+//!   command's end ends the run ([`observed_marks`]), and a mark retired while the command runs
+//!   does not. A shell that numbers nothing — cmd, a shell without the integration — has no
+//!   command to place a line in, so nothing is recorded there and the pane comes back as its
+//!   shell, as before.
 //! * **`SessionEnd` ends nothing, but for the one reason that is the person's leaving** (row 19).
 //!   It can fire while the system is ending the agent, which would clear the record and autosave
 //!   the loss before the shutdown's own question arrives, so its `other` is read as nobody's act.
 //!   Its `prompt_input_exit` — a typed `/exit` — is the person ending the agent, and clears the
-//!   record it names at once ([`AgentAccount::ended`]); its `clear` and `resume` move the agent to
-//!   another session, which the next `SessionStart` names, and leave the record to it.
+//!   record it names at once (the run ends); its `clear` and `resume` move the agent to another
+//!   session, which the next `SessionStart` names, and leave the record to it.
 //!
 //! # What a restore does with it
 //!
@@ -40,7 +43,7 @@
 //! program with that vendor's resume arguments, in the recorded folder** ([`revived`],
 //! [`Vendor::arguments`]). Folio starts the agent and never types anything into a shell. The
 //! profile's environment comes along. When the resumed agent ends by itself, a pane that was a
-//! shell gets its shell back in the same folder ([`Ended::HandBack`]).
+//! shell gets its shell back in the same folder (`bt_workbench::session::ChildEnd::HandBack`).
 //!
 //! **And so do the words the agent was started with** (0.4.10 plan row 74; at the owner's wish,
 //! the 2026-11-06 entry in `docs/DESIGN.md` reverses row 195's "a resume never resurrects a
@@ -70,11 +73,11 @@
 //!
 //! **A resume whose folder is gone is not started** (review F3): no vendor's resume is run in a
 //! folder nobody chose, so the birth starts nothing and the pane is handed its shell with the line
-//! below ([`AgentAccount::not_started`]).
+//! below (the registry's `ChildLanding::NotStarted`).
 //!
 //! **A resume has failed when the resumed agent exits before any hook has spoken from it** — any
 //! hook, a submitted prompt's as much as a finished turn's, and first of all the resumed
-//! session's own `SessionStart` ([`AgentAccount::spoke`]) — no clock: the vendors' refusals
+//! session's own `SessionStart` (the registry's hearing) — no clock: the vendors' refusals
 //! print text and exit (Claude Code: "No conversation found with session ID: …", exit 1, measured
 //! 2026-11-02 in a scratch configuration folder; it fires no `SessionStart`, and only a
 //! `SessionEnd` whose reason is `other`, measured 2026-11-30, which therefore does not speak), and
@@ -1019,18 +1022,6 @@ impl Heard {
         session_is_well_formed(&self.id, &self.cwd, self.home.as_deref())
             && self.launch.as_ref().is_none_or(launch_is_well_formed)
     }
-
-    /// The record this becomes on a pane, for `vendor`.
-    #[must_use]
-    pub(crate) fn record(&self, vendor: &Vendor) -> AgentRecordV1 {
-        AgentRecordV1 {
-            vendor: vendor.family.to_owned(),
-            resume_id: self.id.clone(),
-            cwd: self.cwd.clone(),
-            home: self.home.clone(),
-            launch: self.launch.clone().map(Box::new),
-        }
-    }
 }
 
 /// **The one rule a session's three facts are held to**, wherever they come from (review N5): the
@@ -1069,8 +1060,9 @@ fn folder_is_absolute(folder: &str) -> bool {
             && matches!(bytes[2], b'\\' | b'/'))
 }
 
-/// **What the pane's own program is, for the question "whose hook is this"** — asked by
-/// [`AgentAccount::hear`].
+/// **What the pane's own program is, for the question "whose hook is this"** — asked by the turn
+/// account ([`crate::agent_turns::TurnAccount::hear_turn_step`]); the registry asks its own
+/// ([`bt_workbench::session::ChildProgram`]), sampled when the child was reserved.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Child<'a> {
     /// The pane's program is this vendor's CLI.
@@ -1079,77 +1071,158 @@ pub(crate) enum Child<'a> {
     Shell(&'a [CommandMark]),
 }
 
-/// **The child a pane's program makes it** for [`AgentAccount::hear`]: the vendor whose CLI it
-/// runs, or a shell with the commands it marked. A pane whose child is a resume is asked through
-/// [`AgentAccount::child`], which knows its vendor whatever its program is called.
+/// **The child the registry says a pane's program is**, for the turn account: a resume is its
+/// vendor's agent by its record whatever its program is called (T-AGENT-RESUME-ON-MACOS: on a Mac
+/// the program is the shell that `exec`ed it), which the registry settled when the child was
+/// reserved; a shell is asked with the commands it marked.
 #[must_use]
-pub(crate) fn child_of<'a>(program: Option<&Path>, marks: &'a [CommandMark]) -> Child<'a> {
-    program
-        .and_then(|program| VENDORS.iter().find(|vendor| vendor.runs(program)))
-        .map_or(Child::Shell(marks), Child::Agent)
+pub(crate) fn child_as_registered<'a>(
+    program: &bt_workbench::session::ChildProgram,
+    marks: &'a [CommandMark],
+) -> Child<'a> {
+    match program {
+        bt_workbench::session::ChildProgram::Agent { vendor: family } => {
+            vendor(family).map_or(Child::Shell(marks), Child::Agent)
+        }
+        bt_workbench::session::ChildProgram::Shell => Child::Shell(marks),
+    }
 }
 
-/// A resume in this pane's child, and what its end hands back.
-#[derive(Clone, Debug, Eq, PartialEq)]
-struct Resumed {
-    /// Whether a hook has spoken from this child — the line between a resume that failed and one
-    /// that ran and ended. Any hook from the pane counts, `UserPromptSubmit` as much as `Stop`
-    /// ([`AgentAccount::spoke`]): something in the pane answered, so the resume ran.
-    heard: bool,
-    /// The birth found the recorded folder gone and started nothing in its place: a resume is
-    /// never run in a folder the session was not filed under ([`AgentAccount::not_started`]).
-    not_started: bool,
-    /// The shell profile the pane was before its agent was resumed in it, or `None` for a pane
-    /// whose own profile is the agent's.
-    hand_back: Option<String>,
-    /// The folder the hand-back's shell is born in: the resumed session's, which every hook of the
-    /// run keeps ([`AgentAccount::hear`]), held here because a person's `/exit` clears the record
-    /// before the reaper sees the exit ([`AgentAccount::ended`]).
-    folder: PathBuf,
-    /// The vendor's title, for the failure line.
-    title: &'static str,
+/// **What a child's program is, for the registry** (C1; the session-identity note's §2.1): the
+/// vendor whose CLI `program` is, or a shell. Sampled once, when the child is reserved; a resume's
+/// vendor is the registry's own reading of its seed.
+#[must_use]
+pub(crate) fn child_program(program: &Path) -> bt_workbench::session::ChildProgram {
+    VENDORS.iter().find(|vendor| vendor.runs(program)).map_or(
+        bt_workbench::session::ChildProgram::Shell,
+        |vendor| bt_workbench::session::ChildProgram::Agent {
+            vendor: vendor.family.to_owned(),
+        },
+    )
 }
 
-/// **A pane's agent: the record it keeps, and the resume its child is** — on
-/// [`crate::ShellSession`], with the leaf's lifetime.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub(crate) struct AgentAccount {
-    record: Option<AgentRecordV1>,
-    /// The shell command the record belongs to, for an agent somebody typed into a shell.
-    command: Option<CommandMarkId>,
-    resumed: Option<Resumed>,
-    /// A shell is being born in this pane's place after its resumed agent ended
-    /// ([`crate::runtime`]'s hand-back): the pane holds its tab until it lands.
-    handing_back: bool,
-    /// **The session starts heard from this pane whose end has not been** ([`Self::started`],
-    /// [`Self::ended`]), oldest first: what tells a late end of a session from the end of the
-    /// same session's next run.
-    open_starts: Vec<OpenStart>,
+/// **The record a session file keeps, as the registry keeps it** (the note's §2.7): the same five
+/// facts, in the registry's own types — `bt-workbench` depends on no workspace crate.
+#[must_use]
+pub(crate) fn registry_record(record: &AgentRecordV1) -> bt_workbench::session::AgentRecord {
+    bt_workbench::session::AgentRecord {
+        vendor: record.vendor.clone(),
+        resume_id: record.resume_id.clone(),
+        cwd: record.cwd.clone(),
+        home: record.home.clone(),
+        launch: record.launch.as_deref().map(registry_launch),
+    }
 }
 
-/// **One session start heard from a pane, its end not yet heard**: the vendor's, the session's
-/// id, and the shell command it was heard in (`None` for the pane's own agent).
-#[derive(Clone, Debug, Eq, PartialEq)]
-struct OpenStart {
-    family: &'static str,
-    id: String,
-    command: Option<CommandMarkId>,
+/// **The record the registry composed, as the layout writes it** — [`registry_record`]'s other
+/// direction.
+#[must_use]
+pub(crate) fn persisted_record(record: bt_workbench::session::AgentRecord) -> AgentRecordV1 {
+    AgentRecordV1 {
+        vendor: record.vendor,
+        resume_id: record.resume_id,
+        cwd: record.cwd,
+        home: record.home,
+        launch: record.launch.map(|launch| {
+            Box::new(AgentLaunchV1 {
+                args: launch.args,
+                dropped: launch.dropped,
+                unread: launch.unread,
+            })
+        }),
+    }
 }
 
-/// **What the end of a pane's own child asks of the pane.**
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) enum Ended {
-    /// Nothing changed on the record: the pane goes the way an exited pane goes.
-    Unchanged,
-    /// The record was cleared; the pane goes the way an exited pane goes.
-    Cleared,
-    /// A shell is owed in the pane's place, in `cwd`: the profile it was before its agent was
-    /// resumed (`None`: the default profile), and the failure line when the resume never ran.
-    HandBack {
-        profile: Option<String>,
-        cwd: PathBuf,
-        failed: Option<CouldNotResume>,
-    },
+fn registry_launch(launch: &AgentLaunchV1) -> bt_workbench::session::AgentLaunch {
+    bt_workbench::session::AgentLaunch {
+        args: launch.args.clone(),
+        dropped: launch.dropped.clone(),
+        unread: launch.unread,
+    }
+}
+
+/// **The resume a child is reserved as** (the note's §2.7, "started"): the record it resumes and
+/// the shell profile its end hands back.
+#[must_use]
+pub(crate) fn resume_as_seed(resume: &Resume) -> bt_workbench::session::ResumeSeed {
+    bt_workbench::session::ResumeSeed {
+        record: registry_record(&resume.record),
+        hand_back: resume.hand_back.clone(),
+    }
+}
+
+/// **One attention line, as the registry hears it** (C1; the note's §2.6): the vendor family that
+/// sent it, what it says about its conversation — read off the session step the line's row
+/// declares (`session`, [`crate::attention_wire::asks_of`]) and the session it names, when that
+/// is one this build could have sent ([`Heard::is_well_formed`]) — the shell command it ran in
+/// and when it was sent. A family this build cannot resume says nothing about a conversation.
+#[must_use]
+pub(crate) fn hook_line(
+    message: &crate::attention_wire::Message,
+    session: Option<attention_map::SessionStep>,
+) -> bt_workbench::session::HookLine {
+    use bt_workbench::session::LineSays;
+    let named = message
+        .resume
+        .as_ref()
+        .filter(|heard| heard.is_well_formed())
+        .map(|heard| bt_workbench::session::NamedSession {
+            id: heard.id.clone(),
+            cwd: heard.cwd.clone(),
+            home: heard.home.clone(),
+            launch: heard.launch.as_ref().map(registry_launch),
+        });
+    let says = if vendor(&message.family).is_none() {
+        LineSays::Other
+    } else {
+        match (session, named) {
+            (Some(attention_map::SessionStep::Ended(how)), _) => {
+                message
+                    .ended
+                    .as_ref()
+                    .map_or(LineSays::Other, |ended| LineSays::Ended {
+                        how: conversation_end(how),
+                        id: ended.id.clone(),
+                    })
+            }
+            (Some(attention_map::SessionStep::EndedUnsaid), _) => LineSays::EndedUnsaid,
+            (Some(attention_map::SessionStep::Started), Some(named)) => LineSays::Started(named),
+            (None, Some(named)) => LineSays::Turn(named),
+            (_, None) => LineSays::Other,
+        }
+    };
+    bt_workbench::session::HookLine {
+        vendor: message.family.clone(),
+        says,
+        command: message.command,
+        sent: message
+            .sent
+            .map(bt_workbench::session::SendStamp::from_ticks),
+    }
+}
+
+/// The registry's word for how a person ended a conversation.
+fn conversation_end(how: SessionEnded) -> bt_workbench::session::ConversationEnd {
+    match how {
+        SessionEnded::Left => bt_workbench::session::ConversationEnd::Left,
+        SessionEnded::Moved => bt_workbench::session::ConversationEnd::Moved,
+    }
+}
+
+/// **The command marks a shell has written, as the registry reads them** (the note's §2.6, adapter
+/// 8): each mark's id, the number Folio's shell integration gave it, and whether it ran and
+/// finished.
+#[must_use]
+pub(crate) fn observed_marks(marks: &[CommandMark]) -> Vec<bt_workbench::session::ObservedMark> {
+    marks
+        .iter()
+        .map(|mark| bt_workbench::session::ObservedMark {
+            mark: mark.id.0,
+            number: mark.shell_number,
+            executed: mark.executed.is_some(),
+            finished: mark.finished.is_some(),
+        })
+        .collect()
 }
 
 /// The one line a pane says when its agent's session did not come back.
@@ -1165,319 +1238,22 @@ impl CouldNotResume {
     pub(crate) fn text(&self) -> String {
         crate::i18n::could_not_resume_text(self.title, short_id(&self.id))
     }
+
+    /// **The line for a resume the registry says never ran**: the vendor's title, from this
+    /// build's tables (empty for a vendor it does not know), and the session's id.
+    #[must_use]
+    pub(crate) fn of(not_resumed: bt_workbench::session::NotResumed) -> Self {
+        Self {
+            title: vendor(&not_resumed.vendor).map_or("", |vendor| vendor.title),
+            id: not_resumed.id,
+        }
+    }
 }
 
 /// The first eight characters of an id — enough to tell two sessions apart in one line.
 #[must_use]
 pub(crate) fn short_id(id: &str) -> &str {
     id.get(..8).unwrap_or(id)
-}
-
-impl AgentAccount {
-    /// **The account a pane is born with**: a resume's, when `seed` asks for one and its program
-    /// is the one being started; nothing otherwise.
-    #[must_use]
-    pub(crate) fn born(seed: &SeedAgent, resuming: bool) -> Self {
-        match seed {
-            SeedAgent::Resume(resume) if resuming => Self {
-                record: Some(resume.record.clone()),
-                command: None,
-                resumed: Some(Resumed {
-                    heard: false,
-                    not_started: false,
-                    hand_back: resume.hand_back.clone(),
-                    folder: PathBuf::from(&resume.record.cwd),
-                    title: vendor(&resume.record.vendor).map_or("", |vendor| vendor.title),
-                }),
-                handing_back: false,
-                open_starts: Vec::new(),
-            },
-            _ => Self::default(),
-        }
-    }
-
-    /// The record the layout writes, when there is one.
-    #[must_use]
-    pub(crate) fn record(&self) -> Option<&AgentRecordV1> {
-        self.record.as_ref()
-    }
-
-    /// **The profile the layout writes for this pane**: the shell it was before its agent was
-    /// resumed in it, or the profile it was launched as.
-    #[must_use]
-    pub(crate) fn saved_profile<'a>(&'a self, launched: &'a str) -> &'a str {
-        self.resumed
-            .as_ref()
-            .and_then(|resumed| resumed.hand_back.as_deref())
-            .unwrap_or(launched)
-    }
-
-    /// Whether this pane's child is a resumed agent.
-    #[must_use]
-    pub(crate) fn is_resumed(&self) -> bool {
-        self.resumed.is_some()
-    }
-
-    /// Whether this pane's child is a resumed agent its birth started — not one whose folder the
-    /// birth found gone ([`Self::not_started`]).
-    #[must_use]
-    pub(crate) fn resume_runs(&self) -> bool {
-        self.resumed
-            .as_ref()
-            .is_some_and(|resumed| !resumed.not_started)
-    }
-
-    /// **The child this pane is, for the question "whose hook is this"** (T-AGENT-RESUME-ON-MACOS):
-    /// a resume is its vendor's agent by its record, whatever its program is called. On a Mac the
-    /// program is the shell that `exec`ed it; on Windows it is the vendor's own, so the answer
-    /// there is the one [`child_of`] gives. Any other pane is what [`child_of`] says.
-    #[must_use]
-    pub(crate) fn child<'a>(&self, program: Option<&Path>, marks: &'a [CommandMark]) -> Child<'a> {
-        self.resumed
-            .as_ref()
-            .and(self.record.as_ref())
-            .and_then(|record| vendor(&record.vendor))
-            .map_or_else(|| child_of(program, marks), Child::Agent)
-    }
-
-    /// **The birth found the recorded folder gone and started nothing** (row 195, review F3): the
-    /// pane's shell is owed in its place with the line, at the reaper's next turn
-    /// ([`Self::take_not_started`]).
-    pub(crate) fn not_started(&mut self) {
-        if let Some(resumed) = self.resumed.as_mut() {
-            resumed.not_started = true;
-        }
-    }
-
-    /// **The hand-back a resume that was not started owes**, once: what [`Self::child_ended`]
-    /// answers for a resume that never ran — the pane's shell, the line, the record cleared.
-    pub(crate) fn take_not_started(&mut self) -> Option<Ended> {
-        self.resumed
-            .as_ref()
-            .is_some_and(|resumed| resumed.not_started)
-            .then(|| self.child_ended())
-    }
-
-    /// **A hook spoke from this pane**, whatever it said (review N3): a resumed agent that was
-    /// heard from at all ran, so its end is no failed resume. Every arrival speaks but a session
-    /// end nobody is known to have chosen ([`attention_map::SessionStep::EndedUnsaid`]), which a
-    /// resume the vendor refused also sends (row 19).
-    pub(crate) fn spoke(&mut self) {
-        if let Some(resumed) = self.resumed.as_mut() {
-            resumed.heard = true;
-        }
-    }
-
-    /// Whether a shell is being born in this pane's place.
-    #[must_use]
-    pub(crate) fn handing_back(&self) -> bool {
-        self.handing_back
-    }
-
-    /// The hand-back's shell has been asked for.
-    pub(crate) fn begin_hand_back(&mut self) {
-        self.handing_back = true;
-    }
-
-    /// The hand-back's shell was refused: the pane ends as an exited pane ends.
-    pub(crate) fn end_hand_back(&mut self) {
-        self.handing_back = false;
-    }
-
-    /// **A hook of `vendor`'s spoke from this pane, naming its session.** Answers whether the
-    /// record changed (and the layout is owed a write).
-    ///
-    /// The pane's own agent is recorded on every turn's end; a shell's only while one of its marked
-    /// commands is running, for that command. Any other hook — another vendor's from inside the
-    /// pane's agent, a shell that marks nothing — records nothing.
-    ///
-    /// **One run, one vendor, one folder** (review F1, F7). A shell's command is bound to the first
-    /// vendor heard from inside it: a `codex exec` that a typed `claude` starts speaks from the same
-    /// pane, and is refused until the command ends. Within one run only the id may change — a
-    /// `/clear` or `/new` mints a new one, which is the same agent's next session — and the folder
-    /// and configuration folder stay those of the run's first turn, the folder the vendor filed the
-    /// session under, wherever the agent has `cd`'d since; so does its launch, one process's
-    /// command line. A nested headless run of the same vendor (`claude -p` inside Claude Code)
-    /// names no session at all since row 74: its hook reads `-p` on its parent's command line
-    /// ([`LaunchRead::Headless`]) and sends none.
-    pub(crate) fn hear(&mut self, vendor: &Vendor, heard: &Heard, child: Child<'_>) -> bool {
-        self.take(vendor, heard, child).unwrap_or(false)
-    }
-
-    /// **A session of `vendor`'s started in this pane** (0.4.11 plan row 19): heard as a turn's end
-    /// is ([`Self::hear`]), and kept open until its end is heard ([`Self::ended`]). Answers whether
-    /// the record changed.
-    ///
-    /// A start of the session already open in the same command — a compaction's — opens nothing
-    /// more. A start of another session closes the other sessions' starts: an end that has not
-    /// reached the window by the time another session began is lost, or so late that it names
-    /// nothing the pane records, and the pane's record is guarded by its id from it either way. So
-    /// the list holds one session's starts, one per run of it.
-    pub(crate) fn started(&mut self, vendor: &Vendor, heard: &Heard, child: Child<'_>) -> bool {
-        let Some(changed) = self.take(vendor, heard, child) else {
-            return false;
-        };
-        let start = OpenStart {
-            family: vendor.family,
-            id: heard.id.clone(),
-            command: self.command,
-        };
-        self.open_starts
-            .retain(|open| open.family == start.family && open.id == start.id);
-        if !self.open_starts.contains(&start) {
-            self.open_starts.push(start);
-        }
-        changed
-    }
-
-    /// [`Self::hear`]'s answer, or `None` when the hook was refused.
-    fn take(&mut self, vendor: &Vendor, heard: &Heard, child: Child<'_>) -> Option<bool> {
-        if !heard.is_well_formed() {
-            return None;
-        }
-        let command = match child {
-            Child::Agent(own) if own.family == vendor.family => None,
-            Child::Agent(_) => return None,
-            Child::Shell(marks) => Some(self.command_heard_in(marks)?),
-        };
-        let same_run = self.command == command;
-        let kept = self.record.as_ref().filter(|_| same_run);
-        if kept.is_some_and(|kept| kept.vendor != vendor.family) {
-            return None;
-        }
-        let record = match kept {
-            Some(kept) => AgentRecordV1 {
-                resume_id: heard.id.clone(),
-                ..kept.clone()
-            },
-            None => heard.record(vendor),
-        };
-        self.spoke();
-        let changed = self.record.as_ref() != Some(&record) || self.command != command;
-        self.record = Some(record);
-        self.command = command;
-        Some(changed)
-    }
-
-    /// **A session of `vendor`'s ended in this pane, by the person's act** (0.4.11 plan row 19):
-    /// the oldest start of that session still open is closed, and when the person left the agent
-    /// (`/exit`, `SessionEnd`'s `prompt_input_exit`) the record of the session that ended is
-    /// cleared now, rather than at the exit the reaper sees a moment later, so a system's end
-    /// between the two does not bring back an agent somebody ended. Answers whether the record
-    /// changed.
-    ///
-    /// Only the pane's own agent's end, of the session the record names, and of its last run: a
-    /// pane whose program is another vendor's, a shell whose recorded command has ended, a session
-    /// that is not the recorded one — an end that reached the window after another session's
-    /// start — and an end of the recorded session while a newer start of it is still open — the
-    /// end of a run that `/exit`ed, reaching the window after a typed `claude` had resumed the
-    /// same session again — clear nothing.
-    pub(crate) fn ended(
-        &mut self,
-        vendor: &Vendor,
-        how: SessionEnded,
-        session: &str,
-        child: Child<'_>,
-    ) -> bool {
-        if let Some(at) = self
-            .open_starts
-            .iter()
-            .position(|open| open.family == vendor.family && open.id == session)
-        {
-            self.open_starts.remove(at);
-        }
-        if how != SessionEnded::Left
-            || self
-                .open_starts
-                .iter()
-                .any(|open| open.family == vendor.family && open.id == session)
-        {
-            return false;
-        }
-        let ours = match child {
-            Child::Agent(own) => own.family == vendor.family,
-            Child::Shell(marks) => self
-                .command
-                .is_some_and(|command| command_goes_on(command, marks)),
-        };
-        if !ours
-            || !self
-                .record
-                .as_ref()
-                .is_some_and(|record| record.vendor == vendor.family && record.resume_id == session)
-        {
-            return false;
-        }
-        self.record = None;
-        self.command = None;
-        true
-    }
-
-    /// The marked command a hook in a shell pane is heard for: the one the shell is running now,
-    /// or the one already recorded while it goes on ([`command_goes_on`]) — a mark that was
-    /// retired under a running command (Clear scrollback, an `ED 3`, eviction, a reflow) does not
-    /// end it.
-    fn command_heard_in(&self, marks: &[CommandMark]) -> Option<CommandMarkId> {
-        running_command(marks).or_else(|| {
-            self.command
-                .filter(|command| command_goes_on(*command, marks))
-        })
-    }
-
-    /// **A typed agent's record ends with its command**: cleared once the shell has marked that
-    /// command finished, or marked a newer one (review F2). A mark retired with no newer one after
-    /// it keeps the record: the command it stood for may well be running. Answers whether it was
-    /// cleared.
-    pub(crate) fn settle_command(&mut self, marks: &[CommandMark]) -> bool {
-        let Some(command) = self.command else {
-            return false;
-        };
-        if command_goes_on(command, marks) {
-            return false;
-        }
-        self.record = None;
-        self.command = None;
-        true
-    }
-
-    /// **The pane's own child ended by itself** — not by the system's end of the session, which
-    /// keeps everything. What that asks of the pane, and the record is cleared in every case. A
-    /// resumed agent that spoke hands its shell back in the resumed session's folder, whether its
-    /// record is still there or the person's `/exit` already cleared it ([`Self::ended`]).
-    pub(crate) fn child_ended(&mut self) -> Ended {
-        let record = self.record.take();
-        self.command = None;
-        match self.resumed.take() {
-            Some(Resumed {
-                heard: false,
-                hand_back,
-                title,
-                ..
-            }) => match record {
-                Some(record) => Ended::HandBack {
-                    profile: hand_back,
-                    cwd: PathBuf::from(&record.cwd),
-                    failed: Some(CouldNotResume {
-                        title,
-                        id: record.resume_id,
-                    }),
-                },
-                None => Ended::Cleared,
-            },
-            Some(Resumed {
-                heard: true,
-                hand_back: Some(profile),
-                folder,
-                ..
-            }) => Ended::HandBack {
-                profile: Some(profile),
-                cwd: folder,
-                failed: None,
-            },
-            _ if record.is_some() => Ended::Cleared,
-            _ => Ended::Unchanged,
-        }
-    }
 }
 
 /// The marked command the shell is running now: its last mark, executed and not finished.

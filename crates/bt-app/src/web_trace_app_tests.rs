@@ -345,11 +345,10 @@ fn what_a_press_opened_and_selected_is_what_gets_written() {
         press_files_node(state, "/src", files::RowKind::Directory { open: false });
         press_files_node(state, "/src/main.rs", files::RowKind::File);
     }
-    let saved = tab
-        .seats
-        .to_persisted(&|seat| tab.term_leaf(seat, false), &|seat| {
-            tab.files_state(seat)
-        });
+    let saved = tab.seats.to_persisted(
+        &|seat| tab.term_leaf(&crate::test_support::fixture_registry(), seat, false),
+        &|seat| tab.files_state(seat),
+    );
     let leaf = persisted_files_leaves(&saved)
         .into_iter()
         .next()

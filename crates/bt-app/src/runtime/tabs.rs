@@ -6,8 +6,8 @@ use crate::input::Keystroke;
 use crate::runtime::mouse::recoverable_wheel_scroll_amount;
 use crate::runtime::panes::apply_owed_shell_resize;
 use crate::runtime::panes::end_leaves_of;
+use crate::runtime::panes::probe_landing;
 use crate::runtime::panes::tear_pane_into_tab;
-use crate::runtime::panes::{landed_exit_code, probe_landing};
 use crate::runtime::windows::dirty_gate_names;
 use crate::window_seam::prelude::*;
 use crate::{
@@ -131,19 +131,16 @@ fn ended_by_the_system(code: Option<u32>) -> bool {
     code == Some(bt_platform::session_end::SYSTEM_ENDED_EXIT_CODE)
 }
 
-/// **What a pane's child's end asks of the pane, computed once** — the outcome the registry keeps
-/// as the ended child's pending effect (the note's §2.3; `SessionRegistry::take_effect`). A shell
-/// the system ended keeps its record with its pane (plan row 191), so its end asks nothing; any
-/// other end is the agent account's own reading ([`crate::agent_resume::AgentAccount::child_ended`],
-/// which consumes the record, row 195).
-pub(crate) fn child_end_outcome(
-    agent: &mut crate::agent_resume::AgentAccount,
-    code: Option<u32>,
-) -> crate::agent_resume::Ended {
+/// **Whose end a child's exit was, as the registry is told it** (the note's §2.3, §2.7): the
+/// system's when its code says the system ended the session ([`ended_by_the_system`]) — the
+/// registry then keeps the record with the pane (plan row 191) and the end asks nothing — and the
+/// child's own otherwise, which consumes the record (row 195). The registry computes what the end
+/// asks of the pane from its own run state; the code is this adapter's to judge.
+pub(crate) fn exit_cause(code: Option<u32>) -> bt_workbench::session::ExitCause {
     if ended_by_the_system(code) {
-        crate::agent_resume::Ended::Unchanged
+        bt_workbench::session::ExitCause::System
     } else {
-        agent.child_ended()
+        bt_workbench::session::ExitCause::Own
     }
 }
 
@@ -163,6 +160,10 @@ pub(crate) fn reserve_fallback(
             session,
             bt_workbench::session::ChildPurpose::Fallback,
             crate::fresh_child_credentials(),
+            // The last resort is a shell, and no resume: whatever the child that died at birth was
+            // about an agent ended with it.
+            bt_workbench::session::ChildProgram::Shell,
+            None,
         )
         .ok()?;
     let environment = crate::child_pane_environment(endpoint, pane, registry, &token);
@@ -252,10 +253,7 @@ pub(super) fn land_birth_death_fallback(
             // it supersedes the child that died, whose credentials were refused at its exit.
             if let Some(token) = token {
                 let probed = probe_landing(&mut pty);
-                let agent = &mut leaf.session.agent;
-                match registry.commit_child(token, probed, || {
-                    child_end_outcome(agent, landed_exit_code(probed))
-                }) {
+                match registry.commit_child(token, probed) {
                     Ok(commit) => {
                         leaf.child = crate::PaneChild::Committed(commit.incarnation);
                         replay.extend(commit.replay);
@@ -620,7 +618,7 @@ impl<B: Backend> Runtime<'_, B> {
                 // nothing: an unwritable row is not written rather than written
                 // as a guess.
                 let pages = self.window.tabs[index].preview_pages();
-                if let Some(seed) = self.window.tabs[index].seed() {
+                if let Some(seed) = self.window.tabs[index].seed(&self.app.session_registry) {
                     self.app.recent.record(seed, pages, SystemTime::now());
                 }
                 let mut removed = self.window.tabs.remove(index);
@@ -1588,15 +1586,15 @@ impl<B: Backend> Runtime<'_, B> {
         let Some(state) = self.tab_state(tab) else {
             return Ok(());
         };
-        let Some(leaf) = state.focused() else {
+        let Some(leaf) = state.focused_pane() else {
             return Ok(());
         };
         // The pane's own profile: the shell it was, for a pane whose agent was resumed in it (row
         // 195).
-        let profile = leaf.own_profile().to_owned();
+        let profile = leaf.own_profile(&self.app.session_registry).to_owned();
         // Where the pane stands, the one `Restart shell` reads: its report, else its shell
         // process's folder (T-CWD-FROM-PROCESS), else the folder it was put down in.
-        let cwd = leaf.seed_place_for_a_new_shell();
+        let cwd = leaf.session.seed_place_for_a_new_shell();
         // The source profile *is* the target profile, so `cwd_for_spawn` has no
         // namespace to cross and the folder arrives exactly as the shell reported
         // it. That is the sentence this row promises — the same shell, in the
@@ -3438,7 +3436,7 @@ impl<B: Backend> Runtime<'_, B> {
         // into; a tab whose identity leaf this build cannot read seeds nothing
         // at all, and a name written onto nothing could not be saved either.
         if !self.window.tabs[index]
-            .seed()
+            .seed(&self.app.session_registry)
             .is_some_and(|seed| seed.can_be_named())
         {
             return Ok(());
@@ -3788,10 +3786,9 @@ impl<B: Backend> Runtime<'_, B> {
                     crate::PaneChild::Committed(incarnation) => Some(*incarnation),
                     crate::PaneChild::None | crate::PaneChild::Reserved(_) => None,
                 };
-                // **A typed agent's record ends with its command** (row 195): the shell marked the
-                // next prompt.
-                records_ended |= leaf.agent.settle_command(leaf.session.command_marks());
-                // **And its turns with it** (0.4.10 plan row 75): the pane is the shell's again.
+                // **A typed agent's turns end with its command** (0.4.10 plan row 75): the pane is
+                // the shell's again. Its record ended with the command's run when the drain told
+                // the registry the marks (C1; the note's §2.6).
                 leaf.turn_account
                     .settle_turn_command(leaf.session.command_marks());
                 // **A resume whose folder was gone started nothing** (row 195, review F3): the
@@ -3801,7 +3798,7 @@ impl<B: Backend> Runtime<'_, B> {
                     .filter(|_| leaf.life.pty().is_none())
                     .and_then(|incarnation| registry.take_effect(identity, incarnation));
                 match not_started {
-                    Some(crate::agent_resume::Ended::HandBack {
+                    Some(bt_workbench::session::ChildEnd::HandBack {
                         profile,
                         cwd,
                         failed,
@@ -3810,8 +3807,8 @@ impl<B: Backend> Runtime<'_, B> {
                         any_live = true;
                         continue;
                     }
-                    Some(crate::agent_resume::Ended::Cleared) => records_ended = true,
-                    Some(crate::agent_resume::Ended::Unchanged) | None => {}
+                    Some(bt_workbench::session::ChildEnd::Cleared) => records_ended = true,
+                    Some(bt_workbench::session::ChildEnd::Unchanged) | None => {}
                 }
                 // A shell still being born is a shell this tab is about to have: the tab has not
                 // ended while one of its panes is in birth.
@@ -3825,8 +3822,11 @@ impl<B: Backend> Runtime<'_, B> {
                 any_pty = true;
                 match pty.try_wait()? {
                     None => any_live = true,
-                    // **A shell is on its way into this pane's place** (row 195): it holds its tab.
-                    Some(_) if leaf.agent.handing_back() => any_live = true,
+                    // **A shell is on its way into this pane's place** — a restart's, or the
+                    // hand-back an agent's end asked for (row 195), whose reservation is the
+                    // `HandBack` its shell is born under (the note's §2.3; none yet while that
+                    // shell waits on its rows) — and the pane holds it as its successor until it
+                    // lands or is refused: the arm below keeps the tab for it.
                     // **A predecessor may end while its successor is being born** (the note's
                     // case 5): the registry hears the exit and its effect is taken once — the
                     // successor's reservation stands and commits later — but the pane is the
@@ -3840,13 +3840,10 @@ impl<B: Backend> Runtime<'_, B> {
                     Some(status) if restarting => {
                         if let Some(incarnation) = committed {
                             let code = status.signal().is_none().then(|| status.exit_code());
-                            let agent = &mut leaf.agent;
-                            registry.child_exited(identity, incarnation, || {
-                                child_end_outcome(agent, code)
-                            });
+                            registry.child_exited(identity, incarnation, exit_cause(code));
                             if let Some(
-                                crate::agent_resume::Ended::Cleared
-                                | crate::agent_resume::Ended::HandBack { .. },
+                                bt_workbench::session::ChildEnd::Cleared
+                                | bt_workbench::session::ChildEnd::HandBack { .. },
                             ) = registry.take_effect(identity, incarnation)
                             {
                                 records_ended = true;
@@ -3863,10 +3860,7 @@ impl<B: Backend> Runtime<'_, B> {
                         // landing, or one already reported, answers `AlreadyExited` and keeps the
                         // effect it has.
                         if let Some(incarnation) = committed {
-                            let agent = &mut leaf.agent;
-                            registry.child_exited(identity, incarnation, || {
-                                child_end_outcome(agent, code)
-                            });
+                            registry.child_exited(identity, incarnation, exit_cause(code));
                         }
                         let program = leaf.launch.program.clone();
                         let had_output = pty.output_bytes_received() != 0;
@@ -3906,11 +3900,11 @@ impl<B: Backend> Runtime<'_, B> {
                         // ends, and a resumed agent's end hands back the shell the pane was.
                         let ended = committed
                             .and_then(|incarnation| registry.take_effect(identity, incarnation))
-                            .unwrap_or(crate::agent_resume::Ended::Unchanged);
+                            .unwrap_or(bt_workbench::session::ChildEnd::Unchanged);
                         match ended {
-                            crate::agent_resume::Ended::Unchanged => {}
-                            crate::agent_resume::Ended::Cleared => records_ended = true,
-                            crate::agent_resume::Ended::HandBack {
+                            bt_workbench::session::ChildEnd::Unchanged => {}
+                            bt_workbench::session::ChildEnd::Cleared => records_ended = true,
+                            bt_workbench::session::ChildEnd::HandBack {
                                 profile,
                                 cwd,
                                 failed,
@@ -4067,7 +4061,13 @@ impl<B: Backend> Runtime<'_, B> {
             self.mark_session_dirty(now);
         }
         for (index, seat, profile, cwd, failed) in hand_backs {
-            self.hand_back_shell(index, seat, profile, cwd, failed)?;
+            self.hand_back_shell(
+                index,
+                seat,
+                profile,
+                std::path::PathBuf::from(cwd),
+                failed.map(crate::agent_resume::CouldNotResume::of),
+            )?;
         }
         let ended = exited.clone();
         let exited = exited_tabs_the_loop_may_close(
@@ -5780,9 +5780,7 @@ mod birth_death_tests {
         let crate::PaneChild::Committed(died) = leaf.child else {
             unreachable!("an admitted fixture shows its child")
         };
-        registry.child_exited(leaf.identity, died, || {
-            crate::agent_resume::Ended::Unchanged
-        });
+        registry.child_exited(leaf.identity, died, bt_workbench::session::ExitCause::Own);
         let (token, environment) = reserve_fallback(
             Some("endpoint"),
             &mut registry,

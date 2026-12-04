@@ -497,12 +497,10 @@ fn split_and_duplicate_start_at_100_and_tear_out_and_merge_keep_the_rung() {
 fn the_rung_is_never_written_and_every_rebuilt_view_starts_at_100() {
     let mut tab = tab_holding(pane_at_rest("saved"));
     let persisted = |tab: &TabState| {
-        serde_json::to_string(
-            &tab.seats
-                .to_persisted(&|seat| tab.term_leaf(seat, false), &|seat| {
-                    tab.files_state(seat)
-                }),
-        )
+        serde_json::to_string(&tab.seats.to_persisted(
+            &|seat| tab.term_leaf(&crate::test_support::fixture_registry(), seat, false),
+            &|seat| tab.files_state(seat),
+        ))
         .expect("the layout serializes")
     };
     let before = persisted(&tab);
@@ -515,12 +513,10 @@ fn the_rung_is_never_written_and_every_rebuilt_view_starts_at_100() {
 
     // The document this tab writes is the whole of what a relaunch, a startup restore, a recent
     // row and *Reopen closed* rebuild it from, so there is nowhere a size could come back from.
-    let leaves = persisted_term_leaves(
-        &tab.seats
-            .to_persisted(&|seat| tab.term_leaf(seat, false), &|seat| {
-                tab.files_state(seat)
-            }),
-    )
+    let leaves = persisted_term_leaves(&tab.seats.to_persisted(
+        &|seat| tab.term_leaf(&crate::test_support::fixture_registry(), seat, false),
+        &|seat| tab.files_state(seat),
+    ))
     .into_iter()
     .cloned()
     .collect::<Vec<_>>();

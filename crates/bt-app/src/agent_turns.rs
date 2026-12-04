@@ -35,8 +35,8 @@
 //! bytes and all: a fresh agent tab before its first prompt (the owner's ruling R4, 2026-11-06),
 //! and a shell that marks nothing, which has no command for an account to belong to.
 //!
-//! **One agent, one family** (review N1), the rule the pane's other account already keeps
-//! ([`agent_resume::AgentAccount::hear`]). An agent runs other agents — Claude Code's Bash tool
+//! **One agent, one family** (review N1), the rule the registry's run state keeps for the record
+//! (`bt_workbench::session`'s placement: an agent pane hears its own vendor only). An agent runs other agents — Claude Code's Bash tool
 //! running `codex exec` — and the nested run's hooks name the same pane, because they inherit its
 //! capability. So a pane whose child is a vendor's CLI hears only that vendor's family, and a typed
 //! command's account hears only the family it was bound by, the first heard from inside it; a
@@ -101,21 +101,22 @@ pub(crate) struct AgentTurn {
 }
 
 impl TurnAccount {
-    /// **The account a pane is born with, beside the agent account it was born with.** A pane
-    /// born as its agent's resume is bound from birth: its record was written by that agent's own
-    /// `Stop`, so its hooks are known to speak, and the bytes a resume prints while it reloads its
-    /// conversation are not a turn that ended. Every other pane is born unbound.
+    /// **The account a pane is born with**, `resumed` when its child is reserved as its agent's
+    /// resume. A pane born as its agent's resume is bound from birth: its record was written by
+    /// that agent's own `Stop`, so its hooks are known to speak, and the bytes a resume prints
+    /// while it reloads its conversation are not a turn that ended. Every other pane is born
+    /// unbound.
     #[must_use]
-    pub(crate) fn born_beside(agent: &agent_resume::AgentAccount) -> Self {
+    pub(crate) fn born_beside(resumed: bool) -> Self {
         Self {
-            bound: agent.is_resumed().then_some(TurnBinding::Child),
+            bound: resumed.then_some(TurnBinding::Child),
             ..Self::default()
         }
     }
 
-    /// **A turn arrival from this pane's hook**, spoken as `family`. `child` is what the pane's
-    /// program makes it ([`agent_resume::AgentAccount::child`]); `output_revision` is how much the
-    /// pane has said.
+    /// **A turn arrival from this pane's hook**, spoken as `family`. `child` is what the registry
+    /// says the pane's program is ([`agent_resume::child_as_registered`]); `output_revision` is how
+    /// much the pane has said.
     ///
     /// An unbound account binds here, or stays unbound: a hook from a shell that is running no
     /// marked command has no command to belong to, and the pane keeps the shell's rule. An arrival
@@ -164,7 +165,7 @@ impl TurnAccount {
     /// **A typed agent's account ends with its command**: once the shell has marked that command
     /// finished, or marked a newer one, the pane is the shell's again. A mark retired under a
     /// running command is not its end ([`agent_resume::command_goes_on`]). Asked by the reaper on
-    /// every turn, beside [`agent_resume::AgentAccount::settle_command`].
+    /// every turn; the registry ends the command's run from the same marks, told by the drain.
     pub(crate) fn settle_turn_command(&mut self, marks: &[CommandMark]) {
         if let Some(TurnBinding::Command { command, .. }) = &self.bound
             && !agent_resume::command_goes_on(*command, marks)
@@ -186,7 +187,7 @@ impl TurnAccount {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent_resume::{AgentAccount, Resume, SeedAgent, VENDORS};
+    use crate::agent_resume::VENDORS;
     use crate::attention_map::{CLAUDE_CODE, CODEX};
 
     fn shell(marks: &[CommandMark]) -> Child<'_> {
@@ -354,31 +355,17 @@ mod tests {
     /// MUTATION: `bound: None` in `born_beside` and the first assertion goes red.
     #[test]
     fn a_resume_is_bound_from_birth_with_nothing_finished() {
-        let seed = SeedAgent::Resume(Resume {
-            record: bt_persist::AgentRecordV1 {
-                vendor: crate::attention_map::CLAUDE_CODE.to_owned(),
-                resume_id: "0b9c7e1a-4f3d-4c2b-9a8e-5d6f7a8b9c0d".to_owned(),
-                cwd: r"C:\work\resume".to_owned(),
-                home: None,
-                launch: None,
-            },
-            hand_back: None,
-        });
         assert_eq!(
-            TurnAccount::born_beside(&AgentAccount::born(&seed, true)).agent_turn(),
+            TurnAccount::born_beside(true).agent_turn(),
             Some(AgentTurn {
                 ended_at: None,
                 running: false
             })
         );
         assert_eq!(
-            TurnAccount::born_beside(&AgentAccount::born(&seed, false)).agent_turn(),
+            TurnAccount::born_beside(false).agent_turn(),
             None,
             "a birth that is not a resume"
-        );
-        assert_eq!(
-            TurnAccount::born_beside(&AgentAccount::default()).agent_turn(),
-            None
         );
     }
 }

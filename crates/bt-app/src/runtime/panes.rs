@@ -207,8 +207,8 @@ impl<B: Backend> Runtime<'_, B> {
             SuccessorLanding::Waiting => Ok(()),
             SuccessorLanding::Refused(refusal) => {
                 // A hand-back's shell that was refused leaves its pane to end as an exited pane
-                // ends (row 195).
-                leaf.session.agent.end_hand_back();
+                // ends (row 195): its reservation was the hand-back, and the refusal aborted it
+                // (`land_shell_birth`; the note's §2.3).
                 exit_diagnostics::say_spawn_failure(
                     seat.0,
                     requested.as_deref(),
@@ -280,6 +280,12 @@ impl<B: Backend> Runtime<'_, B> {
         };
         let held_seed = birth.seed.clone();
         let probe_input = birth.probe_input.clone();
+        // **What the child is reserved as when the pane is made again**: what the birth was begun
+        // for — a hand-back whose shell waited for its rows is a hand-back still (decided by A3c).
+        let purpose = match &birth.waiting {
+            BirthWait::Programs { purpose, .. } | BirthWait::Locale { purpose } => *purpose,
+            BirthWait::Shell(_) => return Ok(()),
+        };
         // **The same session, made again** (the note's §2.4): its child is reserved now, if this
         // birth composes a spawn.
         let session = match at {
@@ -325,7 +331,7 @@ impl<B: Backend> Runtime<'_, B> {
             view,
             body,
             LeafId { tab: tab_id, seat },
-            crate::Construction::Rebuild { session },
+            crate::Construction::Rebuild { session, purpose },
             &mut self.app.session_registry,
             &self.window.pty_wake,
             probe_input.as_deref(),
@@ -1745,10 +1751,10 @@ impl<B: Backend> Runtime<'_, B> {
             // Where the source stands, the one `Restart shell` reads: its report, else its shell
             // process's folder (T-CWD-FROM-PROCESS), else where it was put down — never its
             // profile's default.
-            .map(|TerminalPane { session: leaf, .. }| {
+            .map(|pane| {
                 seed.applied(
-                    leaf.own_profile(),
-                    leaf.seed_place_for_a_new_shell().as_ref(),
+                    pane.own_profile(&self.app.session_registry),
+                    pane.session.seed_place_for_a_new_shell().as_ref(),
                 )
             })
             // A seat with no shell to inherit from has no profile to inherit
@@ -6846,21 +6852,19 @@ pub(crate) fn apply_owed_shell_resize(
 
 /// **The one probe a landing makes of its new child** (the note's §2.3): `PtySession::try_wait`,
 /// the only exit probe. A probe that fails reads as running; the reaper's next probe says the rest.
+/// A child found exited is said with whose end its code says it was
+/// ([`crate::runtime::tabs::exit_cause`]); a running one that is `bt-pty`'s stand-in for a program
+/// that would not start is said so (`PtySession::shell_fell_back`), and the registry empties its
+/// run state (the note's §2.7, "the stand-in reset").
 pub(crate) fn probe_landing(pty: &mut bt_pty::PtySession) -> bt_workbench::session::ChildLanding {
     match pty.try_wait() {
         Ok(Some(status)) => bt_workbench::session::ChildLanding::Exited {
-            code: status.signal().is_none().then(|| status.exit_code()),
+            cause: crate::runtime::tabs::exit_cause(
+                status.signal().is_none().then(|| status.exit_code()),
+            ),
         },
+        Ok(None) | Err(_) if pty.shell_fell_back() => bt_workbench::session::ChildLanding::StoodIn,
         Ok(None) | Err(_) => bt_workbench::session::ChildLanding::Running,
-    }
-}
-
-/// The exit code a probe read, for the outcome of a child committed exited.
-pub(crate) fn landed_exit_code(landing: bt_workbench::session::ChildLanding) -> Option<u32> {
-    match landing {
-        bt_workbench::session::ChildLanding::Exited { code } => code,
-        bt_workbench::session::ChildLanding::Running
-        | bt_workbench::session::ChildLanding::NotStarted => None,
     }
 }
 
@@ -6940,17 +6944,7 @@ pub(crate) fn land_shell_birth(
         // handed its shell with the could-not-resume line at the reaper's next turn — the
         // registry keeps that hand-back as the not-started child's one pending effect.
         None => {
-            leaf.session.agent.not_started();
-            let agent = &mut leaf.session.agent;
-            match registry.commit_child(
-                token,
-                bt_workbench::session::ChildLanding::NotStarted,
-                || {
-                    agent
-                        .take_not_started()
-                        .unwrap_or(crate::agent_resume::Ended::Unchanged)
-                },
-            ) {
+            match registry.commit_child(token, bt_workbench::session::ChildLanding::NotStarted) {
                 Ok(commit) => {
                     leaf.child = PaneChild::Committed(commit.incarnation);
                     replay = commit.replay;
@@ -6963,10 +6957,7 @@ pub(crate) fn land_shell_birth(
             // **The one probe** (the note's §2.3): a child already dead is committed exited, its
             // end's outcome computed once, here, and the reaper reads its exit as today.
             let probed = probe_landing(&mut pty);
-            let agent = &mut leaf.session.agent;
-            match registry.commit_child(token, probed, || {
-                crate::runtime::tabs::child_end_outcome(agent, landed_exit_code(probed))
-            }) {
+            match registry.commit_child(token, probed) {
                 Ok(commit) => {
                     leaf.child = PaneChild::Committed(commit.incarnation);
                     replay = commit.replay;
@@ -7541,7 +7532,7 @@ fn birth_due(
 ) -> Option<BirthDue> {
     match &birth.waiting {
         BirthWait::Programs { .. } => rows_decide(&birth.seed).then_some(BirthDue::Rows),
-        BirthWait::Locale => locale_settled.then_some(BirthDue::Rows),
+        BirthWait::Locale { .. } => locale_settled.then_some(BirthDue::Rows),
         BirthWait::Shell(landing) => landing.shell.answered().then_some(BirthDue::Shell),
     }
 }

@@ -55,7 +55,8 @@ impl<B: Backend> Runtime<'_, B> {
 
     /// **The lines a child's capability brought while it was being landed, delivered now that it
     /// stands in its seat** (the note's §2.3, "parked lines"): as if they had arrived now, in the
-    /// order they were sent, to the child the commit named.
+    /// order they were sent, to the child the commit named — heard by the registry first, as every
+    /// arrival is (`crate::hear_attention`; the note's §2.6).
     pub(crate) fn replay_attention(
         &mut self,
         session: bt_workbench::session::SessionId,
@@ -65,14 +66,11 @@ impl<B: Backend> Runtime<'_, B> {
         if lines.is_empty() {
             return Ok(());
         }
-        let arrivals = lines
-            .into_iter()
-            .map(|message| crate::AttentionArrival {
-                session,
-                incarnation,
-                message,
-            })
-            .collect::<Vec<_>>();
+        let arrivals =
+            crate::hear_attention(&mut self.app.session_registry, session, incarnation, lines);
+        if arrivals.is_empty() {
+            return Ok(());
+        }
         self.deliver_arrivals(
             &arrivals,
             &crate::installed_attention_rows(),

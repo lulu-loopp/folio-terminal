@@ -1666,9 +1666,9 @@ fn the_tab_menus_subject_is_an_id_resolved_when_the_verb_runs() {
     // door every other new tab goes through.
     let duplicate = body("duplicate_tab");
     assert!(
-        duplicate.contains("state.focused()")
-            && duplicate.contains("leaf.own_profile()")
-            && duplicate.contains("leaf.seed_place_for_a_new_shell()"),
+        duplicate.contains("state.focused_pane()")
+            && duplicate.contains("leaf.own_profile(&self.app.session_registry)")
+            && duplicate.contains("leaf.session.seed_place_for_a_new_shell()"),
         "both facts come off one leaf of the tab the menu names"
     );
     assert!(
@@ -2693,11 +2693,10 @@ fn a_folder_tab_and_a_file_tab_cross_the_disk_and_come_back_as_themselves() {
     .expect("a files column may become a tab of its own");
 
     let saved = TabV1 {
-        root: folder
-            .seats
-            .to_persisted(&|seat| folder.term_leaf(seat, false), &|seat| {
-                folder.files_state(seat)
-            }),
+        root: folder.seats.to_persisted(
+            &|seat| folder.term_leaf(&crate::test_support::fixture_registry(), seat, false),
+            &|seat| folder.files_state(seat),
+        ),
         pinned: folder.pinned,
         focused_leaf: format!("leaf-{}", focus_leaf_index(&folder.seats)),
         preview: folder.preview_content(),
@@ -2747,11 +2746,10 @@ fn a_folder_tab_and_a_file_tab_cross_the_disk_and_come_back_as_themselves() {
     )
     .expect("a preview may become a tab of its own");
     let saved = TabV1 {
-        root: file
-            .seats
-            .to_persisted(&|seat| file.term_leaf(seat, false), &|seat| {
-                file.files_state(seat)
-            }),
+        root: file.seats.to_persisted(
+            &|seat| file.term_leaf(&crate::test_support::fixture_registry(), seat, false),
+            &|seat| file.files_state(seat),
+        ),
         pinned: file.pinned,
         focused_leaf: format!("leaf-{}", focus_leaf_index(&file.seats)),
         preview: file.preview_content(),

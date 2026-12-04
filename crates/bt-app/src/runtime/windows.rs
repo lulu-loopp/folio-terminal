@@ -1720,7 +1720,7 @@ impl<B: Backend> Runtime<'_, B> {
                 // document that collected the last line every pane in every window
                 // ran would be keeping a command history nobody asked it to keep.
                 root: tab.seats.to_persisted(
-                    &|seat| tab.term_leaf(seat, is_quake && tab.pinned),
+                    &|seat| tab.term_leaf(&self.app.session_registry, seat, is_quake && tab.pinned),
                     &|seat| tab.files_state(seat),
                 ),
                 pinned: tab.pinned,
@@ -2988,7 +2988,7 @@ impl<B: Backend> Runtime<'_, B> {
             .window
             .tabs
             .iter()
-            .filter_map(TabState::seed)
+            .filter_map(|tab| tab.seed(&self.app.session_registry))
             .chain(pending.iter().map(restore_row_seed))
             .collect();
         self.app

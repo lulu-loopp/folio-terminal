@@ -231,7 +231,13 @@ fn a_restarted_shell_answers_nothing_to_its_predecessors_capability() {
         let before = admit_fixture(&mut registry, &mut pane);
         // Borne as `Runtime::bear_successor` bears it: the same session's next child.
         let token = registry
-            .reserve_child(pane.identity, purpose, fresh_child_credentials())
+            .reserve_child(
+                pane.identity,
+                purpose,
+                fresh_child_credentials(),
+                bt_workbench::session::ChildProgram::Shell,
+                None,
+            )
             .expect("a running session takes its next child");
         let after = registry
             .attention_of(&token)
@@ -311,7 +317,13 @@ fn a_pane_closed_before_its_shell_lands_installs_nothing() {
     admit_session(&mut registry, pane);
     let session = pane.identity;
     let token = registry
-        .reserve_child(session, ChildPurpose::Spawn, fresh_child_credentials())
+        .reserve_child(
+            session,
+            ChildPurpose::Spawn,
+            fresh_child_credentials(),
+            bt_workbench::session::ChildProgram::Shell,
+            None,
+        )
         .expect("a new session takes its first child");
     let capability = registry.attention_of(&token).expect("reserved");
     pane.child = PaneChild::Reserved(token);
@@ -390,6 +402,8 @@ fn an_ended_sessions_line_never_reaches_the_pane_in_its_place() {
             session: old.session,
             incarnation: old.incarnation.expect("the old child"),
             message: line(gone, "PermissionRequest"),
+            program: bt_workbench::session::ChildProgram::Shell,
+            recorded: false,
         }],
     );
     assert_eq!(

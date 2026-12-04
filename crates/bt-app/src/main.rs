@@ -1333,10 +1333,10 @@ enum StagingAnswer {
 
 /// **The process's session registry** (C1; `docs/plans/design/session-identity-2026-12-03.md`
 /// §2.1): one per process, on [`App`], because panes move between windows. It parks attention
-/// lines for a child that is being landed, and keeps the agent-resume outcome a child's end
-/// leaves for the reaper to take once.
-type SessionRegistry =
-    bt_workbench::session::Registry<attention_wire::Message, agent_resume::Ended>;
+/// lines for a child that is being landed, holds a line whose shell command is not marked yet, and
+/// keeps each child's agent runs, the record they compose and what the child's end asks of its
+/// pane (§2.6, §2.7).
+type SessionRegistry = bt_workbench::session::Registry<attention_wire::Message>;
 
 /// **Which shell a delayed reference was made for**: the pane's session and the child standing in
 /// it — `{session, incarnation}` (the note's §3.2). A pane that has never asked for a child (a
@@ -7808,10 +7808,12 @@ struct ShellSession {
     /// [`attention::Event::LeafGone`] silently, so only this tells the second walk that the pane
     /// has already ended.
     attention_ended: bool,
-    /// **This pane's agent** (0.4.9 plan row 195): the session its hook last named, which the
-    /// layout writes so a restart can resume it, and — for a pane born as a resume — whether that
-    /// resume ever ran. See [`agent_resume::AgentAccount`].
-    agent: agent_resume::AgentAccount,
+    /// **The command-marks revision the registry was last told** (C1; the note's §2.6, adapter
+    /// 8): the drain tells the registry this shell's marks again only when they have moved since
+    /// ([`bt_term::DualPlaneSession::command_marks_revision`]). The agent the pane runs — its runs,
+    /// the record they compose, the resume it was born as — is the registry's, per child
+    /// (`bt_workbench::session`'s run state; A3c).
+    marks_told: u64,
     /// **This pane's agent's turns, as its blue dot reads them** (0.4.10 plan row 75): for a pane
     /// whose agent's hooks are heard, "finished" is a turn's end and not the bytes it draws. See
     /// [`agent_turns::TurnAccount`].
@@ -8537,12 +8539,18 @@ struct PaneBirth {
 enum BirthWait {
     /// A program row the walk has not answered: nothing about the pane's shell is decided yet.
     /// The walk counts this pane as waiting while it is held, so every walk asked meanwhile runs in
-    /// the band of a walk a pane waits on (`programs_lane::PaneWaits`).
-    Programs { _waits: programs_lane::PaneWaits },
+    /// the band of a walk a pane waits on (`programs_lane::PaneWaits`). `purpose` is what the
+    /// pane's child is reserved as when it is made again (`Construction::Rebuild`).
+    Programs {
+        _waits: programs_lane::PaneWaits,
+        purpose: bt_workbench::session::ChildPurpose,
+    },
     /// The system's locale, which its shell is to be told and no reading has answered yet: a
     /// cold first pane on macOS (T-OS-SIGNALS-MAC, owner Q5). It is made again when a reading
-    /// lands, which the reading's one budget bounds.
-    Locale,
+    /// lands, which the reading's one budget bounds — its child reserved as `purpose`.
+    Locale {
+        purpose: bt_workbench::session::ChildPurpose,
+    },
     /// Its pseudoconsole and process, asked of `bt-pty-birth` with everything decided.
     Shell(ShellLanding),
 }
@@ -15085,7 +15093,12 @@ impl TabState {
     ///
     /// The program's title is deliberately not in here (mock-up 4009-4010):
     /// it left with the program. Your name for the tab did not.
-    fn term_leaf(&self, seat: SeatId, remember_the_command: bool) -> TermLeafV1 {
+    fn term_leaf(
+        &self,
+        registry: &SessionRegistry,
+        seat: SeatId,
+        remember_the_command: bool,
+    ) -> TermLeafV1 {
         TermLeafV1 {
             // **The leaf's own id, written straight through** — it is what the
             // leaf holds, so the save has nothing to resolve and nothing a table
@@ -15100,7 +15113,7 @@ impl TabState {
             // without a resume brings back.
             profile_id: self.sessions.get(&seat).map_or_else(
                 || self.leaf_profile(seat),
-                |TerminalPane { session: leaf, .. }| leaf.own_profile().to_owned(),
+                |pane| pane.own_profile(registry).to_owned(),
             ),
             // The one ladder every shell started in this pane's place reads (T-RESTART-CWD).
             cwd: self
@@ -15154,11 +15167,12 @@ impl TabState {
             } else {
                 String::new()
             },
-            // **The session the pane's agent last named** (row 195), held on the pane.
+            // **The session the pane's agent last named** (row 195), as the registry composes it
+            // for the pane's child (the note's §2.7).
             agent: self
                 .sessions
                 .get(&seat)
-                .and_then(|TerminalPane { session: leaf, .. }| leaf.agent.record().cloned()),
+                .and_then(|pane| pane.agent_record(registry)),
         }
     }
 
@@ -15289,14 +15303,14 @@ impl TabState {
     /// the honest answer to "what was that" is to say nothing rather than to
     /// guess. It is the same refusal [`runtime::tabs::pane_can_become_a_tab`] makes about the
     /// same leaf, one door over.
-    fn seed(&self) -> Option<seed::Seed> {
+    fn seed(&self, registry: &SessionRegistry) -> Option<seed::Seed> {
         let seat = self.seats.identity();
         match self.seats.tree().find_seat(seat)?.kind {
             bt_layout::SeatKind::Terminal => {
                 // **No remembered command line**: a vault row is a *place*, and
                 // §7.54e ④'s prefill belongs to a pinned tab of the summoned
                 // terminal — which is not a thing a Recent row ever reopens.
-                let leaf = self.term_leaf(seat, false);
+                let leaf = self.term_leaf(registry, seat, false);
                 Some(seed::Seed::Term {
                     profile_id: leaf.profile_id,
                     cwd: leaf.cwd,
@@ -16870,15 +16884,6 @@ impl ShellSession {
             }
             pane_folder::PaneFolder::Opened(_) | pane_folder::PaneFolder::Unknown(_) => None,
         }
-    }
-
-    /// **The profile this pane is, for every shell started in its likeness** (row 195, review F5):
-    /// the shell it was before its agent was resumed in it, or the profile it was launched as. The
-    /// session save, Restart shell, Duplicate tab and the splits read this one answer, so a pane
-    /// whose typed agent came back is saved, restarted and copied as the shell it was — and never
-    /// becomes a fresh agent's pane.
-    fn own_profile(&self) -> &str {
-        self.agent.saved_profile(&self.launch.profile)
     }
 
     /// [`Self::place_where_the_pane_stands`] with the kind a spawn weighs it by: **named** for a
@@ -23539,26 +23544,31 @@ fn attention_delivery(
 }
 
 /// **One arrived attention message, and the child the registry says sent it** (C1; the note's
-/// §3.3): the session and the incarnation its capability names.
+/// §3.3): the session and the incarnation its capability names, what the registry says that
+/// child's program is (for the turn account's question "whose hook is this"), and whether hearing
+/// it changed the child's agent record — the layout is then owed a write (§2.7).
 struct AttentionArrival {
     session: SessionId,
     incarnation: Incarnation,
     message: attention_wire::Message,
+    program: bt_workbench::session::ChildProgram,
+    recorded: bool,
 }
 
 /// **Every message the endpoint brought, resolved by the registry** (the note's §3.3) — the one
 /// lookup of an attention capability, made once for the process before any window is asked.
 ///
-/// A capability of a running child is an arrival for that child. One whose child is still being
-/// landed is parked in its reservation until its commit hands it back (the note's §2.3). Every
-/// other one — an exited, superseded or aborted child's, an ended session's, a malformed or a
-/// forged one — names nothing and is dropped: it is never routed to the pane standing in its
-/// place now.
+/// A capability of a running child is an arrival for that child, and the registry hears it there
+/// ([`hear_attention`]), each child's lines together, in the order they came. One whose child is
+/// still being landed is parked in its reservation until its commit hands it back (the note's
+/// §2.3). Every other one — an exited, superseded or aborted child's, an ended session's, a
+/// malformed or a forged one — names nothing and is dropped: it is never routed to the pane
+/// standing in its place now.
 fn resolve_attention(
     registry: &mut SessionRegistry,
     messages: Vec<attention_wire::Message>,
 ) -> Vec<AttentionArrival> {
-    let mut arrivals = Vec::new();
+    let mut children: Vec<((SessionId, Incarnation), Vec<attention_wire::Message>)> = Vec::new();
     for message in messages {
         let Some(resolved) = bt_workbench::session::AttentionCap::parse(&message.capability)
             .and_then(|capability| registry.by_attention(capability))
@@ -23566,17 +23576,79 @@ fn resolve_attention(
             continue;
         };
         match resolved.phase {
-            bt_workbench::session::ChildPhase::Current => arrivals.push(AttentionArrival {
-                session: resolved.session,
-                incarnation: resolved.incarnation,
-                message,
-            }),
+            bt_workbench::session::ChildPhase::Current => {
+                let child = (resolved.session, resolved.incarnation);
+                match children.iter_mut().find(|(named, _)| *named == child) {
+                    Some((_, lines)) => lines.push(message),
+                    None => children.push((child, vec![message])),
+                }
+            }
             bt_workbench::session::ChildPhase::Reserved => {
                 registry.park(resolved.session, resolved.incarnation, message);
             }
         }
     }
-    arrivals
+    children
+        .into_iter()
+        .flat_map(|((session, incarnation), lines)| {
+            hear_attention(registry, session, incarnation, lines)
+        })
+        .collect()
+}
+
+/// **The registry hears one running child's lines, in one hearing** (C1; the note's §2.6): each is
+/// placed by the command its hook names — or held until the shell marks that command — and its
+/// conversation event is folded into its run, all the lines before any fold, so starts that
+/// compete within one wake are seen to compete (case 18c). Answers the lines to deliver now; a
+/// line no row of this build knows asks nothing of anyone and is not heard at all.
+fn hear_attention(
+    registry: &mut SessionRegistry,
+    session: SessionId,
+    incarnation: Incarnation,
+    messages: Vec<attention_wire::Message>,
+) -> Vec<AttentionArrival> {
+    let lines = messages
+        .into_iter()
+        .filter_map(|message| {
+            // The rows a line asks of are this build's own; the installed ones decide only the
+            // ledger event's mode, which nothing here reads.
+            let asks = attention_wire::asks_of(&[], &message);
+            (!asks.is_empty()).then(|| {
+                let hook = agent_resume::hook_line(&message, asks.session);
+                (message, hook)
+            })
+        })
+        .collect::<Vec<_>>();
+    if lines.is_empty() {
+        return Vec::new();
+    }
+    let heard = registry.hear(session, incarnation, lines);
+    heard_arrivals(registry, session, incarnation, heard)
+}
+
+/// **The lines a hearing hands back, as arrivals for the child that sent them**, each carrying
+/// what the registry says the child's program is and whether the hearing changed its record.
+fn heard_arrivals(
+    registry: &SessionRegistry,
+    session: SessionId,
+    incarnation: Incarnation,
+    heard: bt_workbench::session::HeardLines<attention_wire::Message>,
+) -> Vec<AttentionArrival> {
+    let program = registry
+        .program(session, incarnation)
+        .cloned()
+        .unwrap_or(bt_workbench::session::ChildProgram::Shell);
+    heard
+        .delivered
+        .into_iter()
+        .map(|(message, _)| AttentionArrival {
+            session,
+            incarnation,
+            message,
+            program: program.clone(),
+            recorded: heard.record_changed,
+        })
+        .collect()
 }
 
 /// **The attention rows this machine has installed**, read off both installers' files: `kind_mode`
@@ -23605,9 +23677,8 @@ fn installed_attention_rows() -> Vec<attention::MappingRow> {
 // name in front of `tabs` that no caller reads back.
 ///
 /// **Answers whether a pane's agent record changed** (row 195), which the caller owes the layout a
-/// write for: a turn-end or session-start message that names its session is heard by the pane it
-/// came from ([`agent_resume::AgentAccount::hear`]), and a session end the person chose clears it
-/// ([`agent_resume::AgentAccount::ended`], 0.4.11 plan row 19).
+/// write for: the registry heard the arrival before any window was asked ([`hear_attention`]),
+/// and says so on it, so a window answers for the panes it holds.
 #[allow(clippy::too_many_arguments)]
 fn deliver_attention(
     tabs: &mut [TabState],
@@ -23670,37 +23741,14 @@ fn deliver_attention(
                     &message.event,
                 )],
             );
-            // **Any hook from the pane says its resumed agent ran** (row 195, review N3) — the
-            // session's own start first of all (0.4.11 plan row 19), a submitted prompt as much as
-            // a finished turn — so its end is no failed resume. All but a session end nobody is
-            // known to have chosen, which a resume the vendor refused sends too.
-            if !matches!(asks.session, Some(attention_map::SessionStep::EndedUnsaid)) {
-                leaf.agent.spoke();
-            }
-            // What the pane's program makes it, asked once for the accounts below.
-            let child = leaf
-                .agent
-                .child(leaf.launch.program.as_deref(), leaf.session.command_marks());
-            // **The session the agent is in, heard by the pane it is in**: at its start (row 19),
-            // which stays open until its end is heard, and at the end of each of its turns (row
-            // 195).
-            if let Some(heard) = &message.resume
-                && let Some(vendor) = agent_resume::vendor(&message.family)
-            {
-                recorded |= if asks.session == Some(attention_map::SessionStep::Started) {
-                    leaf.agent.started(vendor, heard, child)
-                } else {
-                    leaf.agent.hear(vendor, heard, child)
-                };
-            }
-            // **And the person ending it** (row 19): a `/clear` or `/resume` closes its start, and
-            // a `/exit` its record too.
-            if let Some(attention_map::SessionStep::Ended(how)) = asks.session
-                && let Some(ended) = &message.ended
-                && let Some(vendor) = agent_resume::vendor(&message.family)
-            {
-                recorded |= leaf.agent.ended(vendor, how, &ended.id, child);
-            }
+            // **The session the agent is in was heard by the registry** (C1; the note's §2.6,
+            // §2.7): its start, its turns and the person ending it are folded into the child's
+            // run before any window is asked ([`hear_attention`]); what is left here is the
+            // layout's write.
+            recorded |= arrival.recorded;
+            // What the registry says the pane's program is, asked once for the turn account.
+            let child =
+                agent_resume::child_as_registered(&arrival.program, leaf.session.command_marks());
             // **And the turn itself, which is what an agent pane's blue dot is read from**
             // (row 75): ended, begun, or reported in from inside one.
             if let Some(step) = asks.turn {
@@ -32639,6 +32687,7 @@ mod program_birth_tests {
             typed: std::cell::RefCell::default(),
             waiting: BirthWait::Programs {
                 _waits: programs_lane::pane_waits(),
+                purpose: bt_workbench::session::ChildPurpose::Spawn,
             },
         };
         let first = offer_pty_input(PtyTarget::Birth(&birth), "git 状态".as_bytes(), "typed")
@@ -32673,6 +32722,7 @@ mod program_birth_tests {
             typed: std::cell::RefCell::default(),
             waiting: BirthWait::Programs {
                 _waits: programs_lane::pane_waits(),
+                purpose: bt_workbench::session::ChildPurpose::Spawn,
             },
         }
     }
@@ -33583,6 +33633,7 @@ mod shell_birth_tests {
             typed: std::cell::RefCell::default(),
             waiting: BirthWait::Programs {
                 _waits: programs_lane::pane_waits(),
+                purpose: bt_workbench::session::ChildPurpose::Spawn,
             },
         });
         leaf.await_successor(Box::new(waiting));
@@ -33602,7 +33653,9 @@ mod shell_birth_tests {
             seed: seed_of(profiles::DEFAULT_IDENTITY),
             probe_input: None,
             typed: std::cell::RefCell::default(),
-            waiting: BirthWait::Locale,
+            waiting: BirthWait::Locale {
+                purpose: bt_workbench::session::ChildPurpose::Spawn,
+            },
         });
         assert_eq!(
             births_due(&superseded, &|_| true, true),
@@ -33662,7 +33715,9 @@ mod shell_birth_tests {
             seed: seed.clone(),
             probe_input: None,
             typed: std::cell::RefCell::default(),
-            waiting: BirthWait::Locale,
+            waiting: BirthWait::Locale {
+                purpose: bt_workbench::session::ChildPurpose::Spawn,
+            },
         });
         let frame = leaf
             .session
@@ -33784,8 +33839,13 @@ enum Construction {
     /// A new session: a tab's first shell, a split, a stand-in, a restored pane.
     New,
     /// A pane made in birth, made again now that its rows or its locale landed: the same session,
-    /// whose child is reserved now if this birth composes a spawn.
-    Rebuild { session: SessionId },
+    /// whose child is reserved now if this birth composes a spawn — for the purpose the birth was
+    /// begun for, so a hand-back whose shell waited for its rows is reserved as a hand-back
+    /// (decided by A3c; the note's §7 item 31).
+    Rebuild {
+        session: SessionId,
+        purpose: bt_workbench::session::ChildPurpose,
+    },
     /// A successor in a session that goes on: *Restart shell* (`Spawn`) or an ended agent's
     /// hand-back (`HandBack`).
     Successor {
@@ -33993,8 +34053,8 @@ fn create_leaf_session(
                 .map_err(|_| anyhow::anyhow!("a fresh session id was already issued"))?,
             bt_workbench::session::ChildPurpose::Spawn,
         ),
-        Construction::Rebuild { session } => (session, bt_workbench::session::ChildPurpose::Spawn),
-        Construction::Successor { session, purpose } => (session, purpose),
+        Construction::Rebuild { session, purpose }
+        | Construction::Successor { session, purpose } => (session, purpose),
     };
     // A session this call created ends with it when nothing comes of the construction.
     let created = matches!(construction, Construction::New);
@@ -34068,7 +34128,25 @@ fn create_leaf_session(
         // minted with it, held by the registry and read here once to be injected. A session that
         // may not have a child now — a reservation already standing, its numbers exhausted — is a
         // spawn refused, and the pane stays as it was.
-        let token = match registry.reserve_child(identity, purpose, fresh_child_credentials()) {
+        // **And with what the child is about an agent** (the note's §2.7, "started"): the vendor
+        // whose CLI its program is, or a shell; and the resume it is started as, when one was
+        // asked for and that program is the one being started — a pane that fell back is the
+        // shell it says it is, and [`finish_leaf_birth`] says the session did not come back.
+        let resume = match &seed.agent {
+            agent_resume::SeedAgent::Resume(resume)
+                if resuming_vendor(seed, &started).is_some() =>
+            {
+                Some(agent_resume::resume_as_seed(resume))
+            }
+            _ => None,
+        };
+        let token = match registry.reserve_child(
+            identity,
+            purpose,
+            fresh_child_credentials(),
+            agent_resume::child_program(Path::new(&program)),
+            resume,
+        ) {
             Ok(token) => token,
             Err(refusal) => {
                 if created {
@@ -34167,16 +34245,12 @@ fn create_leaf_session(
         line_wrapping,
         environment,
     );
-    // **What the pane's child is about an agent**: a resume when one was asked for and that program
-    // is the one being started; nothing otherwise — a pane that fell back is the shell it says it
-    // is, and [`finish_leaf_birth`] says the session did not come back.
-    leaf.session.agent = agent_resume::AgentAccount::born(
-        &seed.agent,
+    // **A resume's turns are its agent's from birth** (row 75): its record was written by that
+    // agent's own `Stop`, so what it draws while it reloads is no finished turn. A resume is the
+    // one the registry reserved the child as, above.
+    leaf.session.turn_account = agent_turns::TurnAccount::born_beside(
         shell.is_some() && resuming_vendor(seed, &started).is_some(),
     );
-    // **A resume's turns are its agent's from birth** (row 75): its record was written by that
-    // agent's own `Stop`, so what it draws while it reloads is no finished turn.
-    leaf.session.turn_account = agent_turns::TurnAccount::born_beside(&leaf.session.agent);
     match shell {
         // **Born later, standing where its shell will stand.** The place is said now, from the
         // decision, so a pane split off or restarted from this one while it is being born is put
@@ -34199,10 +34273,11 @@ fn create_leaf_session(
                     probe_input: probe_input.map(<[u8]>::to_vec),
                     typed: std::cell::RefCell::default(),
                     waiting: if locale_waits {
-                        BirthWait::Locale
+                        BirthWait::Locale { purpose }
                     } else {
                         BirthWait::Programs {
                             _waits: programs_lane::pane_waits(),
+                            purpose,
                         }
                     },
                 });
@@ -34277,8 +34352,8 @@ fn compose_resume(
 /// having asked. **A resume whose folder is gone is started nowhere** (row 195, review F3): run in
 /// the profile's own folder, a vendor that resumes by id would bring the conversation back in a
 /// folder nobody chose — its sandbox and write scope rooted there — so the birth starts nothing,
-/// and the pane is handed its shell with the could-not-resume line
-/// (`agent_resume::AgentAccount::not_started`).
+/// and the pane is handed its shell with the could-not-resume line (the landing commits the
+/// child `ChildLanding::NotStarted`, and the registry's effect is the hand-back).
 fn birth_unless_gone(
     unless_gone: Option<&profiles::GoneFolder>,
     resuming: bool,
@@ -34392,9 +34467,10 @@ fn bare_leaf(
                 clock: attention_wire::WaitClock::default(),
             },
             attention_ended: false,
-            // Told what it is born as by `create_leaf_session`, once the birth is decided.
-            agent: agent_resume::AgentAccount::default(),
-            // Likewise: a resume is bound from birth, any other pane at its agent's first turn.
+            // Nothing marked yet, so nothing told.
+            marks_told: 0,
+            // Told what it is born as by `create_leaf_session`, once the birth is decided: a resume
+            // is bound from birth, any other pane at its agent's first turn.
             turn_account: agent_turns::TurnAccount::default(),
             grid,
             conpty_grid: grid,
@@ -34469,21 +34545,17 @@ fn could_not_resume_line(seed: &LeafSeed, started: &Started, stood_in: bool) -> 
 
 /// **The line a resumed pane opens with when its launch did not all come back** (0.4.10 plan row
 /// 74): the flags the recorded agent was started with that the resume was not handed, or that its
-/// launch could not be read — for a resume this birth started (`agent`'s own word,
-/// [`agent_resume::AgentAccount::resume_runs`]: not one that fell back, was stood in for, or found
-/// its folder gone), by the program it started ([`agent_resume::replayed_launch`], the same answer
-/// [`compose_resume`] composed from). `None` for every other pane, and for a launch that came back
-/// whole or was never recorded.
+/// launch could not be read — for a resume this birth started (`resume_runs`: not one that fell
+/// back, was stood in for, or found its folder gone), by the program it started
+/// ([`agent_resume::replayed_launch`], the same answer [`compose_resume`] composed from). `None`
+/// for every other pane, and for a launch that came back whole or was never recorded.
 fn resumed_without_line(
     seed: &LeafSeed,
     decision: &BirthDecision,
-    agent: &agent_resume::AgentAccount,
+    resume_runs: bool,
 ) -> Option<String> {
     let (vendor, record) = resuming_vendor(seed, &decision.started)?;
-    let program = decision
-        .program
-        .as_deref()
-        .filter(|_| agent.resume_runs())?;
+    let program = decision.program.as_deref().filter(|_| resume_runs)?;
     agent_resume::replayed_launch(vendor, record, program)
         .said
         .map(|said| said.text())
@@ -34568,13 +34640,17 @@ fn finish_leaf_birth(
     leaf.life.record_spawn_fallback(shell_fallback.clone());
     // **A stand-in is no resume** (row 195, review N2): when the vendor's program resolved but would
     // not start, `bt-pty`'s last resort is what runs, and it is no agent this pane can account for
-    // — the record goes, and the pane says which session did not come back.
-    let stood_in = shell_fallback.is_some() && leaf.agent.is_resumed();
+    // — the record goes, and the pane says which session did not come back. The registry was told
+    // so when the child was committed (`ChildLanding::StoodIn`); what is said here is the pane's.
+    // A resume is what the birth reserved its child as ([`create_leaf_session`]).
+    let resumed = pty.is_some() && resuming_vendor(seed, &decision.started).is_some();
+    let stood_in = shell_fallback.is_some() && resumed;
     if stood_in {
-        leaf.agent = agent_resume::AgentAccount::default();
         // Nor are its turns an agent's (row 75): the stand-in is read by the shell's rule.
         leaf.turn_account = agent_turns::TurnAccount::default();
     }
+    // A resume this birth started: not one stood in for, nor one whose folder was gone (no shell).
+    let resume_runs = resumed && !stood_in;
     // **A pane born on the inbox ConPTY says so, once, and why** (T-KEYBOARD-RECORDS). The
     // process falls back to Windows' own ConPTY when the packaged pair is missing or will not
     // load; that pane gets no win32-input-mode key records (`input::key_records`), so a line in
@@ -34680,7 +34756,7 @@ fn finish_leaf_birth(
             .context("write the could-not-resume line into the leaf's first line")?;
     }
     // **And a resume whose launch did not all come back** (row 74): the flags it came back without.
-    if let Some(line) = resumed_without_line(seed, decision, &leaf.agent).filter(|_| !in_birth) {
+    if let Some(line) = resumed_without_line(seed, decision, resume_runs).filter(|_| !in_birth) {
         session
             .feed(banner_line(&line).as_bytes())
             .context("write the resumed-without line into the leaf's first line")?;
@@ -34803,6 +34879,29 @@ impl TerminalPane {
                 .as_deref()
                 .and_then(|successor: &TerminalPane| successor.session.life.birth()),
         }
+    }
+
+    /// **The profile this pane is, for every shell started in its likeness** (row 195, review F5):
+    /// the shell it was before its agent was resumed in it — which the registry keeps with the
+    /// child that was resumed (the note's §2.7) — or the profile it was launched as. The session
+    /// save, Restart shell, Duplicate tab and the splits read this one answer, so a pane whose
+    /// typed agent came back is saved, restarted and copied as the shell it was — and never
+    /// becomes a fresh agent's pane.
+    fn own_profile<'a>(&'a self, registry: &'a SessionRegistry) -> &'a str {
+        self.child
+            .incarnation()
+            .and_then(|incarnation| registry.hand_back_profile(self.identity, incarnation))
+            .unwrap_or(&self.session.launch.profile)
+    }
+
+    /// **The agent record the layout writes for this pane** (row 195; the note's §2.7): the one the
+    /// registry composes for the child the pane is waiting for or showing — its open run's, or the
+    /// resume it was born as — in the session file's own spelling.
+    fn agent_record(&self, registry: &SessionRegistry) -> Option<bt_persist::AgentRecordV1> {
+        let incarnation = self.child.incarnation()?;
+        registry
+            .record(self.identity, incarnation)
+            .map(agent_resume::persisted_record)
     }
 
     /// Whether *Restart shell* is still bringing up this pane's replacement — the menu's greyed

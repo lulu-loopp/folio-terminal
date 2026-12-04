@@ -1914,7 +1914,9 @@ fn a_gesture_says_one_thing_to_the_shell_and_says_it_at_the_end() {
 /// Since 2026-10-05 the ladder is read with its kind (`ShellSession::seed_place_for_a_new_shell`,
 /// which reads `place_for_a_new_shell`), so a pane born in a named folder hands it on as named.
 /// Since 2026-10-28 (T-CONTRACT-M8, O-5b) `restart_shell` holds the pane and calls it on
-/// `leaf.session`, so each verb's call is matched with its own receiver.
+/// `leaf.session`, so each verb's call is matched with its own receiver. Since A3c of the
+/// session-identity note every verb holds the pane, whose own profile is the registry's answer
+/// (`TerminalPane::own_profile`), and calls it on the pane's session.
 ///
 /// MUTATION, observed red: put `leaf.session.working_directory()` back in any one
 /// of the three bodies.
@@ -1922,8 +1924,8 @@ fn a_gesture_says_one_thing_to_the_shell_and_says_it_at_the_end() {
 fn every_verb_that_starts_a_shell_in_a_panes_place_reads_the_one_ladder() {
     for (door, seed) in [
         ("restart_shell", "leaf.session.seed_place_for_a_new_shell()"),
-        ("split_seat", "leaf.seed_place_for_a_new_shell()"),
-        ("duplicate_tab", "leaf.seed_place_for_a_new_shell()"),
+        ("split_seat", "pane.session.seed_place_for_a_new_shell()"),
+        ("duplicate_tab", "leaf.session.seed_place_for_a_new_shell()"),
     ] {
         let body = method_body("Runtime", door);
         assert!(

@@ -174,7 +174,9 @@ fn a_window_of_two_asking_panes() -> (Vec<TabState>, attention::Places) {
             seed: LeafSeed::default(),
             probe_input: None,
             typed: std::cell::RefCell::default(),
-            waiting: BirthWait::Locale,
+            waiting: BirthWait::Locale {
+                purpose: bt_workbench::session::ChildPurpose::Spawn,
+            },
         });
     for tab in &mut tabs {
         let seat = tab.seats.terminals()[0];
@@ -345,9 +347,9 @@ fn an_agent_pane(program: &str) -> (Vec<TabState>, SeatId, String) {
         .sessions
         .get_mut(&seat)
         .expect("the fixture's seat holds a shell");
+    // The program first: the registry samples it when the child is reserved.
+    pane.session.launch.program = Some(PathBuf::from(program));
     let capability = crate::test_support::attended(pane);
-    let leaf = &mut pane.session;
-    leaf.launch.program = Some(PathBuf::from(program));
     (tabs, seat, capability)
 }
 
@@ -433,26 +435,13 @@ fn background_dot(tabs: &[TabState]) -> StatusClaim {
 #[test]
 fn a_resumed_agents_pane_is_unread_by_its_turns_and_not_by_its_bytes() {
     let (mut tabs, seat, capability) = an_agent_pane("claude.exe");
-    let resumed = crate::agent_resume::AgentAccount::born(
-        &crate::agent_resume::SeedAgent::Resume(crate::agent_resume::Resume {
-            record: bt_persist::AgentRecordV1 {
-                vendor: attention_map::CLAUDE_CODE.to_owned(),
-                resume_id: "0b9c7e1a-4f3d-4c2b-9a8e-5d6f7a8b9c0d".to_owned(),
-                cwd: r"C:\work\resume".to_owned(),
-                home: None,
-                launch: None,
-            },
-            hand_back: None,
-        }),
-        true,
-    );
+    // Born as its agent's resume: its turns read it from birth (`TurnAccount::born_beside`).
     let leaf = &mut tabs[0]
         .sessions
         .get_mut(&seat)
         .expect("the fixture's pane")
         .session;
-    leaf.turn_account = agent_turns::TurnAccount::born_beside(&resumed);
-    leaf.agent = resumed;
+    leaf.turn_account = agent_turns::TurnAccount::born_beside(true);
     the_agent_draws(&mut tabs, seat, 40);
     assert_eq!(
         background_dot(&tabs),
