@@ -61,7 +61,11 @@ pub enum TextMove {
 ///
 /// `Default` is an empty field with the caret at zero, which is what a field
 /// nobody has typed into is.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+///
+/// **A masked field** ([`Self::masked`], 0.5.0 T-05-CONNECTOR-ACCOUNTS) holds a password: it is
+/// drawn as one bullet per character, its `Debug` withholds the text, its word motions take the
+/// whole line as one word, and its bytes are overwritten when it is cleared, taken or dropped.
+#[derive(Clone, Default, Eq, PartialEq)]
 pub struct TextField {
     text: String,
     /// Byte index, on a character boundary.
@@ -80,9 +84,97 @@ pub struct TextField {
     /// hand-rolled IME field has. It arrives through [`Self::set_preedit`] and
     /// leaves through the commit, which is an ordinary [`Self::insert`].
     preedit: String,
+    /// Whether this field holds a password ([`Self::masked`]).
+    masked: bool,
+}
+
+/// What a masked field draws for each character it holds.
+pub const MASK_BULLET: char = '\u{2022}';
+
+/// The room a masked field takes up front, so typing a password never moves it: a `String`
+/// that grows leaves its old allocation behind unzeroed.
+const MASKED_CAPACITY: usize = 256;
+
+impl std::fmt::Debug for TextField {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut field = f.debug_struct("TextField");
+        if self.masked {
+            field.field(
+                "text",
+                &format_args!("<{} characters>", self.text.chars().count()),
+            );
+        } else {
+            field
+                .field("text", &self.text)
+                .field("preedit", &self.preedit);
+        }
+        field
+            .field("caret", &self.caret)
+            .field("anchor", &self.anchor)
+            .field("masked", &self.masked)
+            .finish()
+    }
+}
+
+impl Drop for TextField {
+    fn drop(&mut self) {
+        if self.masked {
+            self.overwrite();
+        }
+    }
 }
 
 impl TextField {
+    /// **An empty field for a password**: drawn masked, never in `Debug`, overwritten when its
+    /// text goes.
+    #[must_use]
+    pub fn masked() -> Self {
+        Self {
+            text: String::with_capacity(MASKED_CAPACITY),
+            preedit: String::with_capacity(MASKED_CAPACITY),
+            masked: true,
+            ..Self::default()
+        }
+    }
+
+    /// **Hand the text over and leave the field empty**: the `String` itself moves, so its bytes
+    /// are not copied; the composition, if any, is overwritten.
+    pub fn take_text(&mut self) -> String {
+        let text = std::mem::replace(
+            &mut self.text,
+            String::with_capacity(if self.masked { MASKED_CAPACITY } else { 0 }),
+        );
+        self.caret = 0;
+        self.anchor = 0;
+        self.clear_preedit();
+        text
+    }
+
+    /// Zeros over the text and the composition, then both emptied.
+    fn overwrite(&mut self) {
+        for buffer in [&mut self.text, &mut self.preedit] {
+            let mut bytes = std::mem::take(buffer).into_bytes();
+            bytes.fill(0);
+            std::hint::black_box(&bytes);
+        }
+    }
+
+    /// The composition emptied, overwritten first when the field is masked.
+    fn clear_preedit(&mut self) {
+        if self.masked {
+            let mut bytes = std::mem::take(&mut self.preedit).into_bytes();
+            bytes.fill(0);
+            std::hint::black_box(&bytes);
+            self.preedit = String::with_capacity(MASKED_CAPACITY);
+        } else {
+            self.preedit.clear();
+        }
+    }
+
+    /// A byte offset of the text, as an offset into what a masked field draws.
+    fn masked_offset(&self, text: &str, at: usize) -> usize {
+        text[..at].chars().count() * MASK_BULLET.len_utf8()
+    }
     /// A field already holding this text, caret at the end.
     ///
     /// At the end and not at the start, because what it is for is "restore what
@@ -100,6 +192,7 @@ impl TextField {
             anchor: text.len(),
             text: text.to_owned(),
             preedit: String::new(),
+            masked: false,
         }
     }
 
@@ -131,6 +224,7 @@ impl TextField {
             anchor: 0,
             text: text.to_owned(),
             preedit: String::new(),
+            masked: false,
         }
     }
 
@@ -143,6 +237,10 @@ impl TextField {
     /// a cut puts on the clipboard.
     #[must_use]
     pub fn selected_text(&self) -> &str {
+        // Nothing of a password is handed out as a selection: no copy, no drag.
+        if self.masked {
+            return "";
+        }
         &self.text[self.selection()]
     }
 
@@ -198,6 +296,10 @@ impl TextField {
     /// every keystroke of it.
     #[must_use]
     pub fn composed(&self) -> std::borrow::Cow<'_, str> {
+        if self.masked {
+            let count = self.text.chars().count() + self.preedit.chars().count();
+            return std::borrow::Cow::Owned(std::iter::repeat_n(MASK_BULLET, count).collect());
+        }
         if self.preedit.is_empty() {
             return std::borrow::Cow::Borrowed(&self.text);
         }
@@ -218,6 +320,16 @@ impl TextField {
     /// commit is not shown over the composed string it no longer lines up with.
     #[must_use]
     pub fn composed_selection(&self) -> std::ops::Range<usize> {
+        if self.masked {
+            let selection = self.selection();
+            if !self.preedit.is_empty() {
+                let caret = self.masked_offset(&self.text, self.caret)
+                    + self.masked_offset(&self.preedit, self.preedit.len());
+                return caret..caret;
+            }
+            return self.masked_offset(&self.text, selection.start)
+                ..self.masked_offset(&self.text, selection.end);
+        }
         if self.preedit.is_empty() {
             return self.selection();
         }
@@ -227,7 +339,7 @@ impl TextField {
 
     /// What the IME is composing right now, or nothing when it has finished.
     pub fn set_preedit(&mut self, text: &str) {
-        self.preedit.clear();
+        self.clear_preedit();
         self.preedit.push_str(text);
     }
 
@@ -240,7 +352,7 @@ impl TextField {
         self.text.replace_range(range.clone(), text);
         self.caret = range.start + text.len();
         self.anchor = self.caret;
-        self.preedit.clear();
+        self.clear_preedit();
     }
 
     /// Backspace: the selection if there is one, otherwise the character behind.
@@ -291,7 +403,7 @@ impl TextField {
         self.text.replace_range(range.clone(), "");
         self.caret = range.start;
         self.anchor = range.start;
-        self.preedit.clear();
+        self.clear_preedit();
         true
     }
 
@@ -310,6 +422,17 @@ impl TextField {
     /// boundary for the reason every motion above does: an offset past the end
     /// is the end, and one inside a character is the boundary in front of it.
     pub fn place(&mut self, at: usize, extend: bool) {
+        // A masked field is drawn as bullets, so the offset a press names is one into them: the
+        // character it counts is the one placed at.
+        let at = if self.masked {
+            self.text
+                .char_indices()
+                .map(|(start, _)| start)
+                .nth(at / MASK_BULLET.len_utf8())
+                .unwrap_or(self.text.len())
+        } else {
+            at
+        };
         let mut at = at.min(self.text.len());
         while !self.text.is_char_boundary(at) {
             at -= 1;
@@ -322,10 +445,17 @@ impl TextField {
 
     /// Empty the field and the composition with it.
     pub fn clear(&mut self) {
+        if self.masked {
+            let mut bytes =
+                std::mem::replace(&mut self.text, String::with_capacity(MASKED_CAPACITY))
+                    .into_bytes();
+            bytes.fill(0);
+            std::hint::black_box(&bytes);
+        }
         self.text.clear();
         self.caret = 0;
         self.anchor = 0;
-        self.preedit.clear();
+        self.clear_preedit();
     }
 
     /// Move the caret, dragging the selection's far end along when `select`.
@@ -381,6 +511,11 @@ impl TextField {
     /// `refactor(git): fix` walk in the five steps a reader expects rather than
     /// in one.
     fn word_boundary(&self, forwards: bool) -> usize {
+        // A password is one word: its spaces are not where a reader would stop, and a stop there
+        // would say where they are.
+        if self.masked {
+            return if forwards { self.text.len() } else { 0 };
+        }
         let chars: Vec<(usize, char)> = self.text.char_indices().collect();
         let end = self.text.len();
         // The caret's position in `chars`, as an index into the list of starts.
@@ -599,6 +734,37 @@ pub fn one_line(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// RED — **a masked field shows bullets and nothing of its text**: one bullet per character
+    /// drawn, the caret and a press counted in bullets, no selection handed out, `Debug` without
+    /// the text, the word motions over the whole line, and `take_text` leaving it empty
+    /// (0.5.0 T-05-CONNECTOR-ACCOUNTS).
+    ///
+    /// MUTATION: return the text from `composed` for a masked field — the draw carries it.
+    #[test]
+    fn a_masked_field_shows_bullets_and_nothing_of_its_text() {
+        let mut field = TextField::masked();
+        field.insert("pa ss");
+        assert_eq!(field.composed(), MASK_BULLET.to_string().repeat(5));
+        assert_eq!(field.composed_selection(), 15..15);
+        field.place(3, false);
+        assert_eq!(
+            field.caret(),
+            1,
+            "the second bullet's seam is the second character's"
+        );
+        field.select_all();
+        assert_eq!(field.selected_text(), "");
+        assert_eq!(field.composed_selection(), 0..15);
+        let debug = format!("{field:?}");
+        assert!(!debug.contains("pa ss"), "{debug}");
+        field.place(0, false);
+        field.step(TextMove::WordRight, false);
+        assert_eq!(field.caret(), 5, "the line is one word");
+        assert_eq!(field.take_text(), "pa ss");
+        assert!(field.is_empty() && field.masked);
+        assert_eq!(field.composed(), "");
+    }
 
     /// T4 — typing goes in at the caret, and a selection is what it replaces.
     #[test]

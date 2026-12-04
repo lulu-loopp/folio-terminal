@@ -25,7 +25,9 @@
 //! **The four machine receipts** (`first_run_card`, `cards_gesture_hint_offer`,
 //! `web_pages_used`, `first_hide_toast`) merge like any other field: a hand edit on this machine is
 //! a statement about this machine. They have no door, so storing them is
-//! putting them in force ([`take_receipts`]).
+//! putting them in force ([`take_receipts`]). The connectors' accounts (`connectors`, 0.5.0
+//! T-05-CONNECTOR-ACCOUNTS) are put in force the same way: the Connectors page reads them from the
+//! store, and no door holds a copy.
 //!
 //! **The doors are derived from the merged document** ((b)8): the merge comes
 //! first, and then [`doors`] turns the difference between what is in force and
@@ -201,6 +203,7 @@ pub(crate) fn merge(
         first_run_card,
         web_pages_used,
         first_hide_toast,
+        connectors,
         launch_opens,
         option_sends_alt,
         multiline_paste_ask,
@@ -349,6 +352,7 @@ pub(crate) fn merge(
             |s| &mut s.first_hide_toast,
             first_hide_toast,
         ),
+        connectors: m.field("connectors", |s| &mut s.connectors, connectors),
         launch_opens: m.field("launch_opens", |s| &mut s.launch_opens, launch_opens),
         option_sends_alt: m.field(
             "option_sends_alt",
@@ -640,6 +644,9 @@ pub(crate) fn take_receipts(settings: &mut SettingsV1, merged: &SettingsV1) {
     // The first put-away's notification, told or owed on this machine (0.4.10 plan row 87,
     // part 87d).
     settings.first_hide_toast = merged.first_hide_toast;
+    // The connectors' accounts: the page reads them from the store (0.5.0
+    // T-05-CONNECTOR-ACCOUNTS).
+    settings.connectors = merged.connectors.clone();
 }
 
 #[cfg(test)]

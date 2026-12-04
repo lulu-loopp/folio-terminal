@@ -357,7 +357,14 @@ use serde::{Deserialize, Serialize};
 ///
 /// **It lands on `NotShown`**: the put-away is new to every reader of a v41 file, so every one of
 /// them is owed the sentence once.
-pub const SETTINGS_SCHEMA_VERSION: u32 = 42;
+///
+/// **v43 carries `connectors`**, the accounts of Folio's connectors (0.5.0 T-05-CONNECTOR-ACCOUNTS;
+/// `docs/plans/design/folio-mcp-and-connectors-2026-11-30.md` §6.1) — see [`ConnectorsV1`]. Only the
+/// records: an account's app password is kept in the system's secret store under the account's
+/// id, never here.
+///
+/// **It lands empty**: no build before this one held an account.
+pub const SETTINGS_SCHEMA_VERSION: u32 = 43;
 
 /// The profile id a `settings.json` that has never named one is read as.
 ///
@@ -622,7 +629,11 @@ pub const DEFAULT_FOCUS_CARD_HEIGHT: u32 = 160;
 ///   "quake_top_gap": 0..=64,
 ///   "quake_restore": "Nothing" | "Folders" | "FoldersAndPinnedCommands",
 ///   "web_pages_used": "Never" | "Used",
-///   "first_hide_toast": "NotShown" | "Shown"
+///   "first_hide_toast": "NotShown" | "Shown",
+///   "connectors": { "mail": [ { "id": "m1", "generation": 1, "name": "…", "address": "…",
+///                               "login": "…", "imap": { "host": "…", "port": 993,
+///                               "security": "Implicit" | "StartTls" }, "smtp": { … } } ],
+///                   "minted": 1 }
 /// }
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1285,6 +1296,12 @@ pub struct SettingsV1 {
     /// missing key: a file that does not say so is not evidence that the sentence was ever shown.
     #[serde(default)]
     pub first_hide_toast: FirstHideToastV1,
+    /// **The connectors' accounts** (v43, 0.5.0 T-05-CONNECTOR-ACCOUNTS) — see [`ConnectorsV1`].
+    /// Settings ▸ Connectors writes it; nothing secret is in it.
+    ///
+    /// `#[serde(default)]` because no accounts is the honest reading of a missing key.
+    #[serde(default)]
+    pub connectors: ConnectorsV1,
     /// **What a second start of Folio opens when one is already running** (v33,
     /// `docs/DESIGN.md` §7.59) — see [`LaunchOpensV1`].
     ///
@@ -1584,6 +1601,8 @@ impl Default for SettingsV1 {
             web_pages_used: WebPagesUsedV1::Never,
             // A machine whose file is being written for the first time has put no window away.
             first_hide_toast: FirstHideToastV1::NotShown,
+            // No account has been added.
+            connectors: ConnectorsV1::default(),
             // Starting a program again opens that program — see `LaunchOpensV1`.
             launch_opens: LaunchOpensV1::NewWindow,
             // Option composes text, which is what the key does everywhere else
@@ -1704,6 +1723,65 @@ pub enum FirstHideToastV1 {
     NotShown,
     /// Shown once. Nothing shows it again.
     Shown,
+}
+
+/// **The accounts of Folio's connectors** (v43, 0.5.0 T-05-CONNECTOR-ACCOUNTS): what Settings ▸
+/// Connectors adds and removes. 0.5.0's one connector is mail.
+///
+/// **Records, never secrets.** An account's app password is kept in the system's secret store
+/// (`bt_platform::secret_store`) under the key `mail:<id>`; this document holds what is needed to
+/// find it and to reach the servers, and nothing an agent could log in with.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConnectorsV1 {
+    /// The mail accounts, in the order they were added.
+    #[serde(default)]
+    pub mail: Vec<MailAccountV1>,
+    /// **The last account number handed out**: an account's id is `m<number>`, and a number is
+    /// never handed out twice, so an id never names a second account after its first is removed
+    /// (a grant names an account by its id, MCN §5).
+    #[serde(default)]
+    pub minted: u64,
+}
+
+/// **One mail account**: IMAP and SMTP with an app password (MCN §6.1).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MailAccountV1 {
+    /// Folio's own id for the account, `m<number>`: the secret store's key and the grant's name
+    /// for it. Never the address.
+    pub id: String,
+    /// The account's generation: a frozen send names it (MCN §5).
+    pub generation: u64,
+    /// The name the person gave it.
+    pub name: String,
+    /// The mail address.
+    pub address: String,
+    /// The login the servers take.
+    pub login: String,
+    /// Where mail is read.
+    pub imap: MailServerV1,
+    /// Where mail is sent.
+    pub smtp: MailServerV1,
+}
+
+/// One server of a mail account.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MailServerV1 {
+    /// The host's name, which the certificate is checked against.
+    pub host: String,
+    /// The port.
+    pub port: u16,
+    /// How the port speaks TLS.
+    pub security: MailSecurityV1,
+}
+
+/// **How a mail server's port speaks TLS**: from the first byte, or after `STARTTLS`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum MailSecurityV1 {
+    /// IMAP 993, SMTP 465.
+    #[default]
+    Implicit,
+    /// IMAP 143, SMTP 587.
+    StartTls,
 }
 
 /// Which language the interface is written in — `docs/DESIGN.md` §7.1.6c-3.

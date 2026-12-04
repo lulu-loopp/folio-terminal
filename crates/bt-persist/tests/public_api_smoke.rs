@@ -79,6 +79,26 @@ fn settings_write_then_read_round_trips_a_non_default_value() {
         first_run_card: bt_persist::FirstRunCardV1::Shown,
         web_pages_used: bt_persist::WebPagesUsedV1::Used,
         first_hide_toast: bt_persist::FirstHideToastV1::Shown,
+        connectors: bt_persist::ConnectorsV1 {
+            mail: vec![bt_persist::MailAccountV1 {
+                id: "m1".into(),
+                generation: 1,
+                name: "Work".into(),
+                address: "someone@example.com".into(),
+                login: "someone@example.com".into(),
+                imap: bt_persist::MailServerV1 {
+                    host: "imap.example.com".into(),
+                    port: 993,
+                    security: bt_persist::MailSecurityV1::Implicit,
+                },
+                smtp: bt_persist::MailServerV1 {
+                    host: "smtp.example.com".into(),
+                    port: 587,
+                    security: bt_persist::MailSecurityV1::StartTls,
+                },
+            }],
+            minted: 1,
+        },
         launch_opens: bt_persist::LaunchOpensV1::TabInLastWindow,
         option_sends_alt: true,
     };

@@ -65,6 +65,7 @@ mod clipboard_picture;
 mod cmdrail;
 mod coalesce;
 mod computation_lane;
+mod connector_accounts;
 mod context_menu;
 mod copy_back;
 mod diagnostics;
@@ -765,6 +766,12 @@ enum AppEvent {
     /// entry starts this copy moved. Owed a wake for [`Self::ExplorerPackageChanged`]'s reason:
     /// the row lives behind a modal, and nothing else asks for the frame that shows the answer.
     SignInPressed,
+    /// **An errand of the Connectors page was answered** (0.5.0 T-05-CONNECTOR-ACCOUNTS): a mail
+    /// account's password kept or deleted, or its test ended. The answers wait in
+    /// `connector_accounts::ConnectorDoor`'s queue; the handler adopts them into the records and
+    /// the rows, writes `settings.json` when a record came or went, and redraws every window.
+    /// Owed a wake for [`Self::SignInPressed`]'s reason: the page lives behind a modal.
+    ConnectorAnswered,
     /// **The machine listed its monospaced families** (GitHub issue #3).
     ///
     /// The tenth of the same family, and it is owed a wake for
@@ -1107,6 +1114,7 @@ impl AppEvent {
             | Self::ExplorerPackageChanged
             | Self::CarryPassAnswered
             | Self::SignInPressed
+            | Self::ConnectorAnswered
             | Self::FontsScanned
             | Self::TaskbarAnswered
             | Self::ProgramsAnswered
@@ -9392,6 +9400,13 @@ struct App<B: Backend = Native> {
     /// **Which window pressed the sign-in switch, and how it asked to be told**, until the
     /// press's worker answers: [`Self::explorer_package_asked_by`]'s reason.
     sign_in_asked_by: Option<(WindowId, Announce)>,
+    /// **The Connectors page's state between a press and its answer** (0.5.0
+    /// T-05-CONNECTOR-ACCOUNTS): each account's note, and whether an add is out. On `App`, as the
+    /// records are: every window's page shows the same accounts.
+    connector_rows: connector_accounts::ConnectorRows,
+    /// **Which window's form asked for the add that is out**: its form is the one an added
+    /// account closes, [`Self::sign_in_asked_by`]'s reason.
+    connector_add_asked_by: Option<WindowId>,
     /// **Which place that press asked for**, carried beside the address for the
     /// address's own reason (user ruling 2026-09-07).
     ///
@@ -10041,6 +10056,8 @@ impl<B: Backend> App<B> {
             explorer_package_asked_by: None,
             start_at_sign_in: start_at_sign_in::SignInRow::Unknown,
             sign_in_asked_by: None,
+            connector_rows: connector_accounts::ConnectorRows::default(),
+            connector_add_asked_by: None,
             explorer_package_asked_place: explorer_menu::ExplorerPlace::default(),
             explorer_package_announce: Announce::Everything,
             agent_takeovers: Default::default(),
@@ -36055,6 +36072,18 @@ impl Runtime<'_, Native> {
                 let _ = proxy.send_event(AppEvent::SignInPressed);
             });
         }
+        // **And the Connectors page's door** (0.5.0 T-05-CONNECTOR-ACCOUNTS): the mail door over
+        // this account's secret store, its answers woken onto the loop. The product's alone — a
+        // window built for a test has no door, so no test reaches the person's secret store.
+        {
+            let proxy = proxy.clone();
+            connector_accounts::install_connector_door(connector_accounts::ConnectorDoor::new(
+                mail_connector::MailErrands::for_the_product(&persist::storage_dir()),
+                move || {
+                    let _ = proxy.send_event(AppEvent::ConnectorAnswered);
+                },
+            ));
+        }
         // **And the sixth's** (GitHub issue #3), which is the only one of them
         // that is started by a *press* rather than by startup or by a pane: the
         // gear asks the machine for its monospaced families, and the picker is
@@ -50896,6 +50925,48 @@ impl<B: Backend> FolioApp<B> {
         })
     }
 
+    /// **The Connectors page's answers adopted** (0.5.0 T-05-CONNECTOR-ACCOUNTS): every queued
+    /// answer into the records and the rows, `settings.json` written when a record came or went,
+    /// the form that asked for an added account closed, and every window redrawn. Reads nothing
+    /// of the machine: the answers are the workers'.
+    fn answer_connectors(&mut self) -> Result<()> {
+        let Some(app) = self.app.as_mut() else {
+            return Ok(());
+        };
+        let Some(door) = connector_accounts::connector_door() else {
+            return Ok(());
+        };
+        let mut settings = app.settings_store.loaded().clone();
+        let mut adopted = connector_accounts::Adopted::default();
+        for answer in door.take_answers() {
+            let one = connector_accounts::adopt_connector_answer(
+                &mut settings.connectors,
+                &mut app.connector_rows,
+                answer,
+            );
+            adopted.records_changed |= one.records_changed;
+            adopted.added |= one.added;
+        }
+        if adopted.records_changed {
+            app.settings_store.store(settings);
+        }
+        let asked_by = if adopted.added {
+            app.connector_add_asked_by.take()
+        } else {
+            None
+        };
+        self.for_each_window(|runtime| {
+            if asked_by == Some(runtime.window_id()) {
+                runtime.window.settings.close_mail_form();
+            }
+            if runtime.refresh_chrome() {
+                runtime.present_chrome_change()
+            } else {
+                Ok(())
+            }
+        })
+    }
+
     /// **The restart registration asked again when the sign-in row moved across this copy's
     /// `On`** (0.4.10 plan row 22a, R10): its flags are `start_at_sign_in::restart_flags_for`'s
     /// at each registration, and the row's first answer lands after the first window's. Through
@@ -54129,6 +54200,9 @@ impl ApplicationHandler<AppEvent> for FolioApp {
             // **A press of the sign-in switch, answered by its worker** (row 22a): the row, the
             // card on the window that pressed, every window redrawn.
             AppEvent::SignInPressed => self.answer_sign_in_press(event_loop),
+            // **The Connectors page's errands, answered by their workers** (0.5.0
+            // T-05-CONNECTOR-ACCOUNTS): the records, `settings.json`, every window redrawn.
+            AppEvent::ConnectorAnswered => self.answer_connectors(),
             // **The one place the family list moves onto the screen.** The walk
             // finished on a worker and left its answer in `settings`' mailbox;
             // this is between two frames, which is the whole reason the worker

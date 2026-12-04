@@ -2407,3 +2407,100 @@ fn a_composition_that_stays_on_its_field_survives_every_pass() {
         "and its commit is the field's own"
     );
 }
+
+// ── 0.5.0 T-05-CONNECTOR-ACCOUNTS: the mail form's password ───────────────────────────────────
+
+/// RED (plant a) — **the mail form's password is drawn as bullets and reaches neither the
+/// settings file nor a drawn label**, and `Add` with the address empty refuses on the address row
+/// and writes nothing.
+///
+/// MUTATION: draw the password field's text instead of its bullets — a label carries it.
+#[test]
+fn the_mail_forms_password_is_bullets_and_reaches_no_file() {
+    use crate::settings::{SettingsRow, SettingsTarget};
+    const PASSWORD: &str = "zqxw plnt pass word";
+    let mut folio = HeadlessFolio::with_tabs(
+        "mail-form-password",
+        vec![tab_holding(leaf_saying("PS> "))],
+        0,
+    );
+    folio
+        .runtime()
+        .open_settings_on_row(SettingsRow::MailAccounts)
+        .expect("the dialog opens on the row");
+    folio
+        .runtime()
+        .apply_settings_choice(SettingsTarget::Link(SettingsRow::MailAccounts))
+        .expect("the door opens the form");
+    assert!(
+        folio.window.settings.mail_form().is_some(),
+        "the form is up"
+    );
+    let password = SettingsTarget::Field(SettingsRow::MailPassword);
+    folio.runtime().window.settings.press(password);
+    let mut runtime = folio.runtime();
+    runtime
+        .ime_input(Ime::Enabled)
+        .expect("a start is answered");
+    runtime
+        .ime_input(Ime::Commit(PASSWORD.to_owned()))
+        .expect("a commit is answered");
+    runtime
+        .ime_input(Ime::Disabled)
+        .expect("an end is answered");
+    assert_eq!(
+        field_text(&folio, password).0,
+        PASSWORD,
+        "the field holds it"
+    );
+    paint_and_turn(&mut folio.runtime(), Instant::now());
+    let labels: Vec<String> = folio
+        .runtime()
+        .window
+        .renderer
+        .overlay
+        .0
+        .iter()
+        .flat_map(|layer| layer.labels.iter())
+        .map(|label| label.text.clone())
+        .collect();
+    assert!(
+        labels
+            .iter()
+            .any(|text| text == &crate::text_field::MASK_BULLET.to_string().repeat(19)),
+        "the field draws one bullet per character: {labels:?}"
+    );
+    assert!(
+        labels.iter().all(|text| !text.contains("plnt")),
+        "no label carries the password: {labels:?}"
+    );
+
+    folio
+        .runtime()
+        .apply_settings_choice(SettingsTarget::MailAdd)
+        .expect("the press is answered");
+    let values = folio.runtime().settings_values();
+    assert_eq!(
+        values.connectors.form.and_then(|form| form.refusal),
+        Some(crate::connector_accounts::DraftRefusal::Missing(
+            crate::connector_accounts::MailField::Address
+        ))
+    );
+    assert_eq!(
+        SettingsRow::MailAddress.description(&values),
+        crate::i18n::Text::MailRefusalMissing.text()
+    );
+    let stored = folio.runtime().app.settings_store.loaded().clone();
+    assert!(stored.connectors.mail.is_empty(), "nothing is written");
+    let written = serde_json::to_string(&stored).expect("settings serialise");
+    assert!(
+        !written.contains("plnt"),
+        "the password is in the settings: {written}"
+    );
+    assert!(!format!("{values:?}").contains("plnt"));
+    assert!(!format!("{:?}", folio.window.settings).contains("plnt"));
+
+    // Esc takes the form, and the password with it.
+    assert!(folio.runtime().window.settings.close_one_layer());
+    assert!(folio.window.settings.mail_form().is_none());
+}

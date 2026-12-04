@@ -42,7 +42,10 @@
 //! and whether the first put-away has been told here (`first_hide_toast`, 0.4.10
 //! plan row 87, part 87d).
 //! Another machine's answer to any of them is not a fact about this one, so they
-//! are kept as they stand. A row this platform
+//! are kept as they stand. So are the connectors' accounts (`connectors`, 0.5.0
+//! T-05-CONNECTOR-ACCOUNTS): each is one half of a pair whose other half, its app
+//! password, is in this machine's secret store, and an account brought without
+//! its password could not log in. A row this platform
 //! does not have — `Acrylic` on a Mac, `Option key sends Alt` on Windows — is
 //! stored as it came, so the file still says it for the machine it belongs to,
 //! and named, because nothing on this screen will show it.
@@ -319,6 +322,9 @@ pub(crate) fn plan_settings(
         first_run_card: _,
         web_pages_used: _,
         first_hide_toast: _,
+        // The accounts are this machine's, beside their passwords in its secret store — see the
+        // module header.
+        connectors: _,
         launch_opens,
         option_sends_alt,
         multiline_paste_ask,
@@ -934,6 +940,39 @@ mod tests {
                 "this machine's receipt stands"
             );
         }
+    }
+
+    /// RED (0.5.0 T-05-CONNECTOR-ACCOUNTS) — **an import moves no connector account**: an
+    /// account is one half of a pair whose app password is in this machine's secret store.
+    #[test]
+    fn an_import_moves_no_connector_account() {
+        let current = SettingsV1::default();
+        let mut imported = SettingsV1::default();
+        imported.connectors.minted = 1;
+        imported.connectors.mail.push(bt_persist::MailAccountV1 {
+            id: "m1".to_owned(),
+            generation: 1,
+            name: "Work".to_owned(),
+            address: "someone@example.com".to_owned(),
+            login: "someone@example.com".to_owned(),
+            imap: bt_persist::MailServerV1 {
+                host: "imap.example.com".to_owned(),
+                port: 993,
+                security: bt_persist::MailSecurityV1::Implicit,
+            },
+            smtp: bt_persist::MailServerV1 {
+                host: "smtp.example.com".to_owned(),
+                port: 587,
+                security: bt_persist::MailSecurityV1::StartTls,
+            },
+        });
+        let plan = plan_settings(&current, &imported, bt_platform::HostPlatform::Windows);
+        assert!(
+            plan.apply.is_empty() && plan.elsewhere.is_empty(),
+            "nothing to put in force: {:?} {:?}",
+            plan.apply,
+            plan.elsewhere
+        );
     }
 
     /// RED (0.4.4 ticket 05) — **an import of an export of this very state

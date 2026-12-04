@@ -14,10 +14,10 @@ use crate::window_seam::prelude::*;
 use crate::{
     Announce, ApplicationChange, FilePick, RAIL_TRANSITION, RevealTween, Runtime,
     adopt_stored_schemes, agent_hooks_step, attention_copilot, attention_wire, block_max_height_px,
-    cardhint, carry_pass, context_menu, explorer_menu, handoff_lane, hang_watch, i18n,
-    install_minimum_contrast, marks, preview, profiles, programs_lane, psreadline, rail_state_for,
-    schemes, seats, settings, shell_integration, shortcuts, start_at_sign_in, text_field, toast,
-    update, update_card,
+    cardhint, carry_pass, connector_accounts, context_menu, explorer_menu, handoff_lane,
+    hang_watch, i18n, install_minimum_contrast, marks, preview, profiles, programs_lane,
+    psreadline, rail_state_for, schemes, seats, settings, shell_integration, shortcuts,
+    start_at_sign_in, text_field, toast, update, update_card,
 };
 use anyhow::Result;
 use bt_persist::ThemeModeV1;
@@ -205,6 +205,7 @@ impl<B: Backend> Runtime<'_, B> {
             self.copy_policy_command()?;
         }
         self.apply_editor_choice(target)?;
+        self.apply_connector_choice(target);
         if let Some(mode) = settings::theme_requested(target) {
             self.apply_theme_mode(mode)?;
         }
@@ -750,7 +751,18 @@ impl<B: Backend> Runtime<'_, B> {
             // lives for one visit, and a fact about who installed this copy.
             | Row::Uninstall
             | Row::UninstallData
-            | Row::UninstallBy => {}
+            | Row::UninstallBy
+            // And the Connectors page's (0.5.0 T-05-CONNECTOR-ACCOUNTS): a door, and the add
+            // form's rows, which hold what is being typed and not a preference.
+            | Row::MailAccounts
+            | Row::MailName
+            | Row::MailAddress
+            | Row::MailLogin
+            | Row::MailIncoming
+            | Row::MailIncomingTls
+            | Row::MailOutgoing
+            | Row::MailOutgoingTls
+            | Row::MailPassword => {}
         }
         Ok(())
     }
@@ -787,6 +799,161 @@ impl<B: Backend> Runtime<'_, B> {
     /// half works. Every arm that changes the table goes through
     /// [`Self::store_profiles`], the one door the file, the programs probe and
     /// the window's measurements move through together.
+    /// **A press on the Connectors page** (0.5.0 T-05-CONNECTOR-ACCOUNTS): the form opened and
+    /// closed, a TLS chosen, and the three errands begun — an add, a test, a removal. Each errand's
+    /// answer comes back on the loop (`AppEvent::ConnectorAnswered`); nothing here waits.
+    fn apply_connector_choice(&mut self, target: settings::SettingsTarget) {
+        use settings::{SettingsRow as Row, SettingsTarget as Target};
+        match target {
+            Target::Link(Row::MailAccounts) => {
+                self.app.connector_rows.keep_refused = false;
+                self.window.settings.open_mail_form();
+                self.window.settings_scroll = 0.0;
+            }
+            Target::MailBack => {
+                self.window.settings.close_mail_form();
+                self.window.settings_scroll = 0.0;
+            }
+            Target::Choice(row @ (Row::MailIncomingTls | Row::MailOutgoingTls), index) => {
+                if let (Some(form), Some(security)) = (
+                    self.window.settings.mail_form_mut(),
+                    settings::MAIL_SECURITY_OPTIONS.get(index).copied(),
+                ) {
+                    if row == Row::MailIncomingTls {
+                        form.incoming_security = security;
+                    } else {
+                        form.outgoing_security = security;
+                    }
+                }
+            }
+            Target::MailAdd => self.add_mail_account(),
+            Target::MailTest(index) => self.test_mail_account(index),
+            Target::MailRemove(index) => self.remove_mail_account(index),
+            _ => {}
+        }
+    }
+
+    /// **`Add`**: the form made into a record, or the first field that refuses said on its row;
+    /// then the password moved out of its field and kept, and the record written only when the
+    /// store has answered (`connector_accounts::ConnectorDoor::begin_keep`). One add at a time,
+    /// so two never take one number.
+    fn add_mail_account(&mut self) {
+        if self.app.connector_rows.keeping {
+            return;
+        }
+        let number =
+            connector_accounts::next_account_number(&self.app.settings_store.loaded().connectors);
+        let window = self.window_id();
+        let Some(form) = self.window.settings.mail_form_mut() else {
+            return;
+        };
+        let record = match form.draft(number) {
+            Ok(record) => record,
+            Err(refusal) => {
+                form.refusal = Some(refusal);
+                return;
+            }
+        };
+        form.refusal = None;
+        let Some(door) = connector_accounts::connector_door() else {
+            return;
+        };
+        let password = form.take_password();
+        let started = door.begin_keep(record, password).is_ok();
+        let rows = &mut self.app.connector_rows;
+        rows.keeping = started;
+        rows.keep_refused = !started;
+        self.app.connector_add_asked_by = started.then_some(window);
+    }
+
+    /// **`Test`** on the account at `index`: its two servers logged in to on a worker, the row
+    /// saying `Testing…` until the word comes back.
+    fn test_mail_account(&mut self, index: usize) {
+        let Some(door) = connector_accounts::connector_door() else {
+            return;
+        };
+        let Some(record) = self
+            .app
+            .settings_store
+            .loaded()
+            .connectors
+            .mail
+            .get(index)
+            .cloned()
+        else {
+            return;
+        };
+        let rows = &mut self.app.connector_rows;
+        if rows.notes.get(&record.id).is_some_and(|note| note.is_out()) {
+            return;
+        }
+        if door.begin_test(&record).is_ok() {
+            rows.notes
+                .insert(record.id, connector_accounts::AccountNote::Testing);
+        }
+    }
+
+    /// **`Remove`** on the account at `index`: its password deleted on a worker, and the record
+    /// taken only when the delete has answered; a refused start leaves the record and says so.
+    fn remove_mail_account(&mut self, index: usize) {
+        let Some(door) = connector_accounts::connector_door() else {
+            return;
+        };
+        let Some(record) = self
+            .app
+            .settings_store
+            .loaded()
+            .connectors
+            .mail
+            .get(index)
+            .cloned()
+        else {
+            return;
+        };
+        let rows = &mut self.app.connector_rows;
+        if rows.notes.get(&record.id).is_some_and(|note| note.is_out()) {
+            return;
+        }
+        let note = if door.begin_remove(&record).is_ok() {
+            connector_accounts::AccountNote::Removing
+        } else {
+            connector_accounts::AccountNote::NotRemoved
+        };
+        rows.notes.insert(record.id, note);
+    }
+
+    /// **What the Connectors page shows**: each account's name, its address with its note after
+    /// it, and whether an errand of its is out; and the form's facts while the form is up.
+    fn connectors_page(&self) -> settings::ConnectorsPage {
+        let rows = &self.app.connector_rows;
+        settings::ConnectorsPage {
+            accounts: self
+                .app
+                .settings_store
+                .loaded()
+                .connectors
+                .mail
+                .iter()
+                .map(|record| {
+                    let note = rows.notes.get(&record.id).copied();
+                    settings::MailAccountLine {
+                        name: record.name.clone(),
+                        detail: note.map_or_else(
+                            || record.address.clone(),
+                            |note| format!("{} \u{b7} {}", record.address, note.text()),
+                        ),
+                        busy: note.is_some_and(connector_accounts::AccountNote::is_out),
+                    }
+                })
+                .collect(),
+            form: self
+                .window
+                .settings
+                .mail_form()
+                .map(|form| form.facts(rows.keeping, rows.keep_refused)),
+        }
+    }
+
     fn apply_editor_choice(&mut self, target: settings::SettingsTarget) -> Result<()> {
         let editor_index = self.window.settings.editor().map(|editor| editor.index);
         match target {
@@ -1106,6 +1273,23 @@ impl<B: Backend> Runtime<'_, B> {
             self.apply_quake_command(command)?;
             if self.refresh_chrome() {
                 self.present_chrome_change()?;
+            }
+            return Ok(());
+        }
+        // **The mail form writes nothing as it is typed into** (0.5.0 T-05-CONNECTOR-ACCOUNTS):
+        // its record is written when the store has kept the password. What a keystroke changes
+        // is the row's sentence: a field that was refused is being answered, and a password
+        // being typed again is a new one.
+        if let Some(form) = self.window.settings.mail_form_mut()
+            && form.field_of(target).is_some()
+        {
+            if form.refusal.is_some_and(|refusal| {
+                target == settings::SettingsTarget::Field(settings::refused_row(refusal))
+            }) {
+                form.refusal = None;
+            }
+            if target == settings::SettingsTarget::Field(settings::SettingsRow::MailPassword) {
+                self.app.connector_rows.keep_refused = false;
             }
             return Ok(());
         }
@@ -2802,6 +2986,7 @@ impl<B: Backend> Runtime<'_, B> {
             acrylic_available: self.app.acrylic_available,
             translucency_available: self.window.translucency_available,
             scheme_in_force_is_user_file: self.scheme_in_force().is_some(),
+            connectors: self.connectors_page(),
         }
     }
 
