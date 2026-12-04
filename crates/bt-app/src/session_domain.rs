@@ -251,7 +251,9 @@ impl ShellSession {
 /// A caller that needs to change one asks for the operation by its name below; there is no
 /// mutable accessor.
 impl ShellSession {
-    /// The terminal model, [`DualPlaneSession`], for reading.
+    /// The terminal model, [`DualPlaneSession`], for reading. Nothing reached through it writes:
+    /// the protocol replies are drained with `&mut` ([`DualPlaneSession::take_pty_writes`]), which
+    /// only the façade's own drain holds.
     pub(crate) fn terminal_model(&self) -> &DualPlaneSession {
         &self.session
     }

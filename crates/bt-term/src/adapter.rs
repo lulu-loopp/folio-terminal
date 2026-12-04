@@ -1994,7 +1994,11 @@ impl TerminalAdapter {
     ///
     /// Colour queries are resolved here rather than where they were heard, and
     /// in the order they were asked - see [`PendingReply`].
-    pub fn take_pty_writes(&self) -> Vec<Vec<u8>> {
+    ///
+    /// **A drain takes `&mut self`**, though the queue sits behind a lock the listener shares:
+    /// a reply taken is a reply the child never gets, so only the adapter's owner may take it, and
+    /// a shared reference to the terminal (a read lent to a renderer, a search, a test) cannot.
+    pub fn take_pty_writes(&mut self) -> Vec<Vec<u8>> {
         let pending = std::mem::take(
             &mut *self
                 .listener
@@ -2009,7 +2013,7 @@ impl TerminalAdapter {
             .collect()
     }
 
-    fn drain_adapter_events(&self) -> Vec<AdapterEvent> {
+    fn drain_adapter_events(&mut self) -> Vec<AdapterEvent> {
         std::mem::take(
             &mut *self
                 .listener

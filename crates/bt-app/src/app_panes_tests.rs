@@ -1081,7 +1081,7 @@ fn a_drag_that_ends_where_the_child_already_is_settles_without_telling_it() {
         leaf.session.terminal_model().shell_input_region_open(),
         "the fixture has to leave a prompt open, or the silence proves nothing"
     );
-    let _ = leaf.session.terminal_model().take_pty_writes();
+    let _ = leaf.session.terminal_for_test().take_pty_writes();
     let physical = PhysicalSize::new(400, 96);
     let step = |leaf: &mut TerminalPane, grid, at| {
         leaf.session
@@ -1168,7 +1168,7 @@ fn a_drag_that_ends_where_the_child_already_is_settles_without_telling_it() {
         "conhost never reflowed, so PSReadLine's anchor is right and owes no repair"
     );
     assert_eq!(
-        leaf.session.terminal_model().take_pty_writes(),
+        leaf.session.terminal_for_test().take_pty_writes(),
         Vec::<Vec<u8>>::new(),
         "not one private byte is written to a shell that was told nothing"
     );
@@ -1338,7 +1338,7 @@ fn every_gesture_that_lands_back_on_the_childs_grid_settles_whatever_moved_it() 
                 .terminal_for_test()
                 .feed_at(b"\x1b]133;A\x07PS> \x1b]133;B\x07", start)
                 .unwrap();
-            let _ = leaf.session.terminal_model().take_pty_writes();
+            let _ = leaf.session.terminal_for_test().take_pty_writes();
 
             // The pane and its child both start settled at the same grid.
             leaf.session
@@ -1444,7 +1444,7 @@ fn every_gesture_that_lands_back_on_the_childs_grid_settles_whatever_moved_it() 
                 "{gesture}: conhost never reflowed, so no anchor repair is owed"
             );
             assert_eq!(
-                leaf.session.terminal_model().take_pty_writes(),
+                leaf.session.terminal_for_test().take_pty_writes(),
                 Vec::<Vec<u8>>::new(),
                 "{gesture}: and not one byte reaches a shell that was told nothing"
             );

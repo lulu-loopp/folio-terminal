@@ -2959,22 +2959,39 @@ fn the_session_facade_holds_no_view_binding() {
     );
 }
 
-/// The session's parts whose `&self` methods write (A15 fix round): `PtySession` writes, resizes,
-/// clears and drains its pseudoconsole through `&self`; `PaneBirth` and `PasteHold` hold bytes in
-/// a `RefCell`; `LeafWake` rebinds under a lock; a `PtyTarget` is a shared reference to one of the
-/// first three; `ShellLife` carries the pseudoconsole and the birth. A shared reference to any of
-/// them is a write, so the façade lends none.
-const PARTS_THAT_WRITE_THROUGH_SHARED: [&str; 6] = [
+/// The session's parts that could write through a shared reference (A15 fix rounds): each is one
+/// while a write of [`SHARED_PART_WRITES`] it owns takes `&self`, or while it lends such a part
+/// ([`PARTS_LENT_INSIDE`]). `PtySession` writes, resizes, clears and drains its pseudoconsole
+/// through `&self`; `PaneBirth` and `PasteHold` hold bytes in a `RefCell`; `LeafWake` rebinds
+/// under a lock; a `PtyTarget` is a shared reference to the first three; `ShellLife` carries the
+/// pseudoconsole and the birth; `DualPlaneSession` lends its `TerminalAdapter` (`terminal()`),
+/// whose protocol replies wait in a queue behind a lock. A shared reference to one that writes
+/// through it is a write, so the façade lends none — and a part whose writes all take `&mut self`
+/// (the terminal model, since its reply drain does) may be lent for reading.
+const PARTS_THAT_WRITE_THROUGH_SHARED: [&str; 8] = [
+    "DualPlaneSession",
     "LeafWake",
     "PaneBirth",
     "PasteHold",
     "PtySession",
     "PtyTarget",
     "ShellLife",
+    "TerminalAdapter",
 ];
 
-/// Those `&self` writes, keyed as the call graph keys them.
-const SHARED_PART_WRITES: [&str; 12] = [
+/// The parts above that hold or lend another: a shared reference to the holder reaches the held
+/// part's writes.
+const PARTS_LENT_INSIDE: [(&str, &[&str]); 3] = [
+    ("DualPlaneSession", &["TerminalAdapter"]),
+    ("PtyTarget", &["PaneBirth", "PasteHold", "PtySession"]),
+    ("ShellLife", &["PaneBirth", "PtySession"]),
+];
+
+/// The parts' writes, keyed as the call graph keys them: what they do to the part is a write
+/// whatever the receiver, and whether that receiver is `&self` decides which parts may be lent.
+const SHARED_PART_WRITES: [&str; 14] = [
+    "bt-term crate::session::DualPlaneSession::take_pty_writes",
+    "bt-term crate::adapter::TerminalAdapter::take_pty_writes",
     "bt-pty crate::PtySession::clear_host_buffer",
     "bt-pty crate::PtySession::read_output",
     "bt-pty crate::PtySession::read_output_slice",
@@ -3059,9 +3076,12 @@ fn callers_counting_every_candidate(callers: &Callers, callee: &str) -> BTreeSet
 ///
 /// MUTATION: plant P6 of T-05-13 (lend `shell_life()` to the product again, and resize the
 /// pseudoconsole through it from `Runtime::clear_pane_screen`), and the lend is named here and the
-/// write in `every_write_through_a_shared_part_is_the_facades`.
+/// write in `every_write_through_a_shared_part_is_the_facades`. Plant P7 (the reply drain takes
+/// `&self` again and `Runtime::clear_pane_screen` drains the replies through `terminal_model()`):
+/// `terminal_model`'s `DualPlaneSession` is named here, and the drain's caller there.
 #[test]
 fn the_session_facade_lends_no_part_that_writes_through_a_shared_reference() {
+    let writing = parts_writing_through_a_shared_reference();
     let index = Index::of_package("bt-app");
     let mut lends: Vec<String> = Vec::new();
     let mut methods = 0;
@@ -3087,7 +3107,7 @@ fn the_session_facade_lends_no_part_that_writes_through_a_shared_reference() {
         let named: BTreeSet<&str> = returned
             .split(|c: char| !(c.is_alphanumeric() || c == '_'))
             .collect();
-        for part in PARTS_THAT_WRITE_THROUGH_SHARED {
+        for part in &writing {
             if named.contains(part) {
                 lends.push(format!("ShellSession::{} returns {part}", item.name()));
             }
@@ -3099,6 +3119,68 @@ fn the_session_facade_lends_no_part_that_writes_through_a_shared_reference() {
         "a façade method lends a part that writes through a shared reference:\n{}",
         lends.join("\n")
     );
+}
+
+/// The parts of [`PARTS_THAT_WRITE_THROUGH_SHARED`] that write through a shared reference today:
+/// the owner of a write of [`SHARED_PART_WRITES`] whose declaration takes `&self`, and every part
+/// that lends one of those ([`PARTS_LENT_INSIDE`]), to a fixed point. Each write's receiver is
+/// read from its package's own declaration, so a drain turned back to `&self` brings its part, and
+/// every part that lends it, back into the guard.
+fn parts_writing_through_a_shared_reference() -> BTreeSet<&'static str> {
+    let mut writing: BTreeSet<&'static str> = BTreeSet::new();
+    for write in SHARED_PART_WRITES {
+        let (package, path) = write.split_once(' ').expect("a package and a path");
+        let mut segments = path.rsplit("::");
+        let (name, owner) = (
+            segments.next().expect("a name"),
+            segments.next().expect("an owner"),
+        );
+        assert!(
+            PARTS_THAT_WRITE_THROUGH_SHARED.contains(&owner),
+            "`{write}`'s owner is a listed part"
+        );
+        let index = Index::of_package(package);
+        let receivers: Vec<&str> = index
+            .items()
+            .iter()
+            .filter(|item| item.name() == name && item.type_owner() == Some(owner))
+            .map(|item| receiver_of(index.text(item.declaration()), name))
+            .collect();
+        assert!(
+            !receivers.is_empty() && receivers.iter().all(|receiver| !receiver.is_empty()),
+            "`{write}` is a method its package declares, and its receiver is read"
+        );
+        if receivers.contains(&"&self") {
+            writing.insert(owner);
+        }
+    }
+    loop {
+        let before = writing.len();
+        for (holder, held) in PARTS_LENT_INSIDE {
+            if held.iter().any(|part| writing.contains(part)) {
+                writing.insert(holder);
+            }
+        }
+        if writing.len() == before {
+            return writing;
+        }
+    }
+}
+
+/// A method's receiver as written: `&self`, `&mut self`, `self`, or nothing for a function that
+/// takes none.
+fn receiver_of<'a>(declaration: &'a str, name: &str) -> &'a str {
+    let Some(at) = declaration.find(&format!("fn {name}")) else {
+        return "";
+    };
+    let Some(open) = declaration[at..].find('(').map(|offset| at + offset + 1) else {
+        return "";
+    };
+    let parameters = declaration[open..].trim_start();
+    ["&mut self", "&self", "mut self", "self"]
+        .into_iter()
+        .find(|receiver| parameters.starts_with(receiver))
+        .map_or("", |receiver| &parameters[..receiver.len()])
 }
 
 /// What a function's declaration returns: the text after the parameter list's closing parenthesis,
@@ -3140,7 +3222,8 @@ fn returned_type<'a>(declaration: &'a str, name: &str) -> &'a str {
 /// own bytes go straight to the shell, so `pop_front`/`push_front` are not in the list.
 ///
 /// MUTATION: plant P6 of T-05-13 (`Runtime::clear_pane_screen` resizes the pseudoconsole through a
-/// lent `shell_life()`), and `PtySession::resize`'s new caller is named.
+/// lent `shell_life()`), and `PtySession::resize`'s new caller is named; plant P7 (it drains the
+/// protocol replies through `terminal_model()`), and `DualPlaneSession::take_pty_writes`'s.
 #[test]
 fn every_write_through_a_shared_part_is_the_facades() {
     let callers = bt_app_callers();
