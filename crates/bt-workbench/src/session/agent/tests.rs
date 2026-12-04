@@ -957,6 +957,43 @@ fn a_left_and_a_later_start_in_one_hearing_reach_what_separate_hearings_reach() 
     assert_eq!(record_id(&registry, ambiguous), None);
 }
 
+/// **Review T-05-05B, second pass** — a `Left` folded into the log's checkpoint does not take
+/// the events after it along: `Start(A)`, `Left(A)`, a clearly later `Start(B)`, then more
+/// than [`LOG_BOUND`] ends naming conversations nobody started, leave run 2 recording `B` —
+/// heard in one wake, and released together from the held queue.
+///
+/// MUTATION: compact past the checkpoint's `Left` in `RunSlot::compact_to_bound` — `B` is
+/// folded into the ended run's checkpoint, no second run opens, and both roads go red.
+#[test]
+fn a_start_after_a_left_survives_a_batch_longer_than_the_log() {
+    let lines = || {
+        let mut lines = vec![start("A", 1), left("A", 10), start("B", 20)];
+        lines.extend((0..LOG_BOUND as u64).map(|i| moved(&format!("X{i}"), 30 + i)));
+        lines
+    };
+    let mut registry = registry();
+
+    let batched = child(&mut registry, claude(), None);
+    hear(&mut registry, batched, lines());
+    assert_eq!(run(&registry, batched), Some(2), "one wake opens run 2");
+    assert_eq!(record_id(&registry, batched).as_deref(), Some("B"));
+
+    let shell = child(&mut registry, ChildProgram::Shell, None);
+    observe(&mut registry, shell, &[command(1, false)]);
+    let held = hear(
+        &mut registry,
+        shell,
+        lines()
+            .into_iter()
+            .map(|line| in_command(2, line))
+            .collect(),
+    );
+    assert!(held.delivered.is_empty(), "held for command 2");
+    observe(&mut registry, shell, &[command(1, true), command(2, false)]);
+    assert_eq!(run(&registry, shell), Some(2), "the release opens run 2");
+    assert_eq!(record_id(&registry, shell).as_deref(), Some("B"));
+}
+
 /// **Review T-05-05B item 4** — the two-tick rule holds for an end of a foreign conversation
 /// as for the current one: an end at its start's tick or one tick later closes nothing, two
 /// ticks later closes it; a current conversation's end follows the same three cases.

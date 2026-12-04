@@ -719,12 +719,7 @@ impl<L> AgentState<L> {
             .log
             .partition_point(|entry| (entry.sent, entry.seq) <= (sent, seq));
         slot.log.insert(at, Entry { sent, seq, event });
-        if slot.log.len() > LOG_BOUND {
-            let oldest = slot.log.remove(0);
-            slot.checkpoint.fold_entry(&oldest);
-            slot.checkpoint.prune();
-            slot.checkpoint_at = Some(oldest.sent);
-        }
+        slot.compact_to_bound();
         LinePlace::Scope(scope)
     }
 
@@ -790,6 +785,7 @@ impl<L> AgentState<L> {
                 log: after,
                 ..RunSlot::new(slot.scope)
             };
+            slot.compact_to_bound();
             return carried;
         }
         let Some(current) = slot.fold.current_span() else {
@@ -884,6 +880,21 @@ impl RunSlot {
             ended_at: None,
             fold: Fold::default(),
             seeded: None,
+        }
+    }
+
+    /// **Keep the log to [`LOG_BOUND`] events**, folding the oldest into the checkpoint — but
+    /// never past the run's end. Once the checkpoint holds a `Left`, the events after it belong
+    /// to the scope's next run, which only [`AgentState::settle`] can open; folded into this
+    /// run's checkpoint they would be read as lines after its end and lost (review T-05-05B,
+    /// second pass). So the log may exceed the bound until the hearing that brought the `Left`
+    /// settles, and the slot that carries the events after it is kept to the bound in turn.
+    fn compact_to_bound(&mut self) {
+        while self.log.len() > LOG_BOUND && self.checkpoint.left.is_none() {
+            let oldest = self.log.remove(0);
+            self.checkpoint.fold_entry(&oldest);
+            self.checkpoint.prune();
+            self.checkpoint_at = Some(oldest.sent);
         }
     }
 
