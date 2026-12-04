@@ -156,7 +156,8 @@ impl Place {
         for entry in fs::read_dir(&self.folder).map_err(|error| refused(&error, &self.folder))? {
             let entry = entry.map_err(|error| refused(&error, &self.folder))?;
             let path = entry.path();
-            let metadata = fs::symlink_metadata(&path).map_err(|error| refused(&error, &path))?;
+            let metadata: fs::Metadata =
+                fs::symlink_metadata(&path).map_err(|error| refused(&error, &path))?;
             let file = metadata.is_file() && !crate::cleanup::is_link(&metadata);
             entries.push((entry.file_name().to_string_lossy().into_owned(), path, file));
         }
