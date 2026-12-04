@@ -4902,7 +4902,7 @@ fn sandbox_login_keychain(path: &Path) {
             .collect()
     };
     let security = |args: &[&std::ffi::OsStr]| {
-        let output = std::process::Command::new("/usr/bin/security")
+        let output = bt_platform::quiet_command("/usr/bin/security")
             .args(args)
             .output()
             .unwrap();
@@ -5046,7 +5046,7 @@ fn the_cleanup_door_the_package_managers_run_takes_every_secret() {
     }
     #[cfg(target_os = "macos")]
     {
-        let deleted = std::process::Command::new("/usr/bin/security")
+        let deleted = bt_platform::quiet_command("/usr/bin/security")
             .arg("delete-keychain")
             .arg(&keychain)
             .output()

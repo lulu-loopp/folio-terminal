@@ -750,7 +750,7 @@ fn a_copy_elsewhere_reads_what_another_copy_stored() {
     #[cfg(target_os = "macos")]
     let rebuilt_read = {
         let rebuilt = copy_of_this_binary(&folder.join("rebuilt"));
-        let signed = std::process::Command::new("/usr/bin/codesign")
+        let signed = crate::quiet_command("/usr/bin/codesign")
             .args(["--force", "--sign", "-", "--identifier"])
             .arg("io.github.lulu-loopp.folio.secret-store-test.rebuilt")
             .arg(&rebuilt)
@@ -796,7 +796,7 @@ fn the_recovery_command_removes_every_item() {
     // unlocked and the command names it, so nothing asks.
     let mut runs = 0;
     loop {
-        let status = std::process::Command::new("/usr/bin/security")
+        let status = crate::quiet_command("/usr/bin/security")
             .args(["delete-generic-password", "-s", KEYCHAIN_SERVICE])
             .arg(&path)
             .stdout(std::process::Stdio::null())
