@@ -6499,6 +6499,12 @@ crates/bt-app/src/storage_watch.rs	bt-app crate::storage_watch::lock	Ambiguous	u
 crates/bt-app/src/tab_activity.rs	bt-app crate::tab_activity::FileActivity::witnesses	Ambiguous	collect	1	2026-12-03: T-05-RECENT-MODEL (0.5.0 tickets row 8); Iterator::collect of an entry's two witnesses into a Vec; in-memory, no wait
 crates/bt-app/src/tab_activity.rs	bt-app crate::tab_activity::FileActivity::witnesses	Ambiguous	flatten	1	2026-12-03: T-05-RECENT-MODEL (0.5.0 tickets row 8); Iterator::flatten over an entry's two optional witnesses; in-memory, no wait
 crates/bt-app/src/tab_activity.rs	bt-app crate::tab_activity::TabActivity::activity_entries	Ambiguous	collect	1	2026-12-03: T-05-RECENT-MODEL (0.5.0 tickets row 8); Iterator::collect of the pinned entries chained before the rest; in-memory, no wait
+crates/bt-app/src/tab_activity.rs	bt-app crate::tab_activity::activity_key_on	Ambiguous	chars	1	2026-12-03: T-05-RECENT-MODEL fix round (0.5.0 tickets row 8); str::chars over the name being keyed; pure, in-memory, no wait
+crates/bt-app/src/tab_activity.rs	bt-app crate::tab_activity::activity_key_on	Ambiguous	collect	1	2026-12-03: T-05-RECENT-MODEL fix round (0.5.0 tickets row 8); Iterator::collect of the folded characters into the key; pure, in-memory, no wait
+crates/bt-app/src/tab_activity.rs	bt-app crate::tab_activity::activity_key_on	Ambiguous	map	1	2026-12-03: T-05-RECENT-MODEL fix round (0.5.0 tickets row 8); Iterator::map folding each character; pure, in-memory, no wait
+crates/bt-app/src/tab_activity.rs	bt-app crate::tab_activity::activity_key_on	Ambiguous	next	2	2026-12-03: T-05-RECENT-MODEL fix round (0.5.0 tickets row 8); Iterator::next taking at most two characters of one character's upper case; pure, in-memory, no wait
+crates/bt-app/src/tab_activity.rs	bt-app crate::tab_activity::activity_key_on	Ambiguous	to_owned	1	2026-12-03: T-05-RECENT-MODEL fix round (0.5.0 tickets row 8); OsStr::to_owned of a Unix name, which is its own key; pure, in-memory, no wait
+crates/bt-app/src/tab_activity.rs	bt-app crate::tab_activity::activity_key_on	Ambiguous	to_uppercase	1	2026-12-03: T-05-RECENT-MODEL fix round (0.5.0 tickets row 8); char::to_uppercase, the case fold of one character; pure, in-memory, no wait
 crates/bt-app/src/table_merge.rs	bt-app crate::table_merge::MergePass::replaced	Ambiguous	then	1	
 crates/bt-app/src/taskbar_lane.rs	bt-app crate::taskbar_lane::TaskbarLane::ask	Ambiguous	unwrap_or_else	1	
 crates/bt-app/src/taskbar_lane.rs	bt-app crate::taskbar_lane::TaskbarLane::last_request	Ambiguous	unwrap_or_else	1	

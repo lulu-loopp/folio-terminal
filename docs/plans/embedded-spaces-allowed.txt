@@ -50,7 +50,7 @@ crates/bt-app/src/i18n.rs:8880 the command-line usage text: option descriptions 
 crates/bt-app/src/i18n.rs:8897 the command-line usage text: option descriptions aligned in one column
 crates/bt-app/src/install_channel.rs:1440 a Scoop manifest sample: JSON indentation after an escaped line break
 crates/bt-app/src/install_channel.rs:1896 the Homebrew cask's own key alignment, as the cask writes it
-crates/bt-app/src/runtime/math.rs:3197 the chrome dump's tag column: `quad` padded to the width of the other tags
+crates/bt-app/src/runtime/math.rs:3200 the chrome dump's tag column: `quad` padded to the width of the other tags
 crates/bt-app/src/main.rs:42621 code sample: the indentation after an escaped line break is the sample's own
 crates/bt-app/src/main.rs:45235 code sample: the indentation after an escaped line break is the sample's own
 crates/bt-app/src/main.rs:45733 code sample: the indentation after an escaped line break is the sample's own
@@ -69,7 +69,7 @@ crates/bt-app/src/preview.rs:13196 tab expansion's expected columns
 crates/bt-app/src/preview.rs:18867 code sample: the indentation after an escaped line break is the sample's own
 crates/bt-app/src/preview.rs:18894 code sample: the indentation after an escaped line break is the sample's own
 crates/bt-app/src/profiles.rs:27581 the spacing between the arguments is the input under test
-crates/bt-app/src/runtime/floats.rs:4126 the chrome dump's tag column: `quad` padded to the width of the other tags
+crates/bt-app/src/runtime/floats.rs:4129 the chrome dump's tag column: `quad` padded to the width of the other tags
 crates/bt-detect/src/frame.rs:1564 terminal screen fixture: the columns are where the terminal draws them
 crates/bt-detect/src/lib.rs:4503 table fixture: each cell padded to its column
 crates/bt-detect/src/lib.rs:4508 table fixture: each cell padded to its column
