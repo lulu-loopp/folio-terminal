@@ -133,11 +133,31 @@ fn only_a_name_that_has_just_become_a_file_is_mentioned() {
     );
 
     the_window_takes_a_verdict(&mut folio, TabId(1), seat, &later, a_file(&later));
-    let first = folio.window.tabs[0].activity.clone();
     assert_eq!(
         seen(&folio.window.tabs[0]).len(),
         1,
         "found, it is mentioned"
+    );
+    // **Read, and not in front** — so a mention the re-check below wrongly made would show
+    // whatever the clock's resolution: it would make the file unread again and bring it back to
+    // the front, and neither depends on a moment moving.
+    folio.window.tabs[0]
+        .activity
+        .note_person_open(later.clone(), None, SystemTime::UNIX_EPOCH);
+    let after = std::env::temp_dir().join("之后 after.txt");
+    the_window_takes_a_verdict(&mut folio, TabId(1), seat, &after, a_file(&after));
+    let first = folio.window.tabs[0].activity.clone();
+    let order = |tab: &TabState| -> Vec<(PathBuf, bool)> {
+        tab.activity
+            .activity_entries()
+            .into_iter()
+            .map(|entry| (entry.path.clone(), entry.unread))
+            .collect()
+    };
+    assert_eq!(
+        order(&folio.window.tabs[0]),
+        [(after.clone(), true), (later.clone(), false)],
+        "the fixture's own precondition: the found file read, and behind a newer one"
     );
     // A different verdict about the same linked name (its size moved) is a re-check, not news.
     let rechecked = bt_term::PathVerdict {
@@ -146,9 +166,199 @@ fn only_a_name_that_has_just_become_a_file_is_mentioned() {
     };
     the_window_takes_a_verdict(&mut folio, TabId(1), seat, &later, rechecked);
     assert_eq!(
-        folio.window.tabs[0].activity, first,
-        "a re-check of a linked name mentions nothing"
+        order(&folio.window.tabs[0]),
+        [(after, true), (later, false)],
+        "a re-check of a linked name mentions nothing: still read, still behind"
     );
+    assert_eq!(
+        folio.window.tabs[0].activity, first,
+        "and the model is as it was"
+    );
+}
+
+/// RED (T-05-RECENT-MODEL fix round, review P2) — **a name that was a folder and is now a file is
+/// news**: the previous verdict's file status is what is compared, not whether something was there.
+#[test]
+fn a_name_that_was_a_folder_and_is_now_a_file_is_mentioned() {
+    let mut folio = HeadlessFolio::with_tabs(
+        "activity-folder-to-file",
+        vec![cross_tab(1, &["壳 shell"])],
+        0,
+    );
+    let seat = folio.window.tabs[0].seats.terminals()[0];
+    let name = std::env::temp_dir().join("变了 changed");
+    let as_a_folder = bt_term::PathVerdict {
+        directory: true,
+        ..a_file(&name)
+    };
+    the_window_takes_a_verdict(&mut folio, TabId(1), seat, &name, as_a_folder);
+    assert!(
+        seen(&folio.window.tabs[0]).is_empty(),
+        "a folder is no mention"
+    );
+    the_window_takes_a_verdict(&mut folio, TabId(1), seat, &name, a_file(&name));
+    let entries = seen(&folio.window.tabs[0]);
+    assert!(
+        matches!(
+            entries.as_slice(),
+            [(path, witnesses)] if *path == name
+                && matches!(witnesses.as_slice(), [(ActivityWitness::Mentioned, _)])
+        ),
+        "the same name, now a file, is mentioned once: {entries:?}"
+    );
+}
+
+/// A tab of a shell and a preview pane, whose activity already holds one mention, and the scratch
+/// folder its files are written in.
+fn a_tab_that_has_seen_something(tag: &str) -> (HeadlessFolio, crate::PreviewSurface, PathBuf) {
+    let (mut tab, preview_seat) = tab_with_a_preview(1, Vec::new());
+    let shell = tab.seats.terminals()[0];
+    let root = bt_testpath::temp_path(tag);
+    std::fs::create_dir_all(&root).expect("the scratch folder");
+    tab.activity
+        .note_mention(root.join("先前 before.md"), shell, SystemTime::UNIX_EPOCH);
+    let folio = HeadlessFolio::with_tabs(tag, vec![tab], 0);
+    (folio, seat_of(TabId(1), preview_seat), root)
+}
+
+/// RED (T-05-RECENT-MODEL fix round, review P2) — **a page no surface admitted is no open**: a
+/// page that is not on the disk lands the disk's refusal, and a page the pane could seat no engine
+/// for (a headless window hosts none) opens nothing; either way the tab's activity — its files,
+/// their witnesses, their read bits and their order — is exactly as it was.
+#[test]
+fn a_page_no_surface_admitted_leaves_the_activity_as_it_was() {
+    let (mut folio, surface, root) = a_tab_that_has_seen_something("activity-page-refused");
+    let before = folio.window.tabs[0].activity.clone();
+
+    let missing = root.join("不在 missing.html");
+    folio
+        .runtime()
+        .open_preview_onto(surface, missing)
+        .expect("the refusal lands on the surface");
+    assert_eq!(
+        folio.window.tabs[0].activity, before,
+        "a page refused by the disk opened nothing"
+    );
+
+    let page = root.join("页 page.html");
+    std::fs::write(&page, "<p>页</p>").expect("a page");
+    // The headless window answers the engine's seat with "no web engine": the open fails, and
+    // what it is asked here is only what it left behind.
+    let _no_seat = folio.runtime().open_preview_onto(surface, page.clone());
+    assert!(
+        folio.window.web.is_empty(),
+        "the fixture's own precondition: no engine was seated"
+    );
+    assert_eq!(
+        folio.window.tabs[0].activity, before,
+        "a page no engine took opened nothing"
+    );
+
+    // A pane that holds a seat whose engine would not come up answers the open with its card:
+    // the open is answered, and still nothing was opened.
+    let crate::PreviewSurface::Seat(leaf) = surface else {
+        unreachable!("the fixture's surface is a pane");
+    };
+    folio.window.web.insert(
+        leaf,
+        crate::webhost::WebSeat::shown_whose_engine_did_not_start(crate::webhost::WebBounds {
+            x: 0,
+            y: 0,
+            width: 200,
+            height: 200,
+        }),
+    );
+    folio
+        .runtime()
+        .open_preview_onto(surface, page)
+        .expect("the open is answered by the seat's card");
+    assert_eq!(
+        folio.window.tabs[0].activity, before,
+        "a page whose engine did not start opened nothing"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// RED (T-05-RECENT-MODEL fix round, review P2) — **a page the surface admitted is an open of the
+/// file a mention named, in one entry that the open reads**: the mention in the resolver's
+/// door-ready spelling, the page in the disk's canonical one.
+#[test]
+fn a_mentioned_page_the_surface_admits_is_one_entry_and_read() {
+    let (mut folio, surface, root) = a_tab_that_has_seen_something("activity-page-admitted");
+    let crate::PreviewSurface::Seat(leaf) = surface else {
+        unreachable!("the fixture's surface is a pane");
+    };
+    let page = root.join("说明 Page.html");
+    std::fs::write(&page, "<p>说明</p>").expect("a page");
+    let shell = folio.window.tabs[0].seats.terminals()[0];
+    let door_ready = bt_platform::resolved_for_a_door(&page).expect("the page is on the disk");
+    the_window_takes_a_verdict(&mut folio, TabId(1), shell, &page, a_file(&door_ready));
+    // The pane already holds a page seat with no engine behind it, so the engine's own birth —
+    // which a headless window cannot give — is not what is being asked.
+    folio.window.web.insert(
+        leaf,
+        crate::webhost::WebSeat::shown_without_an_engine(crate::webhost::WebBounds {
+            x: 0,
+            y: 0,
+            width: 200,
+            height: 200,
+        }),
+    );
+
+    folio
+        .runtime()
+        .open_preview_onto(surface, page)
+        .expect("the page opens on the pane");
+
+    let entries = folio.window.tabs[0].activity.activity_entries();
+    assert_eq!(
+        entries.len(),
+        2,
+        "the earlier file and the page: {entries:?}"
+    );
+    let opened = entries[0];
+    assert!(
+        opened.mentioned.is_some()
+            && matches!(opened.opened, Some(Sighting { pane: Some(pane), .. }) if pane == leaf.seat),
+        "one entry carries the mention and the open: {opened:?}"
+    );
+    assert!(!opened.unread, "and the open read it");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// RED (T-05-RECENT-MODEL fix round, review P2; PLANT `plant-05-08-P10.py`) — **a document the
+/// lane did not land is no open**: the document lane's own work can fail (here the window's frame
+/// cannot be presented again, so the lane answers with an error), and a lane that answered with
+/// an error leaves the tab's activity exactly as it was.
+#[test]
+fn a_document_the_lane_did_not_land_leaves_the_activity_as_it_was() {
+    let (mut folio, surface, root) = a_tab_that_has_seen_something("activity-document-failed");
+    let document = root.join("笔记 notes.md");
+    std::fs::write(&document, "# 笔记").expect("a document");
+    folio
+        .runtime()
+        .redraw()
+        .expect("the window presents a frame");
+    folio
+        .window
+        .last_presented_frame
+        .as_mut()
+        .expect("the window has presented a frame")
+        .cells
+        .pop();
+    let before = folio.window.tabs[0].activity.clone();
+    assert!(
+        folio
+            .runtime()
+            .open_preview_file_on(surface, document)
+            .is_err(),
+        "the fixture's own precondition: the lane answers with an error"
+    );
+    assert_eq!(
+        folio.window.tabs[0].activity, before,
+        "a document the lane did not land opened nothing"
+    );
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// RED (T-05-RECENT-MODEL) — **the person's open is recorded as opened, by the preview pane it

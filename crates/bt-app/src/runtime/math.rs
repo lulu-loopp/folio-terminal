@@ -1306,9 +1306,10 @@ impl<B: Backend> Runtime<'_, B> {
                 // **And a name that has just become a file is a mention, in the asking tab's
                 // activity** (O3a's model, T-05-RECENT-MODEL): the verdict that makes a printed
                 // name clickable is the recognition the model is told about, once, when the pane's
-                // ledger turns from "not known to be there" to "a file" — a re-check of a name
-                // already linked, or a folder, mentions nothing. Filed in the tab the answer is
-                // routed to, never the tab in front.
+                // ledger turns to "a file" from anything else — not known, absent, or a folder
+                // (the ledger's previous verdict's file status, not its existence) — so a
+                // re-check of a name already known as a file, or a folder, mentions nothing.
+                // Filed in the tab the answer is routed to, never the tab in front.
                 DecorationWorkerCompletion::VerifiedPath { path, verdict } => target_index
                     .is_some_and(|index| {
                         let mention = (verdict.exists && !verdict.directory)
@@ -1318,10 +1319,12 @@ impl<B: Backend> Runtime<'_, B> {
                         else {
                             return false;
                         };
-                        let was_a_link = session.path_is_verified(&path);
+                        let was_a_file = session
+                            .path_verdict(&path)
+                            .is_some_and(|known| known.exists && !known.directory);
                         let drew = session.complete_path_verification(path, verdict);
                         if let Some(file) = mention
-                            && !was_a_link
+                            && !was_a_file
                         {
                             self.window.tabs[index].activity.note_mention(
                                 file,

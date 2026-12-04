@@ -1383,11 +1383,14 @@ impl<B: Backend> Runtime<'_, B> {
     /// ([`seats::Seats::mint_detached_seat`]) and never reused, so it cannot come
     /// to name another pane's page — the guarantee [`float::FloatPreview::page`]
     /// is written against.
+    ///
+    /// Answers whether the float's engine took the page, as
+    /// [`Self::open_minted_page_on`] does.
     pub(in crate::runtime) fn open_minted_page_on_float(
         &mut self,
         id: float::FloatId,
         mint: webnav::Mint,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         // A detached leaf on this float's tab for the float's own engine — the
         // seat a popped-out page keeps, minted fresh because this page was never
         // in a pane to leave one behind.
