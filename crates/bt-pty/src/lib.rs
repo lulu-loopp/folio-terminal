@@ -1974,6 +1974,12 @@ impl BirthFallback {
     /// [`ShellFallback`] record a spawn-time fallback leaves, with `why` as its reason, so the
     /// caller lands it on the road that already turns that record into the pane's first line.
     ///
+    /// **The last resort is a new child, told who it is** (C1; `docs/plans/design/
+    /// session-identity-2026-12-03.md` §2.4): `pane_environment` is the caller's replacement for
+    /// the variables the dead child was told about its pane, set on the kept command before the
+    /// spawn — each replaces the variable of its name, or is added — so the shell that falls back
+    /// never inherits the dead child's credentials.
+    ///
     /// The name is this workspace's only `spawn_last_resort`: `bt-source`'s test-shell guard
     /// refuses it in test code by its call shape (`.spawn_last_resort(`) as well as by its path,
     /// which a method call never spells (plan row 174). In a test build a fallback a test made is
@@ -1985,8 +1991,16 @@ impl BirthFallback {
         rows: NonZeroU16,
         wake: OutputWake,
         why: String,
+        pane_environment: Vec<(OsString, OsString)>,
     ) -> Result<PtySession, PtyError> {
-        self.last_resort_through(columns, rows, wake, why, PtySession::spawn)
+        self.last_resort_through(
+            columns,
+            rows,
+            wake,
+            why,
+            pane_environment,
+            PtySession::spawn,
+        )
     }
 
     /// [`Self::spawn_last_resort`] with the one `spawn` it makes handed in: the refusal of a
@@ -1998,12 +2012,13 @@ impl BirthFallback {
         rows: NonZeroU16,
         wake: OutputWake,
         why: String,
+        pane_environment: Vec<(OsString, OsString)>,
         spawn: impl FnOnce(PtyCommand, PtySize, OutputWake) -> Result<PtySession, PtyError>,
     ) -> Result<PtySession, PtyError> {
         if let Some(refusal) = self.refused_outside_the_door() {
             return Err(refusal);
         }
-        self.spawn_through(columns, rows, wake, why, spawn)
+        self.spawn_through(columns, rows, wake, why, pane_environment, spawn)
     }
 
     /// The product road's refusal of a fallback a test made ([`BIRTH_FALLBACK_OUTSIDE_THE_DOOR`]).
@@ -2028,10 +2043,22 @@ impl BirthFallback {
         rows: NonZeroU16,
         wake: OutputWake,
         why: String,
+        pane_environment: Vec<(OsString, OsString)>,
         spawn: impl FnOnce(PtyCommand, PtySize, OutputWake) -> Result<PtySession, PtyError>,
     ) -> Result<PtySession, PtyError> {
         self.size.columns = columns;
         self.size.rows = rows;
+        for (name, value) in pane_environment {
+            match self
+                .command
+                .environment
+                .iter_mut()
+                .find(|(held, _)| *held == name)
+            {
+                Some((_, held)) => *held = value,
+                None => self.command.environment.push((name, value)),
+            }
+        }
         let mut session = spawn(self.command, self.size, wake)?;
         session.shell_fallback = Some(ShellFallback {
             requested: self.requested,

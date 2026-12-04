@@ -326,7 +326,7 @@ pub(crate) fn a_shell() -> PasteTarget {
     PasteTarget {
         tab: TabId(1),
         seat: SeatId(1),
-        incarnation: 1,
+        child: child_key(1, 1),
     }
 }
 
@@ -2850,11 +2850,15 @@ pub(crate) fn leaf_saying(text: &str) -> TerminalPane {
         rows: std::num::NonZeroU16::new(4).unwrap(),
     };
     TerminalPane {
+        // A fixture is a pane for the purposes of being told apart from the next one, so it is a
+        // session of its own — one no runtime's registry issued, which is the honest shape of a pane
+        // nothing made: a road that asks the registry about it is answered "unknown". A test that
+        // walks a fixture through a road that reserves a child admits it first
+        // ([`admit_fixture`]).
+        identity: fixture_session(),
+        // And it has no child: nothing was started, so nothing was told a capability.
+        child: crate::PaneChild::None,
         session: ShellSession {
-            // A fixture is a shell for the purposes of being told apart from the
-            // next one, so it takes a number from the same counter production
-            // takes one from.
-            incarnation: next_incarnation(),
             life: crate::ShellLife::shellless(),
             foreground_program_cadence: foreground_program::Cadence::default(),
             process_folder: crate::pane_folder::ProcessFolderMemo::default(),
@@ -2887,9 +2891,6 @@ pub(crate) fn leaf_saying(text: &str) -> TerminalPane {
                 ledger: attention::AttentionLedger::default(),
                 bell_reported: false,
                 clock: attention_wire::WaitClock::default(),
-                // A fixture has no shell, so nothing was ever told a capability — and an empty
-                // string is one no arriving message can match, which is the honest shape of that.
-                capability: String::new(),
             },
             attention_ended: false,
             grid,
@@ -2929,6 +2930,153 @@ pub(crate) fn leaf_saying(text: &str) -> TerminalPane {
         },
         // Nor a shell being restarted.
         successor: None,
+    }
+}
+
+thread_local! {
+    /// **The registry a test's free-standing panes are sessions of** — the stand-in, for a test
+    /// that walks the attention pass over tabs it holds itself, for the registry `App` holds.
+    static ATTENDED: std::cell::RefCell<crate::SessionRegistry> =
+        std::cell::RefCell::new(fixture_registry());
+}
+
+/// **A fixture pane given a running child its hooks can name**: the pane is made a session of this
+/// thread's registry ([`admit_fixture`]) and the child's attention capability is answered,
+/// spelled as it crosses the wire.
+pub(crate) fn attended(pane: &mut TerminalPane) -> String {
+    ATTENDED.with(|registry| admit_fixture(&mut registry.borrow_mut(), pane).to_string())
+}
+
+/// **The window's attention pass over tabs a test holds** — `messages` resolved by this thread's
+/// registry as the application resolves them ([`crate::resolve_attention`]), then delivered.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn deliver_lines(
+    tabs: &mut [TabState],
+    active_tab: usize,
+    place: notify::WindowPlace,
+    switches: attention::NotificationSwitches,
+    next_place: &mut attention::Places,
+    messages: &[attention_wire::Message],
+    installed: &[attention::MappingRow],
+    now: Instant,
+    trace: Option<&attention_trace::Trace>,
+    raised: &mut Vec<crate::AttentionDelivery>,
+) -> bool {
+    let arrivals = ATTENDED
+        .with(|registry| crate::resolve_attention(&mut registry.borrow_mut(), messages.to_vec()));
+    crate::deliver_attention(
+        tabs, active_tab, place, switches, next_place, &arrivals, installed, now, trace, raised,
+    )
+}
+
+/// **A registry of a test's own**, for a road that takes one and a pane that holds no session of
+/// it: a birth landed with no reservation is installed and tells the registry nothing.
+pub(crate) fn fixture_registry() -> crate::SessionRegistry {
+    crate::SessionRegistry::new(bt_workbench::session::Boot::from_bits(
+        bt_platform::attention_pipe::unguessable_bits(),
+    ))
+}
+
+/// **A session id for a fixture pane**: fresh bits, spelled as the registry spells one.
+pub(crate) fn fixture_session() -> SessionId {
+    SessionId::parse(&format!(
+        "{:032x}",
+        bt_platform::attention_pipe::unguessable_bits()
+    ))
+    .expect("32 lowercase hex digits are a session id")
+}
+
+/// **A fixture pane's session, made one of `registry`'s** as a pane `create_leaf_session` made
+/// would be: a session with no child yet, which a restart, a hand-back or a split may give one. A
+/// pane already the registry's is left as it is.
+pub(crate) fn admit_session(registry: &mut crate::SessionRegistry, pane: &mut TerminalPane) {
+    if registry.is_live(pane.identity) {
+        return;
+    }
+    pane.identity = registry
+        .create(bt_platform::attention_pipe::unguessable_bits())
+        .expect("fresh bits are no issued id");
+    pane.child = crate::PaneChild::None;
+}
+
+/// **A fixture pane made a session of `registry`'s**, so a road that reserves its next child (a
+/// restart, a hand-back, a fallback) finds it: the pane is given a session the registry created
+/// and a running child the registry committed, whose attention capability is returned — what a
+/// pane born through `create_leaf_session` and landed would hold.
+pub(crate) fn admit_fixture(
+    registry: &mut crate::SessionRegistry,
+    pane: &mut TerminalPane,
+) -> bt_workbench::session::AttentionCap {
+    let session = registry
+        .create(bt_platform::attention_pipe::unguessable_bits())
+        .expect("fresh bits are no issued id");
+    let token = registry
+        .reserve_child(
+            session,
+            bt_workbench::session::ChildPurpose::Spawn,
+            crate::fresh_child_credentials(),
+        )
+        .expect("a new session takes its first child");
+    let capability = registry
+        .attention_of(&token)
+        .expect("a reserved child has its capability");
+    let committed = registry
+        .commit_child(token, bt_workbench::session::ChildLanding::Running, || {
+            crate::agent_resume::Ended::Unchanged
+        })
+        .expect("the token is the reservation");
+    pane.identity = session;
+    pane.child = crate::PaneChild::Committed(committed.incarnation);
+    capability
+}
+
+/// **A registry of a test's own in which `pane`'s birth is reserved**, as `create_leaf_session`
+/// reserves one: the pane is made one of its sessions and its next child reserved, so the birth it
+/// holds lands through the registry as a production pane's does.
+pub(crate) fn reserved_registry(pane: &mut TerminalPane) -> crate::SessionRegistry {
+    let mut registry = fixture_registry();
+    admit_session(&mut registry, pane);
+    pane.child = crate::PaneChild::Reserved(
+        registry
+            .reserve_child(
+                pane.identity,
+                bt_workbench::session::ChildPurpose::Spawn,
+                crate::fresh_child_credentials(),
+            )
+            .expect("a new session takes its first child"),
+    );
+    registry
+}
+
+/// **A child key naming child `incarnation` of session `session`** — a value, made by walking a
+/// registry of its own, for the rules that compare one key with another.
+pub(crate) fn child_key(session: u128, incarnation: u32) -> crate::ChildKey {
+    let mut registry = crate::SessionRegistry::new(bt_workbench::session::Boot::from_bits(0));
+    let id = registry.create(session).expect("an empty registry");
+    let mut last = None;
+    for credential in 0..incarnation {
+        let token = registry
+            .reserve_child(
+                id,
+                bt_workbench::session::ChildPurpose::Spawn,
+                bt_workbench::session::FreshCredentials {
+                    attention: u128::from(credential) + 1,
+                    tool: None,
+                },
+            )
+            .expect("a live session takes a child");
+        last = Some(
+            registry
+                .commit_child(token, bt_workbench::session::ChildLanding::Running, || {
+                    crate::agent_resume::Ended::Unchanged
+                })
+                .expect("the token is the reservation")
+                .incarnation,
+        );
+    }
+    crate::ChildKey {
+        session: id,
+        incarnation: last,
     }
 }
 
@@ -3574,7 +3722,7 @@ pub(crate) fn paste_tab(leaf: TerminalPane) -> (TabState, PasteTarget) {
     let target = PasteTarget {
         tab: tab.id,
         seat: *seat,
-        incarnation: leaf.session.incarnation,
+        child: leaf.child_key(),
     };
     (tab, target)
 }

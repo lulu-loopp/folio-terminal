@@ -500,10 +500,7 @@ fn a_restarted_shell_cancels_the_pending_paste() {
         pending_paste_in(&tab).is_none(),
         "the card is gone with the shell"
     );
-    let standing = tab
-        .sessions
-        .get(&target.seat)
-        .map(|leaf| leaf.session.incarnation);
+    let standing = tab.sessions.get(&target.seat).map(|leaf| leaf.child_key());
     assert!(!paste_target_is_live(tab.id, standing, target));
 }
 
@@ -525,7 +522,7 @@ fn an_answer_spent_after_the_tab_moved_sends_nothing() {
     let standing = tab
         .sessions
         .get(&pending.target.seat)
-        .map(|leaf| leaf.session.incarnation);
+        .map(|leaf| leaf.child_key());
     assert!(
         paste_target_is_live(tab.id, standing, pending.target),
         "control"

@@ -11,11 +11,12 @@ use crate::test_support::leaf_saying;
 #[test]
 fn an_addressed_foreground_answer_stores_unknown_and_preserves_an_unlisted_local_name() {
     let mut leaf = leaf_saying("foreground answer");
-    let incarnation = leaf.session.incarnation;
+    let shown = crate::test_support::child_key(1, 1);
     assert_eq!(
         foreground_program::apply_answer(
             &mut leaf.session,
-            incarnation,
+            shown,
+            shown,
             bt_platform::foreground_program::ForegroundProgram::Unknown,
         ),
         Some((false, false))
@@ -28,7 +29,8 @@ fn an_addressed_foreground_answer_stores_unknown_and_preserves_an_unlisted_local
     assert_eq!(
         foreground_program::apply_answer(
             &mut leaf.session,
-            incarnation,
+            shown,
+            shown,
             bt_platform::foreground_program::ForegroundProgram::Known("powershell".to_owned()),
         ),
         Some((true, false))
@@ -41,7 +43,8 @@ fn an_addressed_foreground_answer_stores_unknown_and_preserves_an_unlisted_local
     assert_eq!(
         foreground_program::apply_answer(
             &mut leaf.session,
-            incarnation + 1,
+            shown,
+            crate::test_support::child_key(1, 2),
             bt_platform::foreground_program::ForegroundProgram::Unknown,
         ),
         None

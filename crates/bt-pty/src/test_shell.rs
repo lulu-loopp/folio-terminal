@@ -1456,8 +1456,17 @@ impl TestShell {
         rows: NonZeroU16,
         wake: OutputWake,
         why: String,
+        pane_environment: Vec<(OsString, OsString)>,
     ) -> Result<(PtySession, Hygiene), PtyError> {
-        birth_fallback_through(fallback, columns, rows, wake, why, PtySession::spawn)
+        birth_fallback_through(
+            fallback,
+            columns,
+            rows,
+            wake,
+            why,
+            pane_environment,
+            PtySession::spawn,
+        )
     }
 
     /// The program that was started, after any fallback.
@@ -1709,14 +1718,22 @@ fn birth_fallback_through(
     rows: NonZeroU16,
     wake: OutputWake,
     why: String,
+    pane_environment: Vec<(OsString, OsString)>,
     spawn: impl FnOnce(PtyCommand, PtySize, OutputWake) -> Result<PtySession, PtyError>,
 ) -> Result<(PtySession, Hygiene), PtyError> {
     let hygiene = Hygiene::new().never_typed();
-    let session = fallback.spawn_through(columns, rows, wake, why, |command, size, wake| {
-        // No gate: nothing is typed into this shell (`Hygiene::never_typed`).
-        let (command, _gate) = hygiene.prepare(command);
-        spawn(command, size, wake)
-    })?;
+    let session = fallback.spawn_through(
+        columns,
+        rows,
+        wake,
+        why,
+        pane_environment,
+        |command, size, wake| {
+            // No gate: nothing is typed into this shell (`Hygiene::never_typed`).
+            let (command, _gate) = hygiene.prepare(command);
+            spawn(command, size, wake)
+        },
+    )?;
     Ok((session, hygiene))
 }
 
@@ -2370,6 +2387,52 @@ mod tests {
             .expect("the fake retains its one last-resort command")
     }
 
+    /// RED (T-05-SESSION-REGISTRY, the note's case 12, `bt-pty`'s half) — **the last resort is told
+    /// the replacement pane variables, not the dead child's**: each variable the caller hands
+    /// `spawn_last_resort` replaces the kept command's variable of its name, once, and one the
+    /// command did not have is added. The shared start both roads take (`spawn_through`), driven
+    /// against a scripted `spawn`, so nothing is started.
+    ///
+    /// MUTATION (plant-05-05-P4): leave the kept command's environment as it was and the dead
+    /// child's capability is what the scripted spawn is handed.
+    #[test]
+    fn the_last_resort_is_told_the_replacement_pane_variables() {
+        let mut fallback = fallback_a_test_made();
+        fallback.command.environment.extend([
+            (OsString::from("FOLIO_ATTENTION"), OsString::from("dead")),
+            (OsString::from("FOLIO_PANE"), OsString::from("1.1")),
+        ]);
+        let mut started = None;
+        let _session = fallback
+            .spawn_through(
+                cells(80),
+                cells(24),
+                quiet(),
+                "exited".to_owned(),
+                vec![
+                    (OsString::from("FOLIO_ATTENTION"), OsString::from("born")),
+                    (OsString::from("FOLIO_ENDPOINT"), OsString::from("pipe")),
+                ],
+                |command, _, _| {
+                    started = Some(command);
+                    Ok(PtySession::fake_exited(Duration::ZERO, 0, b"", false))
+                },
+            )
+            .expect("the scripted spawn's answer");
+        let command = started.expect("one spawn");
+        let told = |key: &str| {
+            command
+                .environment
+                .iter()
+                .filter(|(name, _)| name == key)
+                .map(|(_, value)| value.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(told("FOLIO_ATTENTION"), [OsString::from("born")]);
+        assert_eq!(told("FOLIO_ENDPOINT"), [OsString::from("pipe")]);
+        assert_eq!(told("FOLIO_PANE"), [OsString::from("1.1")], "untouched");
+    }
+
     /// What the product's road answers `fallback`: `BirthFallback::last_resort_through`, which
     /// [`BirthFallback::spawn_last_resort`] is with `PtySession::spawn`, driven against a scripted
     /// `spawn` that must never be called — the road refuses a fallback a test made before it
@@ -2382,6 +2445,7 @@ mod tests {
                 cells(24),
                 quiet(),
                 "exited".to_owned(),
+                Vec::new(),
                 |_, _, _| {
                     spawned = true;
                     Ok(PtySession::fake_exited(Duration::ZERO, 0, b"", false))
@@ -2469,6 +2533,7 @@ mod tests {
             cells(9),
             quiet(),
             "exited at birth".to_owned(),
+            Vec::new(),
             |command, size, _| {
                 started = Some((command, size));
                 Ok(PtySession::fake_exited(Duration::ZERO, 0, b"", false))

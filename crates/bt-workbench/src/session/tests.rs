@@ -118,6 +118,56 @@ fn a_refused_spawn_burns_its_number_and_the_retry_commits_the_next() {
     assert_eq!(commit.superseded, Some(number(1)));
 }
 
+/// **A token is good for its own child only**: the token of a birth that was given up, presented
+/// while a later birth of the same session is reserved, neither commits nor aborts that later
+/// one, whose capability still names it as reserved and whose own token still lands it.
+///
+/// MUTATION (plant-05-05-P3): let `commit_child` take whatever reservation stands, and the stale
+/// token lands the later child.
+#[test]
+fn an_earlier_token_neither_commits_nor_aborts_a_later_reservation() {
+    let mut registry = registry();
+    let session = running(&mut registry, 1);
+    let refused = registry
+        .reserve_child(session, ChildPurpose::Spawn, fresh(102))
+        .expect("reserved");
+    registry.abort_child(refused).expect("aborted");
+    let retry = registry
+        .reserve_child(session, ChildPurpose::Spawn, fresh(103))
+        .expect("a retry reserves");
+    let stale = || Reservation {
+        session,
+        incarnation: number(2),
+        purpose: ChildPurpose::Spawn,
+    };
+    assert_eq!(
+        registry.commit_child(stale(), ChildLanding::Running, || unreachable!()),
+        Err(StaleToken {
+            session,
+            incarnation: number(2),
+        })
+    );
+    assert!(registry.abort_child(stale()).is_err());
+    assert_eq!(
+        registry
+            .by_attention(attention(103))
+            .map(|found| (found.incarnation, found.phase)),
+        Some((number(3), ChildPhase::Reserved)),
+        "the later child is still being born"
+    );
+    assert_eq!(
+        registry
+            .by_attention(attention(101))
+            .map(|found| found.phase),
+        Some(ChildPhase::Current),
+        "and the running child is untouched"
+    );
+    let commit = registry
+        .commit_child(retry, ChildLanding::Running, || unreachable!())
+        .expect("its own token lands it");
+    assert_eq!(commit.incarnation, number(3));
+}
+
 /// **Case 2, the registry's half** — a session ended while its child is being born aborts the
 /// reservation: the late landing's token is stale, nothing is installed, and the child's
 /// capability names nothing.
@@ -147,6 +197,9 @@ fn a_landing_after_its_session_ended_is_stale_and_installs_nothing() {
 
 /// **A token is spent once**: a second landing of one birth — presented as a token naming the
 /// child that is already current — is stale and changes nothing.
+///
+/// MUTATION (plant-05-05-P1): let `commit_child` answer a token naming the current child as a
+/// landing, and the child is committed twice.
 #[test]
 fn a_token_naming_the_current_child_is_stale() {
     let mut registry = registry();
@@ -214,6 +267,9 @@ fn a_child_dead_at_its_landing_commits_ended_and_answers_nothing() {
 
 /// **Case 4** — late predecessor exit: after a commit the old child's exit is stale, and the new
 /// child stays current with its capability answering.
+///
+/// MUTATION (plant-05-05-P2): let `child_exited` take the session's current child whatever its
+/// number, and the superseded child's late exit ends its successor.
 #[test]
 fn a_late_exit_of_the_superseded_child_is_stale_and_the_new_child_stays_current() {
     let mut registry = registry();

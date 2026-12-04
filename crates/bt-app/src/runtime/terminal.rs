@@ -708,7 +708,13 @@ impl<B: Backend> Runtime<'_, B> {
         // than the new leaf being repaired to it afterwards. Nothing else of the old view is
         // carried — its selection, its frames and its resize debt belong to a transcript that
         // is about to end. A spawn that fails leaves the old leaf exactly as it was.
-        let Some(spawned) = self.bear_successor(self.window.active_tab, seat, &seed)? else {
+        let Some(spawned) = self.bear_successor(
+            self.window.active_tab,
+            seat,
+            &seed,
+            bt_workbench::session::ChildPurpose::Spawn,
+        )?
+        else {
             return Ok(());
         };
         // **A replacement still being born waits beside the shell it replaces** (T-BIRTH-OFF-WINDOW):
@@ -735,12 +741,16 @@ impl<B: Backend> Runtime<'_, B> {
         tab_index: usize,
         seat: SeatId,
         seed: &crate::LeafSeed,
+        purpose: bt_workbench::session::ChildPurpose,
     ) -> Result<Option<crate::TerminalPane>> {
         let tab = &self.window.tabs[tab_index];
         let Some(leaf) = tab.sessions.get(&seat) else {
             return Ok(None);
         };
         let text_scale = leaf.view.text_scale;
+        // **The same session's next child** (C1): a restart and a hand-back replace the child,
+        // never the session.
+        let session = leaf.identity;
         let scale = self.window.renderer.scale_factor() as f32;
         let Some(body) = seats::pane_body_viewport(&tab.seats, &tab.seat_layout, seat, scale)
         else {
@@ -750,10 +760,22 @@ impl<B: Backend> Runtime<'_, B> {
         let formulas = FormulaSwitches::from_settings(self.app.settings_store.loaded());
         let scrollback = scrollback_quota(self.app.settings_store.loaded().scrollback_lines);
         let view = LeafView::at(&mut self.app.gpu, &self.window.renderer, text_scale)?;
+        // **A restart borne over a birth still pending abandons it** (O-4b's rule; the note's
+        // §2.3, one reservation per session): the pane's own reservation — its first shell, or a
+        // last resort being started — is given up here, so the successor is the session's next
+        // child. The abandoned birth, if it answers, is retired and never installed
+        // (`land_shell_birth`, `land_birth_death_fallback`).
+        if let Some(pane) = self.window.tabs[tab_index].sessions.get_mut(&seat)
+            && let crate::PaneChild::Reserved(token) = std::mem::take(&mut pane.child)
+        {
+            let _ = self.app.session_registry.abort_child(token);
+        }
         create_leaf_session(
             view,
             body,
             LeafId { tab: tab_id, seat },
+            crate::Construction::Successor { session, purpose },
+            &mut self.app.session_registry,
             &self.window.pty_wake,
             None,
             seed,
@@ -775,7 +797,12 @@ impl<B: Backend> Runtime<'_, B> {
         seat: SeatId,
         spawned: crate::TerminalPane,
     ) -> Result<()> {
-        take_the_seat(&mut self.sessions, seat, spawned);
+        take_the_seat(
+            &mut self.window.tabs[self.window.active_tab].sessions,
+            &mut self.app.session_registry,
+            seat,
+            spawned,
+        );
         // **The window's frame slot held the pane that is gone.** `focus_pane_at`
         // empties it for the same reason when the keyboard moves: leaving a
         // frame there would let the next present assert a grid belonging to a
@@ -832,7 +859,13 @@ impl<B: Backend> Runtime<'_, B> {
             },
             tab.carried_environment.as_ref(),
         );
-        let Some(spawned) = self.bear_successor(tab_index, seat, &seed)? else {
+        let Some(spawned) = self.bear_successor(
+            tab_index,
+            seat,
+            &seed,
+            bt_workbench::session::ChildPurpose::HandBack,
+        )?
+        else {
             return Ok(());
         };
         self.mark_session_dirty(Instant::now());
@@ -846,7 +879,12 @@ impl<B: Backend> Runtime<'_, B> {
         if tab_index == self.window.active_tab {
             return self.replace_restarted_shell(seat, spawned);
         }
-        take_the_seat(&mut self.window.tabs[tab_index].sessions, seat, spawned);
+        take_the_seat(
+            &mut self.window.tabs[tab_index].sessions,
+            &mut self.app.session_registry,
+            seat,
+            spawned,
+        );
         Ok(())
     }
 
@@ -2796,14 +2834,30 @@ fn drain_tab_pty(
 /// shell dropped without its door kills its child without a reap and leaves its pseudoconsole and
 /// recording to the end of the process, saying so in `diagnostics.log` at every hand-back. A
 /// replaced leaf with no shell — one still in birth — has nothing to retire.
+///
+/// **The registry already knows** when the successor has a child: its commit superseded the
+/// replaced child (the note's §2.3, step 4 of a commit's order is this retirement). A successor
+/// with no child — a restart on a machine where the profile's program is gone, which is a banner —
+/// supersedes nothing, so the replaced child's end is reported here, where it is retired: its
+/// credentials are refused from now on, and its end asks nothing of a pane that is no longer
+/// there.
 pub(in crate::runtime) fn take_the_seat(
     sessions: &mut std::collections::BTreeMap<SeatId, crate::TerminalPane>,
+    registry: &mut crate::SessionRegistry,
     seat: SeatId,
     successor: crate::TerminalPane,
 ) {
-    if let Some(mut replaced) = sessions.insert(seat, successor)
-        && let Some(pty) = replaced.session.life.retire()
-    {
+    let childless = matches!(successor.child, crate::PaneChild::None);
+    let Some(mut replaced) = sessions.insert(seat, successor) else {
+        return;
+    };
+    if childless && let crate::PaneChild::Committed(incarnation) = replaced.child {
+        registry.child_exited(replaced.identity, incarnation, || {
+            crate::agent_resume::Ended::Unchanged
+        });
+        let _ = registry.take_effect(replaced.identity, incarnation);
+    }
+    if let Some(pty) = replaced.session.life.retire() {
         bt_pty::retire_session(pty);
     }
 }

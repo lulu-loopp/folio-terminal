@@ -73,15 +73,12 @@ fn a_waits_ten_minutes_are_armed_on_arrival_forgotten_on_its_clear_and_spent_whe
 
     let mut tabs = vec![ringing_tab(1, 1)];
     let seat = tabs[0].seats.terminals()[0];
-    let capability = attention_wire::mint_capability();
-    tabs[0]
-        .sessions
-        .get_mut(&seat)
-        .expect("the fixture's seat holds a shell")
-        .session
-        .attention
-        .capability
-        .clone_from(&capability);
+    let capability = crate::test_support::attended(
+        tabs[0]
+            .sessions
+            .get_mut(&seat)
+            .expect("the fixture's seat holds a shell"),
+    );
     let installed =
         attention_map::installed_rows(attention_map::ROWS, attention_map::CLAUDE_CODE, |_| true);
     let said = |event: &str| attention_wire::Message {
@@ -97,7 +94,7 @@ fn a_waits_ten_minutes_are_armed_on_arrival_forgotten_on_its_clear_and_spent_whe
     let mut places = attention::Places::default();
     let start = Instant::now();
     let deliver = |tabs: &mut [TabState], places: &mut attention::Places, event: &str| {
-        deliver_attention(
+        crate::test_support::deliver_lines(
             tabs,
             1,
             on_a_screen(false),
@@ -207,6 +204,7 @@ fn end_and_count<'t>(
     let place = on_a_screen(false);
     for site in end_leaves_of(
         tabs,
+        &mut crate::test_support::fixture_registry(),
         None,
         moving,
         |index| notify::desktop_reach(index == 0, place),
@@ -341,13 +339,12 @@ fn every_road_that_ends_a_pane_emits_leaf_gone_once() {
 fn an_agent_pane(program: &str) -> (Vec<TabState>, SeatId, String) {
     let mut tabs = vec![ringing_tab(1, 1)];
     let seat = tabs[0].seats.terminals()[0];
-    let capability = attention_wire::mint_capability();
-    let leaf = &mut tabs[0]
+    let pane = tabs[0]
         .sessions
         .get_mut(&seat)
-        .expect("the fixture's seat holds a shell")
-        .session;
-    leaf.attention.capability.clone_from(&capability);
+        .expect("the fixture's seat holds a shell");
+    let capability = crate::test_support::attended(pane);
+    let leaf = &mut pane.session;
     leaf.launch.program = Some(PathBuf::from(program));
     (tabs, seat, capability)
 }
@@ -367,7 +364,7 @@ fn every_familys_rows() -> Vec<attention::MappingRow> {
 /// `family:event` from the pane holding `capability`, delivered with the window's active tab
 /// `active` — 1 for "the user is elsewhere", 0 for "the user is on this tab".
 fn hook(tabs: &mut [TabState], capability: &str, family: &str, event: &str, active: usize) {
-    deliver_attention(
+    crate::test_support::deliver_lines(
         tabs,
         active,
         on_a_screen(true),
@@ -724,7 +721,7 @@ fn every_hook_that_reaches_a_pane_writes_a_hear_line() {
         (capability.as_str(), "Stop"),
         ("a capability no pane holds", "Stop"),
     ] {
-        deliver_attention(
+        crate::test_support::deliver_lines(
             &mut tabs,
             1,
             on_a_screen(true),
@@ -772,7 +769,7 @@ fn a_codex_exec_ends_its_turn(tabs: &mut [TabState], capability: &str, active: u
         "cwd": "/srv/work",
         "client": "codex-exec",
     });
-    deliver_attention(
+    crate::test_support::deliver_lines(
         tabs,
         active,
         on_a_screen(true),

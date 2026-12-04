@@ -2030,7 +2030,7 @@ impl Drop for Scratch {
 
 impl HeadlessFolio {
     /// One window of 1200 × 800 physical pixels at scale 1, holding `tabs` with `active` in front.
-    pub(crate) fn with_tabs(tag: &str, tabs: Vec<TabState>, active: usize) -> Self {
+    pub(crate) fn with_tabs(tag: &str, mut tabs: Vec<TabState>, active: usize) -> Self {
         // A test that opens a second headless window is already on the window thread.
         if bt_platform::admission::role() != bt_platform::admission::Role::Window {
             crate::test_support::on_the_window_thread();
@@ -2043,6 +2043,14 @@ impl HeadlessFolio {
             LoopEvents::default().proxy(),
             &root,
         );
+        let mut app = app;
+        // **The panes a test placed are sessions of this application** (C1), as panes its own
+        // roads made would be: each fixture pane is given a session of the app's registry.
+        for tab in &mut tabs {
+            for (_, pane) in tab.panes_mut() {
+                crate::test_support::admit_session(&mut app.session_registry, pane);
+            }
+        }
         let parts = HeadlessParts::new(&app.gpu, 1, (1200, 800), 1.0, &ledger);
         let window = headless_window(&app, parts, tabs, active);
         let mut folio = Self {
@@ -2373,6 +2381,9 @@ pub(crate) fn headless_app(gpu: HeadlessDevice, proxy: LoopProxy, root: &Path) -
     App::assemble(AppParts {
         gpu,
         tab_ids: TabIds::new(),
+        session_registry: crate::SessionRegistry::new(bt_workbench::session::Boot::from_bits(
+            bt_platform::attention_pipe::unguessable_bits(),
+        )),
         event_proxy: proxy.clone(),
         handoff_lane: handoff_lane::HandoffLane::spawn(wake(|| AppEvent::HandoffAnswered))
             .expect("the handoff lane starts"),

@@ -12672,6 +12672,8 @@ impl<B: Backend> Runtime<'_, B> {
                     tab: self.window.tabs[self.window.active_tab].id,
                     seat,
                 },
+                crate::Construction::New,
+                &mut self.app.session_registry,
                 wake,
                 None,
                 &LeafSeed::default(),
@@ -12683,6 +12685,9 @@ impl<B: Backend> Runtime<'_, B> {
                 &bt_pty::SystemShellEnvironment,
             )?;
             let Some(arrived) = self.seats.stand_in_terminal(&metrics, seat) else {
+                // **A stand-in that found no seat ends unborn** (C1): its session and any child
+                // reserved for it go now, and its shell, if one was asked for, with its birth.
+                self.app.session_registry.end(session.identity);
                 *self.preview_panes.entry(surface) = pane;
                 return Ok(());
             };

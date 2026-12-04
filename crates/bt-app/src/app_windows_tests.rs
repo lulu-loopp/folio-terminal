@@ -1410,10 +1410,12 @@ fn one_turn_asks_the_desktop_where_the_window_is_exactly_once() {
 /// 0.4.10 plan row 87, part 87a, the put-away and its way back (`put_the_window_away`,
 /// `bring_the_window_back_on_the_glass`), which read the place as soon as it changes so that a
 /// delivery between turns reaches the window as it now is — and in the arm the reading comes
-/// before the delivery that reads it.
+/// before the delivery that reads it. Since T-05-SESSION-REGISTRY the arm resolves its lines once
+/// for the process and hands each window the arrivals through `Runtime::deliver_arrivals`, which is
+/// where the reading is taken — the same door a landed child's parked lines are delivered through.
 ///
-/// MUTATION: drop `runtime.observe_window_place()` from the `AttentionSpoke`
-/// arm (the delivery would decide on the last turn's reading) — red.
+/// MUTATION: drop `self.observe_window_place()` from `Runtime::deliver_arrivals` (the delivery
+/// would decide on the last turn's reading) — red.
 #[test]
 fn a_delivery_between_turns_is_decided_on_a_fresh_reading_of_its_own() {
     let writers = calls_of("Runtime", "observe_window_place").in_the_product(source());
@@ -1421,13 +1423,13 @@ fn a_delivery_between_turns_is_decided_on_a_fresh_reading_of_its_own() {
         reader_names(&writers),
         vec![
             "bring_the_window_back_on_the_glass".to_owned(),
+            "deliver_arrivals".to_owned(),
             "dress_new_window".to_owned(),
             "fail".to_owned(),
             "put_the_window_away".to_owned(),
             "replace_contradicted_flash".to_owned(),
             "stop_every_window_keeping_in".to_owned(),
-            "turn".to_owned(),
-            "user_event".to_owned()
+            "turn".to_owned()
         ],
         "{}",
         writers.report(source())
@@ -1439,16 +1441,23 @@ fn a_delivery_between_turns_is_decided_on_a_fresh_reading_of_its_own() {
     // plan row 87, part 87a: the put-away and the way back each read the place they changed.
     assert_eq!(writers.len(), 8, "{}", writers.report(source()));
     let arm = attention_spoke_arm();
-    let observed = arm
-        .find("runtime.observe_window_place();")
-        .expect("the arm takes a reading of its own");
-    let read = arm
-        .find("let place = runtime.window.observed_place;")
+    assert!(
+        arm.contains("runtime.deliver_arrivals(&arrivals, &installed, now)"),
+        "the arm hands every window its arrivals"
+    );
+    let delivery = method_body("Runtime", "deliver_arrivals");
+    let observed = delivery
+        .find("self.observe_window_place();")
+        .expect("the delivery takes a reading of its own");
+    let read = delivery
+        .find("let place = self.window.observed_place;")
         .expect("and decides on that reading");
-    let delivered = arm.find("deliver_attention(").expect("the arm delivers");
+    let delivered = delivery
+        .find("crate::deliver_attention(")
+        .expect("the delivery delivers");
     assert!(observed < read && read < delivered);
     assert!(
-        !arm.contains("sample_window_place"),
+        !arm.contains("sample_window_place") && !delivery.contains("sample_window_place"),
         "through the one writer"
     );
 }

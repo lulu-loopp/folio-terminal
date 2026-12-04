@@ -250,6 +250,8 @@ fn a_resumed_agent_that_exits_before_a_hook_hands_back_its_shell_with_one_line()
             tab: TabId(1),
             seat: SeatId(1),
         },
+        Construction::New,
+        &mut crate::test_support::fixture_registry(),
         &wake,
         Some(b"PS> ".as_slice()),
         &shell_seed,
@@ -313,13 +315,12 @@ fn a_record_is_cleared_by_the_agents_own_exit_and_not_by_session_end() {
     let (agent, shell) = (seats[0], seats[1]);
     let mut capabilities = Vec::new();
     for (seat, program) in [(agent, "claude.exe"), (shell, "pwsh.exe")] {
-        let capability = attention_wire::mint_capability();
-        let leaf = &mut tabs[0]
+        let pane = tabs[0]
             .sessions
             .get_mut(&seat)
-            .expect("the fixture's seat holds a shell")
-            .session;
-        leaf.attention.capability.clone_from(&capability);
+            .expect("the fixture's seat holds a shell");
+        let capability = crate::test_support::attended(pane);
+        let leaf = &mut pane.session;
         leaf.launch.program = Some(PathBuf::from(program));
         capabilities.push(capability);
     }
@@ -344,7 +345,7 @@ fn a_record_is_cleared_by_the_agents_own_exit_and_not_by_session_end() {
     let mut places = attention::Places::default();
     let now = Instant::now();
     let mut deliver = |tabs: &mut [TabState], message: attention_wire::Message| {
-        deliver_attention(
+        crate::test_support::deliver_lines(
             tabs,
             1,
             on_a_screen(false),
@@ -430,13 +431,12 @@ fn session_end(session: &str, reason: &str) -> serde_json::Value {
 fn a_claude_pane(agent: AgentAccount) -> (Vec<TabState>, SeatId, String) {
     let mut tabs = vec![ringing_tab(1, 1)];
     let seat = tabs[0].seats.terminals()[0];
-    let capability = attention_wire::mint_capability();
-    let leaf = &mut tabs[0]
+    let pane = tabs[0]
         .sessions
         .get_mut(&seat)
-        .expect("the fixture's seat holds a shell")
-        .session;
-    leaf.attention.capability.clone_from(&capability);
+        .expect("the fixture's seat holds a shell");
+    let capability = crate::test_support::attended(pane);
+    let leaf = &mut pane.session;
     leaf.launch.program = Some(PathBuf::from("claude.exe"));
     leaf.agent = agent;
     (tabs, seat, capability)
@@ -464,7 +464,7 @@ fn hook_says(
 ) -> bool {
     let installed = attention_map::installed_rows(attention_map::ROWS, family, |_| true);
     let message = attention_wire::message_for(capability.to_owned(), family, event, Some(payload));
-    deliver_attention(
+    crate::test_support::deliver_lines(
         tabs,
         1,
         on_a_screen(false),
@@ -1632,13 +1632,12 @@ fn a_resumed_pane_is_its_vendors_agent_whatever_its_program() {
 fn a_resumed_shell_panes_clear_is_heard_through_the_attention_road() {
     let mut tabs = vec![ringing_tab(1, 1)];
     let seat = tabs[0].seats.terminals()[0];
-    let capability = attention_wire::mint_capability();
-    let leaf = &mut tabs[0]
+    let pane = tabs[0]
         .sessions
         .get_mut(&seat)
-        .expect("the fixture's seat holds a shell")
-        .session;
-    leaf.attention.capability.clone_from(&capability);
+        .expect("the fixture's seat holds a shell");
+    let capability = crate::test_support::attended(pane);
+    let leaf = &mut pane.session;
     leaf.launch.program = Some(PathBuf::from("/bin/zsh"));
     leaf.agent = AgentAccount::born(&resume_seed("zsh", claude_record()).agent, true);
     let installed =
@@ -1650,7 +1649,7 @@ fn a_resumed_shell_panes_clear_is_heard_through_the_attention_road() {
         launch: None,
     };
     let mut places = attention::Places::default();
-    let owed = deliver_attention(
+    let owed = crate::test_support::deliver_lines(
         &mut tabs,
         1,
         on_a_screen(false),

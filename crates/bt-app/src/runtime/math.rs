@@ -981,18 +981,18 @@ impl<B: Backend> Runtime<'_, B> {
             let Some(index) = self.window.tabs.iter().position(|tab| tab.id == leaf.tab) else {
                 continue;
             };
-            let Some(TerminalPane { session, .. }) =
-                self.window.tabs[index].sessions.get_mut(&leaf.seat)
-            else {
+            let Some(pane) = self.window.tabs[index].sessions.get_mut(&leaf.seat) else {
                 continue;
             };
+            let shown = pane.child_key();
+            let session = &mut pane.session;
             let Some((answer_changed, follow_up)) =
-                foreground_program::apply_answer(session, answer.incarnation, answer.program)
+                foreground_program::apply_answer(session, shown, answer.child, answer.program)
             else {
                 continue;
             };
             if follow_up {
-                foreground_program::dispatch(session, answer.address, &requests);
+                foreground_program::dispatch(session, shown, answer.address, &requests);
             }
             changed |= answer_changed;
         }

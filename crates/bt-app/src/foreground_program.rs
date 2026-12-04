@@ -7,20 +7,22 @@ use std::{
 
 use anyhow::{Context, Result};
 
-use crate::{ShellAddress, ShellSession};
+use crate::{ChildKey, ShellAddress, ShellSession};
 
 pub(crate) const OBSERVATION_INTERVAL: Duration =
     bt_platform::foreground_program::OBSERVATION_INTERVAL;
 
 pub(crate) struct Request {
     pub(crate) address: ShellAddress,
-    pub(crate) incarnation: u64,
+    /// The shell asked about: its session and child (C1).
+    pub(crate) child: ChildKey,
     pub(crate) shell: bt_pty::ShellProcessId,
 }
 
 pub(crate) struct Answer {
     pub(crate) address: ShellAddress,
-    pub(crate) incarnation: u64,
+    /// The shell the answer is about, as its request named it.
+    pub(crate) child: ChildKey,
     pub(crate) program: bt_platform::foreground_program::ForegroundProgram,
 }
 
@@ -60,7 +62,7 @@ fn run(
         if answer_tx
             .send(Answer {
                 address: request.address,
-                incarnation: request.incarnation,
+                child: request.child,
                 program,
             })
             .is_err()
@@ -77,6 +79,7 @@ fn run(
 /// not left waiting for an answer that cannot come.
 pub(crate) fn request(
     leaf: &mut ShellSession,
+    child: ChildKey,
     address: ShellAddress,
     requests: &mpsc::Sender<Request>,
     now: Instant,
@@ -89,13 +92,14 @@ pub(crate) fn request(
     {
         return;
     }
-    dispatch(leaf, address, requests);
+    dispatch(leaf, child, address, requests);
 }
 
 /// Send a request the cadence has already admitted, including the one successor returned by
 /// [`Cadence::answered`].
 pub(crate) fn dispatch(
     leaf: &mut ShellSession,
+    child: ChildKey,
     address: ShellAddress,
     requests: &mpsc::Sender<Request>,
 ) {
@@ -107,7 +111,7 @@ pub(crate) fn dispatch(
             requests
                 .send(Request {
                     address,
-                    incarnation: leaf.incarnation,
+                    child,
                     shell,
                 })
                 .is_ok()
@@ -126,15 +130,17 @@ pub(crate) fn deadline(leaf: &ShellSession) -> Option<Instant> {
         .deadline(leaf.session.foreground_program_probe_is_armed())
 }
 
-/// Land one answer only in the shell incarnation that asked. `None` is a stale answer; `Some`
-/// says whether the compact session-owned fact changed and whether one command-start request was
-/// coalesced behind this answer.
+/// Land one answer only in the shell that asked: `shown` is the child the pane shows now, `asked`
+/// the one the request named. `None` is a stale answer; `Some` says whether the compact
+/// session-owned fact changed and whether one command-start request was coalesced behind this
+/// answer.
 pub(crate) fn apply_answer(
     session: &mut ShellSession,
-    incarnation: u64,
+    shown: ChildKey,
+    asked: ChildKey,
     program: bt_platform::foreground_program::ForegroundProgram,
 ) -> Option<(bool, bool)> {
-    if session.incarnation != incarnation {
+    if shown != asked {
         return None;
     }
     let follow_up = session.foreground_program_cadence.answered();

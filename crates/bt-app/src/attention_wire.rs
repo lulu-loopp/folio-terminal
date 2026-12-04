@@ -10,7 +10,9 @@
 //! routes nothing. That is kept literally: the variable exists, it says `<window>.<tab>.<seat>`,
 //! it is what a user reads in `env` to see which pane they are in — and **it is not in the
 //! message**. What is in the message is [`CAPABILITY_VARIABLE`]'s value: 128 unguessable bits
-//! minted when the pane was born, held on the leaf, and gone the instant the leaf is.
+//! minted when the pane's child was reserved, held only in the session registry
+//! (`bt_workbench::session`, C1), and refused the instant that child is superseded or its session
+//! ends.
 //!
 //! The difference is the whole of red line 13. Coordinates can be *guessed*, incremented, and
 //! walked: a caller holding `1.2.0` can try `1.2.1`. A capability cannot be walked, so a hook that
@@ -85,7 +87,8 @@ pub(crate) const PANE_VARIABLE: &str = "FOLIO_PANE";
 /// The endpoint's name, for a child that wants to speak to its window.
 pub(crate) const ENDPOINT_VARIABLE: &str = "FOLIO_ATTENTION_PIPE";
 
-/// **The capability.** One pane, 128 bits, minted at birth and dead with the leaf.
+/// **The capability.** One child of one pane's session, 128 bits, minted by the registry when the
+/// child is reserved and refused once it is no longer the session's reserved or current child.
 pub(crate) const CAPABILITY_VARIABLE: &str = "FOLIO_ATTENTION";
 
 /// How many lines may wait for the window thread before the oldest are dropped.
@@ -523,19 +526,6 @@ impl Asks {
     }
 }
 
-/// **Whether one arrived capability names the pane holding `held`.**
-///
-/// One comparison, written out because of what the two guards are worth. An empty `held` is a leaf
-/// that was never given a capability — a shell-less fixture, or a pane spawned on a machine whose
-/// endpoint would not open — and it must never match anything, or every such pane in the window
-/// would answer to the same nothing. An empty `capability` cannot get this far ([`Message::decode`]
-/// refuses it), and is refused again here: this is the one place a pane is chosen, and a door that
-/// is checked in two places is a door that stays shut when one of them is edited.
-#[must_use]
-pub(crate) fn names_this_pane(capability: &str, held: &str) -> bool {
-    !capability.is_empty() && capability == held
-}
-
 /// Read a decoded message against the rows this machine has installed.
 #[must_use]
 pub(crate) fn asks_of(installed: &[crate::attention::MappingRow], message: &Message) -> Asks {
@@ -660,12 +650,6 @@ fn park(line: String) {
 #[must_use]
 pub(crate) fn take() -> Vec<String> {
     std::mem::take(&mut *INBOX.lock().unwrap_or_else(PoisonError::into_inner))
-}
-
-/// A fresh capability for one pane.
-#[must_use]
-pub(crate) fn mint_capability() -> String {
-    format!("{:032x}", bt_platform::attention_pipe::unguessable_bits())
 }
 
 /// The names a `<family>:<event>` may be, for the verb's own refusal message.
@@ -1522,26 +1506,6 @@ mod tests {
         }
     }
 
-    /// **A capability names one pane, and a pane that was never given one names nothing.**
-    #[test]
-    fn a_pane_with_no_capability_answers_to_nothing() {
-        let one = mint_capability();
-        let two = mint_capability();
-        assert_ne!(one, two, "two panes must not be the same pane");
-        assert_eq!(one.len(), 32, "128 bits, spelled: {one}");
-        assert!(names_this_pane(&one, &one));
-        assert!(!names_this_pane(&one, &two));
-        // The fixture case, and the machine-without-an-endpoint case: a leaf that holds nothing.
-        assert!(
-            !names_this_pane(&one, ""),
-            "a pane that was never told a capability must not answer to one"
-        );
-        assert!(
-            !names_this_pane("", ""),
-            "and two panes holding nothing are not the same pane"
-        );
-    }
-
     /// **The whole chain, over a real kernel object: bytes in, ledger lines out.**
     ///
     /// Every link except the process spawn, which only a real machine can exercise: the endpoint's
@@ -1570,7 +1534,7 @@ mod tests {
             let _ = sender.send(line);
         })
         .expect("open an endpoint");
-        let capability = mint_capability();
+        let capability = format!("{:032x}", bt_platform::attention_pipe::unguessable_bits());
         let installed = installed(CLAUDE_CODE);
         let at = Site {
             tab: 0,
@@ -1602,8 +1566,8 @@ mod tests {
                 .recv_timeout(Duration::from_secs(5))
                 .expect("the endpoint delivered nothing");
             let message = Message::decode(&arrived).expect("a line this build wrote, read back");
-            assert!(
-                names_this_pane(&message.capability, &capability),
+            assert_eq!(
+                message.capability, capability,
                 "the line names the pane that sent it"
             );
             asks_of(&installed, &message)

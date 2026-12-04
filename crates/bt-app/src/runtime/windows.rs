@@ -454,6 +454,7 @@ impl Runtime<'_, Native> {
                 &renderer,
                 render_physical,
                 wake,
+                &mut app.session_registry,
                 None,
                 &leaves,
                 &files,
@@ -1373,6 +1374,10 @@ impl<B: Backend> Runtime<'_, B> {
         }
         let preview = PreviewRestore::from_pages(preview_cur);
         let born = LeafView::at(&mut self.app.gpu, &self.window.renderer, TextScale::ACTUAL)?;
+        // Read before the call, which lends the registry out of `self.app`.
+        let default_profile_id = self.default_profile_id();
+        let rail_posture = self.rail_posture();
+        let platform_chrome = self.platform_chrome();
         let (tab, _) = create_tab_state(
             id,
             seats,
@@ -1380,6 +1385,7 @@ impl<B: Backend> Runtime<'_, B> {
             &self.window.renderer,
             render_physical,
             wake,
+            &mut self.app.session_registry,
             None,
             &leaf_seed,
             &files,
@@ -1394,12 +1400,12 @@ impl<B: Backend> Runtime<'_, B> {
                 carried_environment: None,
             },
             &self.app.profile_programs,
-            &self.default_profile_id(),
+            &default_profile_id,
             &self.app.settings_store.loaded().default_profile,
             self.window.size_policy,
             // The posture, for [`Self::resolve_seat_layout`]'s reason.
-            self.rail_posture(),
-            self.platform_chrome(),
+            rail_posture,
+            platform_chrome,
             FormulaSwitches::from_settings(self.app.settings_store.loaded()),
             scrollback_quota(self.app.settings_store.loaded().scrollback_lines),
             self.app.settings_store.loaded().line_wrapping,
@@ -1466,6 +1472,10 @@ impl<B: Backend> Runtime<'_, B> {
             let wake = &self.window.pty_wake;
             let id = self.app.tab_ids.mint();
             let born = LeafView::at(&mut self.app.gpu, &self.window.renderer, TextScale::ACTUAL)?;
+            // Read before the call, which lends the registry out of `self.app`.
+            let default_profile_id = self.default_profile_id();
+            let rail_posture = self.rail_posture();
+            let platform_chrome = self.platform_chrome();
             let (revived, _) = create_tab_state(
                 id,
                 seats,
@@ -1473,18 +1483,19 @@ impl<B: Backend> Runtime<'_, B> {
                 &self.window.renderer,
                 render_physical,
                 wake,
+                &mut self.app.session_registry,
                 None,
                 &leaves,
                 &files,
                 &preview,
                 seed,
                 &self.app.profile_programs,
-                &self.default_profile_id(),
+                &default_profile_id,
                 &self.app.settings_store.loaded().default_profile,
                 self.window.size_policy,
                 // The posture, for [`Self::resolve_seat_layout`]'s reason.
-                self.rail_posture(),
-                self.platform_chrome(),
+                rail_posture,
+                platform_chrome,
                 FormulaSwitches::from_settings(self.app.settings_store.loaded()),
                 scrollback_quota(self.app.settings_store.loaded().scrollback_lines),
                 self.app.settings_store.loaded().line_wrapping,
@@ -1513,6 +1524,7 @@ impl<B: Backend> Runtime<'_, B> {
             let moving = self.cargo_in_flight();
             end_leaves_of(
                 [(index, &mut removed)],
+                &mut self.app.session_registry,
                 None,
                 moving.as_ref(),
                 |index| notify::desktop_reach(index == active, place),
@@ -2837,6 +2849,7 @@ impl<B: Backend> Runtime<'_, B> {
         let moving = self.cargo_in_flight();
         end_leaves_of(
             tabs.iter_mut().enumerate(),
+            &mut self.app.session_registry,
             None,
             moving.as_ref(),
             |index| notify::desktop_reach(index == active, place),
@@ -2934,6 +2947,7 @@ impl<B: Backend> Runtime<'_, B> {
         let moving = self.cargo_in_flight();
         end_leaves_of(
             self.window.tabs.iter_mut().enumerate(),
+            &mut self.app.session_registry,
             None,
             moving.as_ref(),
             |index| notify::desktop_reach(index == active, place),

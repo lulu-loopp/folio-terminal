@@ -816,6 +816,44 @@ does not prove an old path is gone, so the A3b brief lists the deleted items.
 27. Decided by A3 (A3a): only the current child and the standing reservation are
     kept per session. A superseded child is forgotten at the commit, its untaken
     effect with it; every later transition naming it answers `Stale`.
+28. Decided by A3 (A3b): the pane holds its child as `PaneChild` — none, a
+    `Reserved(Reservation)` token or a `Committed(Incarnation)` — and every
+    delayed reference (`PasteTarget`, so the formula menu's origin, and
+    `foreground_program`'s request) names it as `ChildKey { session, incarnation }`,
+    copied from the pane. A pane that never asked for a child (a probe, a banner, a
+    pane waiting on rows) names `incarnation: None`.
+29. Decided by A3 (A3b): one reservation per session holds across the pane's own
+    birth and a restart's successor. *Restart shell* borne over a birth still
+    pending aborts the pane's reservation first (O-4b's "a restart over a pending
+    birth abandons the old birth", made a registry fact); a pane's own birth whose
+    rows land while a successor stands is dropped, not made again; and a landing
+    the pane holds no reservation for — the abandoned birth's shell, or an
+    abandoned last resort — is retired through the door and never installed. A
+    restart whose construction then fails leaves the pane with no shell.
+30. Decided by A3 (A3b): attention lines are resolved once per endpoint wake, for
+    the process (`resolve_attention`, before any window), and each window is
+    handed the arrivals (`Runtime::deliver_arrivals`, which keeps the window's
+    fresh place reading of ticket 48); a landed child's parked lines are delivered
+    through the same door after the pane takes its seat. An arrival is matched to
+    the pane whose session is its session and whose committed child is its
+    incarnation — a successor still being born beside the pane is never the
+    match.
+31. Decided by A3 (A3b): a successor with no child (a restart to a banner)
+    supersedes nothing at its commit, so `take_the_seat` reports the replaced
+    child's end (`child_exited` with no outcome, its effect discarded) as it
+    retires it. A rebuilt birth reserves with `Spawn` whatever road began it; a
+    hand-back whose successor waited for its rows is therefore reserved `Spawn` —
+    harmless while nothing reads the purpose, and A3c's to carry when the
+    `HandBack` reservation replaces `handing_back`.
+32. Decided by A3 (A3b): the endpoint's name is a parameter of the pane variables
+    a child is told (`child_pane_environment`, `runtime::tabs::reserve_fallback`),
+    read from `attention_wire::endpoint_name` by the roads and given by tests; the
+    last resort's variables replace the kept command's of the same name or are
+    added (`bt_pty::BirthFallback::spawn_last_resort`'s new `pane_environment`).
+33. Decided by A3 (A3b): case 11's `bt-app` half (a same-boot restore reminting
+    the id and writing it at the next save) needs the persisted id, which is A3d's
+    (§4); A3b's panes are all `New`, `Rebuild` or `Successor`, and `restore` is
+    tested in the registry only.
 
 ## 8. Architecture impact
 

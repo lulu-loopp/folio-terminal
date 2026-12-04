@@ -343,7 +343,7 @@ fn shell(runtime: &Runtime<'_, Headless>, index: usize) -> PasteTarget {
     PasteTarget {
         tab: runtime.id,
         seat: *seat,
-        incarnation: leaf.session.incarnation,
+        child: leaf.child_key(),
     }
 }
 

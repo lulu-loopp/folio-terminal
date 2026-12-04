@@ -701,7 +701,7 @@ impl BandChangingFace {
                 PasteTarget {
                     tab: TabId(1),
                     seat: SeatId(1),
-                    incarnation: 0,
+                    child: crate::test_support::child_key(1, 0),
                 },
                 bt_viewport::MathBlockAnchor::History {
                     run: None,

@@ -1634,6 +1634,8 @@ fn reopened_from_recent(
             tab: TabId(1),
             seat: SeatId(1),
         },
+        Construction::New,
+        &mut crate::test_support::fixture_registry(),
         &wake,
         Some("π 已就绪 ready\r\n".as_bytes()),
         &seed,

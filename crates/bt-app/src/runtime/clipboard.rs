@@ -338,11 +338,10 @@ impl<B: Backend> Runtime<'_, B> {
     pub(in crate::runtime) fn copy_selection(&mut self) -> Result<()> {
         let active = self.window.active_tab;
         let focused = self.window.tabs[active].focused_leaf;
-        let Some(TerminalPane { session: leaf, .. }) =
-            self.window.tabs[active].sessions.get(&focused)
-        else {
+        let Some(pane) = self.window.tabs[active].sessions.get(&focused) else {
             return Ok(());
         };
+        let leaf = &pane.session;
         let Some(text) = selection_to_copy(&leaf.session, false) else {
             return Ok(());
         };
@@ -350,7 +349,7 @@ impl<B: Backend> Runtime<'_, B> {
         let target = PasteTarget {
             tab: self.window.tabs[active].id,
             seat: focused,
-            incarnation: leaf.incarnation,
+            child: pane.child_key(),
         };
         self.submit_clipboard_write(
             text.clone(),
@@ -532,8 +531,7 @@ impl<B: Backend> Runtime<'_, B> {
             return Ok(());
         }
         let active = self.window.active_tab;
-        let Some(TerminalPane { session: leaf, .. }) = self.window.tabs[active].sessions.get(&seat)
-        else {
+        let Some(pane) = self.window.tabs[active].sessions.get(&seat) else {
             return Ok(());
         };
         // Named now, while the gesture is happening, because the answer is spent on a later
@@ -541,7 +539,7 @@ impl<B: Backend> Runtime<'_, B> {
         let target = PasteTarget {
             tab: self.window.tabs[active].id,
             seat,
-            incarnation: leaf.incarnation,
+            child: pane.child_key(),
         };
         self.ask_for_a_paste(PasteInto::Terminal(target), Ask::Payload)
     }
@@ -712,13 +710,11 @@ impl<B: Backend> Runtime<'_, B> {
                 tab.sessions
                     .iter()
                     .filter(|(_, TerminalPane { session: leaf, .. })| leaf.paste_hold.is_some())
-                    .map(
-                        move |(seat, TerminalPane { session: leaf, .. })| PasteTarget {
-                            tab: tab.id,
-                            seat: *seat,
-                            incarnation: leaf.incarnation,
-                        },
-                    )
+                    .map(move |(seat, pane)| PasteTarget {
+                        tab: tab.id,
+                        seat: *seat,
+                        child: pane.child_key(),
+                    })
             })
             .collect();
         for target in holding {
@@ -903,7 +899,7 @@ impl<B: Backend> Runtime<'_, B> {
             .find(|tab| tab.id == target.tab)?
             .sessions
             .get_mut(&target.seat)
-            .filter(|pane| pane.session.incarnation == target.incarnation)
+            .filter(|pane| pane.child_key() == target.child)
             .map(|pane| &mut pane.session)
     }
 
@@ -1044,11 +1040,11 @@ impl<B: Backend> Runtime<'_, B> {
     /// than a guess.
     pub(crate) fn paste_target(&self, seat: SeatId) -> Option<PasteTarget> {
         let tab = self.window.tabs.get(self.window.active_tab)?;
-        let TerminalPane { session: leaf, .. } = tab.sessions.get(&seat)?;
+        let pane = tab.sessions.get(&seat)?;
         Some(PasteTarget {
             tab: tab.id,
             seat,
-            incarnation: leaf.incarnation,
+            child: pane.child_key(),
         })
     }
 
@@ -1073,10 +1069,7 @@ impl<B: Backend> Runtime<'_, B> {
     pub(in crate::runtime) fn live_paste_target(&self, target: PasteTarget) -> Option<usize> {
         let index = self.window.active_tab;
         let tab = self.window.tabs.get(index)?;
-        let standing = tab
-            .sessions
-            .get(&target.seat)
-            .map(|TerminalPane { session: leaf, .. }| leaf.incarnation);
+        let standing = tab.sessions.get(&target.seat).map(TerminalPane::child_key);
         paste_target_is_live(tab.id, standing, target).then_some(index)
     }
 
@@ -1692,18 +1685,18 @@ pub(crate) fn paste_text<T>(
 /// the tab list, the session map — happens before this is called, so the part
 /// that is a rule is testable and the part that is a lookup is not asked to be.
 ///
-/// `standing` is the incarnation of whatever shell is in that seat now, and
+/// `standing` is the child key of whatever shell is in that seat now, and
 /// `None` is "no shell there at all" — a pane that was closed, or a seat that
 /// was never a terminal. Both answer the same way, because both mean the
 /// address names nothing.
-pub(crate) const fn paste_target_is_live(
+pub(crate) fn paste_target_is_live(
     on_top: TabId,
-    standing: Option<u64>,
+    standing: Option<crate::ChildKey>,
     target: PasteTarget,
 ) -> bool {
     on_top.0 == target.tab.0
         && match standing {
-            Some(incarnation) => incarnation == target.incarnation,
+            Some(child) => child == target.child,
             None => false,
         }
 }

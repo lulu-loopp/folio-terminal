@@ -3438,7 +3438,9 @@ pub(crate) fn dispatch_tab_decoration_tasks(
 ) -> bool {
     let tab_id = tab.id;
     let mut disabled = false;
-    for (seat, leaf) in tab.leaves_mut() {
+    for (seat, pane) in tab.panes_mut() {
+        let child = pane.child_key();
+        let leaf = &mut pane.session;
         let address = ShellAddress {
             window,
             leaf: LeafId {
@@ -3453,7 +3455,7 @@ pub(crate) fn dispatch_tab_decoration_tasks(
             running,
             notice_pending,
         );
-        foreground_program::request(leaf, address, &senders.foreground, now);
+        foreground_program::request(leaf, child, address, &senders.foreground, now);
     }
     disabled
 }

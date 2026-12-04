@@ -2162,7 +2162,7 @@ mod tests {
             PasteTarget {
                 tab: crate::TabId(7),
                 seat: crate::SeatId(1),
-                incarnation: 42,
+                child: crate::test_support::child_key(1, 42),
             },
             flight_anchor(),
             HEIGHTS,

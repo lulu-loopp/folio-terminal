@@ -515,6 +515,46 @@ fn answered_successor() -> Box<crate::TerminalPane> {
     Box::new(next)
 }
 
+/// **The pane's replacement, swapped for one whose shell has answered** ([`answered_successor`]),
+/// standing for the child of the pane's session the restart reserved: the replacement the restart
+/// asked for hands its reservation on, or — one still waiting for its rows, which reserves at
+/// their landing — the session's next child is reserved now, as that landing would.
+fn answered_in_place_of(registry: &mut crate::SessionRegistry, pane: &mut crate::TerminalPane) {
+    let asked = pane
+        .take_successor()
+        .map(|mut asked| std::mem::take(&mut asked.child));
+    let mut next = answered_successor();
+    next.identity = pane.identity;
+    next.child = match asked {
+        Some(crate::PaneChild::Reserved(token)) => crate::PaneChild::Reserved(token),
+        _ => crate::PaneChild::Reserved(
+            registry
+                .reserve_child(
+                    pane.identity,
+                    bt_workbench::session::ChildPurpose::Spawn,
+                    crate::fresh_child_credentials(),
+                )
+                .expect("the pane's session takes its next child"),
+        ),
+    };
+    pane.await_successor(next);
+}
+
+/// The pane in `seat` of the window's tab in view, and the application's registry beside it.
+fn pane_and_registry<'r>(
+    runtime: &'r mut crate::Runtime<'_, crate::headless::Headless>,
+    seat: bt_layout::SeatId,
+) -> (&'r mut crate::TerminalPane, &'r mut crate::SessionRegistry) {
+    let active = runtime.window.active_tab;
+    (
+        runtime.window.tabs[active]
+            .sessions
+            .get_mut(&seat)
+            .expect("the pane"),
+        &mut runtime.app.session_registry,
+    )
+}
+
 /// RED (O-4b; the contract's (c)3) — **a restart replaces the record from every phase**:
 /// *Restart shell* is refused only while a restart is in flight, never by the phase — from each of
 /// the nine it brings a replacement up beside the pane and leaves the pane's own phase as it was —
@@ -544,18 +584,15 @@ fn a_restart_replaces_the_record_from_every_phase() {
 
         // Its landing, as `land_restart` takes it: the record's own landing answers the same in
         // every phase of the pane it replaces, and the replacement takes the seat.
-        let pane = runtime.sessions.get_mut(&seat).expect("the pane");
-        pane.take_successor().expect("the replacement");
-        pane.await_successor(answered_successor());
-        let born = pane
-            .successor
-            .as_deref()
-            .expect("waiting")
-            .session
-            .incarnation;
-        let crate::SuccessorLanding::Landed(landed) =
-            crate::runtime::panes::land_successor(pane, |line| panic!("nothing dropped: {line}"))
-                .expect("the landing")
+        let (pane, registry) = pane_and_registry(&mut runtime, seat);
+        assert!(pane.restart_in_flight(), "the replacement");
+        answered_in_place_of(registry, pane);
+        let born = pane.successor.as_deref().expect("waiting").child_key();
+        let crate::SuccessorLanding::Landed(landed, _) =
+            crate::runtime::panes::land_successor(pane, registry, |line| {
+                panic!("nothing dropped: {line}")
+            })
+            .expect("the landing")
         else {
             panic!("{name:?}: the replacement lands over the pane");
         };
@@ -569,7 +606,8 @@ fn a_restart_replaces_the_record_from_every_phase() {
             .expect("the replacement takes the seat");
         let pane = &runtime.sessions[&seat];
         assert_eq!(
-            pane.session.incarnation, born,
+            pane.child_key(),
+            born,
             "{name:?}: the replacement is the pane"
         );
         assert_eq!(
@@ -594,9 +632,9 @@ fn a_kept_pane_restarts_into_a_live_shell() {
     runtime
         .restart_shell(seat)
         .expect("the restart is asked for");
-    let pane = runtime.sessions.get_mut(&seat).expect("the pane");
-    pane.take_successor().expect("the replacement");
-    pane.await_successor(answered_successor());
+    let (pane, registry) = pane_and_registry(&mut runtime, seat);
+    assert!(pane.restart_in_flight(), "the replacement");
+    answered_in_place_of(registry, pane);
     runtime.land_births().expect("the landing");
     let life = &runtime.sessions[&seat].session.life;
     assert_eq!(
@@ -624,19 +662,14 @@ fn a_second_restart_while_one_is_in_birth_is_ignored() {
         .successor
         .as_deref()
         .expect("in birth beside the pane")
-        .session
-        .incarnation;
+        .child_key();
     runtime
         .restart_shell(seat)
         .expect("the second is asked for");
     let pane = &runtime.sessions[&seat];
     assert!(pane.restart_in_flight());
     assert_eq!(
-        pane.successor
-            .as_deref()
-            .expect("still beside")
-            .session
-            .incarnation,
+        pane.successor.as_deref().expect("still beside").child_key(),
         first,
         "the replacement in birth is the one"
     );
@@ -663,11 +696,8 @@ fn a_restart_over_a_pending_birth_abandons_the_old_birth() {
     let mut folio = HeadlessFolio::with_tabs("life-pending-restart", vec![tab_holding(leaf)], 0);
     let mut runtime = folio.runtime();
     let seat = runtime.seats.identity();
-    runtime
-        .sessions
-        .get_mut(&seat)
-        .expect("the pane")
-        .await_successor(answered_successor());
+    let (pane, registry) = pane_and_registry(&mut runtime, seat);
+    answered_in_place_of(registry, pane);
     runtime.land_births().expect("the landing");
     assert_eq!(name_of(&runtime.sessions[&seat].session.life), Name::Live);
     assert!(
@@ -675,6 +705,69 @@ fn a_restart_over_a_pending_birth_abandons_the_old_birth() {
         "the old birth's number is abandoned, not forgotten"
     );
     gate.release();
+}
+
+/// RED (T-05-SESSION-REGISTRY; O-4b's rule under the registry) — **a restart borne over a birth
+/// still pending supersedes it**: the session holds one reservation, so *Restart shell* gives up
+/// the pane's own and its successor is the session's next child; the abandoned birth's capability
+/// names nothing from then on, and its shell, when it answers, is retired through the door and
+/// never installed — the pane waits with no shell for the successor, and nothing is said.
+///
+/// MUTATION: leave the pane's reservation standing in `Runtime::bear_successor` and the restart's
+/// own reservation is refused (`Held`); install a shell `land_shell_birth` holds no reservation for
+/// and the pane runs a child the registry never reserved.
+#[test]
+fn a_restart_over_a_reserved_birth_supersedes_it() {
+    let mut folio = HeadlessFolio::with_tabs(
+        "session-restart-over-birth",
+        vec![tab_holding(leaf_saying("诞生中 being born"))],
+        0,
+    );
+    let mut runtime = folio.runtime();
+    let seat = runtime.seats.identity();
+    let abandoned = {
+        let (pane, registry) = pane_and_registry(&mut runtime, seat);
+        let token = registry
+            .reserve_child(
+                pane.identity,
+                bt_workbench::session::ChildPurpose::Spawn,
+                crate::fresh_child_credentials(),
+            )
+            .expect("the pane's session takes its first child");
+        let capability = registry.attention_of(&token).expect("reserved");
+        pane.child = crate::PaneChild::Reserved(token);
+        pane.session
+            .life
+            .begin_birth(birth(BirthWait::Shell(landing(answered()))));
+        capability
+    };
+
+    runtime
+        .restart_shell(seat)
+        .expect("the restart is asked for");
+    let (pane, registry) = pane_and_registry(&mut runtime, seat);
+    assert!(pane.restart_in_flight(), "the successor stands beside it");
+    assert!(
+        matches!(pane.child, crate::PaneChild::None),
+        "the pane holds no reservation"
+    );
+    assert!(
+        registry.by_attention(abandoned).is_none(),
+        "the abandoned birth's capability names nothing"
+    );
+
+    let retired = bt_pty::sessions_retired_on_this_thread();
+    let landed = crate::runtime::panes::land_shell_birth(pane, registry, |line| {
+        panic!("nothing is said of an abandoned birth: {line}")
+    })
+    .expect("an abandoned birth is not this window's error");
+    assert!(landed.refusal.is_none() && landed.replay.is_empty());
+    assert!(pane.session.life.pty().is_none(), "never installed");
+    assert_eq!(
+        bt_pty::sessions_retired_on_this_thread(),
+        retired + 1,
+        "retired through the door"
+    );
 }
 
 // ── A shell the system ends is not an edit (plan row 191) ─────────────────────────────────────
@@ -921,9 +1014,9 @@ fn a_pane_the_systems_end_kept_restarts_or_closes_like_a_kept_pane() {
     runtime
         .restart_shell(seat)
         .expect("the restart is asked for");
-    let pane = runtime.sessions.get_mut(&seat).expect("the pane");
-    pane.take_successor().expect("the replacement");
-    pane.await_successor(answered_successor());
+    let (pane, registry) = pane_and_registry(&mut runtime, seat);
+    assert!(pane.restart_in_flight(), "the replacement");
+    answered_in_place_of(registry, pane);
     runtime.land_births().expect("the landing");
     let life = &runtime.sessions[&seat].session.life;
     assert_eq!(
@@ -1091,7 +1184,15 @@ fn a_hand_back_retires_the_ended_agents_shell_through_the_door() {
     let mut runtime = application.runtime();
     let seat = runtime.seats.identity();
     {
-        let leaf = &mut runtime.sessions.get_mut(&seat).expect("the pane").session;
+        // The agent is the pane's child, as every landed shell is (C1): a running child of the
+        // application's registry, whose exit the reaper reports.
+        let active = runtime.window.active_tab;
+        let pane = runtime.window.tabs[active]
+            .sessions
+            .get_mut(&seat)
+            .expect("the pane");
+        test_support::admit_fixture(&mut runtime.app.session_registry, pane);
+        let leaf = &mut pane.session;
         leaf.launch.profile = "claude".to_owned();
         leaf.agent = crate::agent_resume::AgentAccount::born(&resumed_claude("gitbash"), true);
         // Its own `SessionStart` said it ran.
@@ -1170,7 +1271,24 @@ fn a_resume_whose_folder_is_gone_lands_and_is_handed_its_shell_with_the_line() {
     };
     let mut notes = Vec::new();
     {
-        let pane = runtime.sessions.get_mut(&seat).expect("the pane");
+        // The resume's birth is a reserved child of the pane's session, as `create_leaf_session`
+        // reserves one (C1): its landing commits it not started.
+        let active = runtime.window.active_tab;
+        let registry = &mut runtime.app.session_registry;
+        let pane = runtime.window.tabs[active]
+            .sessions
+            .get_mut(&seat)
+            .expect("the pane");
+        test_support::admit_session(registry, pane);
+        pane.child = crate::PaneChild::Reserved(
+            registry
+                .reserve_child(
+                    pane.identity,
+                    bt_workbench::session::ChildPurpose::Spawn,
+                    crate::fresh_child_credentials(),
+                )
+                .expect("the pane's session takes its child"),
+        );
         crate::await_shell(
             &mut pane.session,
             shell,
@@ -1183,12 +1301,17 @@ fn a_resume_whose_folder_is_gone_lands_and_is_handed_its_shell_with_the_line() {
             &seed,
         );
         pane.session.agent = crate::agent_resume::AgentAccount::born(&seed.agent, true);
-        let refusal = crate::runtime::panes::land_shell_birth(pane, |line| {
+        let refusal = crate::runtime::panes::land_shell_birth(pane, registry, |line| {
             notes.push(line.to_owned());
         })
-        .expect("the landing");
+        .expect("the landing")
+        .refusal;
         assert!(refusal.is_none(), "{refusal:?}");
         assert!(pane.session.life.pty().is_none(), "nothing was started");
+        assert!(
+            matches!(pane.child, crate::PaneChild::Committed(_)),
+            "the child that never started is committed, its hand-back left for the reaper"
+        );
     }
     assert!(
         notes.len() == 1 && notes[0].contains("resume-gone") && notes[0].contains("not resumed"),

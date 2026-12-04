@@ -16,6 +16,70 @@ use std::time::Instant;
 use winit::dpi::PhysicalPosition;
 
 impl<B: Backend> Runtime<'_, B> {
+    /// **Deliver arrivals the registry resolved to this window's panes** ([`crate::deliver_attention`]),
+    /// raise what they allowed, and mark the layout owed a write when an agent record changed.
+    ///
+    /// **A fresh reading of its own, not the next turn's** (ticket 48, coordinator ruling
+    /// 2026-09-24). The endpoint's arm can run where no turn follows it for seconds: inside
+    /// Windows' modal move/size loop winit sends no `AboutToWait`, so a message parked for the
+    /// turn would wait for the hand to let go. Through the one writer, so the reading it decides
+    /// on is also the one the window keeps.
+    pub(crate) fn deliver_arrivals(
+        &mut self,
+        arrivals: &[crate::AttentionArrival],
+        installed: &[attention::MappingRow],
+        now: Instant,
+    ) -> Result<()> {
+        self.observe_window_place();
+        let place = self.window.observed_place;
+        let mut raised = Vec::new();
+        let switches = self.notification_switches();
+        let recorded = crate::deliver_attention(
+            &mut self.window.tabs,
+            self.window.active_tab,
+            place,
+            switches,
+            &mut self.window.attention_next_place,
+            arrivals,
+            installed,
+            now,
+            attention_trace::global(),
+            &mut raised,
+        );
+        // A pane's agent named a session it had not named: the layout says so.
+        if recorded {
+            self.mark_session_dirty(now);
+        }
+        self.raise_attention(raised)
+    }
+
+    /// **The lines a child's capability brought while it was being landed, delivered now that it
+    /// stands in its seat** (the note's §2.3, "parked lines"): as if they had arrived now, in the
+    /// order they were sent, to the child the commit named.
+    pub(crate) fn replay_attention(
+        &mut self,
+        session: bt_workbench::session::SessionId,
+        incarnation: bt_workbench::session::Incarnation,
+        lines: Vec<crate::attention_wire::Message>,
+    ) -> Result<()> {
+        if lines.is_empty() {
+            return Ok(());
+        }
+        let arrivals = lines
+            .into_iter()
+            .map(|message| crate::AttentionArrival {
+                session,
+                incarnation,
+                message,
+            })
+            .collect::<Vec<_>>();
+        self.deliver_arrivals(
+            &arrivals,
+            &crate::installed_attention_rows(),
+            Instant::now(),
+        )
+    }
+
     /// Raise a notice (user ruling, 2026-08-16).
     ///
     /// The one door. Everything that wants to say "this just happened" comes
