@@ -211,6 +211,7 @@ fn end_and_count<'t>(
     moving: Option<&DragSource>,
     places: &mut attention::Places,
     counts: &mut BTreeMap<(usize, SeatId), usize>,
+    trace: Option<&crate::trace::Trace>,
 ) {
     let place = on_a_screen(false);
     // A site names a child, not a seat; each is read back to the seat that shows it.
@@ -222,16 +223,22 @@ fn end_and_count<'t>(
                 .filter_map(move |(seat, pane)| Some((pane.attention_site()?, (*index, *seat))))
         })
         .collect();
-    for site in end_leaves_of(
-        tabs,
-        &mut crate::test_support::fixture_registry(),
-        None,
-        moving,
-        |index| notify::desktop_reach(index == 0, place),
-        places,
-        Instant::now(),
-        None,
-    ) {
+    // **The registry that holds these panes' children** — the thread's attended one, where the
+    // fixture's requests were raised — so a count is of `LeafGone`s that reached a ledger
+    // (review T-05-05C item 4).
+    let given_up = crate::test_support::with_attended(|registry| {
+        end_leaves_of(
+            tabs,
+            registry,
+            None,
+            moving,
+            |index| notify::desktop_reach(index == 0, place),
+            places,
+            Instant::now(),
+            trace,
+        )
+    });
+    for site in given_up {
         let (_, seat) = seats
             .iter()
             .find(|(at, _)| *at == site)
@@ -254,8 +261,13 @@ fn end_and_count<'t>(
 /// The roads' own calls into this step are not driven here: a `Runtime` is a window, and no test
 /// builds one (`docs/plans/structural-debt.md`, the ending-step row).
 ///
+/// (i) is read in the registry that holds the panes' children: each child's `LeafGone` is written
+/// once (`expire`/`drop … reason=leaf-gone`), its session is retired, and no wait or deadline of
+/// it is left (review T-05-05C item 4).
+///
 /// MUTATIONS: drop the `attention_ended` mark and (ii) goes red at 2; ignore `moving` and (iii)
-/// goes red on the tab in flight; pass over a pane in birth and (i) goes red on it.
+/// goes red on the tab in flight; pass over a pane in birth and (i) goes red on it; hand the step
+/// a registry that holds none of these children and (i) counts nothing.
 #[test]
 fn every_road_that_ends_a_pane_emits_leaf_gone_once() {
     use bt_pty::test_shell::TestShell;
@@ -267,12 +279,85 @@ fn every_road_that_ends_a_pane_emits_leaf_gone_once() {
         .enumerate()
         .flat_map(|(index, tab)| tab.leaves().map(move |(seat, _)| (index, *seat)))
         .collect();
+    // Each pane's session and the child it shows, read before the end takes them.
+    let children: Vec<(
+        (usize, SeatId),
+        bt_workbench::session::SessionId,
+        attention::Site,
+    )> = panes
+        .iter()
+        .map(|&(index, seat)| {
+            let pane = &tabs[index].sessions[&seat];
+            let at = pane
+                .attention_site()
+                .expect("the fixture's own precondition: each pane shows its child");
+            ((index, seat), pane.identity, at)
+        })
+        .collect();
+    let path = std::env::temp_dir().join(format!(
+        "{}.log",
+        bt_testpath::unique_name("bt-attention-trace-leaf-gone")
+    ));
+    let _ = std::fs::remove_file(&path);
+    let capture = crate::trace_sink::Capture::new();
+    let trace = crate::trace::Trace::create(&path, "# pin", capture.queue());
     let mut counts = BTreeMap::new();
-    end_and_count(tabs.iter_mut().enumerate(), None, &mut places, &mut counts);
+    end_and_count(
+        tabs.iter_mut().enumerate(),
+        None,
+        &mut places,
+        &mut counts,
+        Some(&trace),
+    );
     for pane in &panes {
         assert_eq!(counts.get(pane), Some(&1), "(i) {pane:?} is ended once");
     }
-    end_and_count(tabs.iter_mut().enumerate(), None, &mut places, &mut counts);
+    capture.write_out();
+    let written: Vec<String> = std::fs::read_to_string(&path)
+        .unwrap_or_default()
+        .lines()
+        .skip(1)
+        .filter_map(|line| {
+            line.trim_start()
+                .split_once(' ')
+                .map(|(_, rest)| rest.to_owned())
+        })
+        .collect();
+    let _ = std::fs::remove_file(&path);
+    for (pane, session, at) in &children {
+        let gone = written
+            .iter()
+            .filter(|line| {
+                line.ends_with(" reason=leaf-gone")
+                    && (line.starts_with(&format!("expire {at} "))
+                        || line.starts_with(&format!("drop {at} ")))
+            })
+            .count();
+        assert_eq!(
+            gone, 1,
+            "(i) {pane:?}'s child gives its place up in one line: {written:?}"
+        );
+        crate::test_support::with_attended(|registry| {
+            assert!(
+                !registry.is_live(*session),
+                "(i) {pane:?}'s session is retired"
+            );
+            assert!(
+                registry.child_attention_at(*at).is_none_or(|attention| {
+                    attention.held_ledger().state() == attention::State::Idle
+                        && attention.next_expiry().is_none()
+                }),
+                "(i) and {pane:?}'s child holds no wait and no deadline"
+            );
+        });
+    }
+    end_and_count(
+        tabs.iter_mut().enumerate(),
+        None,
+        &mut places,
+        &mut counts,
+        None,
+    );
     for pane in &panes {
         assert_eq!(
             counts.get(pane),
@@ -290,6 +375,7 @@ fn every_road_that_ends_a_pane_emits_leaf_gone_once() {
         Some(&moving),
         &mut places,
         &mut counts,
+        None,
     );
     let staying = (0, tabs[0].seats.terminals()[0]);
     let moved = tabs[1].seats.terminals()[0];
@@ -308,7 +394,7 @@ fn every_road_that_ends_a_pane_emits_leaf_gone_once() {
     let mut landed = tabs.remove(1);
     let mut there = attention::Places::default();
     let mut counts = BTreeMap::new();
-    end_and_count([(0, &mut landed)], None, &mut there, &mut counts);
+    end_and_count([(0, &mut landed)], None, &mut there, &mut counts, None);
     assert_eq!(
         counts.get(&(0, moved)),
         Some(&1),
@@ -337,7 +423,7 @@ fn every_road_that_ends_a_pane_emits_leaf_gone_once() {
     let mut places = attention::Places::default();
     one_turn(&mut tabs, 0, false, &mut places);
     let mut counts = BTreeMap::new();
-    end_and_count([(0, &mut tabs[0])], None, &mut places, &mut counts);
+    end_and_count([(0, &mut tabs[0])], None, &mut places, &mut counts, None);
     assert_eq!(
         counts.get(&(0, seat)),
         Some(&1),

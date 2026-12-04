@@ -1575,6 +1575,9 @@ pub(crate) fn settle_attention(
 /// One leaf, and only ever asked by [`super::panes::end_leaves_of`], which is the one step all five
 /// roads that end a pane take. The window's serial is not wound back — a place that was handed out
 /// was handed out, and the ledger says why in its own words.
+///
+/// Answers whether the child's attention took the `LeafGone` — `false` only when `registry` holds
+/// no child at `at`, which for a pane of this process's own registry does not happen.
 pub(crate) fn expire_leaf_attention(
     at: attention::Site,
     reach: attention::Reach,
@@ -1582,12 +1585,13 @@ pub(crate) fn expire_leaf_attention(
     next_place: &mut attention::Places,
     now: Instant,
     trace: Option<&attention_trace::Trace>,
-) {
+) -> bool {
     let Some(outcome) = registry.attend(at, reach, attention::Event::LeafGone, next_place, now)
     else {
-        return;
+        return false;
     };
     emit_attention_lines(trace, outcome.lines);
+    true
 }
 
 /// **The other lane: what a program wrote down its own tty** (`attention` plan §11.6, slice A1).
