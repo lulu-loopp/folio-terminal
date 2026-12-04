@@ -881,7 +881,7 @@ impl<B: Backend> Runtime<'_, B> {
                     if menubar::paste_seat(self.clipboard_focus())
                         == menubar::ClipboardSeat::Field(field) =>
                 {
-                    self.apply_clipboard_text_to_field(field, text.as_str())
+                    self.apply_clipboard_text_to_field(field, text.clip_str())
                 }
                 _ => Ok(()),
             },
@@ -889,7 +889,7 @@ impl<B: Backend> Runtime<'_, B> {
                 Terminal::Done(Reply::Text(text))
                     if self.preview_keyboard_surface() == Some(surface) =>
                 {
-                    self.apply_clipboard_text_to_preview(text.as_str())
+                    self.apply_clipboard_text_to_preview(text.clip_str())
                 }
                 _ => Ok(()),
             },

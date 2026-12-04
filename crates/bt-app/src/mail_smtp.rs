@@ -188,7 +188,7 @@ fn smtp_authenticate(
         smtp_command(
             wire,
             step,
-            base64_line(b"AUTH PLAIN ", sasl_plain(login, password).as_bytes()).as_bytes(),
+            base64_line(b"AUTH PLAIN ", sasl_plain(login, password).secret_bytes()).secret_bytes(),
         )?
     } else if mechanisms.contains(&"LOGIN") {
         expect_code(
@@ -198,12 +198,12 @@ fn smtp_authenticate(
             redactor,
         )?;
         expect_code(
-            smtp_command(wire, step, base64_line(b"", login).as_bytes())?,
+            smtp_command(wire, step, base64_line(b"", login).secret_bytes())?,
             334,
             step,
             redactor,
         )?;
-        smtp_command(wire, step, base64_line(b"", password).as_bytes())?
+        smtp_command(wire, step, base64_line(b"", password).secret_bytes())?
     } else {
         return Err(MailError::NoLoginOffered);
     };

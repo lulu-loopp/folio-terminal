@@ -33,7 +33,7 @@ impl SecretBytes {
 
     /// **`bytes` appended**, into a larger allocation if this one has no room (the old one
     /// overwritten as it goes).
-    pub(crate) fn append(&mut self, bytes: &[u8]) {
+    pub(crate) fn append_secret(&mut self, bytes: &[u8]) {
         let needed = self.0.len() + bytes.len();
         if needed > self.0.capacity() {
             let mut larger = Self::with_room(needed.max(self.0.capacity() * 2));
@@ -64,13 +64,13 @@ impl SecretBytes {
     }
 
     /// The bytes.
-    pub(crate) fn as_bytes(&self) -> &[u8] {
+    pub(crate) fn secret_bytes(&self) -> &[u8] {
         &self.0
     }
 
     /// The bytes as text: every one of them is, for what this module builds (a login, a
     /// password, base64, IMAP's quoted form).
-    pub(crate) fn as_text(&self) -> &str {
+    pub(crate) fn secret_text(&self) -> &str {
         std::str::from_utf8(&self.0).unwrap_or_default()
     }
 
@@ -82,7 +82,7 @@ impl SecretBytes {
     }
 
     /// Overwritten and empty, the allocation kept.
-    pub(crate) fn wipe(&mut self) {
+    pub(crate) fn wipe_secret(&mut self) {
         crate::text_field::wipe_bytes(&mut self.0);
     }
 }
@@ -96,10 +96,10 @@ impl Drop for SecretBytes {
 /// **SASL `PLAIN`'s message**: `\0login\0password`, in a wiping owner of its exact size.
 pub(crate) fn sasl_plain(login: &[u8], password: &[u8]) -> SecretBytes {
     let mut plain = SecretBytes::with_room(login.len() + password.len() + 2);
-    plain.append(&[0]);
-    plain.append(login);
-    plain.append(&[0]);
-    plain.append(password);
+    plain.append_secret(&[0]);
+    plain.append_secret(login);
+    plain.append_secret(&[0]);
+    plain.append_secret(password);
     plain
 }
 
@@ -118,9 +118,9 @@ pub(crate) fn base64_line(head: &[u8], input: &[u8]) -> SecretBytes {
     let encoded =
         base64::encoded_len(input.len(), true).expect("a secret's base64 length fits in memory");
     let mut line = SecretBytes::with_room(head.len() + encoded + 2);
-    line.append(head);
+    line.append_secret(head);
     line.append_base64(input);
-    line.append(b"\r\n");
+    line.append_secret(b"\r\n");
     line
 }
 
@@ -151,24 +151,24 @@ impl Redactor {
         let plain = sasl_plain(login, password);
         let as_it_is = |value: &[u8]| {
             let mut copy = SecretBytes::with_room(value.len());
-            copy.append(value);
+            copy.append_secret(value);
             copy
         };
         let mut needles: Vec<SecretBytes> = [
             as_it_is(password),
             quoted_form(password),
-            base64_secret(plain.as_bytes()),
+            base64_secret(plain.secret_bytes()),
             base64_secret(password),
             base64_secret(login),
             as_it_is(login),
             quoted_form(login),
         ]
         .into_iter()
-        .filter(|needle| !needle.as_bytes().is_empty())
+        .filter(|needle| !needle.secret_bytes().is_empty())
         .collect();
         // The longest first, so a secret inside a longer one is not cut in half first.
-        needles.sort_by_key(|needle| std::cmp::Reverse(needle.as_bytes().len()));
-        needles.dedup_by(|one, other| one.as_bytes() == other.as_bytes());
+        needles.sort_by_key(|needle| std::cmp::Reverse(needle.secret_bytes().len()));
+        needles.dedup_by(|one, other| one.secret_bytes() == other.secret_bytes());
         Self { needles }
     }
 
@@ -183,7 +183,7 @@ impl Redactor {
             crate::text_field::wipe_string(&mut read);
         }
         for needle in &self.needles {
-            let needle = needle.as_text();
+            let needle = needle.secret_text();
             if !needle.is_empty() && text.contains(needle) {
                 let mut redacted = redact(&text, needle);
                 std::mem::swap(&mut text, &mut redacted);
@@ -203,7 +203,7 @@ impl Redactor {
     pub(crate) fn needle_addresses(&self) -> Vec<*const u8> {
         self.needles
             .iter()
-            .map(|needle| needle.as_bytes().as_ptr())
+            .map(|needle| needle.secret_bytes().as_ptr())
             .collect()
     }
 }
@@ -235,9 +235,9 @@ fn quoted_form(value: &[u8]) -> SecretBytes {
     let mut out = SecretBytes::with_room(value.len() + escapes);
     for byte in value {
         if matches!(byte, b'"' | b'\\') {
-            out.append(b"\\");
+            out.append_secret(b"\\");
         }
-        out.append(std::slice::from_ref(byte));
+        out.append_secret(std::slice::from_ref(byte));
     }
     out
 }

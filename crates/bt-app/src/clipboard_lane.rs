@@ -205,12 +205,12 @@ pub(crate) struct ClipText(String);
 
 impl ClipText {
     /// The text the clipboard answered.
-    pub(crate) fn from_read(text: String) -> Self {
+    pub(crate) fn of_clipboard(text: String) -> Self {
         Self(text)
     }
 
     /// The text.
-    pub(crate) fn as_str(&self) -> &str {
+    pub(crate) fn clip_str(&self) -> &str {
         &self.0
     }
 }
@@ -231,7 +231,7 @@ impl Drop for ClipText {
 impl std::fmt::Debug for Reply {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Text(text) => write!(f, "Text(<{} bytes>)", text.as_str().len()),
+            Self::Text(text) => write!(f, "Text(<{} bytes>)", text.clip_str().len()),
             Self::Payload { sequence, payload } => f
                 .debug_struct("Payload")
                 .field("sequence", sequence)
@@ -284,7 +284,7 @@ impl ClipboardDoor for PlatformClipboard {
     fn serve(&self, worker: &WorkerCtx, ask: &Ask) -> Result<Reply, String> {
         match ask {
             Ask::Text => bt_platform::clipboard_text(worker)
-                .map(|text| Reply::Text(ClipText::from_read(text))),
+                .map(|text| Reply::Text(ClipText::of_clipboard(text))),
             Ask::Payload => {
                 let read = bt_platform::clipboard_payload(worker);
                 crate::diagnostics::note(&clipboard_read_line(&read));
@@ -1396,7 +1396,7 @@ mod tests {
     fn a_replys_debug_never_says_its_text() {
         let said = format!(
             "{:?}",
-            Reply::Text(ClipText::from_read("zqxw plnt pass word".to_owned()))
+            Reply::Text(ClipText::of_clipboard("zqxw plnt pass word".to_owned()))
         );
         assert_eq!(said, "Text(<19 bytes>)");
     }
@@ -1412,7 +1412,7 @@ mod tests {
     fn a_replys_text_is_overwritten_wherever_the_reply_is_dropped() {
         let text = String::from("zqxw plnt pass word");
         let at = text.as_ptr();
-        let terminal: ClipboardTerminal = Terminal::Done(Reply::Text(ClipText::from_read(text)));
+        let terminal: ClipboardTerminal = Terminal::Done(Reply::Text(ClipText::of_clipboard(text)));
         let mark = crate::test_support::wipes_so_far();
         // What the product's sink does with a closed window's terminal.
         let product_sink = |_: ClipboardTerminal| {};

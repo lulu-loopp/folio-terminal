@@ -2084,28 +2084,28 @@ fn the_redactors_copies_of_the_password_are_overwritten_when_it_goes() {
 #[test]
 fn a_secret_buffer_that_grows_overwrites_the_room_it_leaves() {
     let mut bytes = wire::SecretBytes::with_room(4);
-    bytes.append(b"zqxw");
-    let old = bytes.as_bytes().as_ptr();
+    bytes.append_secret(b"zqxw");
+    let old = bytes.secret_bytes().as_ptr();
     let mark = crate::test_support::wipes_so_far();
-    bytes.append(b" plnt");
+    bytes.append_secret(b" plnt");
     assert!(crate::test_support::wiped_since(mark, old));
-    assert_eq!(bytes.as_bytes(), b"zqxw plnt");
+    assert_eq!(bytes.secret_bytes(), b"zqxw plnt");
 
     let mut encoded = wire::SecretBytes::with_room(2);
-    encoded.append(b"> ");
-    let old = encoded.as_bytes().as_ptr();
+    encoded.append_secret(b"> ");
+    let old = encoded.secret_bytes().as_ptr();
     let mark = crate::test_support::wipes_so_far();
     encoded.append_base64(PASSWORD.as_bytes());
     assert!(crate::test_support::wiped_since(mark, old));
     use base64::Engine as _;
     assert_eq!(
-        encoded.as_text(),
+        encoded.secret_text(),
         format!(
             "> {}",
             base64::engine::general_purpose::STANDARD.encode(PASSWORD)
         )
     );
-    let at = encoded.as_bytes().as_ptr();
+    let at = encoded.secret_bytes().as_ptr();
     let mark = crate::test_support::wipes_so_far();
     drop(encoded);
     assert!(crate::test_support::wiped_since(mark, at));
@@ -2122,21 +2122,21 @@ fn the_lines_a_login_sends_are_built_at_their_size() {
     use base64::Engine as _;
     let engine = base64::engine::general_purpose::STANDARD;
     let plain = wire::sasl_plain(LOGIN.as_bytes(), PASSWORD.as_bytes());
-    assert_eq!(plain.room(), plain.as_bytes().len());
+    assert_eq!(plain.room(), plain.secret_bytes().len());
     assert_eq!(
-        plain.as_bytes(),
+        plain.secret_bytes(),
         format!("\0{LOGIN}\0{PASSWORD}").as_bytes()
     );
-    let line = wire::base64_line(b"AUTH PLAIN ", plain.as_bytes());
-    assert_eq!(line.room(), line.as_bytes().len());
+    let line = wire::base64_line(b"AUTH PLAIN ", plain.secret_bytes());
+    assert_eq!(line.room(), line.secret_bytes().len());
     assert_eq!(
-        line.as_text(),
+        line.secret_text(),
         format!(
             "AUTH PLAIN {}\r\n",
             engine.encode(format!("\0{LOGIN}\0{PASSWORD}"))
         )
     );
     let alone = wire::base64_secret(PASSWORD.as_bytes());
-    assert_eq!(alone.room(), alone.as_bytes().len());
-    assert_eq!(alone.as_text(), engine.encode(PASSWORD));
+    assert_eq!(alone.room(), alone.secret_bytes().len());
+    assert_eq!(alone.secret_text(), engine.encode(PASSWORD));
 }

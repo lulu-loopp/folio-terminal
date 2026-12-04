@@ -413,14 +413,14 @@ fn quoted(value: &[u8]) -> Option<SecretBytes> {
         .filter(|byte| matches!(byte, b'"' | b'\\'))
         .count();
     let mut out = SecretBytes::with_room(value.len() + escapes + 2);
-    out.append(b"\"");
+    out.append_secret(b"\"");
     for byte in value {
         if matches!(byte, b'"' | b'\\') {
-            out.append(b"\\");
+            out.append_secret(b"\\");
         }
-        out.append(std::slice::from_ref(byte));
+        out.append_secret(std::slice::from_ref(byte));
     }
-    out.append(b"\"");
+    out.append_secret(b"\"");
     Some(out)
 }
 
@@ -537,19 +537,19 @@ fn imap_command(
             })
             .sum::<usize>();
     let mut line = SecretBytes::with_room(room);
-    line.append(tag.as_bytes());
+    line.append_secret(tag.as_bytes());
     for arg in args {
-        line.append(b" ");
+        line.append_secret(b" ");
         match arg {
-            Arg::Syntax(syntax) => line.append(syntax.as_bytes()),
+            Arg::Syntax(syntax) => line.append_secret(syntax.as_bytes()),
             Arg::Text(value) => match quoted(value) {
-                Some(quoted) => line.append(quoted.as_bytes()),
+                Some(quoted) => line.append_secret(quoted.secret_bytes()),
                 None => {
                     // A synchronising literal: the length, then the server's go-ahead, then
                     // the bytes.
-                    line.append(format!("{{{}}}\r\n", value.len()).as_bytes());
-                    wire.wire_send(line.as_bytes())?;
-                    line.wipe();
+                    line.append_secret(format!("{{{}}}\r\n", value.len()).as_bytes());
+                    wire.wire_send(line.secret_bytes())?;
+                    line.wipe_secret();
                     loop {
                         match collecting.take(wire, tag, step, reading, redactor)? {
                             Taken::Done(answer) => return Ok(answer),
@@ -562,8 +562,8 @@ fn imap_command(
             },
         }
     }
-    line.append(b"\r\n");
-    wire.wire_send(line.as_bytes())?;
+    line.append_secret(b"\r\n");
+    wire.wire_send(line.secret_bytes())?;
     loop {
         match collecting.take(wire, tag, step, reading, redactor)? {
             Taken::Done(answer) => return Ok(answer),
@@ -725,7 +725,7 @@ fn log_in_on(
     let answer = if has("AUTH=PLAIN") {
         // Each form of the password in a wiping owner, overwritten on every way out
         // (Codex second pass of T-05-11b, P1).
-        let encoded = base64_secret(sasl_plain(login, password).as_bytes());
+        let encoded = base64_secret(sasl_plain(login, password).secret_bytes());
         if has("SASL-IR") {
             imap_command(
                 wire,
@@ -733,13 +733,13 @@ fn log_in_on(
                 step,
                 &[
                     Arg::Syntax("AUTHENTICATE PLAIN"),
-                    Arg::Syntax(encoded.as_text()),
+                    Arg::Syntax(encoded.secret_text()),
                 ],
                 Reading::STATUS_ONLY,
                 redactor,
             )?
         } else {
-            authenticate_after_go_ahead(wire, tag, encoded.as_bytes(), redactor)?
+            authenticate_after_go_ahead(wire, tag, encoded.secret_bytes(), redactor)?
         }
     } else if !has("LOGINDISABLED") {
         imap_command(
@@ -792,9 +792,9 @@ fn authenticate_after_go_ahead(
         }
     }
     let mut line = SecretBytes::with_room(encoded.len() + 2);
-    line.append(encoded);
-    line.append(b"\r\n");
-    wire.wire_send(line.as_bytes())?;
+    line.append_secret(encoded);
+    line.append_secret(b"\r\n");
+    wire.wire_send(line.secret_bytes())?;
     loop {
         match collecting.take(wire, tag, step, Reading::STATUS_ONLY, redactor)? {
             Taken::Done(answer) => return Ok(answer),
@@ -1500,7 +1500,7 @@ mod tests {
     /// RED — **a string is quoted when it can be and a literal when it cannot.**
     #[test]
     fn a_string_is_quoted_or_left_to_a_literal() {
-        let text = |value: &[u8]| quoted(value).map(|quoted| quoted.as_text().to_owned());
+        let text = |value: &[u8]| quoted(value).map(|quoted| quoted.secret_text().to_owned());
         assert_eq!(text(br#"a"b"#).as_deref(), Some(r#""a\"b""#));
         assert_eq!(text(b"line\r\nbreak"), None);
         assert_eq!(text("中文".as_bytes()), None);
