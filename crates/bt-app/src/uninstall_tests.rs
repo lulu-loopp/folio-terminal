@@ -4890,10 +4890,40 @@ fn the_uninstall_log_names_each_secret_and_never_its_value() {
 /// test (`the_cleanup_door_the_package_managers_run_takes_every_secret`).
 const SECRETS_DOOR_CHILD: &str = "BT_UNINSTALL_SECRETS_DOOR_CHILD";
 
+/// macOS: a sandbox's login keychain, deleted when it drops — also when the test fails part way,
+/// so no run leaves a keychain file behind.
+#[cfg(target_os = "macos")]
+struct SandboxKeychain(Option<PathBuf>);
+
+#[cfg(target_os = "macos")]
+impl SandboxKeychain {
+    /// Deletes the keychain now and says whether `security delete-keychain` did.
+    fn delete(mut self) -> std::process::Output {
+        let path = self.0.take().expect("a keychain not yet deleted");
+        bt_platform::quiet_command("/usr/bin/security")
+            .arg("delete-keychain")
+            .arg(path)
+            .output()
+            .unwrap()
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for SandboxKeychain {
+    fn drop(&mut self) {
+        if let Some(path) = self.0.take() {
+            let _ = bt_platform::quiet_command("/usr/bin/security")
+                .arg("delete-keychain")
+                .arg(path)
+                .output();
+        }
+    }
+}
+
 /// macOS: a keychain file at `path` for a sandbox's home, made by `security create-keychain` and
 /// put out of the account's search list again (the system adds a new keychain to it).
 #[cfg(target_os = "macos")]
-fn sandbox_login_keychain(path: &Path) {
+fn sandbox_login_keychain(path: &Path) -> SandboxKeychain {
     let listed = |output: std::process::Output| -> Vec<String> {
         String::from_utf8_lossy(&output.stdout)
             .lines()
@@ -4933,6 +4963,7 @@ fn sandbox_login_keychain(path: &Path) {
             .map(|path| std::ffi::OsStr::new(path.as_str())),
     );
     security(&set);
+    SandboxKeychain(Some(path.to_owned()))
 }
 
 /// RED (0.5.0 ticket T-05-SECRET-STORE, the review's P1) — **the door the package managers run
@@ -4965,7 +4996,7 @@ fn the_cleanup_door_the_package_managers_run_takes_every_secret() {
     #[cfg(target_os = "macos")]
     let keychain = bt_platform::secret_store::login_keychain(&scope.home);
     #[cfg(target_os = "macos")]
-    sandbox_login_keychain(&keychain);
+    let keychain = sandbox_login_keychain(&keychain);
     let (data, home) = (scope.data[0].clone(), scope.home.clone());
     let keys = [
         SecretKey::new(SecretKind::Mail, "m1").unwrap(),
@@ -5046,11 +5077,7 @@ fn the_cleanup_door_the_package_managers_run_takes_every_secret() {
     }
     #[cfg(target_os = "macos")]
     {
-        let deleted = bt_platform::quiet_command("/usr/bin/security")
-            .arg("delete-keychain")
-            .arg(&keychain)
-            .output()
-            .unwrap();
+        let deleted = keychain.delete();
         assert!(deleted.status.success(), "{deleted:?}");
     }
     let _ = fs::remove_dir_all(root);
