@@ -10689,7 +10689,6 @@ crates/bt-platform/src/secret_store_windows.rs	bt-platform crate::secret_store::
 crates/bt-platform/src/secret_store_windows.rs	bt-platform crate::secret_store::arm::Place::clear	Ambiguous	to_string	1	
 crates/bt-platform/src/secret_store_windows.rs	bt-platform crate::secret_store::arm::Place::entries	Ambiguous	file_name	1	
 crates/bt-platform/src/secret_store_windows.rs	bt-platform crate::secret_store::arm::Place::entries	Ambiguous	into_owned	1	
-crates/bt-platform/src/secret_store_windows.rs	bt-platform crate::secret_store::arm::Place::entries	Ambiguous	is_file	1	
 crates/bt-platform/src/secret_store_windows.rs	bt-platform crate::secret_store::arm::Place::entries	Ambiguous	map_err	3	
 crates/bt-platform/src/secret_store_windows.rs	bt-platform crate::secret_store::arm::Place::entries	Ambiguous	path	1	
 crates/bt-platform/src/secret_store_windows.rs	bt-platform crate::secret_store::arm::Place::entries	Ambiguous	to_string_lossy	1	
