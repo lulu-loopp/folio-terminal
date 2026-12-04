@@ -904,3 +904,132 @@ fn a_line_of_a_dead_child_writes_no_record() {
     assert!(!heard.record_changed);
     assert_eq!(registry.record(session, commit.incarnation), None);
 }
+
+/// **Review T-05-05B item 2** — the same lines reach the same state however the endpoint
+/// batched them: `Start(A, 1)`, `Left(A, 10)`, `Start(A, 20)` heard in one wake, in three, and
+/// released together from the held queue all leave run 2 recording `A`. A start ambiguous with
+/// the `Left` is dropped with the ended run in a batch as it is in a later wake.
+///
+/// MUTATION: drop the log after a `Left` in `AgentState::settle_once` (no carried events) — the
+/// batched and the released orders open no second run and go red.
+#[test]
+fn a_left_and_a_later_start_in_one_hearing_reach_what_separate_hearings_reach() {
+    let lines = || vec![start("A", 1), left("A", 10), start("A", 20)];
+    let mut registry = registry();
+
+    let batched = child(&mut registry, claude(), None);
+    hear(&mut registry, batched, lines());
+    let split = child(&mut registry, claude(), None);
+    for line in lines() {
+        hear(&mut registry, split, vec![line]);
+    }
+    for pane in [batched, split] {
+        assert_eq!(run(&registry, pane), Some(2), "the second run is open");
+        assert_eq!(record_id(&registry, pane).as_deref(), Some("A"));
+    }
+
+    let shell = child(&mut registry, ChildProgram::Shell, None);
+    observe(&mut registry, shell, &[command(1, false)]);
+    let held = hear(
+        &mut registry,
+        shell,
+        lines()
+            .into_iter()
+            .map(|line| in_command(2, line))
+            .collect(),
+    );
+    assert!(held.delivered.is_empty(), "held for command 2");
+    observe(&mut registry, shell, &[command(1, true), command(2, false)]);
+    assert_eq!(run(&registry, shell), Some(2), "released together");
+    assert_eq!(record_id(&registry, shell).as_deref(), Some("A"));
+
+    let ambiguous = child(&mut registry, claude(), None);
+    hear(
+        &mut registry,
+        ambiguous,
+        vec![start("A", 1), left("A", 10), start("B", 11)],
+    );
+    assert_eq!(
+        run(&registry, ambiguous),
+        None,
+        "a start one tick after the end"
+    );
+    assert_eq!(record_id(&registry, ambiguous), None);
+}
+
+/// **Review T-05-05B item 4** — the two-tick rule holds for an end of a foreign conversation
+/// as for the current one: an end at its start's tick or one tick later closes nothing, two
+/// ticks later closes it; a current conversation's end follows the same three cases.
+///
+/// MUTATION: drop `clearly_after` from `Fold::ends`'s foreign branch — the equal and one-tick
+/// foreign ends close `B` and go red.
+#[test]
+fn an_end_closes_a_foreign_or_current_conversation_only_two_ticks_after_its_start() {
+    for (offset, closes) in [(0, false), (1, false), (2, true)] {
+        let mut registry = registry();
+        let pane = child(&mut registry, claude(), None);
+        hear(
+            &mut registry,
+            pane,
+            vec![start("A", 1), start("B", 10), left("B", 10 + offset)],
+        );
+        let foreign = spans(&registry, pane)
+            .into_iter()
+            .find(|(id, ..)| id == "B")
+            .expect("B is a foreign span");
+        assert!(foreign.3, "B is foreign");
+        assert_eq!(
+            foreign.2,
+            closes.then_some(10 + offset),
+            "a foreign end {offset} tick(s) after its start"
+        );
+        assert_eq!(run(&registry, pane), Some(1), "A's run stands");
+
+        let current = child(&mut registry, claude(), None);
+        hear(
+            &mut registry,
+            current,
+            vec![start("A", 10), left("A", 10 + offset)],
+        );
+        assert_eq!(
+            run(&registry, current),
+            (!closes).then_some(1),
+            "a current end {offset} tick(s) after its start"
+        );
+    }
+}
+
+/// **Review T-05-05B item 5** — a system end ends the live run and keeps its record: after a
+/// recognised run with a bound connection exits by the system's hand, the record stays for the
+/// next start, no run is open, the connection is gone, and the effect is taken once.
+///
+/// MUTATION: return before ending the slot for `ExitCause::System` in `AgentState::ended_by` —
+/// the run stays open and goes red.
+#[test]
+fn a_system_end_keeps_the_record_and_ends_the_run() {
+    let mut registry = registry();
+    let pane = child(&mut registry, claude(), None);
+    hear(&mut registry, pane, vec![start("A", 1)]);
+    let connection = registry.connect(pane.0, pane.1).expect("running");
+    assert!(matches!(
+        registry.connection(connection),
+        ConnectionStanding::Run(_)
+    ));
+    assert_eq!(
+        registry.child_exited(pane.0, pane.1, ExitCause::System),
+        crate::session::ExitAnswer::Exited
+    );
+    assert_eq!(run(&registry, pane), None, "no open run");
+    assert_eq!(registry.connection(connection), ConnectionStanding::Gone);
+    assert_eq!(
+        record_id(&registry, pane).as_deref(),
+        Some("A"),
+        "kept for the next start"
+    );
+    assert_eq!(
+        registry.take_effect(pane.0, pane.1),
+        Some(ChildEnd::Unchanged)
+    );
+    assert_eq!(registry.take_effect(pane.0, pane.1), None, "taken once");
+    assert_eq!(record_id(&registry, pane).as_deref(), Some("A"));
+}

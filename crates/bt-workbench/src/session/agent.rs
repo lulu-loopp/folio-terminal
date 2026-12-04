@@ -306,6 +306,9 @@ pub(super) struct AgentState<L> {
     /// Lines sent before the log's checkpoint, which no longer can be placed.
     pub(super) unplaceable: usize,
     events: Vec<RunEvent>,
+    /// **The record a system end kept** (review T-05-05B item 5): the run it was the record of
+    /// has ended, and the record stays for the layout to write and the next start to resume.
+    retained: Option<AgentRecord>,
 }
 
 #[derive(Debug)]
@@ -439,6 +442,7 @@ impl<L> AgentState<L> {
             arrivals: 0,
             unplaceable: 0,
             events: Vec::new(),
+            retained: None,
         }
     }
 
@@ -450,11 +454,13 @@ impl<L> AgentState<L> {
         &self.program
     }
 
-    /// The record the layout writes: the open run's, or the resume's before a run took it.
+    /// The record the layout writes: the open run's, the one a system end kept, or the resume's
+    /// before a run took it.
     pub(super) fn record(&self) -> Option<AgentRecord> {
         self.slot
             .as_ref()
             .and_then(RunSlot::record)
+            .or_else(|| self.retained.clone())
             .or_else(|| self.seed.clone())
     }
 
@@ -597,15 +603,18 @@ impl<L> AgentState<L> {
         LinePlace::Scope(scope)
     }
 
-    /// **The child ended**: what its end asks of the pane. The system's end keeps everything,
-    /// for the next start; the child's own end consumes the record and the resume.
+    /// **The child ended**: what its end asks of the pane. Either way its run ends — an exited
+    /// child has no open run, and the connections bound to it go with it. The system's end keeps
+    /// the record and the resume, for the next start ([`Self::retained`]); the child's own end
+    /// consumes them.
     pub(super) fn ended_by(&mut self, cause: ExitCause) -> ChildEnd {
         self.held.clear();
-        if cause == ExitCause::System {
-            return ChildEnd::Unchanged;
-        }
         let record = self.record();
         self.end_slot();
+        if cause == ExitCause::System {
+            self.retained = record;
+            return ChildEnd::Unchanged;
+        }
         self.seed = None;
         match self.resumed.take() {
             Some(Resumed {
@@ -720,6 +729,12 @@ impl<L> AgentState<L> {
     }
 
     /// Fold the slot's log again, and open or end its run as the fold now says.
+    ///
+    /// A `Left` ends the run, and the scope's log after it is not dropped with it: the events
+    /// sent clearly after the end are the next run's, folded again in a fresh slot, so a hearing
+    /// that brought a start, its `Left` and a later start reaches the state three hearings would
+    /// (the note's §2.6; review T-05-05B item 2). An event ambiguous with the end is dropped, as
+    /// a line heard after the end is.
     fn settle(&mut self) {
         let Self {
             slot,
@@ -731,6 +746,21 @@ impl<L> AgentState<L> {
         let Some(slot) = slot.as_mut() else {
             return;
         };
+        loop {
+            if !Self::settle_once(slot, seed, last_epoch, events) {
+                return;
+            }
+        }
+    }
+
+    /// One fold of `slot`; answers whether a `Left` ended its run and left events after it for
+    /// the next run, which `slot` now holds unfolded.
+    fn settle_once(
+        slot: &mut RunSlot,
+        seed: &mut Option<AgentRecord>,
+        last_epoch: &mut u32,
+        events: &mut Vec<RunEvent>,
+    ) -> bool {
         slot.refold();
         if let Some(end) = slot.fold.left {
             // A run whose start and `Left` were folded in one hearing was a run all the same: it
@@ -748,18 +778,26 @@ impl<L> AgentState<L> {
             if slot.scope == RunScope::Child {
                 *seed = None;
             }
+            let after: Vec<Entry> = slot
+                .log
+                .iter()
+                .filter(|entry| entry.sent.clearly_after(end))
+                .cloned()
+                .collect();
+            let carried = !after.is_empty();
             *slot = RunSlot {
                 ended_at: Some(end),
+                log: after,
                 ..RunSlot::new(slot.scope)
             };
-            return;
+            return carried;
         }
         let Some(current) = slot.fold.current_span() else {
-            return;
+            return false;
         };
         if slot.epoch.is_none() {
             let Some(epoch) = mint_epoch(last_epoch) else {
-                return;
+                return false;
             };
             slot.epoch = Some(epoch);
             events.push(RunEvent::Opened(epoch));
@@ -774,6 +812,7 @@ impl<L> AgentState<L> {
         {
             slot.seeded = seed.take();
         }
+        false
     }
 }
 
@@ -1043,7 +1082,11 @@ impl Fold {
             .spans
             .iter_mut()
             .filter(|span| {
-                span.foreign && span.closed.is_none() && span.vendor == vendor && span.id == id
+                span.foreign
+                    && span.closed.is_none()
+                    && span.vendor == vendor
+                    && span.id == id
+                    && at.clearly_after(span.started)
             })
             .max_by_key(|span| span.started)
         {
