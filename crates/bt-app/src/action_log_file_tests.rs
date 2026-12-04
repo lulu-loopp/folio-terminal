@@ -67,7 +67,11 @@ fn a_line_is_reserved_then_completed_once() {
     slot.complete(record(1));
     for (again, line) in [(number, record(2)), (number + 100, record(3))] {
         log.orders
-            .send(LogOrder::Settle { slot: again, line })
+            .send(LogOrder::Settle {
+                slot: again,
+                line,
+                life: SlotLife::default(),
+            })
             .expect("the writer");
     }
     let _ = reserved(&log).expect("a fence");
@@ -163,7 +167,7 @@ fn a_line_that_could_not_be_written_is_said_by_the_next() {
 
 /// **Too many lines reserved and not completed refuse the next** — the bound reached with nothing
 /// evictable — until one completes, or one is let go uncompleted: a slot whose call never reached
-/// the face is released and writes nothing.
+/// the face gives its room back and writes nothing.
 #[test]
 fn too_many_open_lines_refuse_the_next_reservation() {
     let folder = scratch("pending");
