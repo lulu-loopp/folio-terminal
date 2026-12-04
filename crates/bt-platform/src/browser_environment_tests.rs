@@ -661,8 +661,19 @@ fn every_override_variable_of_the_table_is_named_once() {
     }
 }
 
+/// RED (brief plant: keep an override variable) — **every override variable is
+/// removed**: each is set first (on Windows, where they are cleared), so one the
+/// clearing keeps is still there to be seen. Nothing in this binary's ordinary run
+/// creates an environment, so no other test reads them in between.
 #[test]
 fn clearing_the_overrides_is_what_every_creation_waits_for() {
+    if cfg!(windows) {
+        for name in WEBVIEW2_OVERRIDE_VARIABLES {
+            // SAFETY: the variables only a WebView2 creation reads, and no test of this
+            // binary's ordinary run creates one; nothing holds a pointer into the block.
+            unsafe { std::env::set_var(name, "inherited") };
+        }
+    }
     clear_webview2_overrides();
     assert!(webview2_overrides_cleared());
     for name in WEBVIEW2_OVERRIDE_VARIABLES {
