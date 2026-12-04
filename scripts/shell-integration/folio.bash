@@ -192,12 +192,23 @@ __bt_debug_adopted=''
 __bt_previous_debug=''
 __bt_a=$'\033]133;A\007'
 __bt_b=$'\033]133;B\007'
+# The number of the last command this shell ran, counted from 1 (C1, the
+# session-identity note's §2.6). Each command is given the next one twice,
+# before it runs: as `FOLIO_COMMAND` in the environment, which an agent it
+# starts and that agent's hooks inherit, and as the `folio=` option of its
+# `133;C`. Folio places a hook line in the command whose mark carries the
+# line's number, whatever order the hook's pipe and the terminal's stream
+# deliver them in. Exported here, from the DEBUG trap, because the trap runs in
+# the shell itself before the command's first simple command is started.
+__bt_command=0
 
 __bt_preexec() {
     [ "$__bt_between" = 0 ] || return 0
     __bt_between=1
     __bt_ran=1
-    printf '\033]133;C\007'
+    __bt_command=$((__bt_command + 1))
+    export FOLIO_COMMAND=$__bt_command
+    printf '\033]133;C;folio=%s\007' "$__bt_command"
 }
 
 # A DEBUG trap already installed by something else is kept and run first, rather

@@ -91,6 +91,14 @@ pub(crate) const ENDPOINT_VARIABLE: &str = "FOLIO_ATTENTION_PIPE";
 /// child is reserved and refused once it is no longer the session's reserved or current child.
 pub(crate) const CAPABILITY_VARIABLE: &str = "FOLIO_ATTENTION";
 
+/// **The number of the shell command a process was started by** (C1; the session-identity note's
+/// §2.6). Folio's shell integration sets it before each command it runs, and writes the same
+/// number on that command's `OSC 133;C` mark; an agent the command starts inherits it, and so do
+/// that agent's hooks, which send it on the line. Folio itself never says it to a child: every
+/// spawn takes it off (`child_pane_environment`), so a child's number is only ever its own
+/// shell's.
+pub(crate) const COMMAND_VARIABLE: &str = "FOLIO_COMMAND";
+
 /// How many lines may wait for the window thread before the oldest are dropped.
 ///
 /// A bound rather than a growing queue: the only way to reach it is a window thread that has

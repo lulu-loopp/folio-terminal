@@ -99,6 +99,16 @@ pub struct CommandMark {
     /// to `D` has no `executed_at`, and a command still running has no `finished_at`.
     pub executed_at: Option<Instant>,
     pub finished_at: Option<Instant>,
+    /// **The number Folio's shell integration gave this command** (C1; the session-identity
+    /// note's §2.6): the `folio=` option of the `C` that executed it, the same number the shell
+    /// exported to the command as `FOLIO_COMMAND`. A hook line that names it belongs to this
+    /// command. `None` for a shell without Folio's integration (cmd writes no `C` at all), and
+    /// for a command whose `C` carried no number.
+    ///
+    /// Written by the `C` that executes the mark and by no later one: a second `C` inside the
+    /// command's own output is the same command re-stamping its region, and a program printing
+    /// one cannot renumber the command it runs in.
+    pub shell_number: Option<u64>,
     /// **Whether the reader's own keyboard reached this pane while this command
     /// was being read** (review row R1-24).
     ///
@@ -329,6 +339,7 @@ impl CommandMarkLedger {
             exit_code: None,
             executed_at: None,
             finished_at: None,
+            shell_number: None,
             typed_by_user: false,
         });
         self.open = Some(id);
@@ -336,11 +347,16 @@ impl CommandMarkLedger {
         id
     }
 
-    /// `C`. The command was submitted; output starts here, and the clock starts here.
-    pub fn note_executed(&mut self, executed: AnchorId, at: Instant) {
+    /// `C`. The command was submitted; output starts here, and the clock starts here. `number` is
+    /// what the `C` said the command's number was; only the `C` that executes the mark records it
+    /// ([`CommandMark::shell_number`]).
+    pub fn note_executed(&mut self, executed: AnchorId, at: Instant, number: Option<u64>) {
         let Some(mark) = self.open_mark_mut() else {
             return;
         };
+        if mark.executed.is_none() {
+            mark.shell_number = number;
+        }
         mark.executed = Some(executed);
         mark.executed_at = Some(at);
         self.revision += 1;

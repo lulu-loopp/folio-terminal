@@ -190,11 +190,22 @@ __bt_refresh_cwd() {
 __bt_ran=0
 __bt_a=$'\e]133;A\a'
 __bt_b=$'\e]133;B\a'
-__bt_c=$'\e]133;C\a'
+__bt_c=$'\e]133;C;folio='
+# The number of the last command this shell ran, counted from 1 (C1, the
+# session-identity note's §2.6). Each command is given the next one twice,
+# before it runs: as `FOLIO_COMMAND` in the environment, which an agent it
+# starts and that agent's hooks inherit, and as the `folio=` option of its
+# `133;C`. Folio places a hook line in the command whose mark carries the
+# line's number, whatever order the hook's pipe and the terminal's stream
+# deliver them in. `preexec` runs in the shell itself, so the export reaches
+# the command it precedes.
+__bt_command=0
 
 __bt_preexec() {
     __bt_ran=1
-    printf '%s' "$__bt_c"
+    (( __bt_command += 1 ))
+    export FOLIO_COMMAND=$__bt_command
+    printf '%s' "$__bt_c$__bt_command"$'\a'
 }
 
 # `%{` and `%}` fence the markers as non-printing, without which zsh measures the

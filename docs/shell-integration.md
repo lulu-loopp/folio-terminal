@@ -5,7 +5,13 @@ prompt/input/output boundary for each terminal screen that emits them:
 
 - `133;A`: prompt starts.
 - `133;B`: command input starts.
-- `133;C`: command input ends and output starts.
+- `133;C[;folio=<n>]`: command input ends and output starts. Folio's own scripts number each
+  command from 1 and say the number twice before it runs: as this option, and as `FOLIO_COMMAND`
+  in the command's environment, which an agent the command starts and that agent's hooks inherit.
+  A hook line sent with a number is placed in the command whose mark carries it, whatever order
+  the hook's pipe and the terminal's stream arrive in. A `C` without the option is still a `C`.
+  Folio takes `FOLIO_COMMAND` off every process it starts, so only a shell's own integration says
+  it.
 - `133;D[;<exit-code>]`: command output ends.
 
 Every row written between B and C is command input, including the shell's visible command echo.

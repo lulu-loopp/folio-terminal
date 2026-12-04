@@ -117,14 +117,15 @@ const ESTABLISH_POLL: Duration = Duration::from_millis(10);
 /// `bt-pty`'s own declarations to every child (`PtyCommand`'s environment
 /// layers: [`crate::TERM_PROGRAM`]'s variable, its version, `COLORTERM`,
 /// `TERM`) and `bt-app`'s per-pane ones: the hyperlink capability, the
-/// attention wire's three, and the shell-integration marker and zsh bridge.
+/// attention wire's three, the command number every spawn takes off (and a shell's
+/// integration sets per command), and the shell-integration marker and zsh bridge.
 /// `bt-app` pins its names to this list
 /// (`shell_integration::tests::every_pane_announcement_is_one_the_test_shell_strips`).
 /// A `WSLENV` entry that forwards one of these is an announcement too, and is
 /// dropped from the list it stands in. Values Folio derives from the user's own
 /// (`PROMPT`, `WSLENV`'s other entries, the locale, `ZDOTDIR`) are the user's,
 /// and are left as they are.
-pub const PANE_ANNOUNCEMENTS: [&str; 10] = [
+pub const PANE_ANNOUNCEMENTS: [&str; 11] = [
     "TERM_PROGRAM",
     "TERM_PROGRAM_VERSION",
     "COLORTERM",
@@ -133,6 +134,7 @@ pub const PANE_ANNOUNCEMENTS: [&str; 10] = [
     "FOLIO_PANE",
     "FOLIO_ATTENTION",
     "FOLIO_ATTENTION_PIPE",
+    "FOLIO_COMMAND",
     "BT_SHELL_INTEGRATION",
     "BT_USER_ZDOTDIR",
 ];

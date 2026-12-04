@@ -151,7 +151,7 @@ function Invoke-Case {
     return [pscustomobject]@{
         D = @([regex]::Matches($text, "\]133;D;(-?\d+)") |
                 ForEach-Object { $_.Groups[1].Value })
-        C = ([regex]::Matches($text, "\]133;C")).Count
+        C = ([regex]::Matches($text, "\]133;C(;[^]*)?")).Count
         Transcript = $text
         Errors = $stderr.Result
     }

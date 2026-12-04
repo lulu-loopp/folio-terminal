@@ -102,7 +102,7 @@ expect() {
 one_command_trace='7
 133;A
 133;B
-133;C
+133;C;folio=1
 133;D;0
 7
 133;A
@@ -242,7 +242,7 @@ EOF
         END { print (n > 0 ? "kept" : "lost") }' "$transcript")
     expect 'R3-17 the trap that was already installed still runs' 'kept' "$kept"
     expect 'R3-17 chaining the trap does not cost the command mark' \
-        '1' "$(markers | grep -c '^133;C$')"
+        '1' "$(markers | grep -c '^133;C;folio=1$')"
 }
 
 # The same, in a session that has `set -T` on — the one setting that makes bash
@@ -271,6 +271,40 @@ EOF
     expect 'R3-17 the trap is kept under functrace too' 'kept' "$kept"
 }
 
+# ---------------------------------------------------------------------------
+# C1 — the command number (the session-identity note's §2.6)
+#
+# Each command the reader runs is numbered from 1, on its `133;C` and in its
+# own environment as `FOLIO_COMMAND`, before it starts: what an agent started by
+# the command, and that agent's hooks, inherit. A prompt hook running between
+# two commands is not given one. (An empty line is marked as a command by this
+# file, as it was before it numbered anything: it takes a number, and the gap
+# that leaves is harmless, because Folio asks only that numbers rise.)
+# ---------------------------------------------------------------------------
+case_command_number() {
+    local home=$work/number
+    rm -rf "$home"; mkdir -p "$home"
+    cat > "$home/rc" <<EOF
+PS1='\$ '
+mark_one() { printf 'HOOK[%s]\n' "\${FOLIO_COMMAND-none}"; }
+PROMPT_COMMAND=(mark_one)
+. '$script'
+EOF
+    run_case "$home" "$home/rc" '' 'sh -c '\''printf "SEEN[%s]\n" "$FOLIO_COMMAND"'\''' \
+        'sh -c '\''printf "SEEN[%s]\n" "$FOLIO_COMMAND"'\'''
+    expect 'C1 each command is numbered on its own 133;C, from 1' \
+        '133;C;folio=1
+133;C;folio=2' "$(markers | grep '^133;C')"
+    expect 'C1 the command itself inherits its number' \
+        'SEEN[1],SEEN[2],' "$(grep -a -o 'SEEN\[[0-9]*\]' "$transcript" | tr '\n' ',')"
+    # The first prompt runs before any command, each later one after the command
+    # it follows and still holding its number: nothing is numbered twice.
+    expect 'C1 a prompt hook between commands takes no number of its own' \
+        'HOOK[none],HOOK[1],HOOK[2],' \
+        "$(grep -a -o 'HOOK\[[^]]*\]' "$transcript" | tr '\n' ',')"
+}
+
+case_command_number
 case_array_prompt_command
 case_scalar_prompt_command
 case_exit_status_through_the_chain

@@ -9561,6 +9561,7 @@ mod tests {
             crate::attention_wire::PANE_VARIABLE,
             crate::attention_wire::ENDPOINT_VARIABLE,
             crate::attention_wire::CAPABILITY_VARIABLE,
+            crate::attention_wire::COMMAND_VARIABLE,
         ] {
             assert!(
                 stripped.contains(&announced),

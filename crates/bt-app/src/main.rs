@@ -33796,7 +33796,11 @@ enum Construction {
 
 /// **The three variables a child is told about its pane** — `FOLIO_PANE`, the endpoint, and the
 /// attention capability the registry minted for `token`'s child — as a spawn's environment
-/// lays them down (`attention_wire::pane_environment`; none of them when `endpoint` is absent).
+/// lays them down (`attention_wire::pane_environment`; none of them when `endpoint` is absent),
+/// **and the one it is never told**: `FOLIO_COMMAND`, which only the child's own shell
+/// integration says, per command (C1; the note's §2.6). A Folio started from a Folio pane's
+/// command inherits that command's number, and a child of it that inherited the number in turn
+/// would have its hooks placed in a command of a shell that is not its own.
 fn child_pane_environment(
     endpoint: Option<&'static str>,
     pane: LeafId,
@@ -33821,6 +33825,7 @@ fn child_pane_environment(
         attention_wire::PANE_VARIABLE,
         attention_wire::ENDPOINT_VARIABLE,
         attention_wire::CAPABILITY_VARIABLE,
+        attention_wire::COMMAND_VARIABLE,
     ]
     .into_iter()
     .map(|name| {

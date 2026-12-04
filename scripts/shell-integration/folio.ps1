@@ -78,6 +78,12 @@ $Global:__FolioShellIntegration = @{
     # `InvokePrompt` after a resize, a nested prompt) reports no status, and a line that runs
     # nothing gets neither marker.
     CommandStarted = $false
+    # The number of the last command this session ran, counted from 1 (C1, the session-identity
+    # note's §2.6). Each command is given the next one twice, before it runs: as `FOLIO_COMMAND` in
+    # its environment, which an agent it starts and that agent's hooks inherit, and as the `folio=`
+    # option of its `133;C`. Folio places a hook line in the command whose mark carries the line's
+    # number, whatever order the hook's pipe and this terminal's stream deliver them in.
+    CommandNumber = 0
     # `$LASTEXITCODE` as it stood when the submitted line was about to run. A native command that
     # fails moves it; that movement is the one signal for "this command exited non-zero" that no
     # prompt customizer running before us can launder, because `$?` can be.
@@ -638,8 +644,12 @@ function Global:PSConsoleHostReadLine {
 
     if ($runsSomething) {
         $state.CommandStarted = $true
+        # The command's number, said before it runs: exported, so the command's own processes
+        # inherit it, and on the mark that opens its region.
+        $state.CommandNumber += 1
+        $env:FOLIO_COMMAND = [string]$state.CommandNumber
         # [char]27: Windows PowerShell 5.1 has no `e escape; this form works on both generations.
-        [Console]::Write(([string][char]27) + ']133;C' + [char]7)
+        [Console]::Write(([string][char]27) + ']133;C;folio=' + $state.CommandNumber + [char]7)
     }
     return $commandLine
 }

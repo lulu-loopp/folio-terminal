@@ -5853,7 +5853,7 @@ impl DualPlaneSession {
                 self.shell_phases
                     .insert(screen, ShellIntegrationPhase::Input(region));
             }
-            ShellIntegrationMarker::CommandExecuted => {
+            ShellIntegrationMarker::CommandExecuted { number } => {
                 if screen == ScreenId::Alternate
                     && !matches!(phase, Some(ShellIntegrationPhase::Output(_)))
                 {
@@ -5922,7 +5922,8 @@ impl DualPlaneSession {
                 }
                 if screen == ScreenId::Primary && self.command_marks.has_open_command() {
                     let executed = self.register_command_mark_anchor(screen, point);
-                    self.command_marks.note_executed(executed, observed_at);
+                    self.command_marks
+                        .note_executed(executed, observed_at, number);
                 }
                 // A repeated `C` with no `D` between them closes the stale region before opening
                 // the new one, so at most one output region per screen is ever open and none can
@@ -38485,6 +38486,41 @@ mod tests {
             vec!["cargo build --workspace".to_owned()]
         );
         assert_eq!(session.command_marks()[0].exit_code, Some(0));
+    }
+
+    /// RED (C1; the session-identity note's §2.6) — **a command's mark carries the number Folio's
+    /// shell integration gave it**, from the `C` that executed it: a second `C` inside the
+    /// command's own output — a program printing the marker — does not renumber it, and the next
+    /// command's mark carries its own.
+    ///
+    /// MUTATION: `note_executed` writing the number on every `C` — the second assertion goes red.
+    #[test]
+    fn a_command_mark_keeps_the_number_its_own_c_gave_it() {
+        let mut session = DualPlaneSession::new(nz(80), nz(10));
+        session
+            .feed(b"\x1b]133;A\x07PS> \x1b]133;B\x07claude\r\n\x1b]133;C;folio=4\x07")
+            .unwrap();
+        assert_eq!(session.command_marks()[0].shell_number, Some(4));
+        session
+            .feed(b"working\x1b]133;C;folio=9\x07\r\n\x1b]133;D;0\x07")
+            .unwrap();
+        assert_eq!(
+            session.command_marks()[0].shell_number,
+            Some(4),
+            "a C in the command's own output renumbers nothing"
+        );
+        session
+            .feed(b"\x1b]133;A\x07PS> \x1b]133;B\x07ls\r\n\x1b]133;C;folio=5\x07")
+            .unwrap();
+        assert_eq!(session.command_marks()[1].shell_number, Some(5));
+        session
+            .feed(b"\x1b]133;D;0\x07\x1b]133;A\x07PS> \x1b]133;B\x07ls\r\n\x1b]133;C\x07")
+            .unwrap();
+        assert_eq!(
+            session.command_marks()[2].shell_number,
+            None,
+            "a C with no number names none"
+        );
     }
 
     /// A command typed on a **full** grid: the Enter that submits it scrolls before `C` lands.
