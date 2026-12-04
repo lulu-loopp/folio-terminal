@@ -1122,6 +1122,18 @@ fn open_session<'w>(
     Ok(session)
 }
 
+/// **Log in and leave** (0.5.0 T-05-CONNECTOR-ACCOUNTS): the session every reading errand
+/// opens, then `LOGOUT`. What Settings ▸ Connectors' Test asks of the incoming server.
+pub(crate) fn check_imap_login(
+    worker: &WorkerCtx,
+    road: &MailRoad,
+    credentials: &MailCredentials,
+    redactor: &Redactor,
+) -> Result<(), MailError> {
+    open_session(worker, road, credentials, redactor)?.log_out(redactor);
+    Ok(())
+}
+
 /// **The account's mailboxes** (`LIST "" "*"`), at most [`MAILBOX_CEILING`].
 pub(crate) fn list_mailboxes(
     worker: &WorkerCtx,

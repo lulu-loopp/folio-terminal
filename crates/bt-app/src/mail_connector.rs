@@ -8,9 +8,10 @@
 //! Settings row that pastes an app password is V9b's. The caller names an account
 //! ([`MailAccount`]) and the key its app password is kept under; the errand's worker
 //! fetches the password from the secret store (`bt_platform::secret_store`, ticket 11) and
-//! builds the [`MailCredentials`] it logs in with, and no caller ever holds them. The one
-//! errand that writes the store is [`MailErrand::KeepPassword`], the pasted password kept
-//! under the account's key.
+//! builds the [`MailCredentials`] it logs in with, and no caller ever holds them. The
+//! errands that write the store are [`MailErrand::KeepPassword`], the pasted password kept
+//! under the account's key, and [`MailErrand::ForgetPassword`], the password deleted when the
+//! account is removed (Settings ▸ Connectors, 0.5.0 T-05-CONNECTOR-ACCOUNTS, is their caller).
 //!
 //! # What it promises
 //!
@@ -315,6 +316,11 @@ pub(crate) enum MailErrand {
         /// The app password as it was pasted.
         password: MailSecret,
     },
+    /// **Delete the password kept under the account's key**: the account is being removed.
+    ForgetPassword,
+    /// **Log in to both servers and leave** (0.5.0 T-05-CONNECTOR-ACCOUNTS): the incoming one,
+    /// then the outgoing one, each on the road every other errand takes to its login.
+    Connect,
 }
 
 impl MailErrand {
@@ -326,6 +332,8 @@ impl MailErrand {
             Self::Read { .. } => "read",
             Self::Send { .. } => "send",
             Self::KeepPassword { .. } => "keep-password",
+            Self::ForgetPassword => "forget-password",
+            Self::Connect => "connect",
         }
     }
 }
@@ -346,6 +354,10 @@ pub(crate) enum MailAnswer {
     },
     /// The app password is kept.
     PasswordKept,
+    /// No app password is kept under the account's key any more; `true` when one was there.
+    PasswordForgotten(bool),
+    /// Both servers took the login.
+    Connected,
 }
 
 /// **The Sent copy of a message the SMTP server accepted.** The send stands either way:
@@ -372,6 +384,12 @@ impl ServerWords {
     /// Words already redacted (by [`wire::Redactor::server_words`]).
     fn redacted(words: String) -> Self {
         Self(words)
+    }
+
+    /// A server's words as a test plants them, to show they go nowhere.
+    #[cfg(test)]
+    pub(crate) fn planted(words: &str) -> Self {
+        Self(words.to_owned())
     }
 
     /// **The words, redacted**, for a caller that shows them on purpose (the mail tools,
@@ -660,7 +678,9 @@ impl MailErrands {
                 let word = errand.errand_word();
                 let host = match errand {
                     MailErrand::Send { .. } => account.smtp.host.clone(),
-                    MailErrand::KeepPassword { .. } => "the secret store".to_owned(),
+                    MailErrand::KeepPassword { .. } | MailErrand::ForgetPassword => {
+                        "the secret store".to_owned()
+                    }
                     _ => account.imap.host.clone(),
                 };
                 let outcome = run_mail_errand(worker, &road, &secrets, &account, errand);
@@ -697,6 +717,16 @@ fn run_mail_errand(
             .store_secret(worker, &account.password_key, &password.to_kept())
             .map(|()| MailAnswer::PasswordKept)
             .map_err(MailError::SecretStore),
+        MailErrand::ForgetPassword => secrets
+            .delete_secret(worker, &account.password_key)
+            .map(MailAnswer::PasswordForgotten)
+            .map_err(MailError::SecretStore),
+        MailErrand::Connect => {
+            let (credentials, redactor) = session()?;
+            imap::check_imap_login(worker, road, &credentials, &redactor)?;
+            smtp::check_smtp_login(worker, road, &credentials, &redactor)?;
+            Ok(MailAnswer::Connected)
+        }
         MailErrand::Mailboxes => {
             let (credentials, redactor) = session()?;
             imap::list_mailboxes(worker, road, &credentials, &redactor).map(MailAnswer::Mailboxes)
@@ -767,6 +797,9 @@ fn outcome_line(word: &str, host: &str, outcome: &Result<MailAnswer, MailError>)
             }
         },
         Ok(MailAnswer::PasswordKept) => "kept".to_owned(),
+        Ok(MailAnswer::PasswordForgotten(true)) => "deleted".to_owned(),
+        Ok(MailAnswer::PasswordForgotten(false)) => "none was kept".to_owned(),
+        Ok(MailAnswer::Connected) => "connected".to_owned(),
         Err(error) => format!("failed: {}", error.outcome_word()),
     };
     format!("mail: {word} at {host}: {ended}")

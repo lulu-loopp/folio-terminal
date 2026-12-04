@@ -265,15 +265,15 @@ fn dot_stuffed(message: &[u8]) -> Vec<u8> {
     out
 }
 
-/// **Send the frozen message**, over the account's SMTP road.
-pub(crate) fn send_frozen(
-    worker: &WorkerCtx,
+/// **A session opened and logged in**, over the account's SMTP road: TLS (implicit, or
+/// `STARTTLS` after the greeting), `EHLO` under TLS, and the login. The one road both a send
+/// and a connection test take.
+fn open_smtp_session<'w>(
+    worker: &'w WorkerCtx,
     road: &MailRoad,
     credentials: &MailCredentials,
     redactor: &Redactor,
-    record: &SendRecord,
-) -> Result<(), MailError> {
-    check_record(credentials, record)?;
+) -> Result<SecuredWire<'w>, MailError> {
     let server = &credentials.smtp;
     let peer = TlsPeer {
         host: &server.host,
@@ -310,6 +310,39 @@ pub(crate) fn send_frozen(
     // What the server listed before TLS is thrown away (RFC 3207 §4.2).
     let extensions = say_hello(&mut wire, redactor)?;
     smtp_authenticate(&mut wire, &extensions, credentials, redactor)?;
+    Ok(secured)
+}
+
+/// **Log in and leave** (0.5.0 T-05-CONNECTOR-ACCOUNTS): the send's own road as far as its
+/// login, then `QUIT`. What Settings ▸ Connectors' Test asks of the outgoing server.
+pub(crate) fn check_smtp_login(
+    worker: &WorkerCtx,
+    road: &MailRoad,
+    credentials: &MailCredentials,
+    redactor: &Redactor,
+) -> Result<(), MailError> {
+    let mut secured = open_smtp_session(worker, road, credentials, redactor)?;
+    let _ = smtp_command(
+        &mut Wire::Secured(&mut secured),
+        "QUIT",
+        b"QUIT
+",
+    );
+    secured.close_secured();
+    Ok(())
+}
+
+/// **Send the frozen message**, over the account's SMTP road.
+pub(crate) fn send_frozen(
+    worker: &WorkerCtx,
+    road: &MailRoad,
+    credentials: &MailCredentials,
+    redactor: &Redactor,
+    record: &SendRecord,
+) -> Result<(), MailError> {
+    check_record(credentials, record)?;
+    let mut secured = open_smtp_session(worker, road, credentials, redactor)?;
+    let mut wire = Wire::Secured(&mut secured);
     let step = "MAIL FROM";
     expect_code(
         smtp_command(

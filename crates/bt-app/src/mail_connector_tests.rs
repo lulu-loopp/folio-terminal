@@ -1883,4 +1883,139 @@ mod against_loopback_servers {
             heard[0].secured
         );
     }
+
+    // ── the connect errand (0.5.0 T-05-CONNECTOR-ACCOUNTS) ──────────────────────────────
+
+    /// Both servers on one identity, and the road that trusts it.
+    fn both_servers(
+        imap_script: ImapScript,
+        smtp_script: SmtpScript,
+    ) -> (Server<Heard>, Server<Heard>, MailRoad) {
+        let identity = Arc::new(TestIdentity::for_host("localhost"));
+        let road = MailRoad {
+            trust: identity.trust(),
+            timeouts: TlsTimeouts::STANDARD,
+        };
+        let smtp_identity = Arc::clone(&identity);
+        let smtp =
+            server_of(move |connection| serve_smtp(connection, &smtp_identity, &smtp_script));
+        let imap = server_of(move |connection| serve_imap(connection, &identity, &imap_script));
+        (imap, smtp, road)
+    }
+
+    /// RED — **the connect errand logs in to both servers and leaves**: IMAP's `LOGIN` then
+    /// `LOGOUT`, SMTP's `AUTH` then `QUIT`, and nothing read or sent besides; the line says
+    /// `connected`.
+    ///
+    /// MUTATION: skip the SMTP half — the SMTP server hears nothing and this goes red.
+    #[test]
+    fn the_connect_errand_logs_in_to_both_servers_and_leaves() {
+        let (imap, smtp, road) = both_servers(
+            ImapScript::implicit("IMAP4rev1 AUTH=PLAIN"),
+            SmtpScript::implicit(),
+        );
+        let (errands, lines) = door_on(road);
+        let outcome = run_errand(
+            &errands,
+            account_on(
+                (imap.port(), MailSecurity::Implicit),
+                (smtp.port(), MailSecurity::Implicit),
+            ),
+            MailErrand::Connect,
+        );
+        assert!(matches!(outcome, Ok(MailAnswer::Connected)), "{outcome:?}");
+        let sent = heard_by(smtp);
+        let secured = &sent[0].secured;
+        assert!(secured[1].starts_with("AUTH PLAIN "), "{secured:?}");
+        assert_eq!(secured.last().map(String::as_str), Some("QUIT"));
+        assert!(!secured.iter().any(|line| line.starts_with("MAIL FROM")));
+        let read = heard_by(imap);
+        let secured = &read[0].secured;
+        assert!(
+            secured
+                .iter()
+                .any(|line| line.contains(" LOGIN ") || line.contains(" AUTHENTICATE ")),
+            "{secured:?}"
+        );
+        assert!(
+            secured.last().is_some_and(|line| line.ends_with("LOGOUT")),
+            "{secured:?}"
+        );
+        assert!(
+            !secured
+                .iter()
+                .any(|line| line.contains("SELECT") || line.contains("FETCH"))
+        );
+        assert_eq!(
+            *lines.lock().unwrap(),
+            vec!["mail: connect at localhost: connected".to_owned()]
+        );
+    }
+
+    /// RED — **a refused login is `Refused` and carries no server words to the page**: the
+    /// IMAP server's own sentence is in neither the word nor the errand's line.
+    ///
+    /// MUTATION (plant c): give the outcome the error's `Display` — the server's words reach the
+    /// page.
+    #[test]
+    fn a_refused_test_says_refused_and_no_server_words() {
+        let imap_script = ImapScript {
+            refuse_login: Some("[AUTHENTICATIONFAILED] ZQX-PROVIDER-TEXT".to_owned()),
+            ..ImapScript::implicit("IMAP4rev1 AUTH=PLAIN")
+        };
+        let (imap, smtp, road) = both_servers(imap_script, SmtpScript::implicit());
+        let (errands, lines) = door_on(road);
+        let outcome = run_errand(
+            &errands,
+            account_on(
+                (imap.port(), MailSecurity::Implicit),
+                (smtp.port(), MailSecurity::Implicit),
+            ),
+            MailErrand::Connect,
+        );
+        let word = crate::connector_accounts::MailTestOutcome::of(&outcome);
+        assert_eq!(
+            word,
+            crate::connector_accounts::MailTestOutcome::Refused,
+            "{outcome:?}"
+        );
+        assert!(!word.text().contains("ZQX"));
+        for line in lines.lock().unwrap().iter() {
+            assert!(!line.contains("ZQX"), "{line}");
+        }
+        assert!(
+            heard_by(smtp).is_empty(),
+            "the test stops at the first refusal"
+        );
+        drop(imap);
+    }
+
+    /// RED — **the forget errand deletes the kept password and says whether one was there**:
+    /// `true`, then `false` for the second, and the fetch after it finds none.
+    ///
+    /// MUTATION (plant b): answer the forget errand without deleting — the second says `true`.
+    #[test]
+    fn the_forget_errand_deletes_the_kept_password() {
+        let (errands, lines) = door_on(MailRoad {
+            trust: TlsTrust::System,
+            timeouts: TlsTimeouts::STANDARD,
+        });
+        let account = || account_on((1, MailSecurity::Implicit), (1, MailSecurity::Implicit));
+        for was in [true, false] {
+            let outcome = run_errand(&errands, account(), MailErrand::ForgetPassword);
+            assert!(
+                matches!(outcome, Ok(MailAnswer::PasswordForgotten(answered)) if answered == was),
+                "{outcome:?}"
+            );
+        }
+        assert_eq!(
+            *lines.lock().unwrap(),
+            vec![
+                "mail: forget-password at the secret store: deleted".to_owned(),
+                "mail: forget-password at the secret store: none was kept".to_owned(),
+            ]
+        );
+        let outcome = run_errand(&errands, account(), MailErrand::Connect);
+        assert!(matches!(outcome, Err(MailError::NoPassword)), "{outcome:?}");
+    }
 }
