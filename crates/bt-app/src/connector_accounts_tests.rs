@@ -10,7 +10,7 @@ use bt_platform::secret_store::SecretStore;
 use bt_platform::tls::{TlsPhase, TlsTimeouts, TlsTrust};
 
 use super::*;
-use crate::mail_connector::{MailNote, MailRoad, ServerWords};
+use crate::mail_connector::{ERRANDS_CEILING, MailNote, MailRoad, ServerWords};
 
 /// The app password every test here pastes: spaced the way a provider shows one, and marked so a
 /// leak of it is found by a plain search.
@@ -46,6 +46,11 @@ struct TestConnectors {
     door: ConnectorDoor,
     lines: Arc<Mutex<Vec<String>>>,
     woken: mpsc::Receiver<()>,
+    /// Closed, an errand's worker waits in its diagnostics line, which comes before its place at
+    /// the door is given back: what holds the door's workers out ([`Self::hold_the_workers`]).
+    gate: Arc<(Mutex<bool>, std::sync::Condvar)>,
+    /// One message per worker that has reached the gate.
+    at_the_gate: Mutex<mpsc::Receiver<()>>,
     _folder: crate::test_support::ScratchFolder,
 }
 
@@ -58,7 +63,21 @@ impl TestConnectors {
         );
         let lines = Arc::new(Mutex::new(Vec::new()));
         let kept = Arc::clone(&lines);
-        let note: MailNote = Arc::new(move |line: &str| kept.lock().unwrap().push(line.to_owned()));
+        let gate = Arc::new((Mutex::new(true), std::sync::Condvar::new()));
+        let (arrived, at_the_gate) = mpsc::channel();
+        let arrived = Mutex::new(arrived);
+        let gate_of_note = Arc::clone(&gate);
+        let note: MailNote = Arc::new(move |line: &str| {
+            kept.lock().unwrap().push(line.to_owned());
+            let (open, turned) = &*gate_of_note;
+            let mut open = open.lock().unwrap();
+            if !*open {
+                let _ = arrived.lock().unwrap().send(());
+                while !*open {
+                    open = turned.wait(open).unwrap();
+                }
+            }
+        });
         let errands = MailErrands::on_road(
             MailRoad {
                 trust: TlsTrust::System,
@@ -75,7 +94,44 @@ impl TestConnectors {
             }),
             lines,
             woken,
+            gate,
+            at_the_gate: Mutex::new(at_the_gate),
             _folder: folder,
+        }
+    }
+
+    /// **Every place at the door taken**: [`ERRANDS_CEILING`] errands of the test's own, each
+    /// worker held at the closed gate; their outcomes come back on the receiver once
+    /// [`Self::let_the_workers_go`] opens it.
+    fn hold_the_workers(&self, record: &MailAccountV1) -> mpsc::Receiver<()> {
+        *self.gate.0.lock().unwrap() = false;
+        let (ended, outcomes) = mpsc::channel();
+        for _ in 0..ERRANDS_CEILING {
+            let ended = ended.clone();
+            self.door
+                .errands
+                .begin_mail_errand(
+                    mail_account_of(record).expect("a record this page wrote"),
+                    MailErrand::HasPassword,
+                    move |_| {
+                        let _ = ended.send(());
+                    },
+                )
+                .expect("under the ceiling");
+        }
+        let at_the_gate = self.at_the_gate.lock().unwrap();
+        for _ in 0..ERRANDS_CEILING {
+            at_the_gate.recv().expect("each worker reaches the gate");
+        }
+        outcomes
+    }
+
+    /// The gate opened, and every held errand back.
+    fn let_the_workers_go(&self, outcomes: &mpsc::Receiver<()>) {
+        *self.gate.0.lock().unwrap() = true;
+        self.gate.1.notify_all();
+        for _ in 0..ERRANDS_CEILING {
+            outcomes.recv().expect("each held errand ends");
         }
     }
 
@@ -586,10 +642,13 @@ fn a_removal_deletes_the_password_only_once_the_file_holds_it() {
 }
 
 /// RED — **every answer moves the records and the rows as it says**: `NotKept` drops the add's
-/// record and says why; `NotRemoved` keeps the record as `Kept` and says so; a test's word lands
-/// only on the generation it ran on and only while the row is waiting for it.
+/// record and says why; `NotRemoved` keeps the record `Removing`, says so, and leaves the store to
+/// be asked, whose `PasswordThere` makes it `Kept` again; a test's word lands only on the
+/// generation it ran on and only while the row is waiting for it.
 ///
 /// MUTATION: remove the record on `NotRemoved` — the record goes while its secret may be kept.
+/// MUTATION: make the record `Kept` on `NotRemoved` (as first built) — an account the store
+/// holds no password for reads as kept.
 #[test]
 fn a_record_follows_its_secret_in_and_out() {
     let mut connectors = ConnectorsV1::default();
@@ -616,7 +675,7 @@ fn a_record_follows_its_secret_in_and_out() {
     connectors.mail.push(record("m3"));
     rows.notes.insert("m3".to_owned(), AccountNote::Removing);
     connectors.mail[0].state = MailAccountStateV1::Removing;
-    adopt_connector_answer(
+    let moved = adopt_connector_answer(
         &mut connectors,
         &mut rows,
         ConnectorAnswer::NotRemoved {
@@ -624,6 +683,24 @@ fn a_record_follows_its_secret_in_and_out() {
         },
     );
     assert_eq!(connectors.mail.len(), 1, "the record stays");
+    assert_eq!(
+        connectors.mail[0].state,
+        MailAccountStateV1::Removing,
+        "a refused delete says nothing of what the store holds"
+    );
+    assert!(!moved.records_changed);
+    assert_eq!(rows.notes["m3"], AccountNote::NotRemoved);
+    assert!(rows.unconfirmed.contains("m3"), "the store is to be asked");
+    // The store's word settles it: the password is there, so the account is kept again.
+    let moved = adopt_connector_answer(
+        &mut connectors,
+        &mut rows,
+        ConnectorAnswer::PasswordThere {
+            id: "m3".to_owned(),
+            there: true,
+        },
+    );
+    assert!(moved.records_changed);
     assert_eq!(connectors.mail[0].state, MailAccountStateV1::Kept);
     assert_eq!(rows.notes["m3"], AccountNote::NotRemoved);
     assert_eq!(
@@ -758,4 +835,121 @@ fn test_against_no_server_says_unreachable() {
         ),
         "{answer:?}"
     );
+}
+
+/// RED (Codex second pass of T-05-11b, P1) — **a delete the door did not begin leaves the record
+/// `Removing`, and the next turn begins it**: an account whose password was never kept
+/// (`NotKept`) is removed while every place at the door is taken; the refusal to start is not the
+/// store's word, so the record does not come back `Kept` — it stays `Removing`, its row says the
+/// removal did not go, and once the workers are free the next turn deletes (nothing is there) and
+/// the record goes.
+///
+/// MUTATION: restore `Kept` when `begin_remove` is refused (as first built) — an account with no
+/// password reads as kept.
+#[test]
+fn a_removal_the_door_did_not_begin_stays_removing_until_it_is_begun() {
+    let connectors = TestConnectors::new();
+    let mut not_kept = record("m4");
+    not_kept.state = MailAccountStateV1::NotKept;
+    let mut settings = ConnectorsV1 {
+        mail: vec![not_kept.clone()],
+        minted: 4,
+    };
+    let mut rows = ConnectorRows::default();
+    assert!(rows.press_remove(&mut settings, "m4"));
+    let on_disk = settings.clone();
+
+    let held = connectors.hold_the_workers(&not_kept);
+    let moved = advance_connectors(&mut settings, &on_disk, false, &mut rows, &connectors.door);
+    assert!(!moved.records_changed, "{settings:?}");
+    assert_eq!(
+        state_of(&settings, "m4"),
+        Some(MailAccountStateV1::Removing),
+        "a delete not begun says nothing of the store"
+    );
+    assert_eq!(rows.notes["m4"], AccountNote::NotRemoved);
+    assert_eq!(
+        rows.line_of(&settings.mail[0]),
+        (Some(Text::MailNoteNotRemoved.text()), false)
+    );
+    connectors.let_the_workers_go(&held);
+
+    let moved = connectors.settle(&mut settings, &on_disk, false, &mut rows);
+    assert!(moved.records_changed && settings.mail.is_empty(), "{settings:?}");
+    assert!(rows.notes.is_empty());
+    assert!(
+        connectors
+            .lines
+            .lock()
+            .unwrap()
+            .contains(&"mail: forget-password at the secret store: none was kept".to_owned())
+    );
+}
+
+/// RED (Codex second pass of T-05-11b, P1) — **a delete the store refused leaves the record
+/// `Removing` until the store has said whether the password is there**: a start that finds a
+/// record `Removing` (the password already deleted, the record's removal never landed) has its
+/// retried delete refused; the record stays `Removing`, the next turn asks the store, and the
+/// store holding nothing ends the removal — the record goes. The same refusal over a password
+/// the store still holds puts the record back `Kept`, on the store's word.
+///
+/// MUTATION: restore `Kept` on `NotRemoved` (as first built) — the record reads as kept with no
+/// password behind it. MUTATION: delete again instead of asking — a store that refuses every
+/// delete is asked to delete at every turn.
+#[test]
+fn a_removal_the_store_refused_is_settled_by_asking_the_store() {
+    let connectors = TestConnectors::new();
+    let mut removing = record("m5");
+    removing.state = MailAccountStateV1::Removing;
+    let mut file = ConnectorsV1 {
+        mail: vec![removing],
+        minted: 6,
+    };
+    let on_disk = file.clone();
+    let mut rows = ConnectorRows::default();
+    // The start's delete, refused by the store.
+    let moved = adopt_connector_answer(
+        &mut file,
+        &mut rows,
+        ConnectorAnswer::NotRemoved {
+            id: "m5".to_owned(),
+        },
+    );
+    assert!(!moved.records_changed);
+    assert_eq!(state_of(&file, "m5"), Some(MailAccountStateV1::Removing));
+
+    let moved = connectors.settle(&mut file, &on_disk, false, &mut rows);
+    assert!(moved.records_changed && file.mail.is_empty(), "{file:?}");
+    assert!(rows.notes.is_empty());
+    let lines = connectors.lines.lock().unwrap().clone();
+    assert_eq!(
+        lines,
+        vec!["mail: has-password at the secret store: none is kept".to_owned()],
+        "the store was asked, and nothing was deleted again"
+    );
+
+    // The password is still kept: the record is kept again, and its row says the removal did
+    // not go.
+    let kept = record("m6");
+    connectors.keep_for(&kept);
+    let mut removing = kept.clone();
+    removing.state = MailAccountStateV1::Removing;
+    let mut file = ConnectorsV1 {
+        mail: vec![removing],
+        minted: 6,
+    };
+    let on_disk = file.clone();
+    let mut rows = ConnectorRows::default();
+    adopt_connector_answer(
+        &mut file,
+        &mut rows,
+        ConnectorAnswer::NotRemoved {
+            id: "m6".to_owned(),
+        },
+    );
+    let moved = connectors.settle(&mut file, &on_disk, false, &mut rows);
+    assert!(moved.records_changed);
+    assert_eq!(state_of(&file, "m6"), Some(MailAccountStateV1::Kept));
+    assert_eq!(rows.notes["m6"], AccountNote::NotRemoved);
+    assert!(connectors.forget_answers_one_was_kept(&kept));
 }

@@ -456,6 +456,10 @@ pub(crate) struct ConnectorRows {
     /// The pending accounts this run has already asked the store about, or lost an errand of:
     /// each is asked once a run.
     asked: BTreeSet<String>,
+    /// The removals whose delete the store refused: still `Removing`, the store to be asked
+    /// whether the password is there before the record says anything else (Codex second pass of
+    /// T-05-11b, P1). A refusal says nothing about what the store holds.
+    unconfirmed: BTreeSet<String>,
 }
 
 /// **What a step moved.**
@@ -550,7 +554,9 @@ impl ConnectorRows {
 
     /// **`Remove` on the account `id`**: its record marked `Removing`, which the file must hold
     /// before the password is deleted ([`advance_connectors`]). Answers whether the records
-    /// changed; the caller stores them.
+    /// changed; the caller stores them. A record already `Removing` with no errand out (its
+    /// delete not begun, or refused) is not changed: its note goes, and the next turn begins
+    /// its delete, or asks the store first after a refused one.
     pub(crate) fn press_remove(&mut self, connectors: &mut ConnectorsV1, id: &str) -> bool {
         if self.notes.get(id).is_some_and(|note| note.is_out())
             || self.add.as_ref().is_some_and(|add| add.id == id)
@@ -596,8 +602,11 @@ impl ConnectorRows {
 /// - `Kept`: the add's record says `Kept`; the form closes once the file holds that.
 /// - `NotKept`: the add's record goes, and the form says why.
 /// - `Removed`: the record goes, and its note.
-/// - `NotRemoved`: the password is still kept, so the record says `Kept` again, and its row
-///   says the removal was refused.
+/// - `NotRemoved`: the delete was refused, which says nothing about whether the password is
+///   still there: the record stays `Removing`, its row says the removal was refused, and the
+///   store is asked ([`advance_connectors`]).
+/// - `PasswordThere` on a removal the store refused: the password is there, so the record says
+///   `Kept` again; or it is gone, so the removal is done and the record goes.
 /// - `PasswordThere`: a pending add a start found is `Kept` or `NotKept`.
 /// - `Tested`: the row says the word, if the record still stands at that generation.
 /// - `Lost`: the record keeps its pending state for the next start, and its row says so.
@@ -635,9 +644,10 @@ pub(crate) fn adopt_connector_answer(
             moved.records_changed = drop_record(connectors, &id);
         }
         ConnectorAnswer::NotRemoved { id } => {
-            if let Some(record) = record_mut(connectors, &id) {
-                record.state = MailAccountStateV1::Kept;
-                moved.records_changed = true;
+            if record_mut(connectors, &id)
+                .is_some_and(|record| record.state == MailAccountStateV1::Removing)
+            {
+                rows.unconfirmed.insert(id.clone());
                 rows.notes.insert(id, AccountNote::NotRemoved);
             }
         }
@@ -645,15 +655,29 @@ pub(crate) fn adopt_connector_answer(
             if rows.notes.get(&id) == Some(&AccountNote::Checking) {
                 rows.notes.remove(&id);
             }
-            if let Some(record) = record_mut(connectors, &id)
-                && record.state == MailAccountStateV1::Keeping
-            {
-                record.state = if there {
-                    MailAccountStateV1::Kept
-                } else {
-                    MailAccountStateV1::NotKept
-                };
-                moved.records_changed = true;
+            match record_mut(connectors, &id).map(|record| record.state) {
+                Some(MailAccountStateV1::Keeping) => {
+                    if let Some(record) = record_mut(connectors, &id) {
+                        record.state = if there {
+                            MailAccountStateV1::Kept
+                        } else {
+                            MailAccountStateV1::NotKept
+                        };
+                    }
+                    moved.records_changed = true;
+                }
+                Some(MailAccountStateV1::Removing) if there => {
+                    if let Some(record) = record_mut(connectors, &id) {
+                        record.state = MailAccountStateV1::Kept;
+                    }
+                    rows.notes.insert(id, AccountNote::NotRemoved);
+                    moved.records_changed = true;
+                }
+                Some(MailAccountStateV1::Removing) => {
+                    rows.notes.remove(&id);
+                    moved.records_changed = drop_record(connectors, &id);
+                }
+                _ => {}
             }
         }
         ConnectorAnswer::Tested {
@@ -699,7 +723,11 @@ pub(crate) fn adopt_connector_answer(
 /// - **A removal**: the password is deleted only once the file holds the record as `Removing`,
 ///   so the file never names an account as kept whose password is gone; a refused write puts the
 ///   record back as the file holds it, and its row says the removal was refused. A start that
-///   finds a record `Removing` deletes again: deleting what is gone is an answer too.
+///   finds a record `Removing` deletes again: deleting what is gone is an answer too. A delete
+///   the door did not start (its workers busy) leaves the record `Removing` and is begun again
+///   at the next turn; a delete the store refused leaves it `Removing` until the store has said
+///   whether the password is there (`PasswordThere`). Neither refusal is taken for a password
+///   kept: the record says `Kept` only on the store's word.
 /// - **A pending add a start found** (`Keeping`, no add of this run's): the store is asked once
 ///   whether its password is kept.
 pub(crate) fn advance_connectors(
@@ -766,11 +794,16 @@ pub(crate) fn advance_connectors(
         let on_file = state_on_disk(on_disk, &record.id);
         match record.state {
             MailAccountStateV1::Removing if on_file == Some(MailAccountStateV1::Removing) => {
-                let note = if door.begin_remove(record).is_ok() {
+                let note = if rows.unconfirmed.contains(&record.id) {
+                    if door.begin_check(record).is_ok() {
+                        rows.unconfirmed.remove(&record.id);
+                        AccountNote::Checking
+                    } else {
+                        AccountNote::NotRemoved
+                    }
+                } else if door.begin_remove(record).is_ok() {
                     AccountNote::Removing
                 } else {
-                    record.state = MailAccountStateV1::Kept;
-                    moved.records_changed = true;
                     AccountNote::NotRemoved
                 };
                 rows.notes.insert(record.id.clone(), note);
@@ -959,6 +992,13 @@ impl ConnectorDoor {
     /// An answer that needs no errand, queued and woken as an errand's is.
     fn answer_now(&self, answer: ConnectorAnswer) {
         queue_answer(&self.answers, &*self.wake, answer);
+    }
+
+    /// **Wake the window for a turn of the page's** with no answer queued: a removal still
+    /// `Removing` whose delete was not begun, pressed again, is begun at that turn
+    /// ([`advance_connectors`]).
+    pub(crate) fn ask_for_a_turn(&self) {
+        (self.wake)();
     }
 
     /// **Every answer queued so far**, oldest first.
