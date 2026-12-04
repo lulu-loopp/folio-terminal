@@ -244,9 +244,11 @@ __bt_ps0_mark=''
 # prompt that follows it. The expansion is an array subscript, which bash
 # evaluates as arithmetic — in the shell itself, not in a subshell as `$( )`
 # would be — and which names an element of an array never assigned, so it
-# prints nothing.
+# prints nothing. The `-` default is what lets a reader's `set -u` expand it:
+# without one, the unset element is an error printed before every command, and
+# the subscript is still evaluated either way.
 __bt_read=0
-__bt_ps0_read='${__bt_ps0_sink[__bt_read=1]}'
+__bt_ps0_read='${__bt_ps0_sink[__bt_read=1]-}'
 # Whether this prompt's line is marked by `PS0`: a 4.4 bash whose `promptvars`
 # is on (decided again at every prompt, since the reader may turn it off).
 __bt_ps0_on=''

@@ -424,7 +424,41 @@ EOF
         'SEEN[1],SEEN[2],' "$(grep -a -o 'SEEN\[[0-9]*\]' "$transcript" | tr '\n' ',')"
 }
 
+# A reader's strict shell (review T-05-05B, second pass): `set -u`, `set -e` and
+# `pipefail` in effect at the prompt. Nothing this file expands at a prompt, in
+# `PS0` or in its traps may be an unset name or a failing pipeline: each command
+# is still numbered and closed, and the shell says nothing about this file.
+case_strict_shell() {
+    local options=$1 home=$work/strict
+    rm -rf "$home"; mkdir -p "$home"
+    cat > "$home/rc" <<EOF
+PS1='\$ '
+. '$script'
+$options
+EOF
+    run_case "$home" "$home/rc" '' \
+        'sh -c '\''printf "SEEN[%s]\n" "$FOLIO_COMMAND"'\''' \
+        '( sh -c '\''printf "SEEN[%s]\n" "$FOLIO_COMMAND"'\'' )' \
+        'true | true'
+    expect "C1 under '$options' the shell reports no error from the integration" \
+        '0' "$(grep -a -c -i 'unbound variable\|bad substitution\|syntax error' "$transcript")"
+    expect "C1 under '$options' each command is numbered on its 133;C" \
+        '133;C;folio=1
+133;C;folio=2
+133;C;folio=3' "$(markers | grep '^133;C')"
+    expect "C1 under '$options' each command inherits its number" \
+        'SEEN[1],SEEN[2],' "$(grep -a -o 'SEEN\[[0-9]*\]' "$transcript" | tr '\n' ',')"
+    expect "C1 under '$options' each command is closed" \
+        '133;D;0
+133;D;0
+133;D;0' "$(markers | grep '^133;D')"
+}
+
 case_command_number
+case_strict_shell 'set -u'
+case_strict_shell 'set -eu'
+case_strict_shell 'set -o pipefail'
+case_strict_shell 'set -euo pipefail'
 case_subshell_number
 case_empty_line_number
 case_promptvars_off
