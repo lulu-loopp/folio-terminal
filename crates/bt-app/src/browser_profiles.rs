@@ -563,10 +563,13 @@ impl FolderAnswerer {
         }
         self.answered = true;
         // A door that has gone (the application ended) has nobody left to tell.
-        let _ = self.answers.send(FolderAnswer {
-            id: std::mem::take(&mut self.id),
-            outcome,
-        });
+        let _ = std::sync::mpsc::Sender::send(
+            &self.answers,
+            FolderAnswer {
+                id: std::mem::take(&mut self.id),
+                outcome,
+            },
+        );
         (self.wake)();
     }
 }

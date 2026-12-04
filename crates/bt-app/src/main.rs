@@ -39636,7 +39636,10 @@ mod mouse_trace_station_tests {
         // carries the picture, with its own `at=image-pan` line. 31 → 32 on
         // 2026-12-01 (T-VIDEO-SPEED-LIST, row 23): a notch over a recording's speed
         // button is its speed, with its own `wheel_route taken=pane at=video-rate` line.
-        assert_every_exit_is_traced("mouse_wheel", 32);
+        // 32 → 33 on 2026-12-04 (T-05-BROWSER-PROFILES, the Codex review's rework): a
+        // notch over a page's browser profile list scrolls the list, with its own
+        // `wheel_route taken=overlay at=profile-list` line.
+        assert_every_exit_is_traced("mouse_wheel", 33);
         assert_every_exit_is_traced("scroll_rail", 3);
         assert_every_exit_is_traced("aim_focus_card_window", 10);
     }
