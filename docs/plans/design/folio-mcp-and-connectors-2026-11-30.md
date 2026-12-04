@@ -318,9 +318,13 @@ structured error saying Folio is not running; `folio mcp` never starts Folio.
   face, and the face takes no call without one; the writer reserves only
   after it has opened `agent-actions.log` in the data folder for appending,
   room made; a refused reservation answers the call `not_executed`,
-  `log_unavailable`. The line is completed once, with the call's duration,
-  and a line the writer could not write is counted by the next line it does
-  write (`lost=<n>`). The named constants: a record's maximum size
+  `log_unavailable`. The line is completed once, with the call's duration:
+  the face holds the slot in its settlement guard from the moment it takes
+  the call, and the slot's completion is the writer's sink, so an unwind
+  settles it too (`outcome_unknown:abandoned` once admitted) and a slot let
+  go before it reached the face is released, writing nothing. A line the
+  writer could not write is counted by the next line it does write
+  (`lost=<n>`). The named constants: a record's maximum size
   (`ACTION_RECORD_BOUND`, 384 bytes), one file's budget
   (`ACTION_LOG_FILE_BYTES`, 1 MiB, the full file becoming
   `agent-actions.1.log` and replacing the one before), and the most lines

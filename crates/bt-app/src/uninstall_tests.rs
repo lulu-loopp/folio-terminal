@@ -423,7 +423,7 @@ fn uninstall_purge_alone_removes_the_agent_action_log() {
     })
     .expect("queued");
     let slot = answered.recv().expect("answered").expect("a slot");
-    log.settle_line(slot, "1764800000 op=1 tool=pane_list outcome=ok".to_owned());
+    slot.complete("1764800000 op=1 tool=pane_list outcome=ok".to_owned());
     let (fence, fenced) = std::sync::mpsc::channel();
     log.reserve_line(move |slot| {
         let _ = fence.send(slot);

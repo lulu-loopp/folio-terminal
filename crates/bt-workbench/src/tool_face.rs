@@ -7,7 +7,8 @@
 //! window, no clock, no file and no pipe: the wire (`folio mcp`, ticket 23) hands each call to
 //! [`ToolFace::call`] and carries back the [`ToolReply`]; the host ([`ToolHost`], `bt-app`, the
 //! pane tools' ticket 24) answers what a pane is and raises the card; the action log's store
-//! ([`action_log::ActionLog`], ticket 19) keeps the lines.
+//! (`bt-app`'s `action_log_file`, ticket 19) keeps the lines, each reserved by the transport before
+//! the call and settled once by the face ([`action_log::LogSlot`]).
 //!
 //! **The entrance** (`docs/ARCHITECTURE.md` §9, row A6; D-9): domain queries and commands, never a
 //! preference; **a call persists nothing of its own** — the face holds only the calls waiting on a
@@ -69,7 +70,7 @@ pub mod tool_names;
 use std::collections::HashMap;
 use std::fmt;
 
-use action_log::{ActionLog, ActionOutcome, ActionRecord, ActionWho, LogSlot};
+use action_log::{ActionOutcome, ActionRecord, ActionWho, LogSlot, ReservedAction};
 use source_envelope::{
     ContentBlock, INVALID_PARAMS, RpcError, ServerAnswer, ToolReply, ToolResult, WireValue,
     bounded_text, folio_source_reply, hosted_reply,
@@ -447,6 +448,9 @@ pub enum CancelCause {
     TimedOut,
     /// The connection went before the answer.
     Disconnected,
+    /// Its holder went without settling it — a host callback that panicked, the face dropped with
+    /// it waiting (the action log's note).
+    Abandoned,
 }
 
 impl CancelCause {
@@ -457,6 +461,7 @@ impl CancelCause {
             Self::Withdrawn => "withdrawn",
             Self::TimedOut => "timed_out",
             Self::Disconnected => "disconnected",
+            Self::Abandoned => "abandoned",
         }
     }
 }
@@ -543,7 +548,7 @@ pub enum CardAnswer {
 /// **What the face asks of the application** (`bt-app`, the pane tools' ticket): the time, what
 /// the caller's tab holds now, a terminal's screen, the tab's recent files, and the card — plus the
 /// action log's store. Every read is of the state at the moment it is asked.
-pub trait ToolHost: ActionLog {
+pub trait ToolHost {
     /// Seconds since 1970.
     fn now_seconds(&self) -> u64;
 
@@ -620,7 +625,8 @@ enum ReadCall {
 }
 
 /// **A call that arrived and is not yet admitted**: its caller, its read arguments and its reserved
-/// log line. Spent by exactly one [`ToolFace::admit`] or [`ToolFace::withdraw_before_admission`].
+/// log line. Spent by exactly one [`ToolFace::admit`] or [`ToolFace::withdraw_before_admission`];
+/// one dropped instead settles its line `refused:cancelled_before_admission` (nothing ran).
 #[derive(Debug)]
 #[must_use = "an arrived call is admitted or withdrawn"]
 pub struct CallArrival {
@@ -628,8 +634,7 @@ pub struct CallArrival {
     caller: ToolCaller,
     credential: ToolVerifier,
     call: ReadCall,
-    record: ActionRecord,
-    slot: LogSlot,
+    reserved: ReservedAction,
 }
 
 impl CallArrival {
@@ -663,11 +668,11 @@ enum WaitsOn {
     Server { exported: String },
 }
 
-/// A call admitted and waiting: on a person, or on a hosted server.
+/// A call admitted and waiting: on a person, or on a hosted server — its reserved line (settled
+/// once, or by its guard), the connection it came on, and what it waits on.
 #[derive(Debug)]
 struct WaitingCall {
-    record: ActionRecord,
-    slot: LogSlot,
+    reserved: ReservedAction,
     connection: ConnectionId,
     on: WaitsOn,
 }
@@ -792,7 +797,7 @@ impl ToolFace {
     ) -> Result<CallArrival, ToolReply> {
         self.last_operation += 1;
         let operation = OperationId(self.last_operation);
-        let mut record = ActionRecord {
+        let record = ActionRecord {
             when: host.now_seconds(),
             boot: registry.boot(),
             who: None,
@@ -801,10 +806,13 @@ impl ToolFace {
             tool: None,
             class: None,
         };
+        // From here the slot is the guard's: a refusal settles it, and so does an unwind.
+        let mut reserved = ReservedAction::new(record, slot);
         let caller = match identify(registry, request.connection, request.credential) {
             Ok(caller) => caller,
-            Err(refusal) => return Err(settle_refused(host, &record, slot, refusal)),
+            Err(refusal) => return Err(settle_refused(reserved, refusal)),
         };
+        let record = reserved.record_mut();
         record.who = Some(caller.who());
         record.program = program_of(registry, &caller);
         let read = match self.namespace.route(request.tool) {
@@ -840,15 +848,14 @@ impl ToolFace {
             } else {
                 CallRefusal::InvalidArguments
             };
-            return Err(settle_refused(host, &record, slot, refusal));
+            return Err(settle_refused(reserved, refusal));
         };
         Ok(CallArrival {
             operation,
             caller,
             credential: request.credential,
             call,
-            record,
-            slot,
+            reserved,
         })
     }
 
@@ -865,12 +872,14 @@ impl ToolFace {
             caller,
             credential,
             call,
-            record,
-            slot,
+            mut reserved,
         } = arrival;
         if let Err(refusal) = still_admitted(registry, &caller, credential) {
-            return CallProgress::Replied(settle_refused(host, &record, slot, refusal));
+            return CallProgress::Replied(settle_refused(reserved, refusal));
         }
+        // From here the effect may run: a callback that unwinds drops `reserved`, which settles
+        // the line `outcome_unknown:abandoned`.
+        reserved.admit();
         let answered = match call {
             ReadCall::PaneList => list_panes(host, &caller),
             ReadCall::PaneRead { pane } => read_pane(host, &caller, pane),
@@ -880,8 +889,7 @@ impl ToolFace {
                 self.waiting.insert(
                     operation,
                     WaitingCall {
-                        record,
-                        slot,
+                        reserved,
                         connection: caller.connection,
                         on: WaitsOn::Card,
                     },
@@ -894,14 +902,13 @@ impl ToolFace {
                 class,
             } => {
                 if let Err(refusal) = granted(host, &caller, &call.server, class) {
-                    return CallProgress::Replied(settle_refused(host, &record, slot, refusal));
+                    return CallProgress::Replied(settle_refused(reserved, refusal));
                 }
                 host.dispatch_hosted(&caller, operation, call);
                 self.waiting.insert(
                     operation,
                     WaitingCall {
-                        record,
-                        slot,
+                        reserved,
                         connection: caller.connection,
                         on: WaitsOn::Server { exported },
                     },
@@ -911,77 +918,70 @@ impl ToolFace {
         };
         CallProgress::Replied(match answered {
             Ok(source) => {
-                host.settle_action(slot, record.line(ActionOutcome::Ok));
-                folio_source_reply(record.tool.as_deref().unwrap_or_default(), &source)
+                let tool = reserved.record().tool.clone().unwrap_or_default();
+                reserved.settle(ActionOutcome::Ok);
+                folio_source_reply(&tool, &source)
             }
-            Err(refusal) => settle_refused(host, &record, slot, refusal),
+            Err(refusal) => settle_refused(reserved, refusal),
         })
     }
 
     /// **A call cancelled before it was admitted** (a card of the door between arrival and
     /// admission withdrawn, its connection gone): atomically `not_executed`, the only outcome that
     /// promises nothing happened.
-    pub fn withdraw_before_admission<H: ToolHost>(
-        &mut self,
-        host: &mut H,
-        arrival: CallArrival,
-    ) -> ToolReply {
-        let CallArrival { record, slot, .. } = arrival;
-        settle_refused(host, &record, slot, CallRefusal::CancelledBeforeAdmission)
+    pub fn withdraw_before_admission(&mut self, arrival: CallArrival) -> ToolReply {
+        settle_refused(arrival.reserved, CallRefusal::CancelledBeforeAdmission)
     }
 
     /// **The card of a waiting `card_ask` came back**: its answer, or `gone` when its asker's
-    /// session, child or run ended first. `None` for an operation that is not waiting.
-    pub fn card_answered<H: ToolHost>(
+    /// session, child or run ended first — in the common envelope, under `source` with the
+    /// untrusted notice before it, since a typed answer is the person's text and a chosen one
+    /// names the agent's own choice. A typed answer past [`CARD_TEXT_BOUND`] is cut and says so.
+    /// `None` for an operation that is not waiting.
+    pub fn card_answered(
         &mut self,
-        host: &mut H,
         operation: OperationId,
         answer: CardAnswer,
     ) -> Option<ToolReply> {
         if !matches!(self.waiting.get(&operation)?.on, WaitsOn::Card) {
             return None;
         }
-        let WaitingCall { record, slot, .. } = self.waiting.remove(&operation)?;
-        host.settle_action(slot, record.line(ActionOutcome::Ok));
-        let mut members = vec![("folio_card".to_owned(), WireValue::Integer(1))];
+        let WaitingCall { reserved, .. } = self.waiting.remove(&operation)?;
+        let tool = reserved.record().tool.clone().unwrap_or_default();
+        reserved.settle(ActionOutcome::Ok);
+        let mut source = vec![("operation".to_owned(), operation_value(operation))];
         match answer {
             CardAnswer::Chosen(choice) => {
-                members.push(("answer".to_owned(), WireValue::text("answered")));
-                members.push((
+                source.push(("answer".to_owned(), WireValue::text("answered")));
+                source.push((
                     "choice".to_owned(),
                     WireValue::Integer(i64::try_from(choice).unwrap_or(i64::MAX)),
                 ));
             }
             CardAnswer::Typed(text) => {
-                let (text, _) = bounded_text(&text, CARD_TEXT_BOUND, false);
-                members.push(("answer".to_owned(), WireValue::text("answered")));
-                members.push(("text".to_owned(), WireValue::Text(text)));
+                let (text, cut) = bounded_text(&text, CARD_TEXT_BOUND, false);
+                source.push(("answer".to_owned(), WireValue::text("answered")));
+                source.push(("text".to_owned(), WireValue::Text(text)));
+                source.push(("truncated".to_owned(), WireValue::Bool(cut)));
             }
-            CardAnswer::Gone => members.push(("answer".to_owned(), WireValue::text("gone"))),
+            CardAnswer::Gone => source.push(("answer".to_owned(), WireValue::text("gone"))),
         }
-        members.push(("operation".to_owned(), operation_value(operation)));
-        Some(ToolReply::Result(ToolResult {
-            content: vec![ContentBlock::Text(WireValue::Object(members).to_line())],
-            is_error: false,
-        }))
+        Some(folio_source_reply(&tool, &WireValue::Object(source)))
     }
 
     /// **A hosted call's answer came back**, by the operation id it was dispatched under: the
     /// server's result in the envelope, every MCP result form mapped and `isError` kept, or its
     /// JSON-RPC error as `server_error`; the line completed with that outcome. `None` for an
     /// operation that is not a hosted call waiting.
-    pub fn hosted_answered<H: ToolHost>(
+    pub fn hosted_answered(
         &mut self,
-        host: &mut H,
         operation: OperationId,
         answer: &ServerAnswer,
     ) -> Option<ToolReply> {
         if !matches!(self.waiting.get(&operation)?.on, WaitsOn::Server { .. }) {
             return None;
         }
-        let WaitingCall {
-            record, slot, on, ..
-        } = self.waiting.remove(&operation)?;
+        let WaitingCall { reserved, on, .. } = self.waiting.remove(&operation)?;
         let WaitsOn::Server { exported } = on else {
             return None;
         };
@@ -992,28 +992,28 @@ impl ToolFace {
                 is_error: false, ..
             } => ActionOutcome::Ok,
         };
-        host.settle_action(slot, record.line(outcome));
+        reserved.settle(outcome);
         Some(ToolReply::Result(hosted_reply(&exported, answer)))
     }
 
     /// **An admitted call ended without its answer** — withdrawn by the agent, its caller's wait
-    /// run out, its connection gone: its card is taken away, or its dispatch cancelled on its
-    /// server, and it is `outcome_unknown`, never `not_executed` (the card was raised, the server
-    /// asked; what came of it is not known). `None` for an operation that is not waiting.
+    /// run out, its connection gone: it is `outcome_unknown`, never `not_executed` (the card was
+    /// raised, the server asked; what came of it is not known), and its card is taken away or its
+    /// dispatch cancelled on its server. The line is settled before the host is asked, so a
+    /// withdrawal that unwinds leaves it settled with its cause. `None` for an operation that is
+    /// not waiting.
     pub fn cancel<H: ToolHost>(
         &mut self,
         host: &mut H,
         operation: OperationId,
         cause: CancelCause,
     ) -> Option<ToolReply> {
-        let WaitingCall {
-            record, slot, on, ..
-        } = self.waiting.remove(&operation)?;
+        let WaitingCall { reserved, on, .. } = self.waiting.remove(&operation)?;
+        reserved.settle(ActionOutcome::OutcomeUnknown(cause));
         match on {
             WaitsOn::Card => host.withdraw_card(operation),
             WaitsOn::Server { .. } => host.cancel_hosted(operation),
         }
-        host.settle_action(slot, record.line(ActionOutcome::OutcomeUnknown(cause)));
         Some(status_reply(operation, "outcome_unknown", cause.word()))
     }
 
@@ -1386,14 +1386,10 @@ fn refusal_reply(operation: OperationId, refusal: CallRefusal) -> ToolReply {
 }
 
 /// **A refusal of a call whose line is reserved**: the line completed, and the reply.
-fn settle_refused<H: ToolHost>(
-    host: &mut H,
-    record: &ActionRecord,
-    slot: LogSlot,
-    refusal: CallRefusal,
-) -> ToolReply {
-    host.settle_action(slot, record.line(ActionOutcome::Refused(refusal)));
-    refusal_reply(record.operation, refusal)
+fn settle_refused(reserved: ReservedAction, refusal: CallRefusal) -> ToolReply {
+    let operation = reserved.record().operation;
+    reserved.settle(ActionOutcome::Refused(refusal));
+    refusal_reply(operation, refusal)
 }
 
 #[cfg(test)]

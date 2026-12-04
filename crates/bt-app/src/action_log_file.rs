@@ -12,16 +12,20 @@
 //!   packet Q11, *assumed*: its recommendation, the tickets' default, written into MCN §3): the
 //!   writer opens the file for appending — making room first when the file is full — and only
 //!   then hands out a slot. When it cannot — the folder or the file not writable, the file held,
-//!   room not made, more lines reserved and not completed than [`PENDING_LINES_LIMIT`], the
-//!   writer's queue full — the reservation is refused, and the transport refuses the call
-//!   (`ToolFace::unlogged_refusal`): nothing runs. "Logged" means accepted into the file, not
-//!   durable across a power loss.
-//! - **Completed once** ([`ActionLogFile::settle_line`], the face's
-//!   [`ActionLog::settle_action`]): the record's line, with how long the call took after it
-//!   (` ms=<n>`, from its reservation to its completion), appended in one write. A slot completed
-//!   a second time, or never reserved, writes nothing. A line that could not be written — the
-//!   write refused, the queue full — is counted and said by the next line that is written
-//!   (`lost=<n>`), as MCN §3 asks of a record that could not be completed after its effect.
+//!   room not made, more lines reserved and not completed than [`PENDING_LINES_LIMIT`], more
+//!   reservations waiting for the writer than [`ACTION_LOG_ORDERS`] — the reservation is refused,
+//!   and the transport refuses the call (`ToolFace::unlogged_refusal`): nothing runs. "Logged"
+//!   means accepted into the file, not durable across a power loss.
+//! - **Completed once, by the face's guard** — the one reservation's one settlement: the slot this
+//!   store hands out is a [`LogSlot`] whose completion is this store's sink, and the face holds it
+//!   in its settlement guard (`ReservedAction`), which settles it exactly once, an unwind
+//!   included; the store adds no reservation of its own. The record's line is written with how
+//!   long the call took after it (` ms=<n>`, from its reservation to its completion), in one
+//!   write. A slot number completed a second time, or never reserved, writes nothing. A slot let
+//!   go without completion — its call never reached the face — is released and writes nothing. A
+//!   line that could not be written — the write refused — is counted and said by the next line
+//!   that is written (`lost=<n>`), as MCN §3 asks of a record that could not be completed after
+//!   its effect.
 //! - **Bounded, the oldest evicted first** ([`ACTION_LOG_FILE_BYTES`]): when the next line could
 //!   take the file past its budget, the file becomes [`ACTION_LOG_OLDER_NAME`], replacing the one
 //!   before it, and a new file is begun — so the log never holds more than two budgets, and what
@@ -37,19 +41,22 @@
 //!
 //! **Its thread** is a worker of its own, `folio-action-log`, below normal, so no file is touched
 //! on the window thread: the window thread's half only hands orders over and never waits — a
-//! reservation is answered on the worker, through the answer it was given.
+//! reservation is answered on the worker, through the answer it was given, and a completion is an
+//! order handed over. The queue takes every completion and release (each is one per slot handed
+//! out, so they are bounded by [`PENDING_LINES_LIMIT`]); only reservations are counted against
+//! [`ACTION_LOG_ORDERS`].
 
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Instant;
 
 use bt_platform::admission::WorkerCtx;
-use bt_workbench::tool_face::action_log::{ActionLog, LogSlot, LogUnavailable};
+use bt_workbench::tool_face::action_log::{LogSlot, LogUnavailable};
 
 /// The log's file in the data folder.
 pub(crate) const ACTION_LOG_FILE_NAME: &str = "agent-actions.log";
@@ -65,24 +72,25 @@ pub(crate) const ACTION_LOG_FILE_BYTES: u64 = 1024 * 1024;
 /// it a reservation is refused: the bound reached with nothing evictable (MCN §3).
 pub(crate) const PENDING_LINES_LIMIT: usize = 4_096;
 
-/// How many orders the writer's queue holds before a reservation is refused and a completion
-/// counted lost.
+/// **How many reservations may wait for the writer** before the next is refused: the writer
+/// stalled.
 const ACTION_LOG_ORDERS: usize = 256;
 
-/// The answer a reservation is given, called once on the writer's thread.
-type SlotAnswer = Box<dyn FnOnce(Result<LogSlot, LogUnavailable>) + Send>;
+/// The answer a reservation is given, called once on the writer's thread with the slot's number.
+type SlotAnswer = Box<dyn FnOnce(Result<u64, LogUnavailable>) + Send>;
 
 /// One order for the writer.
 enum LogOrder {
     Reserve(SlotAnswer),
     Settle { slot: u64, line: String },
+    Release { slot: u64 },
 }
 
-/// **The log, as the rest of the process holds it**: where orders go, and the completions the
-/// queue could not take, which the writer says at its next line. Every method returns at once.
+/// **The log, as the rest of the process holds it**: where orders go, and how many reservations
+/// wait for the writer. Every method returns at once.
 pub(crate) struct ActionLogFile {
-    orders: SyncSender<LogOrder>,
-    unqueued: Arc<AtomicU64>,
+    orders: Sender<LogOrder>,
+    queued: Arc<AtomicUsize>,
 }
 
 impl ActionLogFile {
@@ -102,15 +110,15 @@ impl ActionLogFile {
 
     /// [`Self::start`], with each file's budget `file_bytes`.
     fn start_with_budget(folder: PathBuf, file_bytes: u64) -> io::Result<Self> {
-        let (orders, taken) = sync_channel(ACTION_LOG_ORDERS);
-        let unqueued = Arc::new(AtomicU64::new(0));
+        let (orders, taken) = channel();
+        let queued = Arc::new(AtomicUsize::new(0));
         let writer = ActionLogWriter {
             folder,
             file_bytes,
             issued: 0,
             pending: HashMap::new(),
             unwritten: 0,
-            unqueued: Arc::clone(&unqueued),
+            queued: Arc::clone(&queued),
             fault_noted: false,
             said_where: false,
         };
@@ -119,17 +127,17 @@ impl ActionLogFile {
             bt_platform::ThreadPriority::BelowNormal,
             move |ctx| writer.serve(ctx, &taken),
         )?;
-        Ok(Self { orders, unqueued })
+        Ok(Self { orders, queued })
     }
 
     /// **Reserve one line for a call that has not reached the face yet**: `answer` is called once,
-    /// on the writer's thread, with the slot — or with the refusal when the file cannot take a
-    /// line. Returns at once.
+    /// on the writer's thread, with the slot — completed through this log, and released if it is
+    /// let go uncompleted — or with the refusal when the file cannot take a line. Returns at once.
     ///
     /// # Errors
     ///
-    /// The writer's queue is full or the writer has gone: refused now, and `answer` is never
-    /// called.
+    /// [`ACTION_LOG_ORDERS`] reservations already wait for the writer, or the writer has gone:
+    /// refused now, and `answer` is never called.
     #[allow(
         dead_code,
         reason = "T-05-MCP-SERVER until 2027-01-31: the tool endpoint's wire (ticket 23) reserves each call's line before it hands the call to the face"
@@ -138,27 +146,57 @@ impl ActionLogFile {
         &self,
         answer: impl FnOnce(Result<LogSlot, LogUnavailable>) + Send + 'static,
     ) -> Result<(), LogUnavailable> {
-        self.orders
-            .try_send(LogOrder::Reserve(Box::new(answer)))
-            .map_err(|_| LogUnavailable)
-    }
-
-    /// **Complete reserved line `slot`** with the face's `line`. Never waits: a full queue counts
-    /// the line lost, and the writer says so at its next line.
-    pub(crate) fn settle_line(&self, slot: LogSlot, line: String) {
-        let order = LogOrder::Settle {
-            slot: slot.number(),
-            line,
-        };
-        if self.orders.try_send(order).is_err() {
-            self.unqueued.fetch_add(1, Ordering::Relaxed);
+        if self.queued.fetch_add(1, Ordering::AcqRel) >= ACTION_LOG_ORDERS {
+            self.queued.fetch_sub(1, Ordering::AcqRel);
+            return Err(LogUnavailable);
         }
+        let orders = self.orders.clone();
+        let order = LogOrder::Reserve(Box::new(move |reserved: Result<u64, LogUnavailable>| {
+            answer(reserved.map(|slot| held_line_slot(orders, slot)));
+        }));
+        self.orders.send(order).map_err(|_| {
+            self.queued.fetch_sub(1, Ordering::AcqRel);
+            LogUnavailable
+        })
     }
 }
 
-impl ActionLog for ActionLogFile {
-    fn settle_action(&mut self, slot: LogSlot, line: String) {
-        self.settle_line(slot, line);
+/// **Slot `slot` as the face holds it**: its completion hands the line to the writer, and a slot
+/// let go uncompleted is released.
+fn held_line_slot(orders: Sender<LogOrder>, slot: u64) -> LogSlot {
+    let held = HeldLine {
+        orders,
+        slot,
+        open: true,
+    };
+    LogSlot::new(slot, move |line| held.complete(line))
+}
+
+/// **A reserved line, from the writer's answer to its completion or release** — the sink of the
+/// face's settlement guard. Its orders are handed over without waiting and never panic: a
+/// completion may run while a panic unwinds.
+struct HeldLine {
+    orders: Sender<LogOrder>,
+    slot: u64,
+    open: bool,
+}
+
+impl HeldLine {
+    /// The line, handed to the writer. A writer that has gone keeps nothing.
+    fn complete(mut self, line: String) {
+        self.open = false;
+        let _ = self.orders.send(LogOrder::Settle {
+            slot: self.slot,
+            line,
+        });
+    }
+}
+
+impl Drop for HeldLine {
+    fn drop(&mut self) {
+        if self.open {
+            let _ = self.orders.send(LogOrder::Release { slot: self.slot });
+        }
     }
 }
 
@@ -171,8 +209,8 @@ struct ActionLogWriter {
     pending: HashMap<u64, Instant>,
     /// Lines the writer could not write since its last line.
     unwritten: u64,
-    /// Lines the queue could not take, counted by the window thread's half.
-    unqueued: Arc<AtomicU64>,
+    /// Reservations handed over and not yet taken, counted by the window thread's half.
+    queued: Arc<AtomicUsize>,
     /// The file's fault has been said in `diagnostics.log` and not yet its recovery.
     fault_noted: bool,
     /// `diagnostics.log` has named the file this run.
@@ -185,14 +223,20 @@ impl ActionLogWriter {
     fn serve(mut self, ctx: &WorkerCtx, taken: &Receiver<LogOrder>) {
         while let Ok(order) = taken.recv() {
             match order {
-                LogOrder::Reserve(answer) => answer(self.reserve(ctx)),
+                LogOrder::Reserve(answer) => {
+                    self.queued.fetch_sub(1, Ordering::AcqRel);
+                    answer(self.reserve(ctx));
+                }
                 LogOrder::Settle { slot, line } => self.settle(ctx, slot, &line),
+                LogOrder::Release { slot } => {
+                    self.pending.remove(&slot);
+                }
             }
         }
     }
 
-    /// A slot, once the file is open for a line — or the refusal.
-    fn reserve(&mut self, ctx: &WorkerCtx) -> Result<LogSlot, LogUnavailable> {
+    /// A slot's number, once the file is open for a line — or the refusal.
+    fn reserve(&mut self, ctx: &WorkerCtx) -> Result<u64, LogUnavailable> {
         if self.pending.len() >= PENDING_LINES_LIMIT {
             return Err(LogUnavailable);
         }
@@ -201,7 +245,7 @@ impl ActionLogWriter {
                 self.recovered();
                 self.issued += 1;
                 self.pending.insert(self.issued, Instant::now());
-                Ok(LogSlot::new(self.issued))
+                Ok(self.issued)
             }
             Err(error) => {
                 self.failed(&error);
@@ -216,7 +260,7 @@ impl ActionLogWriter {
             return;
         };
         let took = reserved.elapsed().as_millis();
-        let lost = self.unwritten + self.unqueued.swap(0, Ordering::Relaxed);
+        let lost = self.unwritten;
         let mut text = String::with_capacity(line.len() + 32);
         if lost > 0 {
             text.push_str(&lost_records_line(lost));

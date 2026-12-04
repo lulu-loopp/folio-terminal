@@ -1,6 +1,7 @@
 //! The action log's store, run for real on its own worker over a scratch folder: a line reserved
-//! before and completed once, its duration after it, the bound and the oldest evicted first, a
-//! file that cannot be written refusing the reservation, and a lost line said by the next one.
+//! before and completed once, its duration after it, a slot let go uncompleted released, the bound
+//! and the oldest evicted first, a file that cannot be written refusing the reservation, and a
+//! lost line said by the next one.
 
 use std::path::PathBuf;
 use std::sync::mpsc::channel;
@@ -49,8 +50,9 @@ fn record(n: u64) -> String {
 }
 
 /// **A line is reserved, then completed once**: the file holds nothing for a reservation, the
-/// record with its duration after it once completed, and nothing more for a second completion of
-/// the same slot or one never reserved (plant 4's witness).
+/// record with its duration after it once completed through its slot, and nothing more for a
+/// second completion order of the same slot number or one never reserved (plant 4's witness: the
+/// writer, not only the slot's type, keeps the once).
 #[test]
 fn a_line_is_reserved_then_completed_once() {
     let folder = scratch("once");
@@ -62,9 +64,12 @@ fn a_line_is_reserved_then_completed_once() {
         lines_in(&folder, ACTION_LOG_FILE_NAME).is_empty(),
         "nothing yet"
     );
-    log.settle_line(slot, record(1));
-    log.settle_line(LogSlot::new(number), record(2));
-    log.settle_line(LogSlot::new(number + 100), record(3));
+    slot.complete(record(1));
+    for (again, line) in [(number, record(2)), (number + 100, record(3))] {
+        log.orders
+            .send(LogOrder::Settle { slot: again, line })
+            .expect("the writer");
+    }
     let _ = reserved(&log).expect("a fence");
     let lines = lines_in(&folder, ACTION_LOG_FILE_NAME);
     assert_eq!(lines.len(), 1, "{lines:?}");
@@ -82,8 +87,7 @@ fn the_log_keeps_its_bound_and_evicts_the_oldest_first() {
     let budget = 4 * ACTION_RECORD_BOUND as u64;
     let log = ActionLogFile::start_with_budget(folder.to_path_buf(), budget).expect("the writer");
     for n in 1..=40 {
-        let slot = reserved(&log).expect("a slot");
-        log.settle_line(slot, record(n));
+        reserved(&log).expect("a slot").complete(record(n));
     }
     let _ = reserved(&log).expect("a fence");
     let older = lines_in(&folder, ACTION_LOG_OLDER_NAME);
@@ -146,11 +150,10 @@ fn a_line_that_could_not_be_written_is_said_by_the_next() {
     let lost = reserved(&log).expect("a slot");
     let _ = std::fs::remove_file(folder.join(ACTION_LOG_FILE_NAME));
     std::fs::create_dir_all(folder.join(ACTION_LOG_FILE_NAME)).expect("a folder in its place");
-    log.settle_line(lost, record(1));
+    lost.complete(record(1));
     let _ = reserved(&log);
     std::fs::remove_dir(folder.join(ACTION_LOG_FILE_NAME)).expect("the folder taken away");
-    let slot = reserved(&log).expect("a slot");
-    log.settle_line(slot, record(2));
+    reserved(&log).expect("a slot").complete(record(2));
     let _ = reserved(&log).expect("a fence");
     let lines = lines_in(&folder, ACTION_LOG_FILE_NAME);
     assert_eq!(lines.len(), 2, "{lines:?}");
@@ -159,7 +162,8 @@ fn a_line_that_could_not_be_written_is_said_by_the_next() {
 }
 
 /// **Too many lines reserved and not completed refuse the next** — the bound reached with nothing
-/// evictable — until one completes.
+/// evictable — until one completes, or one is let go uncompleted: a slot whose call never reached
+/// the face is released and writes nothing.
 #[test]
 fn too_many_open_lines_refuse_the_next_reservation() {
     let folder = scratch("pending");
@@ -169,6 +173,16 @@ fn too_many_open_lines_refuse_the_next_reservation() {
         open.push(reserved(&log).expect("a slot"));
     }
     assert_eq!(reserved(&log).err(), Some(LogUnavailable));
-    log.settle_line(open.pop().expect("one"), record(1));
-    assert!(reserved(&log).is_ok());
+    open.pop().expect("one").complete(record(1));
+    let again = reserved(&log).expect("room for one");
+    assert_eq!(reserved(&log).err(), Some(LogUnavailable));
+    drop(again);
+    drop(open.pop().expect("one"));
+    let _ = reserved(&log).expect("released room");
+    let _ = reserved(&log).expect("released room");
+    assert_eq!(
+        lines_in(&folder, ACTION_LOG_FILE_NAME).len(),
+        1,
+        "a release writes nothing"
+    );
 }
