@@ -4,7 +4,7 @@
 # name) with the number of calls behind it. Held equal to the tree by bt-source's call_graph test;
 # shrink-only against the merge base by scripts/ci/check-unfollowed-edges.ps1 - a key added or grown
 # carries a reason 'YYYY-MM-DD: <why>'. Never edit a key or a count by hand.
-# Ambiguous calls with exactly one candidate, not listed by site above or below (bt_source::call_graph::Unresolved::sole_candidate; a guard naming a callee's callers counts each as a call of its one candidate): 1988. A call whose name is renamed to one only one item declares leaves the list and is counted here.
+# Ambiguous calls with exactly one candidate, not listed by site above or below (bt_source::call_graph::Unresolved::sole_candidate; a guard naming a callee's callers counts each as a call of its one candidate): 1989. A call whose name is renamed to one only one item declares leaves the list and is counted here.
 file	item	kind	name	sites	reason
 crates/bt-app/src/agent_hooks_step.rs	bt-app crate::agent_hooks_step::AgentHooksStep::say_changed	Ambiguous	as_deref	1	2026-11-08: T-UPDATE-CARRIES-EVERYTHING-FOLIO-WROTE (0.4.10 plan row 68a, R-D); a family's line compared with the last one said for it in this process, under the memory's lock (Option::as_deref, String::as_str, clone, iter_mut, zip, the lock's unwrap_or_else for a poisoned lock); in-memory, no wait
 crates/bt-app/src/agent_hooks_step.rs	bt-app crate::agent_hooks_step::AgentHooksStep::say_changed	Ambiguous	as_str	1	2026-11-08: T-UPDATE-CARRIES-EVERYTHING-FOLIO-WROTE (0.4.10 plan row 68a, R-D); a family's line compared with the last one said for it in this process, under the memory's lock (Option::as_deref, String::as_str, clone, iter_mut, zip, the lock's unwrap_or_else for a poisoned lock); in-memory, no wait
@@ -1068,7 +1068,9 @@ crates/bt-app/src/document_request.rs	bt-app crate::document_request::DocumentSt
 crates/bt-app/src/document_request.rs	bt-app crate::document_request::DocumentState::ask_read	Ambiguous	send	2	
 crates/bt-app/src/document_request.rs	bt-app crate::document_request::DocumentState::bring_back	Ambiguous	clone	1	2026-11-14: T-DOWNGRADE-SAYS-SO-AND-OFFERS-THE-COPY-BACK (0.4.10 plan row 68d); a store's Bring back handed to the storage worker: PathBuf::clone, Option<Arc<[u8]>>::clone and mpsc::Sender::clone, and Sender::send of the door's own refusal (std); the job goes through StorageLane::send_copy_back, the door the waits registry lists
 crates/bt-app/src/document_request.rs	bt-app crate::document_request::DocumentState::bring_back	Ambiguous	send	1	2026-11-14: T-DOWNGRADE-SAYS-SO-AND-OFFERS-THE-COPY-BACK (0.4.10 plan row 68d); a store's Bring back handed to the storage worker: PathBuf::clone, Option<Arc<[u8]>>::clone and mpsc::Sender::clone, and Sender::send of the door's own refusal (std); the job goes through StorageLane::send_copy_back, the door the waits registry lists
+crates/bt-app/src/document_request.rs	bt-app crate::document_request::DocumentState::keep_for_the_merge	Ambiguous	is_some_and	1	2026-12-04: T-05-CARD second pass (0.5.0 plan ticket 15, Codex review r2); Option::is_some_and on the last stored file's bytes, parsed in memory to see whether they read: no file, no wait
 crates/bt-app/src/document_request.rs	bt-app crate::document_request::DocumentState::merge_stored	Dynamic	merge	1	
+crates/bt-app/src/document_request.rs	bt-app crate::document_request::DocumentState::on_document	Ambiguous	as_deref	1	2026-12-04: T-05-CARD second pass (0.5.0 plan ticket 15, Codex review r2); Option<Arc<[u8]>>::as_deref on a write's answer's bytes, in memory: no file, no wait
 crates/bt-app/src/document_request.rs	bt-app crate::document_request::DocumentState::on_document	Ambiguous	display	3	
 crates/bt-app/src/document_request.rs	bt-app crate::document_request::DocumentState::send_owed	Ambiguous	clone	1	
 crates/bt-app/src/document_request.rs	bt-app crate::document_request::DocumentState::send_owed	Ambiguous	send	1	
@@ -1115,6 +1117,7 @@ crates/bt-app/src/document_request.rs	bt-app crate::document_request::restore	Dy
 crates/bt-app/src/document_request.rs	bt-app crate::document_request::retire	Ambiguous	kind	1	
 crates/bt-app/src/document_request.rs	bt-app crate::document_request::serve_read	Dynamic	(value)	1	
 crates/bt-app/src/document_request.rs	bt-app crate::document_request::settle_exchange	Dynamic	between	1	
+crates/bt-app/src/document_request.rs	bt-app crate::document_request::settle_exchange	Dynamic	reads	1	2026-12-04: T-05-CARD second pass (0.5.0 plan ticket 15, Codex review r2); the document's own parse the job carries (UnreadableEdit::PutBack), run on the storage worker over the displaced bytes already read: no file, no wait
 crates/bt-app/src/document_request.rs	bt-app crate::document_request::take_away	Ambiguous	rev	1	
 crates/bt-app/src/entry_doors.rs	bt-app crate::entry_doors::EntryDoors::at_the_entry	Ambiguous	collect	1	2026-10-20: T-DIAGNOSTIC-DOORS-AT-THE-ENTRY; a standard-library method (Option, Iterator, OsStr, Path) on a receiver the grammar does not type, which reaches no door
 crates/bt-app/src/entry_doors.rs	bt-app crate::entry_doors::EntryDoors::at_the_entry	Ambiguous	starts_with	1	2026-10-20: T-DIAGNOSTIC-DOORS-AT-THE-ENTRY; a standard-library method (Option, Iterator, OsStr, Path) on a receiver the grammar does not type, which reaches no door
@@ -3102,8 +3105,9 @@ crates/bt-app/src/notice.rs	bt-app crate::notice::lay_out	Ambiguous	round	5	2026
 crates/bt-app/src/notice.rs	bt-app crate::notice::lay_out	Dynamic	centred_box	2	
 crates/bt-app/src/notice.rs	bt-app crate::notice::lay_out	Dynamic	px	8	2026-12-04: T-05-CARD fix round (0.5.0 plan ticket 15, Codex review); lay_out's own px closure, logical to physical pixels, for the sentence floor and the closeless band: no file, no wait
 crates/bt-app/src/notice.rs	bt-app crate::notice::lay_out	Dynamic	run	1	2026-12-04: T-05-CARD fix round (0.5.0 plan ticket 15, Codex review); lay_out's own run closure, the width of the verbs still offered, for the rank drop: no file, no wait
+crates/bt-app/src/notice.rs	bt-app crate::notice::lay_out_record	Ambiguous	collect	1	2026-12-04: T-05-CARD second pass (0.5.0 plan ticket 15, Codex review r2); Iterator::collect of the answers' box widths, in memory: no file, no wait
 crates/bt-app/src/notice.rs	bt-app crate::notice::lay_out_record	Ambiguous	div_ceil	1	2026-12-04: T-05-CARD fix round (0.5.0 plan ticket 15, Codex review); usize::div_ceil, the record's page count, in memory: no file, no wait
-crates/bt-app/src/notice.rs	bt-app crate::notice::lay_out_record	Dynamic	box_top	2	2026-12-04: T-05-CARD fix round (0.5.0 plan ticket 15, Codex review); lay_out_record's own box_top closure, a foot row's verb box, in memory: no file, no wait
+crates/bt-app/src/notice.rs	bt-app crate::notice::lay_out_record	Dynamic	lines_above	2	2026-12-04: T-05-CARD second pass (0.5.0 plan ticket 15, Codex review r2); lay_out_record's own lines_above closure, the lines a page holds above its foot, arithmetic: no file, no wait
 crates/bt-app/src/notice.rs	bt-app crate::notice::sentence	Ambiguous	all	1	
 crates/bt-app/src/notice.rs	bt-app crate::notice::wrap_record	Ambiguous	chars	1	2026-12-04: T-05-CARD fix round (0.5.0 plan ticket 15, Codex review); str::chars on a record line being wrapped, in memory: no file, no wait
 crates/bt-app/src/notice.rs	bt-app crate::notice::wrap_record	Ambiguous	collect	1	2026-12-04: T-05-CARD fix round (0.5.0 plan ticket 15, Codex review); a record line's characters collected, in memory: no file, no wait
