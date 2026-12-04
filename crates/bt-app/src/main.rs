@@ -192,6 +192,7 @@ mod schemes;
 mod search;
 mod seats;
 mod seed;
+mod session_domain;
 mod session_end;
 mod settings;
 mod settings_bundle;
@@ -301,6 +302,7 @@ use bt_persist::{
     SessionSidebarModeV1, SessionTabLayoutV1, SessionThemeV1, SessionV1, SessionWindowV1, TabV1,
     TermLeafV1, ThemeModeV1, WindowBoundsV1,
 };
+use session_domain::{BirthReading, ShellSession};
 use text_scale::{TextScale, TextStep};
 use wake_owner::WakeOwner;
 use window_seam::prelude::*;
@@ -1489,10 +1491,10 @@ impl PasteFacts {
     ) -> Self {
         Self {
             clipboard_text,
-            bracketed: leaf.session.bracketed_paste_mode(),
-            powershell_prompt_open: leaf.launch.paste_recipient.encoder.grammar
+            bracketed: leaf.terminal_model().bracketed_paste_mode(),
+            powershell_prompt_open: leaf.launch_facts().paste_recipient.encoder.grammar
                 == shell_literal::ShellGrammar::PowerShell
-                && leaf.session.shell_prompt_opened_in_order(),
+                && leaf.terminal_model().shell_prompt_opened_in_order(),
             through_conpty: host == bt_platform::HostPlatform::Windows,
             ask,
         }
@@ -7742,178 +7744,6 @@ struct DpiSnapshot {
     rect: bt_platform::WindowRect,
 }
 
-/// Everything whose identity follows a tab rather than the native window.
-///
-/// `Runtime` dereferences to its active entry so the single-tab hot path keeps using the exact
-/// same code. Background entries are only touched by the explicit PTY/timeout drains; they never
-/// publish into the window's frame slot.
-/// One shell, and everything that is true of that shell and nothing else.
-///
-/// A tab used to *be* one of these. U12 splits the two apart: a tab is a strip
-/// entry with a layout tree, and every Terminal leaf of that tree owns one of
-/// these — its own ConPTY, its own screen, its own projection, its own idea of
-/// how many columns it has.
-///
-/// Nothing in here knows its own `SeatId`. The mapping lives in
-/// [`TabState::sessions`], which is what keeps red line L1 intact from the other
-/// direction: the layout tree carries no session, and the session carries no
-/// seat, and `bt-app` — the one crate allowed to know both — holds the pairing.
-struct ShellSession {
-    /// **This pane's shell, in the one phase it is in** — the ownership contract's M6
-    /// (`docs/plans/design/ownership-contract-2026-10-11.md` §3.3; ticket O-4b): a shell being
-    /// born (its program rows, its locale or its pseudoconsole answered later,
-    /// T-PROGRAMS-REFRESH and T-BIRTH-OFF-WINDOW), running, exited, falling back in place after
-    /// a silent birth death, kept with its face, or none. Written only by its transitions. See
-    /// [`ShellLife`].
-    life: ShellLife,
-    foreground_program_cadence: foreground_program::Cadence,
-    /// **This shell's last process folder read** (T-CWD-FROM-PROCESS), and the moment it was made
-    /// at — read on an ask when the shell has reported no folder, and asked again only after the
-    /// shell has written something. See [`pane_folder`].
-    process_folder: pane_folder::ProcessFolderMemo,
-    /// **Which window this shell nudges when it has spoken** — see [`LeafWake`]. **Transport debt
-    /// until O-6** (ownership contract 2026-10-11, revision (b)3; marked 2026-10-27 by
-    /// T-CONTRACT-M8, debt D-1): which window to nudge is a fact about where the session is shown,
-    /// so its owner is the binding — today [`TabState::sessions`] and the commit of
-    /// `FolioApp::transfer_tab`, the one door that rebinds it — and not the session. It sits on the
-    /// session record because the reader thread was handed this cell once, at spawn, and the cell
-    /// is where "which window" may change. O-6's registry routes the wake instead. It does so either
-    /// by one `LeafWake` per session rebound to the window of its sizing view, or by one
-    /// application-wide wake whose drain asks the registry which windows show the session. `Some`
-    /// from the moment a shell is asked for until the pane is left without one (`Kept`); `None` for
-    /// a pane with no reader thread (`Deciding`, `Shellless`, a `BT_PROBE_INPUT` pane).
-    wake: Option<Arc<LeafWake>>,
-    /// **The facts of this pane's launch** — the ownership contract's M5
-    /// (`docs/plans/design/ownership-contract-2026-10-11.md` §3.3; ticket O-4a). Written when
-    /// the shell is started and read for the rest of its life; nested, so they travel with the
-    /// leaf exactly as the fields did when they stood here. See [`LaunchFacts`].
-    launch: LaunchFacts,
-    /// **Something to be typed into this shell as soon as it has a prompt**, and whether it is to
-    /// be submitted (§7.54e ④ and ⑤).
-    ///
-    /// Two arrivals and one field, because they are one act at two settings of one switch: a
-    /// pinned summoned tab's remembered command, which is typed and left standing, and the startup
-    /// command, which is typed and run. See `quake::typed_into_a_prompt`, which is where that
-    /// switch lives and is the only place bytes are made out of either.
-    ///
-    /// **It waits for a prompt rather than being written at birth.** A shell behind a ConPTY will
-    /// take bytes before it has drawn anything, and what a reader would then see is their command
-    /// echoed into the middle of a login banner — or swallowed by a shell that was still reading
-    /// its profile. `OSC 133;B` is the shell saying *I am reading a line now*, which is exactly the
-    /// moment this is for, and it is why the third rung needs shell integration at all.
-    ///
-    /// Spent once, by [`runtime::terminal::drain_leaf_pty`]: a second write would be a second copy of the command.
-    /// Written only through [`Self::queue_typing`] and [`Self::take_typing`].
-    pending_typing: Option<(String, bool)>,
-    session: DualPlaneSession,
-    /// **This pane's attention account** — the ownership contract's M7
-    /// (`docs/plans/design/ownership-contract-2026-10-11.md` §3.3; ticket O-4a): the ledger, the
-    /// bell's edge, the credentials' clock and the capability, nested so they have the leaf's
-    /// own lifetime and travel with it exactly as the fields did when they stood here. See
-    /// [`AttentionAccount`].
-    attention: AttentionAccount,
-    /// **Whether a road that ends this pane has already given its place up**
-    /// ([`runtime::panes::end_leaves_of`]).
-    ///
-    /// Set by that walk and read by nothing else. A window closed and then retired by a quit
-    /// before it is reaped is walked twice, and the ledger answers a second
-    /// [`attention::Event::LeafGone`] silently, so only this tells the second walk that the pane
-    /// has already ended.
-    attention_ended: bool,
-    /// **The command-marks revision the registry was last told** (C1; the note's §2.6, adapter
-    /// 8): the drain tells the registry this shell's marks again only when they have moved since
-    /// ([`bt_term::DualPlaneSession::command_marks_revision`]). The agent the pane runs — its runs,
-    /// the record they compose, the resume it was born as — is the registry's, per child
-    /// (`bt_workbench::session`'s run state; A3c).
-    marks_told: u64,
-    /// **This pane's agent's turns, as its blue dot reads them** (0.4.10 plan row 75): for a pane
-    /// whose agent's hooks are heard, "finished" is a turn's end and not the bytes it draws. See
-    /// [`agent_turns::TurnAccount`].
-    turn_account: agent_turns::TurnAccount,
-    grid: GridSize,
-    conpty_grid: GridSize,
-    pending_pty_resize: Option<PendingPtyResize>,
-    pending_psreadline_resize_reanchor: bool,
-    /// **The last command this shell was seen to finish** — the newest of its
-    /// marks carrying an `OSC 133;D` (R31's third invalidation moment).
-    ///
-    /// An identity and not a count, and the difference is a real bug avoided:
-    /// the ledger *retires* marks whose lines are deleted
-    /// (`CommandMarkLedger::retire`), so the number of finished marks can fall
-    /// as well as rise, and a counter would then sit above the ledger and go
-    /// deaf for as many commands as had been retired. Ids are monotonic and
-    /// never reused, so "is the newest finished mark newer than the one I last
-    /// saw" survives any amount of retirement — a retired newest simply makes
-    /// the answer *no* until a genuinely new command ends.
-    ///
-    /// Kept beside `output_revision` and for the same reason: every leaf is
-    /// drained on every turn, so this is the one place a shell nobody is watching
-    /// is heard, and the frame path could never answer for it.
-    ///
-    /// A shell with no integration installed — Command Prompt, a PowerShell whose
-    /// profile never loaded ours — emits no markers and leaves this `None`
-    /// forever. That is the honest answer and not a gap to be filled by guessing
-    /// at prompt-shaped lines; what covers those panes is the window-focus
-    /// trigger, the kernel's own change notifications and the masthead's button.
-    last_finished_command: Option<bt_term::CommandMarkId>,
-    /// **This pane has a command rail, and has had one since its shell's first
-    /// mark** (owner, 2026-09-23: decoration never covers text).
-    ///
-    /// The terminal grid leaves room for the rail's resting band whenever this
-    /// is true ([`cmdrail::terminal_grid_for`]), so the answer has to be one that
-    /// does not move under the pane, or every change of it is a resize — a
-    /// reflow of the shell, or of the TUI in front of it. So it is not the
-    /// rail's per-frame stack: it turns true at the first `OSC 133` mark the
-    /// ledger records, which is the first prompt of an integrated shell and the
-    /// one moment the screen is nearly empty, and it stays true for the rest of
-    /// the leaf's life. **Including on the alternate screen**, where
-    /// [`cmdrail::host_rect`] hides the rail: the room stays, so opening and
-    /// closing `vim` never resizes anything; and including after a `clear` has
-    /// retired every mark. At most one grid change per pane lifetime, then.
-    ///
-    /// A shell that never sends a mark — `cmd.exe` without its prompt, a program
-    /// run bare, a WSL shell without the init file — never sets it and keeps the
-    /// grid it always had. A pane is born `false`: the ledger is not restored,
-    /// so a revived pane earns its rail at its first prompt like any other.
-    ///
-    /// One owner: [`ShellSession::hear_first_mark`], asked in [`runtime::terminal::drain_leaf_pty`]
-    /// where every leaf's bytes pass. It travels with the struct, so a pane torn
-    /// out into its own tab keeps it.
-    has_rail: bool,
-    /// How much this shell has said, counted by [`runtime::terminal::output_revision`].
-    ///
-    /// Kept here rather than read off the session because the question is
-    /// bt-app's, not bt-term's: the session counts the frames it published, and
-    /// only the focused pane of the tab on screen ever publishes any. Every leaf
-    /// is drained on every turn, so this is the one counter that moves for a
-    /// shell talking in a pane nobody is watching — which is the only shell an
-    /// unread badge was ever for.
-    output_revision: u64,
-    /// How much of that had reached the glass the last time this leaf's cells
-    /// were painted — the whole of what "unread" is measured against.
-    ///
-    /// Per leaf because output is per shell, and two shells count their own. The
-    /// tab's badge is the aggregate of these (D34: the tab takes its loudest
-    /// member's claim), not a separate tally.
-    ///
-    /// Written only through [`Self::mark_seen`], which keeps the larger of what it holds and
-    /// what a view reports, so a pane's unread count never goes backwards.
-    last_seen_revision: u64,
-    /// **A multi-line paste aimed at this shell, waiting for the card's answer** (0.4.4 ticket
-    /// 02) — `None` on every pane but the one the card is asking about.
-    ///
-    /// Here and not on the window because it is text promised to *this process*, so it dies
-    /// with it. A restarted shell is a new `ShellSession`, a closed pane or tab drops this one,
-    /// and either way the question is gone with the shell it was about. Written by
-    /// `stage_paste`; read by the card's layout, draw and hit; taken by the card's answer.
-    pending_paste: Option<PendingPaste>,
-    /// **The person's input to this pane, held behind a paste it is owed** (`clipboard_lane`):
-    /// `Some` from the paste's press until its answer is spent — or, when the answer raised the
-    /// paste card, until the card is answered — and released to the shell then, in its order.
-    /// On the leaf for [`Self::pending_paste`]'s reason: a closed pane takes it with it.
-    paste_hold: Option<clipboard_lane::PasteHold>,
-}
-
 /// **The transitional ports into `bt-term`'s view state** (the ownership contract's revision (b)1,
 /// group 3; ticket O-3).
 ///
@@ -8113,7 +7943,7 @@ struct TerminalPane {
 
 /// **What a terminal pane's shell was launched as** — the ownership contract's M5
 /// (`docs/plans/design/ownership-contract-2026-10-11.md` §3.3), nested in [`ShellSession`] as
-/// [`ShellSession::launch`] with the leaf's own lifetime (ticket O-4a).
+/// [`ShellSession::launch_facts`] with the leaf's own lifetime (ticket O-4a).
 ///
 /// Each is a fact about the process that only its start knew, so each is written where the
 /// shell is started — the profile, the paste grammar, the integration door and the program by
@@ -8217,7 +8047,7 @@ struct LaunchFacts {
 
 /// **A terminal pane's attention account** — the ownership contract's M7
 /// (`docs/plans/design/ownership-contract-2026-10-11.md` §3.3), nested in [`ShellSession`] as
-/// [`ShellSession::attention`] with the leaf's own lifetime (ticket O-4a).
+/// [`ShellSession::attention_account`] with the leaf's own lifetime (ticket O-4a).
 ///
 /// **The ledger and its clock left it with A4** (C1; the session-identity note's §2.8, §3.2):
 /// they are the committed child's record in the session registry
@@ -8243,7 +8073,7 @@ struct AttentionAccount {
 
 /// **A terminal pane's shell, in the one phase it is in** — the ownership contract's M6
 /// (`docs/plans/design/ownership-contract-2026-10-11.md` §3.3), nested in [`ShellSession`] as
-/// [`ShellSession::life`] with the leaf's own lifetime (ticket O-4b).
+/// [`ShellSession::shell_life`] with the leaf's own lifetime (ticket O-4b).
 ///
 /// One fact in the census, and only its transitions write it. Each transition moves the phase
 /// along the edges its own doc names and changes nothing else: what goes with an edge — retiring
@@ -8415,7 +8245,7 @@ impl ShellLife {
 
     /// **The pending landing is owed `physical`**: a resize released while the pane's shell
     /// (Bearing) or its last-resort shell (FallingBack) is being born, which the landing tells it
-    /// ([`runtime::panes::apply_owed_shell_resize`]). No phase changes.
+    /// ([`ShellSession::apply_owed_resize`]). No phase changes.
     fn owe_landing_size(&mut self, physical: PhysicalSize<u32>) {
         let landing = match &mut self.phase {
             Phase::InBirth(PaneBirth {
@@ -8577,15 +8407,15 @@ impl BirthDeathFallback {
                 shell,
                 decision: BirthDecision {
                     started: Started::AsAsked,
-                    spawn_profile: leaf.launch.profile.clone(),
-                    spawn_place: leaf.launch.spawn_place.clone(),
-                    at_shell_home: leaf.session.spawn_at_shell_home(),
-                    named: leaf.launch.born_named,
-                    program: leaf.launch.program.clone(),
-                    program_kind: leaf.launch.program_kind.clone(),
+                    spawn_profile: leaf.launch_facts().profile.clone(),
+                    spawn_place: leaf.launch_facts().spawn_place.clone(),
+                    at_shell_home: leaf.terminal_model().spawn_at_shell_home(),
+                    named: leaf.launch_facts().born_named,
+                    program: leaf.launch_facts().program.clone(),
+                    program_kind: leaf.launch_facts().program_kind.clone(),
                     unless_gone: None,
                 },
-                born_grid: leaf.conpty_grid,
+                born_grid: leaf.conpty_grid(),
                 owed_physical: None,
             },
             exit,
@@ -8682,6 +8512,11 @@ impl PaneBirth {
     }
 }
 
+/// Everything whose identity follows a tab rather than the native window.
+///
+/// `Runtime` dereferences to its active entry so the single-tab hot path keeps using the exact
+/// same code. Background entries are only touched by the explicit PTY/timeout drains; they never
+/// publish into the window's frame slot.
 struct TabState {
     id: TabId,
     /// This tab's shells, one per Terminal leaf, keyed by the seat they draw
@@ -12019,8 +11854,9 @@ struct WindowRuntime<B: Backend = Native> {
     /// the reason the badge is per title bar: a queue is a claim on *your*
     /// attention in *this* window, and two windows sharing one counter would make
     /// "who has been waiting longest" a question about a program rather than
-    /// about a screen. Never reset, never reused — see
-    /// [`AttentionAccount::ledger`] for why it is a serial and not a clock.
+    /// about a screen. Never reset, never reused — see the ledger the child's attention holds
+    /// ([`bt_workbench::attention::ChildAttention`], in the session registry since A4, reached
+    /// through [`bt_workbench::session::Registry::attend`]) for why it is a serial and not a clock.
     ///
     /// **One counter, since A2.** A3 ran a second one beside it while the ledger and the bell-fed
     /// queue were both alive, precisely so that neither could renumber the other; taking the bell
@@ -14479,7 +14315,7 @@ mod tab_identity_tests {
                 "and a handoff the engine refuses keeps the tab where it is",
             ),
             (
-                "wake.rebind(",
+                ".rebind_wake(&target.pty_wake)",
                 "a moved shell nudges the window it is now in, or its output is \
                  never read again",
             ),
@@ -15015,7 +14851,7 @@ impl TabState {
     fn session_profile(&self) -> String {
         self.focused().map_or_else(
             || profiles::fallback_profile_id().to_owned(),
-            |leaf| leaf.launch.profile.clone(),
+            |leaf| leaf.launch_facts().profile.clone(),
         )
     }
 
@@ -15165,7 +15001,7 @@ impl TabState {
                 self.sessions
                     .get(&seat)
                     .and_then(|TerminalPane { session: leaf, .. }| {
-                        leaf.session
+                        leaf.terminal_model()
                             .command_marks()
                             .iter()
                             .rev()
@@ -15209,7 +15045,7 @@ impl TabState {
     fn leaf_profile(&self, seat: SeatId) -> String {
         self.sessions.get(&seat).map_or_else(
             || profiles::fallback_profile_id().to_owned(),
-            |TerminalPane { session: leaf, .. }| leaf.launch.profile.clone(),
+            |TerminalPane { session: leaf, .. }| leaf.launch_facts().profile.clone(),
         )
     }
 
@@ -15229,7 +15065,7 @@ impl TabState {
         self.sessions
             .iter()
             .map(|(seat, TerminalPane { session: leaf, .. })| {
-                (*seat, profiles::identity_mark(&leaf.launch.profile))
+                (*seat, profiles::identity_mark(&leaf.launch_facts().profile))
             })
             .collect()
     }
@@ -16193,7 +16029,7 @@ impl TabState {
     fn admit_resize_present(&self, frame: &ViewportFrame) -> Result<()> {
         let Some(expected) = self
             .focused()
-            .map(|leaf| leaf.grid)
+            .map(|leaf| leaf.proposed_grid())
             .filter(|_| self.resize_present_owed)
         else {
             return Ok(());
@@ -16558,7 +16394,7 @@ impl TabState {
             SeatKind::Terminal => {
                 let leaf = self.sessions.get(&seat)?;
                 Some(focus_thumb::SeatSource::Terminal {
-                    session: &leaf.session.session,
+                    session: leaf.session.terminal_model(),
                     // Numeric distance above the tail; the draw walk clamps it.
                     skip: leaf.view.card_skip,
                 })
@@ -16676,14 +16512,14 @@ impl TabState {
     /// Asking the keyboard's pane instead is how a hovered TUI came to be judged
     /// by a neighbouring shell's modes.
     fn leaf_terminal_modes(&self, seat: SeatId) -> TerminalModes {
-        self.leaf(seat).session.terminal_modes()
+        self.leaf(seat).terminal_model().terminal_modes()
     }
 
     /// Whether one named pane's child has put its cursor keys in application
     /// mode — the difference between `ESC O A` and `ESC [ A`, which is the
     /// difference between a TUI scrolling and a TUI printing `OA`.
     fn leaf_application_cursor_mode(&self, seat: SeatId) -> bool {
-        self.leaf(seat).session.application_cursor_mode()
+        self.leaf(seat).terminal_model().application_cursor_mode()
     }
 
     /// How many rows one named pane holds — what "one screen at a time" means
@@ -16693,7 +16529,7 @@ impl TabState {
     /// rows applied to the pane under the pointer scrolls the wrong distance in
     /// the wrong window, and the two stop agreeing the moment the divider moves.
     fn leaf_wheel_rows(&self, seat: SeatId) -> f64 {
-        f64::from(self.leaf(seat).grid.rows.get())
+        f64::from(self.leaf(seat).proposed_grid().rows.get())
     }
 
     /// Every leaf of this tab, focused one included, in seat order.
@@ -16759,7 +16595,7 @@ impl TabState {
         let Some(TerminalPane { session: leaf, .. }) = self.sessions.get_mut(&seat) else {
             return;
         };
-        leaf.session.port_set_selection(selection);
+        leaf.model_port_set_selection(selection);
     }
 
     /// Drop one leaf's selection, in both places a selection is remembered.
@@ -16772,7 +16608,7 @@ impl TabState {
         let Some(leaf) = self.sessions.get_mut(&seat) else {
             return;
         };
-        leaf.session.session.port_clear_selection();
+        leaf.session.model_port_clear_selection();
         leaf.view.projection.set_selection(None);
     }
 
@@ -16834,291 +16670,6 @@ impl TabState {
 /// What Windows' console convention puts between a program and what it is
 /// running — `cmd.exe - ping -n 8 127.0.0.1`.
 const TITLE_ACTIVITY_SEPARATOR: &str = " - ";
-
-impl ShellSession {
-    /// **Where this pane stands, for a shell that is to be started in its place** — `Restart
-    /// shell`, `Duplicate pane` and every split, `Duplicate tab` (`docs/M2-restart-shell-contract.md`
-    /// §1.1; `docs/DESIGN.md` §7.1.4's ladder: the last OSC 7 report, else the folder the shell was
-    /// put down in, else `HOME`).
-    ///
-    /// The first rung is the shell's report. The second is [`Self::spawn_place`], which only the
-    /// spawn knew and which already has `HOME` folded into it, so a pane opened by `New terminal in
-    /// folder…` or split off into a folder, whose shell never reported, is started again in that
-    /// folder rather than at its profile's default.
-    ///
-    /// The session save (`TabState::term_leaf`) writes this ladder. The verbs that start a shell
-    /// read [`Self::place_where_the_pane_stands`], which puts the shell process's folder between
-    /// the two rungs (T-CWD-FROM-PROCESS): a save is no person's ask, so it reads no process.
-    ///
-    /// A WSL pane put down at its shell's own home holds the mark `~` as its place and hands `~`
-    /// on; `profiles::place_for` reads a place equal to the profile's home mark as the shell's
-    /// home, so the next shell is put down at its home with the mark set (round 2). A folder that
-    /// has since stopped being a directory is answered by `profiles::spawn_place`, which every one
-    /// of these spawns goes through.
-    fn place_for_a_new_shell(&self) -> Option<PathBuf> {
-        self.session
-            .working_directory()
-            .map(Path::to_path_buf)
-            .or_else(|| self.launch.spawn_place.clone())
-    }
-
-    /// **Where this pane stands for a verb that starts a shell from it** (T-CWD-FROM-PROCESS):
-    /// [`Self::folder`]'s answer when it is the shell's report or its process's folder — read
-    /// once, for this one action — and otherwise what [`Self::place_for_a_new_shell`] answered
-    /// before: the folder the shell was put down in. An unknown folder says nothing new here; the
-    /// verb starts where it always did.
-    fn place_where_the_pane_stands(
-        &self,
-        door: &dyn pane_folder::ProcessFolders,
-    ) -> Option<PathBuf> {
-        match self.folder(door) {
-            pane_folder::PaneFolder::Reported(folder)
-            | pane_folder::PaneFolder::Process(folder) => Some(folder),
-            pane_folder::PaneFolder::Opened(_) | pane_folder::PaneFolder::Unknown(_) => {
-                self.place_for_a_new_shell()
-            }
-        }
-    }
-
-    /// **What the `+` and a picker row carry from this pane**: where it stands — its reported
-    /// folder, else its shell process's folder — always **carried**: a new tab beside a pane keeps
-    /// the profile's starting rule whatever the pane was born in (coordinator's ruling
-    /// 2026-10-05), and a pane whose folder nobody can say carries none, as one that never
-    /// reported always did. Only the verbs that start a shell *in this pane's place* read
-    /// [`Self::seed_place_for_a_new_shell`].
-    fn place_for_a_new_tab_beside(&self) -> Option<profiles::SeedPlace> {
-        self.place_for_a_new_tab_beside_through(&pane_folder::SystemProcessFolders)
-    }
-
-    /// [`Self::place_for_a_new_tab_beside`], its process read through `door`.
-    fn place_for_a_new_tab_beside_through(
-        &self,
-        door: &dyn pane_folder::ProcessFolders,
-    ) -> Option<profiles::SeedPlace> {
-        match self.folder(door) {
-            pane_folder::PaneFolder::Reported(folder)
-            | pane_folder::PaneFolder::Process(folder) => {
-                Some(profiles::SeedPlace::Carried(folder))
-            }
-            pane_folder::PaneFolder::Opened(_) | pane_folder::PaneFolder::Unknown(_) => None,
-        }
-    }
-
-    /// [`Self::place_where_the_pane_stands`] with the kind a spawn weighs it by: **named** for a
-    /// pane born in a named folder ([`Self::born_named`]), **carried** otherwise. Restart shell,
-    /// Duplicate tab, Duplicate pane and the splits read this; `profiles::place_for` decides.
-    fn seed_place_for_a_new_shell(&self) -> Option<profiles::SeedPlace> {
-        self.seed_place_for_a_new_shell_through(&pane_folder::SystemProcessFolders)
-    }
-
-    /// [`Self::seed_place_for_a_new_shell`], its process read through `door`.
-    fn seed_place_for_a_new_shell_through(
-        &self,
-        door: &dyn pane_folder::ProcessFolders,
-    ) -> Option<profiles::SeedPlace> {
-        self.place_where_the_pane_stands(door).map(|path| {
-            if self.launch.born_named {
-                profiles::SeedPlace::Named(path)
-            } else {
-                profiles::SeedPlace::Carried(path)
-            }
-        })
-    }
-
-    /// **Turn [`Self::has_rail`] on at the ledger's first mark**, and answer
-    /// whether this call was the one that did — true at most once per leaf.
-    ///
-    /// Asked of the ledger and not of the bytes: a mark the ledger refused (an
-    /// alternate-screen `OSC 133`, §3.2's isolated namespace) is a mark no rail
-    /// will ever draw, so it reserves nothing either.
-    fn hear_first_mark(&mut self) -> bool {
-        if self.has_rail || self.session.command_marks().is_empty() {
-            return false;
-        }
-        self.has_rail = true;
-        true
-    }
-
-    /// The grid this pane is given for the rectangle `body` — the seat's pixels
-    /// and whether this pane has a rail, through the one function that turns a
-    /// seat into a grid ([`cmdrail::terminal_grid_for`]).
-    ///
-    /// **At this pane's own metrics** (ticket 37) — [`TermView::metrics`], derived from its rung —
-    /// and never the window's: two panes of one window at two sizes are two grids for two equal
-    /// rectangles.
-    fn grid_for(&self, cell: &bt_render::CellMetrics, body: SeatViewport) -> GridSize {
-        cmdrail::terminal_grid_for(cell, body, self.has_rail)
-    }
-
-    /// The title this pane's program **announced**, as opposed to one it merely
-    /// repeated back.
-    ///
-    /// The name stack's second layer is "the program said what it is"
-    /// ([`display_title`], mock-up 2593: "each is something someone actually
-    /// said"). A program that sets the window title to *the path it was started
-    /// from* has not said anything: it has read back its own command line, which
-    /// this terminal wrote. Admitting it puts a fact the launcher already knows
-    /// on top of the one layer that was going to carry a fact it does not — the
-    /// folder the shell is standing in.
-    ///
-    /// It is not a hypothetical. `cmd.exe` calls `SetConsoleTitle` with its own
-    /// image path on the way up, which ConPTY forwards as
-    /// `ESC ]0;C:\WINDOWS\System32\cmd.exe BEL` — measured on this machine
-    /// through a real pseudoconsole, not inferred. Every Command Prompt tab in
-    /// this build is therefore *called* `C:\WINDOWS\System32\cmd.exe`, and would
-    /// have gone on being called that after `OSC 7` gave it a real directory to
-    /// be called instead, because a title outranks a folder.
-    ///
-    /// **The same rule the pane head already has, one layer lower.**
-    /// [`pane_head_title`] drops a title equal to the profile's own *display
-    /// name* on the grounds that it is "the shell agreeing with the launcher".
-    /// A title that leads with the profile's own *program* is that same
-    /// agreement said in the other vocabulary, and the reason it has to be
-    /// caught here rather than there is that the tab's stack never had the check
-    /// at all. Refusing it at the source gives both stacks the answer without
-    /// either learning a second rule.
-    ///
-    /// **The prefix, not the whole string**, because Windows' console convention
-    /// is `<image path> - <command line>` and `cmd.exe` uses it: at an idle
-    /// prompt the title is its own path, and for as long as a command runs it is
-    /// its own path, a dash, and the command. Both were measured off a real
-    /// pseudoconsole here — `C:\WINDOWS\System32\cmd.exe` and
-    /// `C:\WINDOWS\System32\cmd.exe - ping  -n 8 127.0.0.1`. Refusing only the
-    /// exact match caught the first and let the second through, so a `cmd` tab
-    /// went back to being called `C:\WINDOWS\System32\Syste…` for the whole of
-    /// every command it ran.
-    ///
-    /// So the launcher's half is taken off and the **remainder is kept**, which
-    /// is a gain rather than a concession: `ping -n 8 127.0.0.1` is the shell
-    /// saying what it is doing, it is the one thing a `cmd` pane can say about
-    /// being busy at all (it has no `OSC 133;C` to say it with — see
-    /// [`profiles::Integration::CmdPrompt`]), and it is precisely the layer the
-    /// name stack reserves for a program announcing itself. A remainder that is
-    /// empty is no announcement, and the folder names the tab.
-    ///
-    /// The separator is required, so nothing a shell might mean is mistaken for
-    /// this: `title Build` is kept whole, a program naming itself `cmd.exe`
-    /// without its directory is kept, a title that merely *starts* with the path
-    /// (`…\cmd.exe.log`) is kept, and a pane with no process behind it pays
-    /// nothing. Compared without case because Windows paths are.
-    fn announced_title(&self) -> Option<&str> {
-        let title = self.session.window_title()?.trim();
-        let Some(program) = &self.launch.program else {
-            return Some(title);
-        };
-        let program = program.as_os_str().to_string_lossy();
-        let Some(rest) = title
-            .get(..program.len())
-            .filter(|lead| lead.eq_ignore_ascii_case(&program))
-            .and_then(|_| title.get(program.len()..))
-        else {
-            return Some(title);
-        };
-        // `<program>` alone, or `<program> - <what it is running>`.
-        let announcement = match rest.strip_prefix(TITLE_ACTIVITY_SEPARATOR) {
-            Some(activity) => activity.trim(),
-            None if rest.is_empty() => "",
-            // Something else entirely that happens to share a prefix.
-            None => title,
-        };
-        (!announcement.is_empty()).then_some(announcement)
-    }
-
-    /// **Where this pane is standing**, for the layer of its name that answers
-    /// that — §7.1.4's ladder, read through the one accessor that holds it:
-    /// the last trusted `OSC 7` report, else where the shell was put down
-    /// (`profiles::spawn_place`, with `HOME` already folded in).
-    ///
-    /// The name stack used to read `working_directory()`, which is the first
-    /// rung alone, and the user's 2026-09-07 ruling names all of them: "from
-    /// `OSC 7`, the integration's cwd report, or the profile's start folder
-    /// before the first report". The difference is a whole prompt long and it is
-    /// the one a reader sees first — a tab opened in `D:\Demo` was called
-    /// `PowerShell 7` until the shell finished starting, then jumped. It is also
-    /// the difference between a shell with integration and one without: a pane
-    /// that never reports `OSC 7` at all had no folder layer under the old
-    /// reading and now has the one the launcher gave it.
-    ///
-    /// One accessor and not a second ladder here, for
-    /// [`bt_term::Session::reference_directory`]'s own reason: a pane cannot be
-    /// standing in two places, and the ladder that answers `./a.md` is the
-    /// ladder that answers "what is this tab called".
-    fn standing_in(&self) -> Option<&Path> {
-        self.session.reference_directory()
-    }
-
-    /// **The folder a door that opens a folder from this pane opens** (T-CWD-FROM-PROCESS): the
-    /// shell's report, else its process's folder, else — with no process yet — where the pane
-    /// was opened ([`pane_folder::pane_folder`]'s ladder). Read on the ask; the process is asked
-    /// again only once the shell has written something since the last read, or its exit has been
-    /// seen.
-    fn folder(&self, door: &dyn pane_folder::ProcessFolders) -> pane_folder::PaneFolder {
-        let shell = self.life.pty().and_then(|pty| {
-            pty.shell_process_id()
-                .map(|shell| pane_folder::ShellMoment {
-                    shell,
-                    output: pty.output_bytes_received(),
-                    exited: self.life.exit_age().is_some(),
-                })
-        });
-        pane_folder::pane_folder(&self.session, shell, &self.process_folder, door)
-    }
-
-    /// Everything the name stack reads off this shell, for deciding whether the
-    /// chrome has to be relabelled.
-    ///
-    /// Both layers, because a tab's name is whichever of them answered — see
-    /// [`resolve_title`]. Compared as a pair rather than watched separately so
-    /// that a third layer added to that stack has one place to be added here.
-    /// Owned rather than borrowed: it is sampled before the drain and compared
-    /// after, and the drain is what may invalidate it.
-    fn name_evidence(&self) -> (Option<String>, Option<PathBuf>) {
-        (
-            self.announced_title().map(str::to_owned),
-            self.standing_in().map(Path::to_path_buf),
-        )
-    }
-
-    /// The facts this one shell is reporting right now.
-    ///
-    /// On the leaf rather than on the tab, and that placement *is* half of
-    /// D34/C36: **accounting is per leaf, aggregation is per tab**. Every field
-    /// in [`SessionFacts`] is a fact about one shell — its status, and how far
-    /// through its own revision counter the user has read — and two shells count
-    /// their own. Asked of a tab through the deref, as it used to be, the answer
-    /// was whichever pane happened to be holding the keyboard, reported as
-    /// though it were the tab's.
-    ///
-    /// `tab_is_active` is passed in rather than read here because it is the one
-    /// fact in the set that is not about this shell at all: it is about the tab
-    /// holding it, and a leaf has no way to ask. `awaiting` too, for its own
-    /// reason: the place in the queue is the ledger's, and the ledger is the
-    /// child's record in the session registry (A4) — the pane asks it
-    /// ([`TerminalPane::awaiting`]). See [`fleet_claim`] for the aggregation
-    /// these feed.
-    fn session_facts(&self, awaiting: bool, tab_is_active: bool) -> SessionFacts {
-        SessionFacts {
-            status: self.session.status(),
-            output_revision: self.output_revision,
-            last_seen_revision: self.last_seen_revision,
-            tab_is_active,
-            awaiting,
-            turn: self.turn_account.agent_turn(),
-        }
-    }
-
-    /// **What this one pane is running, for the one reader of running work** (0.4.10 plan row
-    /// 87, part 87e): whether its shell is live ([`ShellLife::shell_is_live`]) and the two facts
-    /// [`Self::session_facts`] hands the claim — the shell's command flag and the agent's turns —
-    /// read by [`running_work::pane_work`]'s rule.
-    fn pane_running_work(&self) -> running_work::RunningWork {
-        running_work::pane_work(
-            self.life.shell_is_live(),
-            self.session.status().working,
-            self.turn_account.agent_turn(),
-        )
-    }
-}
 
 // **`TabState` used to dereference to its focused leaf**, so that the two hops
 // composed and `self.session` on a `Runtime` read "the active tab's focused
@@ -18169,33 +17720,6 @@ impl<'a> PtyTarget<'a> {
     }
 }
 
-impl ShellSession {
-    /// Where bytes offered to this pane go — see [`PtyTarget`].
-    fn input_target(&self) -> PtyTarget<'_> {
-        PtyTarget::of(self.life.pty(), self.life.birth())
-    }
-
-    /// **Where the person's input to this pane goes** — keys, input-method commits, mouse
-    /// reports, a pasted or dropped path: behind the paste this pane is owed while one is
-    /// ([`Self::paste_hold`]), else where [`Self::input_target`] says. A program's own replies
-    /// and the window's repairs are not the person's, and never wait behind a paste.
-    fn person_input_target(&self) -> PtyTarget<'_> {
-        match &self.paste_hold {
-            Some(hold) => PtyTarget::BehindAPaste(hold),
-            None => self.input_target(),
-        }
-    }
-
-    /// Whether this pane is in birth for its shell and the shell has answered — the landing is
-    /// due ([`runtime::panes::land_shell_birth`]).
-    fn shell_answered(&self) -> bool {
-        matches!(
-            self.life.birth().map(|birth| &birth.waiting),
-            Some(BirthWait::Shell(landing)) if landing.shell.answered()
-        )
-    }
-}
-
 /// What [`runtime::clipboard::offer_pty_input`] found at the other end.
 ///
 /// Three answers and not a `bool`, because the two that are not `Queued` are
@@ -18360,44 +17884,6 @@ enum LeafOnStage {
     Behind,
 }
 
-impl ShellSession {
-    /// **The session hears where the keyboard is, as a report** (the ownership contract's
-    /// `report_keyboard_focus`, revision (c)1, ticket O-3).
-    ///
-    /// The window and the view compute the truth — window focus, the active tab, the focused
-    /// seat ([`runtime::seat_holds_the_keyboard`]) — and the session consumes it: bt-term keeps
-    /// the DEC 1004 focus-reporting state and queues the `CSI I` / `CSI O` the child is owed.
-    /// Asked once per drain, by [`runtime::terminal::drain_leaf_pty`] alone, after the child's bytes are fed (they
-    /// may be what switched the reports on) and before the replies are collected.
-    fn report_keyboard_focus(&mut self, holds: bool) {
-        self.session.set_keyboard_focus(holds);
-    }
-}
-
-/// **The session's two owed-state doors** (the ownership contract's §2.1 and §2.2 invariant 5;
-/// ticket O-5a, rulings E8 and E9, 2026-10-27): what a view has seen and what is owed to be
-/// typed are written only here.
-impl ShellSession {
-    /// **A view reports the output revision it has seen** (§2.2 invariant 5, the owner's Q3
-    /// ruling of 2026-10-11: unread is the session's, and every view reports what it painted).
-    /// The session keeps the larger of what it holds and the report, so a stale report never
-    /// brings an unread claim back for output already seen.
-    fn mark_seen(&mut self, revision: u64) {
-        self.last_seen_revision = self.last_seen_revision.max(revision);
-    }
-
-    /// **Queue a line to be typed at this shell's next prompt** (§7.54e ⑤), replacing any line
-    /// still queued; [`runtime::terminal::drain_leaf_pty`] spends it through [`Self::take_typing`].
-    fn queue_typing(&mut self, text: String, submit: bool) {
-        self.pending_typing = Some((text, submit));
-    }
-
-    /// **The line owed to this shell's prompt, taken** so one prompt receives it once.
-    fn take_typing(&mut self) -> Option<(String, bool)> {
-        self.pending_typing.take()
-    }
-}
-
 /// **What a view proposes when its rectangle is solved again** — the grid stage of
 /// [`ShellSession::propose_size`].
 ///
@@ -18417,185 +17903,6 @@ struct GridChange {
     context: &'static str,
     /// Who the `card pane resized` trace line names.
     pane: card_trace::Pane,
-}
-
-/// **The one way a session's size changes after its birth** (the ownership contract's
-/// `propose_size`, revision (b)1, ticket O-3), in its three stages.
-///
-/// A view, or the window acting for it, proposes; the session applies. Each stage applies
-/// exactly what it names and nothing else, at the moment its caller always applied it — the
-/// cell size when a pane's metrics are re-derived, the grid when its rectangle is solved, the
-/// layout key when a window-wide fact the key carries moves — because merging them into one
-/// proposal would reorder writes that happen at different moments. No other code calls the
-/// session's cell-size setters, its `set_layout_key` or the local `resize_at` of a solve
-/// (`every_sizing_write_is_a_size_proposal`); the session's own release of a resize
-/// ([`Self::release_due_size`]) is the session's, not a proposal.
-impl ShellSession {
-    /// **The cell-size stage**: the session's cell height, width, ASCII baseline and face size
-    /// for freshly derived metrics. Infallible, and applied even when the integer grid is
-    /// unchanged: a larger face on the same grid is a new picture.
-    fn propose_cell(&mut self, metrics: bt_render::CellMetrics) {
-        self.session
-            .set_cell_height_subpixels(metrics.cell_height_subpixels());
-        self.session
-            .set_cell_width_subpixels(cell_width_subpixels(metrics));
-        self.session
-            .set_ascii_baseline_subpixels(metrics.ascii_baseline_subpixels());
-        self.session
-            .set_font_size_subpixels(metrics.font_size_subpixels());
-    }
-
-    /// **The layout-key stage**: the key this session's math, tables and wrapping are laid out
-    /// at. Infallible; `DualPlaneSession::set_layout_key` compares and invalidates only where
-    /// the key differs.
-    fn propose_layout(&mut self, key: bt_doc::LayoutKey) {
-        self.session.set_layout_key(key);
-    }
-
-    /// **One pane hears one solved rectangle** — its own actor at once if it is on the glass, its
-    /// child at the quiet boundary.
-    ///
-    /// The grid stage of the session's one sizing door, and the single road every geometry solve
-    /// takes on its way to a leaf, focused or not. Splitting the timing in two is the whole point
-    /// and is the user's 2026-08-06 ruling written down: the *picture* follows the hand in real
-    /// time, so the actor reflows in this very turn, and the thing that is debounced is only the
-    /// **notification to ConPTY** — a `ResizePseudoConsole` call that re-enters conhost, reflows
-    /// the child's screen buffer and invalidates PSReadLine's anchor, which is not a thing to do
-    /// sixty times a second on every pane of a split.
-    ///
-    /// Before this, only the pane holding the keyboard had a coalescer. Its siblings were told
-    /// unconditionally on every `Resized`, so widening a window with four panes open made three
-    /// unbounded ConPTY round trips per OS event on the window thread, and paid three PSReadLine
-    /// anchor repairs per event on top. The pane with the keyboard is not the pane that can afford
-    /// this; it is only the pane whose defect was noticed first.
-    ///
-    /// **And a pane behind another tab defers its own reflow too** (user report 2026-09-09). The
-    /// walk that carries a solve to every tab is right and stays: the rectangle this window has is
-    /// a fact about the window, and a tab that answered it only when somebody looked at it is a tab
-    /// whose shell believes whatever was true last time it was on stage. What was wrong is the
-    /// *timing* it borrowed. `resize_at` is a full vendor reflow of that pane's grid, on the window
-    /// thread; six tabs made five of them per `Resized` and twelve made eleven, and measured on the
-    /// reporter's machine that is what stopped the pane the hand was actually dragging from keeping
-    /// up — the frame this window owes the glass was queued behind reflows of panes nobody could
-    /// see. The ruling those reflows were paying is a ruling about the picture, and a hidden pane
-    /// has none.
-    ///
-    /// So `Behind` schedules and does not reflow, and [`commit_leaf_resize`] does the reflow at the
-    /// quiet boundary in the same breath as the ConPTY notification — the deferred-local-reflow
-    /// path that release already documents and already runs whenever our own actor is behind the
-    /// released rectangle. A hidden pane therefore still follows every resize; it arrives once per
-    /// gesture rather than once per event, exactly like its child. [`Runtime::activate_tab`]
-    /// re-solves and reflows the tab it puts on stage, so a tab brought forward mid-gesture is on
-    /// the glass at the width it is being shown at.
-    ///
-    /// Answers whether our own grid moved, so a caller that keeps a shadow of it can follow.
-    fn propose_size(&mut self, change: GridChange) -> Result<bool> {
-        let GridChange {
-            next: next_grid,
-            physical,
-            observed_at,
-            on_stage,
-            context,
-            pane,
-        } = change;
-        let Some(reflow) = plan_grid_change(
-            &mut self.pending_pty_resize,
-            next_grid,
-            self.conpty_grid,
-            self.grid,
-            physical,
-            observed_at,
-        ) else {
-            return Ok(false);
-        };
-        // **`card pane resized`** (`BT_CARD_TRACE`, T-CARD-TRACE). A grid change is
-        // not a view: it re-wraps the live screen and freezes whatever it pushes off
-        // the top at the width it pushed it off at, so it is the one event that can
-        // move a card's content out from under a number nobody touched. The line is
-        // written here, above the `Behind` return, because a pane whose own reflow
-        // is deferred has still been *given* the size — that is what the `commit=`
-        // word is for. A plan that came back `None` changed nothing and writes
-        // nothing, which is what keeps a divider drag from filling the file.
-        let (stage, commit) = match on_stage {
-            LeafOnStage::Shown => ("shown", "local"),
-            LeafOnStage::Behind => ("behind", "queued"),
-        };
-        let before = (
-            u32::from(self.grid.columns.get()),
-            u32::from(self.grid.rows.get()),
-        );
-        let after = (
-            u32::from(reflow.columns.get()),
-            u32::from(reflow.rows.get()),
-        );
-        card_trace::line(|| {
-            card_trace::PaneResized {
-                pane,
-                stage,
-                commit,
-                before,
-                after,
-            }
-            .line()
-        });
-        if on_stage == LeafOnStage::Behind {
-            return Ok(false);
-        }
-        self.session
-            .resize_at(
-                nonzero_u32(reflow.columns.get()),
-                nonzero_u32(reflow.rows.get()),
-                observed_at,
-            )
-            .context(context)?;
-        self.grid = reflow;
-        Ok(true)
-    }
-
-    /// Release whatever this one pane's quiet window has made due, and say when it could next be
-    /// due.
-    ///
-    /// The counterpart of [`Self::propose_size`], and the only place `conpty_grid` moves: what the
-    /// child was *told* is written exactly where it is told, so a drag that wanders out and comes
-    /// back cancels its own request instead of replaying an intermediate size.
-    fn release_due_size(
-        &mut self,
-        now: Instant,
-        hand_on_the_geometry: bool,
-    ) -> Result<(Option<LeafResizeCommit>, Option<Instant>)> {
-        let (due, wake) =
-            service_pending_pty_resize(&mut self.pending_pty_resize, now, hand_on_the_geometry);
-        let Some(pending) = due else {
-            return Ok((None, wake));
-        };
-        let local_grid = self.grid;
-        let conpty_grid = self.conpty_grid;
-        let integration = self.launch.integration;
-        let commit = commit_leaf_resize(
-            &mut self.session,
-            self.life.pty_mut(),
-            ResizeReanchor {
-                pending: &mut self.pending_psreadline_resize_reanchor,
-                integration,
-            },
-            ReleaseGrids {
-                local: local_grid,
-                conpty: conpty_grid,
-                next: pending.grid,
-            },
-            pending.physical,
-            now,
-        )?;
-        self.grid = pending.grid;
-        self.conpty_grid = pending.grid;
-        // **A shell still being born is owed this size when it lands** (T-BIRTH-OFF-WINDOW,
-        // T-FALLBACK-OWED-RESIZE): it was asked for at the grid of its request, and nothing above
-        // could tell it. A pane's first birth and a birth-death fallback carry the same landing fact.
-        if commit.told_the_child {
-            self.life.owe_landing_size(pending.physical);
-        }
-        Ok((Some(commit), wake))
-    }
 }
 
 /// **Why a formula's hover ended**, because the two answers differ about one
@@ -23308,7 +22615,7 @@ struct SessionFacts {
     /// Whether the tab holding this session is the one on screen.
     tab_is_active: bool,
     /// **Whether this session holds an unanswered place in the attention
-    /// queue** (§7.1.5b P1-8) — `ShellSession::attention`'s own place.
+    /// queue** (§7.1.5b P1-8) — `ShellSession::attention_account`'s own place.
     ///
     /// A fact about the *queue* and not about the shell, which is why it is
     /// carried in beside the status rather than read out of it: the signal that
@@ -23787,18 +23094,11 @@ fn deliver_attention(
                     &message.event,
                 )],
             );
-            // What the registry says the pane's program is, asked once for the turn account.
-            let child =
-                agent_resume::child_as_registered(&arrival.program, leaf.session.command_marks());
             // **And the turn itself, which is what an agent pane's blue dot is read from**
-            // (row 75): ended, begun, or reported in from inside one.
+            // (row 75): ended, begun, or reported in from inside one — read against what the
+            // registry says the pane's program is.
             if let Some(step) = asks.turn {
-                leaf.turn_account.hear_turn_step(
-                    step,
-                    &message.family,
-                    child,
-                    leaf.output_revision,
-                );
+                leaf.hear_agent_turn_step(step, &message.family, &arrival.program);
             }
             // The clock mirrors the arrival, in the registry's door: a wait arms its owner's ten
             // minutes, a clear forgets its owner's.
@@ -29401,7 +28701,9 @@ impl TabState {
     fn fleet_working(&self) -> bool {
         self.sessions
             .values()
-            .any(|TerminalPane { session: leaf, .. }| session_is_breathing(leaf.session.status()))
+            .any(|TerminalPane { session: leaf, .. }| {
+                session_is_breathing(leaf.terminal_model().status())
+            })
     }
 
     /// **What this tab's panes are running**, pane by pane (0.4.10 plan row 87, part 87e; the
@@ -29429,7 +28731,7 @@ impl TabState {
     fn fleet_progress(&self) -> Option<ProgressState> {
         self.sessions
             .values()
-            .find_map(|TerminalPane { session: leaf, .. }| leaf.session.status().progress)
+            .find_map(|TerminalPane { session: leaf, .. }| leaf.terminal_model().status().progress)
     }
 
     /// Mark this tab as read, and retire the attention it had **latched**.
@@ -29533,9 +28835,7 @@ impl TabState {
     /// nobody is being kept waiting for it.
     fn retire_all_shells(&mut self) {
         for (_, leaf) in self.leaves_mut() {
-            if let Some(pty) = leaf.life.retire() {
-                bt_pty::retire_session(pty);
-            }
+            leaf.retire_shell();
         }
     }
 
@@ -32626,11 +31926,9 @@ impl StartupShells {
 /// `"direct-input"` for a leaf with no shell at all (`BT_PROBE_INPUT`).
 fn conpty_source_of(leaf: Option<&ShellSession>) -> Option<String> {
     match leaf {
-        Some(leaf) if leaf.life.birth().is_some() => None,
+        Some(leaf) if leaf.in_birth() => None,
         Some(leaf) => Some(
-            leaf.life
-                .pty()
-                .map(|pty| pty.conpty_source().to_string())
+            leaf.shell_conpty_source()
                 .unwrap_or_else(|| "direct-input".to_string()),
         ),
         None => Some("none".to_string()),
@@ -33041,12 +32339,13 @@ mod shell_birth_tests {
                 &environment,
             );
             assert_eq!(
-                leaf.session.session.printed_path_namespace(),
+                leaf.session.terminal_model().printed_path_namespace(),
                 expected,
                 "{started:?}: the pane reads its shell's spelling"
             );
             assert_eq!(
-                leaf.session.launch.paste_recipient.namespace, expected,
+                leaf.session.launch_facts().paste_recipient.namespace,
+                expected,
                 "{started:?}: and a path pasted into it is written in that spelling"
             );
         }
@@ -33262,29 +32561,29 @@ mod shell_birth_tests {
             wake,
         )
         .expect("a birth worker");
-        await_shell(&mut leaf.session, shell, decision, &seed);
+        leaf.session.await_shell(shell, decision, &seed);
 
         assert_eq!(asked_about(&asked), share, "the birth asks the disk");
         assert!(
             !leaf.session.shell_answered(),
             "and waits on it, not the window"
         );
-        assert_eq!(leaf.session.launch.spawn_place.as_ref(), Some(&share));
+        assert_eq!(
+            leaf.session.launch_facts().spawn_place.as_ref(),
+            Some(&share)
+        );
         // The pane itself (`.0`), so the session and the projection are borrowed apart.
         let frame = leaf
             .0
             .session
-            .session
+            .terminal_model()
             .viewport_frame(&mut leaf.0.view.projection)
             .expect("the pane draws while its folder is asked about");
-        assert!(frame_matches_grid(&frame, leaf.session.grid));
+        assert!(frame_matches_grid(&frame, leaf.session.proposed_grid()));
         assert_eq!(
-            offer_pty_input(
-                leaf.session.input_target(),
-                "echo 共享\r".as_bytes(),
-                "typed"
-            )
-            .expect("held"),
+            leaf.session
+                .offer_input("echo 共享\r".as_bytes(), "typed")
+                .expect("held"),
             PtyInput::HeldForBirth
         );
 
@@ -33297,9 +32596,13 @@ mod shell_birth_tests {
                 .expect("the landing")
                 .refusal;
         assert!(refusal.is_none(), "{refusal:?}");
-        assert!(leaf.session.life.pty().is_some(), "the shell started");
+        assert!(
+            leaf.session.shell_life().pty().is_some(),
+            "the shell started"
+        );
         assert_eq!(
-            leaf.session.launch.spawn_place, gone.place.directory,
+            leaf.session.launch_facts().spawn_place,
+            gone.place.directory,
             "where no folder would have put it"
         );
         assert_eq!(notes.len(), 1, "{notes:?}");
@@ -33354,26 +32657,27 @@ mod shell_birth_tests {
         let (open, gate) = mpsc::channel();
         let (wake, heard) = waking();
         let shell = pty_door::request(shell_once(gate, kept), wake).expect("a birth worker");
-        await_shell(&mut leaf.session, shell, decision, &seed);
+        leaf.session.await_shell(shell, decision, &seed);
 
         assert!(
-            leaf.session.life.pty().is_none() && !leaf.session.shell_answered(),
+            leaf.session.shell_life().pty().is_none() && !leaf.session.shell_answered(),
             "nothing is born yet"
         );
         // The pane itself (`.0`), so the session and the projection are borrowed apart.
         let frame = leaf
             .0
             .session
-            .session
+            .terminal_model()
             .viewport_frame(&mut leaf.0.view.projection)
             .expect("a pane in birth projects a frame");
         assert!(
-            frame_matches_grid(&frame, leaf.session.grid),
+            frame_matches_grid(&frame, leaf.session.proposed_grid()),
             "of its own grid"
         );
         for line in ["echo 第一-first\r", "echo 第二-second\r"] {
             assert_eq!(
-                offer_pty_input(leaf.session.input_target(), line.as_bytes(), "typed")
+                leaf.session
+                    .offer_input(line.as_bytes(), "typed")
                     .expect("held"),
                 PtyInput::HeldForBirth
             );
@@ -33389,8 +32693,12 @@ mod shell_birth_tests {
         .expect("the landing writes what was held")
         .refusal;
         assert!(refusal.is_none(), "{refusal:?}");
-        assert!(leaf.session.life.birth().is_none());
-        let pty = leaf.session.life.pty().expect("the pane has its shell");
+        assert!(leaf.session.shell_life().birth().is_none());
+        let pty = leaf
+            .session
+            .shell_life()
+            .pty()
+            .expect("the pane has its shell");
         read_until(pty, &["第一-first", "第二-second"]);
         drop(leaf);
         drop(hygiene.recv().expect("the shell's directory"));
@@ -33418,13 +32726,10 @@ mod shell_birth_tests {
             wake,
         )
         .expect("a birth worker");
-        await_shell(&mut leaf.session, shell, decision, &seed);
-        offer_pty_input(
-            leaf.session.input_target(),
-            "dir 目录\r".as_bytes(),
-            "typed",
-        )
-        .expect("held");
+        leaf.session.await_shell(shell, decision, &seed);
+        leaf.session
+            .offer_input("dir 目录\r".as_bytes(), "typed")
+            .expect("held");
         open.send(()).expect("the worker waits at the gate");
         woken(&heard);
         let mut notes = Vec::new();
@@ -33440,9 +32745,9 @@ mod shell_birth_tests {
             "{said}"
         );
         assert!(
-            leaf.session.life.pty().is_none()
-                && leaf.session.life.birth().is_none()
-                && leaf.session.wake.is_none()
+            leaf.session.shell_life().pty().is_none()
+                && leaf.session.shell_life().birth().is_none()
+                && leaf.session.leaf_wake().is_none()
         );
         assert_eq!(notes.len(), 1, "{notes:?}");
         assert!(notes[0].contains(&format!("{} byte(s)", "dir 目录\r".len())));
@@ -33470,7 +32775,7 @@ mod shell_birth_tests {
                 Arc::clone(&wake),
             )
             .expect("a birth worker");
-            await_shell(&mut leaf.session, shell, decision.clone(), &seed);
+            leaf.session.await_shell(shell, decision.clone(), &seed);
             panes.push((pane, leaf, open));
         }
         for (_, _, open) in panes.iter().rev() {
@@ -33535,30 +32840,30 @@ mod shell_birth_tests {
             "{:#?}",
             (
                 (
-                    &leaf.session.launch.profile,
-                    &leaf.session.launch.program,
-                    &leaf.session.launch.spawn_place,
-                    leaf.session.launch.born_named,
-                    leaf.session.launch.integration,
-                    leaf.session.wake.is_some(),
-                    leaf.session.life.pty().map(PtySession::conpty_kind),
-                    leaf.session.life.birth().is_some(),
+                    &leaf.session.launch_facts().profile,
+                    &leaf.session.launch_facts().program,
+                    &leaf.session.launch_facts().spawn_place,
+                    leaf.session.launch_facts().born_named,
+                    leaf.session.launch_facts().integration,
+                    leaf.session.leaf_wake().is_some(),
+                    leaf.session.shell_life().pty().map(PtySession::conpty_kind),
+                    leaf.session.shell_life().birth().is_some(),
                     leaf.successor.is_some(),
                 ),
                 (
-                    leaf.session.grid,
-                    leaf.session.conpty_grid,
+                    leaf.session.proposed_grid(),
+                    leaf.session.conpty_grid(),
                     leaf.view.text_scale,
                     leaf.view.metrics,
                     leaf.view.card_skip,
-                    &leaf.session.pending_typing,
-                    leaf.session.has_rail,
+                    &leaf.session.pending_typing(),
+                    leaf.session.has_rail(),
                 ),
                 (
-                    leaf.session.session.terminal().visible_text(),
-                    leaf.session.session.reference_directory(),
-                    leaf.session.session.pty_transport(),
-                    leaf.session.session.layout_key(),
+                    leaf.session.terminal_model().terminal().visible_text(),
+                    leaf.session.terminal_model().reference_directory(),
+                    leaf.session.terminal_model().pty_transport(),
+                    leaf.session.terminal_model().layout_key(),
                 ),
             )
         )
@@ -33600,7 +32905,7 @@ mod shell_birth_tests {
         let (open, gate) = mpsc::channel();
         let (wake, heard) = waking();
         let shell = pty_door::request(shell_once(gate, kept), wake).expect("a birth worker");
-        await_shell(&mut later.session, shell, decision.clone(), &seed);
+        later.session.await_shell(shell, decision.clone(), &seed);
         open.send(()).expect("the worker waits at the gate");
         woken_by_a_shell(&heard);
         let mut registry = crate::test_support::reserved_registry(&mut later);
@@ -33635,7 +32940,7 @@ mod shell_birth_tests {
         let (wake, heard) = waking();
         let shell = pty_door::request(|_| -> pty_door::Born { panic!("举手-planted") }, wake)
             .expect("a birth worker");
-        await_shell(&mut leaf.session, shell, decision, &seed);
+        leaf.session.await_shell(shell, decision, &seed);
         woken(&heard);
         let mut registry = crate::test_support::reserved_registry(&mut leaf);
         let said = format!(
@@ -33650,7 +32955,10 @@ mod shell_birth_tests {
             !said.contains("举手-planted"),
             "the payload is not the pane's: {said}"
         );
-        assert!(leaf.session.life.birth().is_none() && leaf.session.life.pty().is_none());
+        assert!(
+            leaf.session.shell_life().birth().is_none()
+                && leaf.session.shell_life().pty().is_none()
+        );
     }
 
     /// RED (round 2, B2) — **a *Restart shell* successor that waits on an unknown row lands once
@@ -33671,7 +32979,7 @@ mod shell_birth_tests {
         let mut leaf = bare(&decision, &seed);
         finish_leaf_birth(&mut leaf, None, &decision, &seed, None, false).expect("the old pane");
         let mut waiting = bare(&decision, &seed);
-        waiting.session.life.begin_birth(PaneBirth {
+        waiting.session.begin_shell_birth(PaneBirth {
             seed: seed_of(profiles::DEFAULT_IDENTITY),
             probe_input: None,
             typed: std::cell::RefCell::default(),
@@ -33693,7 +33001,7 @@ mod shell_birth_tests {
             "the walk answered: the successor is due to be made again"
         );
         let mut superseded = bare(&decision, &seed);
-        superseded.session.life.begin_birth(PaneBirth {
+        superseded.session.begin_shell_birth(PaneBirth {
             seed: seed_of(profiles::DEFAULT_IDENTITY),
             probe_input: None,
             typed: std::cell::RefCell::default(),
@@ -33719,7 +33027,7 @@ mod shell_birth_tests {
         let (wake, heard) = waking();
         let mut remade = bare(&decision, &seed);
         let shell = pty_door::request(shell_once(gate, kept), wake).expect("a birth worker");
-        await_shell(&mut remade.session, shell, decision, &seed);
+        remade.session.await_shell(shell, decision, &seed);
         let mut registry = crate::test_support::reserved_registry(&mut remade);
         leaf.await_successor(Box::new(remade));
         open.send(()).expect("the worker waits at the gate");
@@ -33737,7 +33045,10 @@ mod shell_birth_tests {
             panic!("the successor's shell was born");
         };
         let successor = crate::test_support::ReapedPane(*successor);
-        assert!(successor.session.life.pty().is_some() && successor.session.life.birth().is_none());
+        assert!(
+            successor.session.shell_life().pty().is_some()
+                && successor.session.shell_life().birth().is_none()
+        );
         assert!(!leaf.restart_in_flight(), "the menu row is offered again");
         drop((leaf, successor));
         drop(hygiene.recv().expect("the shell's directory"));
@@ -33755,7 +33066,7 @@ mod shell_birth_tests {
         let seed = seed_of(profiles::fallback_profile_id());
         let mut leaf = bare(&decision, &seed);
         finish_leaf_birth(&mut leaf, None, &decision, &seed, None, true).expect("a pane in birth");
-        leaf.session.life.begin_birth(PaneBirth {
+        leaf.session.begin_shell_birth(PaneBirth {
             seed: seed.clone(),
             probe_input: None,
             typed: std::cell::RefCell::default(),
@@ -33765,16 +33076,17 @@ mod shell_birth_tests {
         });
         let frame = leaf
             .session
-            .session
+            .terminal_model()
             .viewport_frame(&mut leaf.view.projection)
             .expect("a pane in birth projects a frame");
         assert!(
-            frame_matches_grid(&frame, leaf.session.grid),
+            frame_matches_grid(&frame, leaf.session.proposed_grid()),
             "of its own grid"
         );
         for line in ["echo 区域-region\r", "ls 目录\r"] {
             assert_eq!(
-                offer_pty_input(leaf.session.input_target(), line.as_bytes(), "typed")
+                leaf.session
+                    .offer_input(line.as_bytes(), "typed")
                     .expect("held"),
                 PtyInput::HeldForBirth
             );
@@ -33791,7 +33103,7 @@ mod shell_birth_tests {
         );
         let mut delivered = Vec::new();
         leaf.session
-            .life
+            .shell_life()
             .birth()
             .expect("still in birth")
             .deliver(|held| {
@@ -33816,7 +33128,7 @@ mod shell_birth_tests {
         let (wake, heard) = waking();
         let shell = pty_door::request(|_| Err(PtyError::Backend("没有控制台".into())), wake)
             .expect("a birth worker");
-        await_shell(&mut leaf.session, shell, decision, &seed);
+        leaf.session.await_shell(shell, decision, &seed);
         woken(&heard);
         let mut registry = crate::test_support::reserved_registry(&mut leaf);
         let refusal = land_shell_birth(&mut leaf, &mut registry, |_| {})
@@ -34333,14 +33645,13 @@ fn create_leaf_session(
     // **A resume's turns are its agent's from birth** (row 75): its record was written by that
     // agent's own `Stop`, so what it draws while it reloads is no finished turn. A resume is the
     // one the registry reserved the child as, above.
-    leaf.session.turn_account = agent_turns::TurnAccount::born_beside(
-        shell.is_some() && resuming_vendor(seed, &started).is_some(),
-    );
+    leaf.session
+        .bear_turns(shell.is_some() && resuming_vendor(seed, &started).is_some());
     match shell {
         // **Born later, standing where its shell will stand.** The place is said now, from the
         // decision, so a pane split off or restarted from this one while it is being born is put
         // down where this one will be; the landing says it again for the shell that started.
-        Some(shell) => await_shell(&mut leaf.session, shell, decision, seed),
+        Some(shell) => leaf.session.await_shell(shell, decision, seed),
         // No shell to wait for — no program on this machine, the probe's direct input, or a rule
         // that waits on a row: what is said about the pane is said now.
         None => {
@@ -34353,7 +33664,7 @@ fn create_leaf_session(
                 return Err(error);
             }
             if in_birth {
-                leaf.session.life.begin_birth(PaneBirth {
+                leaf.session.begin_shell_birth(PaneBirth {
                     seed: asked_seed.clone(),
                     probe_input: probe_input.map(<[u8]>::to_vec),
                     typed: std::cell::RefCell::default(),
@@ -34520,12 +33831,10 @@ fn bare_leaf(
     TerminalPane {
         identity,
         child,
-        session: ShellSession {
+        session: ShellSession::born_with(
+            session,
             wake,
-            life: ShellLife::shellless(),
-            foreground_program_cadence: foreground_program::Cadence::default(),
-            process_folder: pane_folder::ProcessFolderMemo::default(),
-            launch: LaunchFacts {
+            LaunchFacts {
                 paste_recipient: profiles::paste_recipient(
                     profiles::index_of_id(&decision.spawn_profile),
                     &decision.program_kind,
@@ -34543,31 +33852,9 @@ fn bare_leaf(
             },
             // **What this pane is owed at its first prompt** (§7.54e ④). `None` for every pane in the
             // product except a pinned tab of a restored summoned terminal — see `LeafSeed::prefill`.
-            pending_typing: seed.prefill.clone().map(|command| (command, false)),
-            session,
-            attention: AttentionAccount {
-                // No bell has rung yet.
-                bell_reported: false,
-            },
-            attention_ended: false,
-            // Nothing marked yet, so nothing told.
-            marks_told: 0,
-            // Told what it is born as by `create_leaf_session`, once the birth is decided: a resume
-            // is bound from birth, any other pane at its agent's first turn.
-            turn_account: agent_turns::TurnAccount::default(),
+            seed.prefill.clone().map(|command| (command, false)),
             grid,
-            conpty_grid: grid,
-            pending_pty_resize: None,
-            pending_psreadline_resize_reanchor: false,
-            last_finished_command: None,
-            // Its shell has not said anything yet, let alone marked a prompt.
-            has_rail: false,
-            output_revision: 0,
-            last_seen_revision: 0,
-            // Nothing has been pasted into a shell that has just started.
-            pending_paste: None,
-            paste_hold: None,
-        },
+        ),
         view: TermView {
             projection,
             text_scale,
@@ -34584,30 +33871,6 @@ fn bare_leaf(
         },
         successor: None,
     }
-}
-
-/// **A pane waits for the shell asked for it**: put down where the decision says it will stand —
-/// so a pane split off or restarted from it while it is being born starts there — and in birth on
-/// `shell`, at the grid the shell is being born at, until [`runtime::panes::land_shell_birth`].
-fn await_shell(
-    leaf: &mut ShellSession,
-    shell: pty_door::ShellBirth,
-    decision: BirthDecision,
-    seed: &LeafSeed,
-) {
-    let spawn_profile = decision.spawn_profile.clone();
-    place_leaf(leaf, &decision, &spawn_profile, false);
-    leaf.life.begin_birth(PaneBirth {
-        seed: seed.clone(),
-        probe_input: None,
-        typed: std::cell::RefCell::default(),
-        waiting: BirthWait::Shell(ShellLanding {
-            shell,
-            decision,
-            born_grid: leaf.grid,
-            owed_physical: None,
-        }),
-    });
 }
 
 /// **The line a pane opens with when its agent's session did not come back** (row 195): a
@@ -34701,14 +33964,10 @@ fn shell_cannot_resume(
     })
 }
 
-/// **The half of a pane's birth that needs its shell** — run at creation for a pane with no shell
-/// to wait for, and at the landing for one whose shell was asked of `bt-pty-birth`
-/// (`land_shell_birth`): the same code on both roads, so a pane that waited for its shell is the
-/// pane that would have been made had the shell been there at once.
-///
-/// `pty` is the shell that was born (`None`: no program, the probe's direct input, a pane waiting
-/// on a row, or a birth that failed). `in_birth` is a pane still waiting on a row, about which
-/// nothing is said yet.
+/// **The half of a pane's birth that needs its shell**, for a pane — the session's half by its
+/// façade ([`ShellSession::finish_birth`]), then the view's projection of the terminal it left: run
+/// at creation for a pane with no shell to wait for, and at the landing for one whose shell was
+/// asked of `bt-pty-birth` (`land_shell_birth`), the same code on both roads.
 fn finish_leaf_birth(
     pane: &mut TerminalPane,
     pty: Option<PtySession>,
@@ -34717,215 +33976,13 @@ fn finish_leaf_birth(
     probe_input: Option<&[u8]>,
     in_birth: bool,
 ) -> Result<()> {
-    let leaf = &mut pane.session;
-    let mut pty = pty;
-    let shell_fallback = pty.as_mut().and_then(PtySession::take_shell_fallback);
-    leaf.life.record_spawn_fallback(shell_fallback.clone());
-    // **A stand-in is no resume** (row 195, review N2): when the vendor's program resolved but would
-    // not start, `bt-pty`'s last resort is what runs, and it is no agent this pane can account for
-    // — the record goes, and the pane says which session did not come back. The registry was told
-    // so when the child was committed (`ChildLanding::StoodIn`); what is said here is the pane's.
-    // A resume is what the birth reserved its child as ([`create_leaf_session`]).
-    let resumed = pty.is_some() && resuming_vendor(seed, &decision.started).is_some();
-    let stood_in = shell_fallback.is_some() && resumed;
-    if stood_in {
-        // Nor are its turns an agent's (row 75): the stand-in is read by the shell's rule.
-        leaf.turn_account = agent_turns::TurnAccount::default();
-    }
-    // A resume this birth started: not one stood in for, nor one whose folder was gone (no shell).
-    let resume_runs = resumed && !stood_in;
-    // **A pane born on the inbox ConPTY says so, once, and why** (T-KEYBOARD-RECORDS). The
-    // process falls back to Windows' own ConPTY when the packaged pair is missing or will not
-    // load; that pane gets no win32-input-mode key records (`input::key_records`), so a line in
-    // `diagnostics.log` is what tells a reader why Ctrl+Enter reaches its console program as Enter.
-    if let Some(reason) = pty.as_ref().and_then(PtySession::inbox_conpty_reason) {
-        diagnostics::note(&format!(
-            "ConPTY: this pane runs on the Windows inbox ConPTY ({reason}); no key records are \
-             written to it"
-        ));
-    }
-    let mut resolved_program = decision.program.clone();
-    let mut resolved_shell = decision.program_kind.clone();
-    // **A pane is the shell it is actually running.** When the profile's own
-    // program would not start, `bt-pty` falls back once to `powershell.exe` and
-    // hands back the notice that says so — so what this leaf *is*, from here on,
-    // is the default profile. Leaving `seed.profile` in place would put a Git
-    // mark over a PowerShell, name the pane "Git Bash", and write `"gitbash"`
-    // into the session file for a shell that was never bash; the tab would go on
-    // claiming it forever, across restarts, with no way to notice.
-    //
-    // This is `M2-restart-shell-contract.md` §3/§5#3's rule — "unknown or
-    // missing shell → fall to the default profile, and never silently" — as far
-    // as this ticket can carry it. The *silently* half is already answered by the
-    // notice, which `Runtime::redraw` surfaces; turning that one-line notice into
-    // the contract's first-line banner is the later ticket's, and it upgrades the
-    // channel rather than this decision.
-    //
-    // For the default profile itself this changes nothing, because that fallback
-    // is `pwsh` → `powershell.exe` *within* the same profile: `fallback_profile()`
-    // is what it already was.
-    let profile = if let Some(fallback) = &shell_fallback {
-        // And it is no longer running the program it was asked for either: the
-        // one fact that field exists to answer is "what is behind this pane", so
-        // it follows the swap the same way the profile does.
-        resolved_program = Some(PathBuf::from(fallback.started));
-        // `bt-pty`'s last resort is Windows PowerShell, which is no WSL launcher and no Cygwin
-        // program.
-        resolved_shell = profiles::ShellProgram::Native;
-        profiles::fallback_profile_id().to_owned()
-    } else {
-        // **The profile that was started, not the one that was asked for**
-        // (review row R4-1). The same sentence the arm above it writes for
-        // `bt-pty`'s own swap, reached one step earlier: a pane whose saved
-        // profile has no program on this machine came up as the default, and a
-        // leaf still claiming to be Git Bash would write `"gitbash"` back into
-        // `session.json` for a shell that is not one — so the next launch would
-        // meet the same missing program and say the same thing again, for ever.
-        decision.spawn_profile.clone()
-    };
-    // Before the place: the namespace `place_leaf` tells the session is read off it.
-    leaf.launch.program_kind = resolved_shell;
-    let session = &mut leaf.session;
-    // **The other way into the same degradation**, and the half that used to be
-    // silent. A saved leaf naming a profile this build does not have resolves to
-    // `fallback_profile()` before the spawn, so the shell starts cleanly and
-    // `bt-pty` has nothing to report — the pane simply came up a PowerShell,
-    // having been something else when it was saved, with nothing said. §3 and
-    // §5#3 give both ways in one rule, so they get one line in one register.
-    if let Some(unknown) = seed.unknown_profile_id.as_ref().filter(|_| !in_birth) {
-        session
-            .feed(unknown_profile_banner(unknown).as_bytes())
-            .context("write the unknown-profile banner into the leaf's first line")?;
-    }
-    // **And the third way in, which used to be a panic** (review row R4-1). A
-    // profile this build knows perfectly well, whose program is not on this
-    // machine any more. It gets the same register as the two around it — the
-    // profile that was asked for, the one standing in for it, one line, dim —
-    // because from the reader's side it is the same event: the pane is back, and
-    // it is not the shell they left in it.
-    match &decision.started {
-        // Nothing has been decided about a pane in birth, so there is nothing to say yet.
-        _ if in_birth => {}
-        Started::AsAsked => {}
-        Started::FellBack(to) => {
-            session
-                .feed(missing_program_banner(&seed.profile, to).as_bytes())
-                .context("write the missing-program banner into the leaf's first line")?;
-        }
-        // Nothing on this machine can stand in, so there is no shell behind this
-        // pane at all: no shell was asked for and what is left is a pane that
-        // holds its place in the tree and says why it is empty.
-        Started::Nothing => {
-            session
-                .feed(no_program_banner(&seed.profile).as_bytes())
-                .context("write the no-program banner into the leaf's first line")?;
-        }
-    }
-    if let Some(fallback) = &shell_fallback {
-        session
-            // `seed.profile`, not `profile`: the banner's subject is the profile
-            // the user asked for, which is exactly the one the line above has
-            // just stopped this leaf from claiming to be.
-            .feed(fallback_banner(fallback, &seed.profile).as_bytes())
-            .context("write the shell fallback banner into the leaf's first line")?;
-    }
-    // **And a session that did not come back** (row 195): a shell handed back after its resumed
-    // agent exited before a hook spoke, or a resume whose program this machine could not start.
-    if let Some(line) =
-        could_not_resume_line(seed, &decision.started, stood_in).filter(|_| !in_birth)
-    {
-        session
-            .feed(banner_line(&line).as_bytes())
-            .context("write the could-not-resume line into the leaf's first line")?;
-    }
-    // **And a resume whose launch did not all come back** (row 74): the flags it came back without.
-    if let Some(line) = resumed_without_line(seed, decision, resume_runs).filter(|_| !in_birth) {
-        session
-            .feed(banner_line(&line).as_bytes())
-            .context("write the resumed-without line into the leaf's first line")?;
-    }
-    if let Some(bytes) = probe_input.filter(|_| !in_birth) {
-        session
-            .feed(bytes)
-            .context("feed BT_PROBE_INPUT bytes directly into terminal")?;
-    }
-    place_leaf(leaf, decision, &profile, in_birth);
-    // Which modes the carrier itself keeps on, for the two roads that reset a dead program's
-    // modes without a byte to the child: the person's verb and the session's own return from a
-    // stranded alternate screen. The pane's pseudoconsole is fixed here, at its birth.
-    leaf.session.set_pty_transport(
-        match pty.as_ref().map_or(
-            bt_pty::ConPtyKind::NotConPty,
-            bt_pty::PtySession::conpty_kind,
-        ) {
-            bt_pty::ConPtyKind::Shipped | bt_pty::ConPtyKind::Inbox => {
-                bt_term::PtyTransport::ConPty
-            }
-            bt_pty::ConPtyKind::NotConPty => bt_term::PtyTransport::Unix,
-        },
-    );
-    pane.view.projection = leaf.session.new_projection(leaf.session.layout_key());
-    // A wake-up is the other end of a reader thread, and there is no thread
-    // when there is no ConPTY — see the field.
-    if pty.is_none() {
-        leaf.wake = None;
-    }
-    leaf.launch.paste_recipient = profiles::paste_recipient(
-        profiles::index_of_id(&profile),
-        &leaf.launch.program_kind,
-        &bt_pty::SystemShellEnvironment,
-    );
-    // The door of the profile this pane actually came up as, read once,
-    // here, where that profile is finally known — after both fallbacks. See
-    // the field for why it is not read again later.
-    leaf.launch.integration = profiles::row_of(&profile)
-        .map_or(profiles::Integration::None, |row| {
-            profiles::door_of(&row, &leaf.launch.program_kind)
-        });
-    leaf.launch.profile = profile;
-    leaf.launch.program = resolved_program;
-    leaf.life.land(pty);
+    pane.session
+        .finish_birth(pty, decision, seed, probe_input, in_birth)?;
+    pane.view.projection = pane
+        .session
+        .terminal_model()
+        .new_projection(pane.session.terminal_model().layout_key());
     Ok(())
-}
-
-/// **Where a pane stands, said for the profile it is (or will be) running** — the spawn's place
-/// crossed into `profile`'s namespace after a fallback (`birth_place_of_the_started_shell`), told
-/// to the session as the second rung of §7.1.4's ladder, and kept on the leaf. A pane still waiting
-/// on a row was never put down anywhere; its seed says where it will be.
-fn place_leaf(leaf: &mut ShellSession, decision: &BirthDecision, profile: &str, in_birth: bool) {
-    // **And the place it was born in is said in the namespace of the shell that started**
-    // (T-RESTART-CWD round 2): `spawn_place` was resolved for `spawn_profile`, and after the swap
-    // this leaf is `profile`.
-    let (spawn_place, at_shell_home) = birth_place_of_the_started_shell(
-        &decision.spawn_profile,
-        profile,
-        decision.spawn_place.clone(),
-        decision.at_shell_home,
-    );
-    // The second rung of §7.1.4's ladder, told to the shell that is standing on it. Only the spawn
-    // knows it (`profiles::spawn_place` has already folded HOME into it), so pushing it here is
-    // what keeps relative text in this pane from being measured by a second copy of the ladder.
-    leaf.session.set_spawn_directory(spawn_place.clone());
-    // And whether that rung is a *mark* rather than a place: a WSL leaf opening at its own `$HOME`
-    // was handed `--cd ~`, which only the shell can expand, so the session reads the expansion off
-    // the pane's first `OSC 7` report (§7.30, 2026-09-07).
-    leaf.session.set_spawn_at_shell_home(at_shell_home);
-    // T-3, and it arrives beside the rung above for the same reason: which spelling of an absolute
-    // path this pane's shell prints is a fact about the shell that started — the program it ran
-    // (`leaf.program_kind`) and the row it was started for (`profile`, after any fallback). A Git Bash
-    // prints `/d/Demo/report.md` and a WSL bash prints `/mnt/d/Demo/report.md` for files that are
-    // really on this disk.
-    leaf.session
-        .set_path_namespace(profiles::printed_path_namespace(
-            profiles::index_of_id(profile),
-            &leaf.launch.program_kind,
-            &bt_pty::SystemShellEnvironment,
-        ));
-    // Named only while the started shell stands in the named folder: a fallback profile that
-    // could not spell it was put down elsewhere (`birth_place_of_the_started_shell`).
-    leaf.launch.born_named = !in_birth && decision.named && spawn_place.is_some();
-    // A pane in birth was never put down anywhere yet; its seed still says where it will be.
-    leaf.launch.spawn_place = spawn_place.filter(|_| !in_birth);
 }
 
 /// **Where a pane's birth sits**: the pane's own, or a *Restart shell* successor's beside it.
@@ -34982,13 +34039,18 @@ impl TerminalPane {
     }
 
     /// The birth at `at`, if there is one.
-    fn birth_at(&self, at: BirthAt) -> Option<&PaneBirth> {
+    fn birth_at(&self, at: BirthAt) -> Option<BirthReading<'_>> {
+        self.session_at(at).and_then(ShellSession::birth_reading)
+    }
+
+    /// The session at `at`: the pane's own, or its *Restart shell* successor's.
+    fn session_at(&self, at: BirthAt) -> Option<&ShellSession> {
         match at {
-            BirthAt::Pane => self.session.life.birth(),
+            BirthAt::Pane => Some(&self.session),
             BirthAt::Successor => self
                 .successor
                 .as_deref()
-                .and_then(|successor: &TerminalPane| successor.session.life.birth()),
+                .map(|successor: &TerminalPane| &successor.session),
         }
     }
 
@@ -35002,7 +34064,7 @@ impl TerminalPane {
         self.child
             .incarnation()
             .and_then(|incarnation| registry.hand_back_profile(self.identity, incarnation))
-            .unwrap_or(&self.session.launch.profile)
+            .unwrap_or(&self.session.launch_facts().profile)
     }
 
     /// **The agent record the layout writes for this pane** (row 195; the note's §2.7): the one the
@@ -35043,7 +34105,7 @@ impl TerminalPane {
     /// Whether the aim moved — see `focus_thumb::aim_card_skip`.
     fn aim_card_skip(&mut self, rows: usize, steps: i32, site: card_trace::Card) -> bool {
         focus_thumb::aim_card_skip(
-            &self.session.session,
+            self.session.terminal_model(),
             &mut self.view.card_skip,
             rows,
             steps,
@@ -35514,8 +34576,8 @@ fn assemble_tab_state(
 /// the tab that absorbed it has whatever claims it already had. Calling
 /// `mark_seen` would clear those too, which is a different sentence.
 fn mark_leaf_seen(leaf: &mut ShellSession) {
-    leaf.mark_seen(leaf.output_revision);
-    leaf.session.clear_attention();
+    leaf.mark_seen(leaf.revision_of_output());
+    leaf.model_clear_attention();
 }
 
 /// **Where an arriving pane lands, and against what** — the window's facts that
@@ -37989,7 +37051,7 @@ impl<B: Backend> Runtime<'_, B> {
             terminal_primary: self.keyboard_owner_is_a_shell()
                 && self
                     .focused()
-                    .is_some_and(|leaf| !leaf.session.terminal_modes().alternate_screen),
+                    .is_some_and(|leaf| !leaf.terminal_model().terminal_modes().alternate_screen),
             // **The capsule being up, and pointedly not the caret being in it**
             // (B81). The stance `F3` exists for is "search open, hands back on
             // the terminal", so a flag that meant "the field is focused" would
@@ -42846,7 +41908,7 @@ mod formula_tool_seat_tests {
 
         let sweep = method_body("Runtime", "set_hovered_math");
         assert!(
-            sweep.contains("changed |= leaf.session.port_math_hover(wanted);"),
+            sweep.contains("changed |= leaf.model_port_math_hover(wanted);"),
             "and the sweep answers whether anything actually moved:\n{sweep}"
         );
 
@@ -43265,7 +42327,9 @@ mod formula_tool_seat_tests {
     fn every_frame_of_a_change_of_face_reaches_the_glass_as_a_terminal_picture() {
         let present = method_body("Runtime", "present_math_toggle");
         assert!(
-            present.contains("leaf.session.math_toggle_presentation() == presentation.as_ref()"),
+            present.contains(
+                "leaf.terminal_model().math_toggle_presentation() == presentation.as_ref()"
+            ),
             "the refusal is the presentation and not a picture's digest:\n{present}"
         );
         assert!(
@@ -45881,6 +44945,7 @@ mod quit_transaction_tests {
         );
         for (owner, name) in [
             ("TabState", "retire_all_shells"),
+            ("ShellSession", "retire_shell"),
             ("Runtime", "let_go_of_this_window"),
         ] {
             let text = method_body(owner, name);
@@ -45891,8 +44956,9 @@ mod quit_transaction_tests {
         }
         let handed = "bt_pty::retire_session(";
         assert!(
-            method_body("TabState", "retire_all_shells").contains(handed),
-            "and the hand-over is what it does instead"
+            method_body("TabState", "retire_all_shells").contains("leaf.retire_shell();")
+                && method_body("ShellSession", "retire_shell").contains(handed),
+            "and the hand-over, through the session façade's retirement door, is what it does instead"
         );
     }
 
@@ -46319,10 +45385,10 @@ mod pty_drain_budget_tests {
     /// or stop raising the wake for it.
     #[test]
     fn one_turn_takes_one_quantum_from_a_pane_and_says_what_is_left() {
-        let drain = free_fn_body("drain_leaf_pty");
+        let drain = method_body("ShellSession", "drain_shell_output");
         let read = drain
             .find("read_output_slice()")
-            .expect("`drain_leaf_pty` reads its pane's ring");
+            .expect("`ShellSession::drain_shell_output` reads its pane's ring");
         assert_eq!(
             drain.matches("read_output_slice()").count(),
             1,
@@ -46330,9 +45396,11 @@ mod pty_drain_budget_tests {
              the unbounded loop coming back"
         );
         let head = &drain[..read];
-        for spelling in ["\n    loop {", "\n    while "] {
+        for spelling in ["loop {", "while "] {
             assert!(
-                !head.contains(spelling),
+                !head
+                    .lines()
+                    .any(|line| line.trim_start().starts_with(spelling)),
                 "the read is taken once and not inside a `{}` — a loop around \
                  it is what kept the window's thread",
                 spelling.trim()
@@ -46620,8 +45688,8 @@ mod pty_drain_budget_tests {
         let scope = body.find("in_drain_feed_turn(").unwrap();
         let slices = body.find("let pending = loop {").unwrap();
         assert!(scope < slices);
-        assert_eq!(body.matches("leaf.session.begin_feed_turn()").count(), 1);
-        assert_eq!(body.matches("leaf.session.end_feed_turn();").count(), 1);
+        assert_eq!(body.matches("leaf.model_begin_feed_turn()").count(), 1);
+        assert_eq!(body.matches("leaf.model_end_feed_turn();").count(), 1);
         assert!(body[slices..].contains("let pending = drain_result?;"));
     }
 
@@ -46884,16 +45952,16 @@ mod pty_drain_budget_tests {
                 hits.report(source())
             );
         }
-        let drain = free_fn_body("drain_leaf_pty");
+        let drain = method_body("ShellSession", "drain_shell_output");
         let fed = drain
             .find("feed_at(")
-            .expect("`drain_leaf_pty` feeds what the child said");
+            .expect("`ShellSession::drain_shell_output` feeds what the child said");
         let told = drain
             .find("report_keyboard_focus(")
-            .expect("`drain_leaf_pty` tells its pane where the keyboard is");
+            .expect("`ShellSession::drain_shell_output` tells its pane where the keyboard is");
         let collected = drain
             .rfind("take_pty_writes()")
-            .expect("`drain_leaf_pty` collects the replies its session owes");
+            .expect("`ShellSession::drain_shell_output` collects the replies its session owes");
         assert!(
             fed < told,
             "the mode the report is gated on arrives with the child's own bytes"
@@ -47200,7 +46268,7 @@ mod pty_drain_budget_tests {
             );
         }
         assert!(
-            sync.contains("leaf.session.grid.columns"),
+            sync.contains("leaf.session.proposed_grid().columns"),
             "and each pane's key carries that pane's own width"
         );
     }
@@ -48334,19 +47402,9 @@ impl<B: Backend> FolioApp<B> {
             // [`LeafWake`] for what a shell nudging the bit of a window that has
             // closed costs, which is silence rather than a wrong picture.
             // A *Restart shell* successor being born beside it moves with it, and is woken there.
-            let successor_wake = leaf
-                .successor
-                .as_deref()
-                .and_then(|successor: &TerminalPane| successor.session.wake.as_ref());
-            for wake in [leaf.session.wake.as_ref(), successor_wake]
-                .into_iter()
-                .flatten()
-            {
-                wake.rebind(&target.pty_wake);
-                debug_assert!(
-                    Arc::ptr_eq(&wake.bit(), &target.pty_wake.raised),
-                    "F1b: a moved shell must nudge the window it is now in"
-                );
+            leaf.session.rebind_wake(&target.pty_wake);
+            if let Some(successor) = leaf.session_at(BirthAt::Successor) {
+                successor.rebind_wake(&target.pty_wake);
             }
             // A place in a queue this pane has left — see this function's own doc, and
             // `AttentionLedger::surrender_place` for why the serial cannot travel. The credentials
@@ -54972,6 +54030,9 @@ impl ApplicationHandler<AppEvent> for FolioApp {
                 // parked or retiring, so a browser event is met before a page could take it;
                 // while it is still being made, only on a quiet turn (SW-6) — never here.
                 .map(|()| {
+                    // **And what the Blank browsers' keepers said** (ticket 6): a keeper wakes
+                    // the window with the asking page's nudge, and its page may be gone by now.
+                    bt_platform::pump_web_environments();
                     if let Some(app) = self.app.as_mut() {
                         let bound = app.run_retiring_until;
                         let _ = app.web_spare.advance(
@@ -60789,6 +59850,11 @@ fn main() -> Result<()> {
     // costs, so no read anywhere is its first use. Pinned before `parse` in `window_waits_tests`;
     // its witness is what `FolioApp::new` takes.
     let registry = profiles::settle_registry();
+    // **WebView2's override variables, gone before anything can create a web environment**
+    // (0.5.0 ticket 6, BMI §3): an inherited one would add browser arguments to Folio's own, or
+    // move a profile's folder — which a Blank profile's cleanup would then delete. Every creation
+    // route refuses until this has run.
+    bt_platform::clear_webview2_overrides();
     // **Every diagnostic door, read once, here** (`entry_doors`, T-DIAGNOSTIC-DOORS-AT-THE-ENTRY):
     // the recordings and traces this run was asked for, handed to each library that writes one
     // before any station can be reached. Nothing below reads them from the environment again.
@@ -61134,6 +60200,9 @@ fn main() -> Result<()> {
     // answer on the window thread instead of looking there. The look is beside the image the
     // links lead to, so a start through a WinGet link (winget before 1.9) finds the file too.
     let notices = settings::settle_notices();
+    // **And the Blank browsers a Folio that died left behind** (0.5.0 ticket 6, BMI §3): swept
+    // through their records on a worker, in the process that owns the loop, before any page.
+    webhost::sweep_blank_browsers_at_start();
     // **And from here no trace line is written by the thread that made it**
     // (T-TRACE-OFF-THREAD). `trace_sink` starts one writer thread — and only
     // for a run that asked for a trace — behind a bounded queue that drops and
@@ -63450,10 +62519,10 @@ mod palette_wiring_tests {
     fn the_clear_screen_row_asks_the_host_first_and_spends_its_answer() {
         let run = method_body("Runtime", "clear_pane_screen");
         let asked = run
-            .find("host_screen_after(pty.clear_host_buffer(true))")
+            .find("Some(answer) => host_screen_after(answer),")
             .expect("the row asks the pseudoconsole through the one mapping there is");
         let cleared = run
-            .find(".clear_screen_keeping_cursor_row(host)")
+            .find(".model_clear_screen_keeping_cursor_row(host)")
             .expect("and hands that answer to the session rather than deciding twice");
         assert!(
             asked < cleared,
@@ -63754,7 +62823,7 @@ mod palette_wiring_tests {
 
         // And the composition ladder, which is a second function and the same
         // rule: the palette's arm returns, so no pre-edit and no commit reaches
-        // the `write_pty_input` at the bottom of `ime_input`.
+        // the `write_person_input` at the bottom of `ime_input`.
         let ime = method_body("Runtime", "route_ime_input");
         let palette = ime
             .find("ImeOwner::Palette => {")
@@ -63763,7 +62832,7 @@ mod palette_wiring_tests {
             .find("ImeOwner::Shell => {}")
             .expect("and a shell arm below it");
         let write = ime
-            .find("write_pty_input(")
+            .find("write_person_input(")
             .expect("and the write that arm falls through to");
         assert!(
             palette < shell && shell < write,
@@ -63963,7 +63032,7 @@ mod palette_wiring_tests {
         // The facts are read when the row runs, not carried from when it was
         // listed — the `TabId`'s own argument, two lines up in the same arm.
         assert!(
-            run.contains("leaf.session.terminal_modes().alternate_screen"),
+            run.contains("leaf.terminal_model().terminal_modes().alternate_screen"),
             "and the screen is the one the pane is showing now"
         );
 
@@ -66005,7 +65074,7 @@ mod clipboard_path_tests {
         assert!(!paste.contains("set_files_keyboard("));
         let apply = method_body("Runtime", "apply_clipboard_payload");
         let recipient = apply
-            .find("leaf.launch.paste_recipient.clone()")
+            .find("leaf.launch_facts().paste_recipient.clone()")
             .expect("the apply step resolves the recipient");
         let delivered = apply
             .find("self.deliver_paste(")
@@ -66020,7 +65089,8 @@ mod clipboard_path_tests {
         assert!(k144.contains("shell_literal::paths_text("));
         assert!(k144.contains("set_files_keyboard(None"));
         assert!(k144.contains("self.seats.set_focus(seat)"));
-        assert!(k144.contains("paste_text("));
+        assert!(k144.contains("crate::PasteBody::Text(&text),"));
+        assert!(k144.contains(".paste("));
         assert!(!k144.contains("to_string_lossy"));
     }
 
@@ -66834,9 +65904,11 @@ mod clipboard_path_tests {
         // swallowing wrapper's success — from the one writer every paste ends in
         // (`send_paste`, 0.4.4 ticket 02), which `deliver_paste` answers with.
         let send = method_body("Runtime", "send_paste");
+        let paste = method_body("ShellSession", "paste");
         assert!(
-            send.contains("offer_pty_input(target, bytes, context)")
-                && send.contains("None => PtyTarget::of(life.pty(), life.birth()),")
+            send.contains("session.paste(projection, body, context)?")
+                && paste.contains("None => PtyTarget::of(self.life.pty(), self.life.birth()),")
+                && paste.contains("runtime::offer_pty_input(target, bytes, what)")
                 && send.contains("Ok(landed.queued())"),
             "the paste reports the wrapper's success rather than what the ring \
              did with the bytes:\n{send}"
@@ -66851,7 +65923,7 @@ mod clipboard_path_tests {
         // The three callers that must not change: a keystroke, the row menu and
         // the clipboard all go on through the swallowing door.
         assert!(
-            method_body("Runtime", "insert_path_into_terminal").contains("write_pty_input("),
+            method_body("Runtime", "insert_path_into_terminal").contains(".map(drop)?;"),
             "K144 has been moved onto the answering door, which is a behaviour \
              change nobody asked for"
         );

@@ -45,8 +45,7 @@ fn a_shell_with_history(
         .get_mut(&seat)
         .expect("the shell")
         .session
-        .session
-        .feed(&text)
+        .feed_locally(&text)
         .expect("the shell prints");
     runtime
         .publish_frame(bt_render::FrameTrigger {
@@ -199,8 +198,7 @@ fn a_pan_over_a_program_reading_the_mouse_sends_one_report_per_notch_of_travel()
         .get_mut(&seat)
         .expect("the shell")
         .session
-        .life
-        .begin_birth(PaneBirth {
+        .begin_shell_birth(PaneBirth {
             seed: LeafSeed::default(),
             probe_input: None,
             typed: std::cell::RefCell::default(),
@@ -214,7 +212,7 @@ fn a_pan_over_a_program_reading_the_mouse_sends_one_report_per_notch_of_travel()
     let sent = runtime
         .sessions
         .get(&seat)
-        .and_then(|pane| pane.session.life.birth())
+        .and_then(|pane| pane.session.shell_life().birth())
         .map(|birth| birth.typed.borrow().clone())
         .expect("the pane is still in birth");
     let lines = match recoverable_wheel_scroll_amount(bt_platform::wheel_scroll_amount()) {

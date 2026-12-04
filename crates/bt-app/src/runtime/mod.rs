@@ -42,6 +42,15 @@ pub(crate) use diagnostics::{read_high_contrast, theme_in_force};
 // at the crate root (plan row 81); why a promise was not pasted, answered by the promise's
 // worker (`clipboard_picture::stage_promise`).
 pub(crate) use clipboard::{PasteRefusal, PromiseWhy, RefusedKind};
+// The session façade's helpers (A15, `session_domain`): each is handed the façade's own fields by
+// the façade, and by no one else.
+pub(crate) use clipboard::{clear_copied_selection, offer_pty_input, paste_body, paste_card_step};
+pub(crate) use dpi::take_psreadline_resize_reanchor_input;
+pub(crate) use frame::dispatch_pending_math_tasks;
+pub(crate) use panes::deliver_held_input;
+pub(crate) use terminal::{
+    output_revision, synchronized_update_committed, terminal_palette_in_force, write_pty_input,
+};
 #[cfg(test)]
 pub(crate) use windows::{
     answer_an_exit_over, broker_verdict, dirty_gate_names, dwm_dark_mode_owed, focus_leaf_index,
@@ -58,18 +67,15 @@ pub(crate) use attention::{
 };
 #[cfg(test)]
 pub(crate) use clipboard::{
-    clear_copied_selection, clipboard_focus_of, glass_allows_a_text_write,
-    input_line_needs_a_space_first, offer_pty_input, paste_answer_text, paste_body,
-    paste_card_step, paste_offer_is_kept, paste_target_is_live, paste_text, pending_paste_in,
+    clipboard_focus_of, glass_allows_a_text_write, input_line_needs_a_space_first,
+    paste_answer_text, paste_offer_is_kept, paste_target_is_live, paste_text, pending_paste_in,
     prepare_clipboard_paste, prepare_dropped_paste, selection_to_copy, stage_paste,
     take_pending_paste, text_field_holding,
 };
 #[cfg(test)]
 pub(crate) use diagnostics::{resolved_theme_change, theme_under_contrast};
 #[cfg(test)]
-pub(crate) use dpi::{
-    apply_tabs_leaf_metrics, resize_worth_solving, take_psreadline_resize_reanchor_input,
-};
+pub(crate) use dpi::{apply_tabs_leaf_metrics, resize_worth_solving};
 #[cfg(test)]
 pub(crate) use files::{
     column_keyboard, columns_wanting_git, dropped_files_seat_at, files_key_under, files_key_within,
@@ -85,7 +91,7 @@ pub(crate) use floats::{
 #[cfg(test)]
 pub(crate) use frame::{
     a_bare_redraw_still_owes_a_present, advance_periodic_deadline, attention_ledger_deadline,
-    chrome_over, chrome_tick_reuses_picture, dispatch_decoration_task, dispatch_pending_math_tasks,
+    chrome_over, chrome_tick_reuses_picture, dispatch_decoration_task,
     dispatch_tab_decoration_tasks, earliest_named_deadline, mark_leaf_painted,
     math_worker_stopped_notice, pty_drain_says_nothing_new, pty_frame_is_unchanged, seen_revision,
     startup_poll_delay, take_math_worker_notice, verified_target_of, window_is_exposed,
@@ -124,8 +130,8 @@ pub(crate) use palette::recall_flash;
 #[cfg(test)]
 pub(crate) use panes::{
     aim_card_window, animated_pane_viewports, births_due, card_picture_in, clamp_into_body,
-    column_notch, deliver_held_input, end_leaves_of, frame_row_of_anchor, gate_title_over,
-    host_screen_after, land_shell_birth, land_successor, landed_source, leaf_resize_plan,
+    column_notch, end_leaves_of, frame_row_of_anchor, gate_title_over, host_screen_after,
+    land_shell_birth, land_successor, landed_source, leaf_resize_plan,
     pages_that_move_with_their_panes, pane_fade_veil_layers, panel_opacity, popup_owner,
     rail_change_strands_its_popups, rail_is_searching, rail_overlay_layer, rail_zone_wants_open,
     restated_scroll, row_arrival_seat, size_authority_for_rectangle, tear_pane_into_tab,
@@ -189,9 +195,9 @@ pub(crate) use tabs::{
 #[cfg(test)]
 pub(crate) use terminal::{
     apply_leaf_metrics, drain_may_take_another_slice, in_drain_feed_turn, local_image_activation,
-    output_revision, reference_card, reference_run_rect, restart_seed, seat_holds_the_keyboard,
+    reference_card, reference_run_rect, restart_seed, seat_holds_the_keyboard,
     should_copy_on_select_release, step_leaf_text_scale, stepped_command_mark,
-    synchronized_update_committed, terminal_link_answers_a_press, terminal_palette,
+    terminal_link_answers_a_press, terminal_palette,
 };
 #[cfg(test)]
 pub(crate) use tooltips::{tab_surface_tip_boxes, tooltip_anchor_for};

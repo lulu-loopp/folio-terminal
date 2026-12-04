@@ -429,7 +429,10 @@ fn a_resize_present_refuses_the_frame_composed_before_the_resize() {
         .expect("nothing is owed before a resize");
     resolve_focused_pane(&mut tab, &metrics, body);
     tab.owe_resize_present();
-    assert!(!frame_matches_grid(&before, tab.focused().unwrap().grid));
+    assert!(!frame_matches_grid(
+        &before,
+        tab.focused().unwrap().proposed_grid()
+    ));
     assert!(
         tab.admit_resize_present(&before).is_err(),
         "the frame composed at the old grid is refused while the resize present is owed"
@@ -510,9 +513,20 @@ fn the_hold_is_decided_before_anything_is_scheduled() {
         named, 0,
         "a frame is scheduled through `bt_compose::schedule` only:\n{report}"
     );
+    // Through the session façade's own projection and schedule (A15), each of which is the
+    // crate's call and nothing else.
+    for (door, call) in [
+        ("project_frame", "bt_compose::project("),
+        ("schedule_frame", "bt_compose::schedule("),
+    ] {
+        assert!(
+            method_body("ShellSession", door).contains(call),
+            "the façade's `{door}` is `{call}`"
+        );
+    }
     let publish = method_body("Runtime", "publish_frame_inner");
     let projected = publish
-        .find("bt_compose::project(")
+        .find(".project_frame(&mut leaf.view.projection)")
         .expect("the focused frame is projected through the crate");
     let held = publish
         .find("if projected.hold_requested && self.window.last_presented_frame.is_some()")
@@ -522,14 +536,14 @@ fn the_hold_is_decided_before_anything_is_scheduled() {
             .find("return Ok(false);")
             .expect("a held frame goes no further");
     let scheduled = publish
-        .find("bt_compose::schedule(")
+        .find(".schedule_frame(&terminal_frame)")
         .expect("an unheld frame is scheduled through the crate");
     assert!(
         projected < held && returned < scheduled,
         "project, then the hold, then schedule:\n{publish}"
     );
     assert_eq!(
-        publish.matches("bt_compose::schedule(").count(),
+        publish.matches(".schedule_frame(&terminal_frame)").count(),
         1,
         "and scheduled once:\n{publish}"
     );
@@ -567,8 +581,12 @@ fn a_frame_is_acknowledged_once_at_entry_to_the_pending_slot() {
         + publish[unchanged..]
             .find("return Ok(false);")
             .expect("an unchanged frame goes no further");
+    assert!(
+        method_body("ShellSession", "acknowledge").contains("bt_compose::acknowledge("),
+        "the session façade's acknowledgment is the crate's"
+    );
     let at = publish
-        .find("bt_compose::acknowledge(")
+        .find(".acknowledge(&composed.frame, trigger.occurred_at)")
         .expect("the acknowledgment is the publish door's");
     let entered = publish
         .find(".publish(composed.frame, trigger)")

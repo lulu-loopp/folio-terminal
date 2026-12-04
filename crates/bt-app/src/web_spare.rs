@@ -670,7 +670,9 @@ mod spare_lifecycle_tests {
                     engine.asked.push(Asked::CreateEnvironment);
                     engine.tickets.push(ticket);
                 }
-                EnvironmentAsk::Joined | EnvironmentAsk::AlreadyAsked => {}
+                EnvironmentAsk::Joined
+                | EnvironmentAsk::AlreadyAsked
+                | EnvironmentAsk::AfterOutstanding => {}
             }
         }
 
@@ -944,6 +946,14 @@ mod spare_lifecycle_tests {
             for answer in waiting {
                 answer(error.clone());
             }
+            // A creation owed to asks held behind a forgotten call is made now, as the
+            // Windows arm makes it (ticket 6).
+            let retry = self.engine.borrow_mut().environment.take_retry();
+            if let Some(next) = retry {
+                let mut engine = self.engine.borrow_mut();
+                engine.asked.push(Asked::CreateEnvironment);
+                engine.tickets.push(next);
+            }
         }
 
         /// The turn of the window that runs the application's clocks, as `Runtime::turn` and
@@ -968,7 +978,9 @@ mod spare_lifecycle_tests {
                             answer(None);
                             Ok(bt_platform::WebWarmUp::Asked)
                         }
-                        EnvironmentAsk::Joined => Ok(bt_platform::WebWarmUp::Asked),
+                        EnvironmentAsk::Joined | EnvironmentAsk::AfterOutstanding => {
+                            Ok(bt_platform::WebWarmUp::Asked)
+                        }
                     }
                 }
             }

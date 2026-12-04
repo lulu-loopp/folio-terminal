@@ -24,7 +24,7 @@ fn whole_answer(
     compiled: &bt_transcript::search::CompiledSearch,
     leaf: &TerminalPane,
 ) -> std::collections::BTreeSet<(bt_viewport::SearchLine, u32, u32)> {
-    search::scan_history(compiled, leaf.session.session.transcript())
+    search::scan_history(compiled, leaf.session.terminal_model().transcript())
         .iter()
         .map(|hit| (hit.line, hit.start, hit.end))
         .collect()
@@ -47,7 +47,7 @@ fn whole_answer(
 #[test]
 fn a_keystroke_in_the_find_box_reads_at_most_one_slice_of_history() {
     let leaf = pane_with_history(100_000, |index| format!("worker {index} ok"));
-    let frozen = leaf.session.session.transcript().frozen().len();
+    let frozen = leaf.session.terminal_model().transcript().frozen().len();
     assert!(
         frozen > 4 * search::SEARCH_HISTORY_SLICE,
         "the history is long enough to need a walk: {frozen} lines"
@@ -189,7 +189,7 @@ fn the_search_walk_stops_when_the_allowance_is_spent_and_resumes_next_turn() {
         heart.park(hang_watch::Park::Indefinite);
         turn_ns += 100_000_000;
     }
-    let frozen = leaf.session.session.transcript().frozen().len();
+    let frozen = leaf.session.terminal_model().transcript().frozen().len();
     assert_eq!(walked, (frozen - 1) / search::SEARCH_HISTORY_SLICE);
     assert_eq!(yielded, walked, "every other turn yielded");
     let found: std::collections::BTreeSet<_> = cache

@@ -671,7 +671,7 @@ fn a_resize_waits_at_the_pty_gate(folio: &HeadlessFolio) -> bool {
         .tabs
         .iter()
         .flat_map(|tab| tab.leaves())
-        .any(|(_, leaf)| leaf.pending_pty_resize.is_some())
+        .any(|(_, leaf)| leaf.pending_pty_resize().is_some())
 }
 
 /// RED (T-CARET-EVERY-LAYOUT, review F4) — **a resize the PTY gate releases leaves no caret owed
@@ -1451,7 +1451,7 @@ fn a_composition_in_a_settings_field_is_placed_at_its_caret_on_every_platform() 
 /// A shell in birth whose typed bytes the test can read: what a commit into it wrote.
 fn a_shell_that_records(text: &str) -> crate::TerminalPane {
     let mut leaf = leaf_saying(text);
-    leaf.session.life.begin_birth(crate::PaneBirth {
+    leaf.session.begin_shell_birth(crate::PaneBirth {
         seed: crate::LeafSeed {
             profile: crate::profiles::DEFAULT_IDENTITY.to_owned(),
             ..crate::LeafSeed::default()
@@ -1470,7 +1470,7 @@ fn a_shell_that_records(text: &str) -> crate::TerminalPane {
 fn typed_into(folio: &HeadlessFolio, tab: usize, seat: bt_layout::SeatId) -> String {
     let typed = folio.window.tabs[tab].sessions[&seat]
         .session
-        .life
+        .shell_life()
         .birth()
         .expect("the fixture's shell is in birth")
         .typed

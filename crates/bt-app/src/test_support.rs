@@ -888,14 +888,16 @@ pub(crate) fn ringing_tab(id: u64, panes: usize) -> TabState {
 /// The pseudoconsole stands for a process no fixture starts (`PtySession::fake_exited`'s); a test
 /// that takes no reaper turn never reads its exit.
 pub(crate) fn land_a_live_shell(shell: &mut ShellSession) {
-    shell.life.land(Some(bt_pty::PtySession::fake_exited(
-        Duration::from_secs(60),
-        0,
-        b"",
-        false,
-    )));
+    shell
+        .life_for_test()
+        .land(Some(bt_pty::PtySession::fake_exited(
+            Duration::from_secs(60),
+            0,
+            b"",
+            false,
+        )));
     assert!(
-        shell.life.shell_is_live(),
+        shell.shell_life().shell_is_live(),
         "the fixture's own precondition: the shell is live"
     );
 }
@@ -910,11 +912,14 @@ pub(crate) fn ring(tab: &mut TabState, seat: SeatId) {
         .get_mut(&seat)
         .expect("the fixture's seat holds a shell")
         .session
-        .session
-        .feed(b"\x07")
+        .feed_locally(b"\x07")
         .expect("a bell parses");
     assert!(
-        tab.sessions[&seat].session.session.status().bell_latched(),
+        tab.sessions[&seat]
+            .session
+            .terminal_model()
+            .status()
+            .bell_latched(),
         "the fixture's own precondition: the bell really latched"
     );
 }
@@ -930,8 +935,7 @@ pub(crate) fn request_attention(tab: &mut TabState, seat: SeatId, value: &str) {
         .get_mut(&seat)
         .expect("the fixture's seat holds a shell")
         .session
-        .session
-        .feed(bytes.as_bytes())
+        .feed_locally(bytes.as_bytes())
         .expect("the sequence parses");
 }
 
@@ -2630,16 +2634,15 @@ pub(crate) fn cross_solve(seats: &seats::Seats) -> (SeatLayout, Option<seats::Fi
 pub(crate) fn card_restore_fixture() -> TerminalPane {
     install_host_answers();
     let mut leaf = leaf_saying("");
-    leaf.session.session = DualPlaneSession::new(nonzero_u32(10), nonzero_u32(40));
-    leaf.session.grid = GridSize {
+    *leaf.session.terminal_for_test() = DualPlaneSession::new(nonzero_u32(10), nonzero_u32(40));
+    *leaf.session.grid_for_test() = GridSize {
         columns: std::num::NonZeroU16::new(10).unwrap(),
         rows: std::num::NonZeroU16::new(40).unwrap(),
     };
-    leaf.session.conpty_grid = leaf.session.grid;
+    *leaf.session.conpty_grid_for_test() = leaf.session.proposed_grid();
     for number in 1..=100 {
         leaf.session
-            .session
-            .feed(format!("H{number:03}\r\n").as_bytes())
+            .feed_locally(format!("H{number:03}\r\n").as_bytes())
             .unwrap();
     }
     let live = (1..=20)
@@ -2647,21 +2650,24 @@ pub(crate) fn card_restore_fixture() -> TerminalPane {
         .collect::<Vec<_>>()
         .join("\r\n");
     assert!(live.split("\r\n").all(|line| line.len() == 16));
-    leaf.session.session.feed(live.as_bytes()).unwrap();
+    leaf.session.feed_locally(live.as_bytes()).unwrap();
     leaf.view.card_skip = 130;
-    assert_eq!(leaf.session.session.document().entries().len(), 100);
+    assert_eq!(
+        leaf.session.terminal_model().document().entries().len(),
+        100
+    );
     assert_eq!(
         (0..40)
             .filter(|row| leaf
                 .session
-                .session
+                .terminal_model()
                 .live_row(*row)
                 .is_some_and(|row| row.cells.iter().any(|cell| !cell.text.trim().is_empty())))
             .count(),
         40
     );
     assert_eq!(
-        focus_thumb::transcript_tail(&leaf.session.session, 40, 200, 0)
+        focus_thumb::transcript_tail(leaf.session.terminal_model(), 40, 200, 0)
             .0
             .len(),
         140
@@ -2675,7 +2681,8 @@ pub(crate) fn card_restore_fixture() -> TerminalPane {
 /// leaf's number: the draw's own clamp lives in `transcript_tail` and writes
 /// nothing back, so looking at a card is not a way to move it.
 pub(crate) fn card_restore_first(leaf: &TerminalPane) -> String {
-    focus_thumb::transcript_tail(&leaf.session.session, 40, 4, leaf.view.card_skip).0[0].clone()
+    focus_thumb::transcript_tail(leaf.session.terminal_model(), 40, 4, leaf.view.card_skip).0[0]
+        .clone()
 }
 
 pub(crate) fn card_restore_widen(leaf: &mut TerminalPane) {
@@ -2693,7 +2700,7 @@ pub(crate) fn card_restore_widen(leaf: &mut TerminalPane) {
         })
         .unwrap();
     assert_eq!(
-        focus_thumb::transcript_tail(&leaf.session.session, 40, 200, 0)
+        focus_thumb::transcript_tail(leaf.session.terminal_model(), 40, 200, 0)
             .0
             .len(),
         120
@@ -2721,37 +2728,31 @@ pub(crate) fn card_restore_resize(
         })
         .unwrap();
     if stage == LeafOnStage::Behind {
-        let mut pending = false;
-        commit_leaf_resize(
-            &mut leaf.session.session,
-            None,
-            ResizeReanchor {
-                pending: &mut pending,
-                integration: profiles::Integration::None,
-            },
-            ReleaseGrids {
-                local: leaf.session.grid,
-                conpty: leaf.session.conpty_grid,
-                next,
-            },
+        leaf.session.commit_resize_for_test(
+            next,
             PhysicalSize::new(400, 400),
             Instant::now(),
-        )
-        .unwrap();
-        leaf.session.grid = next;
-        leaf.session.conpty_grid = next;
+            false,
+        );
     }
 }
 
 pub(crate) fn card_restore_settle(leaf: &mut TerminalPane) {
-    leaf.session.session.mark_pty_resize_requested_at(
-        nonzero_u32(leaf.session.grid.columns.get()),
-        nonzero_u32(leaf.session.grid.rows.get()),
-        Instant::now(),
-    );
-    let deadline = leaf.session.session.resize_finish_deadline().unwrap();
+    let grid = leaf.session.proposed_grid();
     leaf.session
+        .terminal_for_test()
+        .mark_pty_resize_requested_at(
+            nonzero_u32(grid.columns.get()),
+            nonzero_u32(grid.rows.get()),
+            Instant::now(),
+        );
+    let deadline = leaf
         .session
+        .terminal_model()
+        .resize_finish_deadline()
+        .unwrap();
+    leaf.session
+        .terminal_for_test()
         .finish_resize_if_quiescent(deadline)
         .unwrap();
 }
@@ -2822,7 +2823,7 @@ impl std::ops::DerefMut for ReapedPane {
 
 impl Drop for ReapedPane {
     fn drop(&mut self) {
-        if let Some(pty) = self.0.session.life.pty_mut() {
+        if let Some(pty) = self.0.session.life_for_test().pty_mut() {
             // A drop cannot answer an error, so the reap's result is not read: the shell's
             // folder is what the reap is for. A reader thread that panicked is still re-raised
             // here (`shutdown` joins it), which aborts the test process if this drop runs while
@@ -2865,13 +2866,11 @@ pub(crate) fn leaf_saying(text: &str) -> TerminalPane {
         identity: fixture_session(),
         // And it has no child: nothing was started, so nothing was told a capability.
         child: crate::PaneChild::None,
-        session: ShellSession {
-            life: crate::ShellLife::shellless(),
-            foreground_program_cadence: foreground_program::Cadence::default(),
-            process_folder: crate::pane_folder::ProcessFolderMemo::default(),
+        session: ShellSession::born_with(
+            session,
             // No ConPTY, so no reader thread, so nothing to wake — see the field.
-            wake: None,
-            launch: crate::LaunchFacts {
+            None,
+            crate::LaunchFacts {
                 // A shell-less fixture is not a shell of some other kind: these
                 // panes exist to carry scrollback, and the default profile is what
                 // the pane they stand in for would have been started as.
@@ -2893,32 +2892,10 @@ pub(crate) fn leaf_saying(text: &str) -> TerminalPane {
                 spawn_place: None,
                 born_named: false,
             },
-            session,
-            attention: crate::AttentionAccount {
-                bell_reported: false,
-            },
-            attention_ended: false,
-            grid,
-            conpty_grid: grid,
-            last_finished_command: None,
-            // A fixture's bytes were fed before it was a leaf; whether they marked a
-            // prompt is heard the way the drain hears it, by asking.
-            has_rail: false,
-            pending_pty_resize: None,
-            pending_psreadline_resize_reanchor: false,
-            output_revision: 0,
-            last_seen_revision: 0,
-            // Nothing has been pasted into a fixture.
-            pending_paste: None,
-            paste_hold: None,
             // A fixture is not a restore, so nothing is owed to its prompt.
-            pending_typing: None,
-            // Nothing marked, so nothing told the registry.
-            marks_told: 0,
-            // Nor are its turns any agent's: a fixture is read by the shell's rule until a test
-            // delivers it a hook.
-            turn_account: crate::agent_turns::TurnAccount::default(),
-        },
+            None,
+            grid,
+        ),
         view: TermView {
             projection,
             // A fixture is a new view, so it is at 100 % (ticket 37), at the default face measured
@@ -3203,7 +3180,7 @@ pub(crate) fn admit_fixture_resuming(
             session,
             bt_workbench::session::ChildPurpose::Spawn,
             crate::fresh_child_credentials(),
-            pane.session.launch.program.as_deref().map_or(
+            pane.session.launch_facts().program.as_deref().map_or(
                 bt_workbench::session::ChildProgram::Shell,
                 crate::agent_resume::child_program,
             ),
@@ -3291,7 +3268,7 @@ pub(crate) fn leaf_says(tab: &TabState, seat: SeatId) -> String {
         .get(&seat)
         .unwrap_or_else(|| panic!("no session filed under {seat:?}"))
         .session
-        .session
+        .terminal_model()
         .terminal()
         .visible_text()
         .join("")
@@ -3898,10 +3875,10 @@ pub(crate) fn resolve_focused_pane(
 pub(crate) fn focused_frame(tab: &mut TabState) -> ViewportFrame {
     let leaf = tab.focused_pane_mut().expect("the tab holds a shell");
     leaf.session
-        .session
+        .terminal_model()
         .refresh_projection(&mut leaf.view.projection);
     leaf.session
-        .session
+        .terminal_model()
         .viewport_frame(&mut leaf.view.projection)
         .expect("compose the pane's frame")
 }
@@ -3918,10 +3895,13 @@ pub(crate) fn focused_frame(tab: &mut TabState) -> ViewportFrame {
 /// A shell-less leaf whose paste grammar is `grammar`, after the program printed `printed`.
 pub(crate) fn paste_leaf(grammar: shell_literal::ShellGrammar, printed: &[u8]) -> TerminalPane {
     let mut leaf = leaf_saying("");
-    leaf.session.launch.paste_recipient.encoder.grammar = grammar;
     leaf.session
-        .session
-        .feed(printed)
+        .launch_for_test()
+        .paste_recipient
+        .encoder
+        .grammar = grammar;
+    leaf.session
+        .feed_locally(printed)
         .expect("feed the program's own bytes");
     leaf
 }
@@ -3959,7 +3939,7 @@ pub(crate) fn paste_text_into_on(
 ) -> StagedPaste {
     let recipient = tab.sessions[&target.seat]
         .session
-        .launch
+        .launch_facts()
         .paste_recipient
         .clone();
     let prepared = prepare_clipboard_paste(
@@ -4005,7 +3985,7 @@ pub(crate) fn staged_bytes_sent(
     let leaf = tab.sessions.get_mut(&seat).expect("the seat has a shell");
     let mut sent = Vec::new();
     paste_body(
-        &mut leaf.session.session,
+        leaf.session.terminal_for_test(),
         &mut leaf.view.projection,
         body,
         |bytes| {

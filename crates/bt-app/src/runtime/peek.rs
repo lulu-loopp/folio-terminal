@@ -245,8 +245,8 @@ impl<B: Backend> Runtime<'_, B> {
                 // loudest claim of its fleet, and the schematic says which pane
                 // is making it.
                 let session = tab.sessions.get(&seat.id);
-                let status =
-                    session.map(|TerminalPane { session: leaf, .. }| leaf.session.status());
+                let status = session
+                    .map(|TerminalPane { session: leaf, .. }| leaf.terminal_model().status());
                 // No tween: a tab's arc eases toward a new reading because it
                 // has somewhere to ease *from*, and that memory is per tab. The
                 // peek has no per-leaf memory to ease from and, being a snapshot
@@ -277,7 +277,7 @@ impl<B: Backend> Runtime<'_, B> {
                     // it — the same map every other per-seat fact in this frame
                     // comes from.
                     profile_mark: session.map(|TerminalPane { session: leaf, .. }| {
-                        profiles::identity_mark(&leaf.launch.profile)
+                        profiles::identity_mark(&leaf.launch_facts().profile)
                     }),
                     // The short name, and C28's own two lengths are why. A pane
                     // head has a whole bar and answers "where is this" with the
@@ -2661,7 +2661,7 @@ impl<B: Backend> Runtime<'_, B> {
             .as_ref()?
             .anchor_at(hit.row, hit.column, Bias::Before)
             .ok()??;
-        if !leaf.session.session.peek_admits_at(&anchor) {
+        if !leaf.session.terminal_model().peek_admits_at(&anchor) {
             return None;
         }
         leaf.view
@@ -2670,7 +2670,7 @@ impl<B: Backend> Runtime<'_, B> {
             .map(|reference| PeekSubject::from_path(reference.path.clone()))
             .or_else(|| {
                 leaf.session
-                    .session
+                    .terminal_model()
                     .inline_image_payload_peek_at(&anchor)
                     .map(PeekSubject::from_content_key)
             })

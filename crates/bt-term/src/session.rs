@@ -2651,8 +2651,9 @@ impl DualPlaneSession {
         Ok(())
     }
 
-    /// Protocol replies are returned to the owning app, which is the only PTY writer.
-    pub fn take_pty_writes(&self) -> Vec<Vec<u8>> {
+    /// Protocol replies are returned to the owning app, which is the only PTY writer. Taking them
+    /// is a write ([`TerminalAdapter::take_pty_writes`]), so it needs the session mutably.
+    pub fn take_pty_writes(&mut self) -> Vec<Vec<u8>> {
         self.terminal.take_pty_writes()
     }
 

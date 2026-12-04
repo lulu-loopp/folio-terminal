@@ -546,10 +546,10 @@ impl<B: Backend> Runtime<'_, B> {
                     return Ok(());
                 };
                 let running = leaf
-                    .session
+                    .terminal_model()
                     .command_mark(mark)
                     .is_none_or(bt_term::CommandMark::is_running);
-                let alternate_screen = leaf.session.terminal_modes().alternate_screen;
+                let alternate_screen = leaf.terminal_model().terminal_modes().alternate_screen;
                 match recall_flash(running, alternate_screen) {
                     // The palette is not the rail, so it writes no rail line.
                     RecallFlash::Row => self.jump_to_command_mark(seat, mark).map(|_| ()),
@@ -640,7 +640,7 @@ impl<B: Backend> Runtime<'_, B> {
                     .folder()
                     .map(|cwd| cwd.display().to_string())
                     .or_else(|| {
-                        leaf.launch
+                        leaf.launch_facts()
                             .program
                             .as_ref()
                             .and_then(|path| path.file_name())
@@ -680,7 +680,7 @@ impl<B: Backend> Runtime<'_, B> {
                 let pane = tab
                     .terminal_name(*seat)
                     .unwrap_or_else(|| tab.display_title());
-                for mark in leaf.session.command_marks() {
+                for mark in leaf.terminal_model().command_marks() {
                     // A draft nobody has typed into is not a command that ran.
                     if mark.command_text.is_empty() {
                         continue;

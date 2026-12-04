@@ -52,7 +52,7 @@ fn leaf_selection(tab: &mut TabState, seat: SeatId, columns: u32) -> ViewSelecti
         .expect("the seat under test holds a session");
     let frame = leaf
         .session
-        .session
+        .terminal_model()
         .viewport_frame(&mut leaf.view.projection)
         .expect("a live leaf has a viewport frame");
     ViewSelection {
@@ -75,7 +75,7 @@ fn leaf_selection(tab: &mut TabState, seat: SeatId, columns: u32) -> ViewSelecti
 /// last.
 fn panes_wearing_a_selection(tab: &TabState) -> Vec<SeatId> {
     tab.leaves()
-        .filter(|(_, leaf)| leaf.session.view_selection().is_some())
+        .filter(|(_, leaf)| leaf.terminal_model().view_selection().is_some())
         .map(|(seat, _)| *seat)
         .collect()
 }
@@ -154,13 +154,13 @@ fn a_new_selection_leaves_no_other_pane_of_the_tab_wearing_one() {
         .get_mut(&left)
         .expect("the left seat holds a session")
         .session
-        .session
+        .terminal_for_test()
         .set_view_selection(Some(stale_left));
     tab.sessions
         .get_mut(&right)
         .expect("the right seat holds a session")
         .session
-        .session
+        .terminal_for_test()
         .set_view_selection(Some(stale_right));
     assert_eq!(
         panes_wearing_a_selection(&tab).len(),
@@ -481,16 +481,16 @@ fn a_press_in_any_pane_of_a_split_reaches_that_panes_own_grid() {
 fn the_arrived_members_of_a_merge_are_already_seen() {
     let mut source = cross_tab(1, &["SRCA", "SRCB"]);
     for (_, leaf) in source.leaves_mut() {
-        leaf.output_revision = output_revision(leaf.output_revision, true, false);
-        leaf.session
-            .feed(b"\x07")
+        *leaf.output_revision_for_test() = output_revision(leaf.revision_of_output(), true, false);
+        leaf.feed_locally(b"\x07")
             .expect("a bell latches attention");
-        leaf.last_seen_revision = 0;
+        *leaf.last_seen_revision_for_test() = 0;
         assert_ne!(
-            leaf.output_revision, 0,
+            leaf.revision_of_output(),
+            0,
             "the shell has spoken since it was last seen"
         );
-        assert!(leaf.session.status().bell_latched());
+        assert!(leaf.terminal_model().status().bell_latched());
     }
     let mut target = cross_tab(2, &["TGTA", "TGTB"]);
     let arrived = cross_merge(
@@ -510,11 +510,12 @@ fn the_arrived_members_of_a_merge_are_already_seen() {
     for seat in migrated {
         let leaf = target.sessions.get(&seat).expect("migrated");
         assert_eq!(
-            leaf.session.last_seen_revision, leaf.session.output_revision,
+            leaf.session.last_seen_revision(),
+            leaf.session.revision_of_output(),
             "{seat:?} arrived still claiming to be unread"
         );
         assert!(
-            !leaf.session.session.status().bell_latched(),
+            !leaf.session.terminal_model().status().bell_latched(),
             "{seat:?} arrived still ringing"
         );
     }

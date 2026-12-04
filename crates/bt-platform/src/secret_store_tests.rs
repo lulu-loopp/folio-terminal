@@ -596,6 +596,12 @@ fn the_store_names_its_keychain_and_no_other() {
 
 /// **A keychain that is not there holds nothing**: the account's store for a home with no login
 /// keychain finds no value, lists and clears nothing, and refuses a store by the system's words.
+/// The home is a folder of the test's own, so the answer does not depend on the machine's own
+/// keychains: a hosted CI runner answered an item add naming the missing file with success
+/// (2026-12-04), which is why the store asks whether the file is there before any item call.
+///
+/// MUTATION: hand the missing keychain to `SecItemAdd` (as first built) — on the runner the store
+/// answers `Ok(())`.
 #[cfg(target_os = "macos")]
 #[test]
 fn a_home_without_a_login_keychain_holds_nothing() {

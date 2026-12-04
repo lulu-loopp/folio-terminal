@@ -387,14 +387,14 @@ mod tests {
 
         let typed_and_waiting = shaped(&|shell| {
             shell
-                .session
-                .feed(b"\x1b]133;A\x07PS> \x1b]133;B\x07claude\r\n\x1b]133;C\x07")
+                .feed_locally(b"\x1b]133;A\x07PS> \x1b]133;B\x07claude\r\n\x1b]133;C\x07")
                 .expect("the bytes parse");
             for (seq, step) in [(1, TurnStep::Began), (2, TurnStep::Ended)] {
-                shell.turn_account.hear_turn_step(
+                let marks = shell.terminal_model().command_marks().to_vec();
+                shell.turn_account_for_test().hear_turn_step(
                     step,
                     CLAUDE_CODE,
-                    Child::Shell(shell.session.command_marks()),
+                    Child::Shell(&marks),
                     seq,
                 );
             }
@@ -414,8 +414,8 @@ mod tests {
                 .iter()
                 .find(|vendor| vendor.family == CLAUDE_CODE)
                 .expect("Claude Code is a vendor");
-            shell.turn_account = TurnAccount::born_beside(false);
-            shell.turn_account.hear_turn_step(
+            *shell.turn_account_for_test() = TurnAccount::born_beside(false);
+            shell.turn_account_for_test().hear_turn_step(
                 TurnStep::Began,
                 CLAUDE_CODE,
                 Child::Agent(claude),

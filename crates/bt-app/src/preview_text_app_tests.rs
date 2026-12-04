@@ -117,7 +117,7 @@ fn a_resize_present_owed_to_a_leaf_accepts_the_frame_the_rails_arrival_reproject
     // The restore resizes the window: the pane is re-solved and the present is owed.
     resolve_focused_pane(&mut tab, &metrics, body);
     tab.owe_resize_present();
-    let unreserved = tab.focused().unwrap().grid;
+    let unreserved = tab.focused().unwrap().proposed_grid();
     assert_eq!(unreserved, metrics.grid_for_pixels(body.width, body.height));
     let resized = focused_frame(&mut tab);
     tab.admit_resize_present(&resized)
@@ -126,15 +126,14 @@ fn a_resize_present_owed_to_a_leaf_accepts_the_frame_the_rails_arrival_reproject
     // Before any present lands, the shell's first mark arrives and the pane makes room for the
     // rail through the solve every geometry change takes.
     let leaf = tab.focused_mut().unwrap();
-    leaf.session
-        .feed(RAIL_FAILED_THEN_PROMPT.as_bytes())
+    leaf.feed_locally(RAIL_FAILED_THEN_PROMPT.as_bytes())
         .expect("feed the shell's first prompt");
     assert!(
         leaf.hear_first_mark(),
         "the first mark gives the pane its rail"
     );
     resolve_focused_pane(&mut tab, &metrics, body);
-    let reserved = tab.focused().unwrap().grid;
+    let reserved = tab.focused().unwrap().proposed_grid();
     assert!(
         reserved.columns < unreserved.columns,
         "the fixture's width really loses columns to the rail's reserve"
@@ -166,7 +165,7 @@ fn a_resize_present_owed_to_a_leaf_accepts_the_frame_the_rails_arrival_reproject
     assert!(
         squeezed_body("Runtime", "drain_pty").contains(concat!(
             "self.resize_leaves_to_layout(now,\"reservethecommandrail'sroom\")?;",
-            "ifself.focused().map(|leaf|leaf.grid)!=focused_grid{self.publish_frame(",
+            "ifself.focused().map(|leaf|leaf.proposed_grid())!=focused_grid{self.publish_frame(",
         )),
         "the rail's re-solve publishes a frame of the grid the pane has now"
     );

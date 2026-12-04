@@ -2,11 +2,9 @@
 //! `scripts/dev/bt-app-move-topic.py`. Bodies unchanged.
 
 use crate::PtyTarget;
-use crate::TermViewPorts;
 use crate::runtime::attention::deliver_osc_attention;
 use crate::runtime::clipboard::input_line_needs_a_space_first;
 use crate::runtime::clipboard::offer_pty_input;
-use crate::runtime::clipboard::paste_text;
 use crate::runtime::clipboard::{PasteFrom, PasteRefusal, RefusedKind};
 use crate::runtime::mouse::drain_whole_units;
 use crate::runtime::mouse::link_target_to_ask_about;
@@ -14,11 +12,10 @@ use crate::window_seam::prelude::*;
 use crate::{
     ApplicationChange, AttentionDelivery, CommandFlash, DrainOutcome, Fading, FilesFocusArrival,
     FlashBand, FormulaSwitches, LeafId, LocalImageActivation, MouseRoute, PasteTarget,
-    RailJumpLanding, ReferenceCard, RowHost, Runtime, SelectionDrag, SelectionDragMode,
-    ShellSession, Step, TerminalReference, UserInputKind, apply_stored_terminal_font,
-    attention_trace, born_in_tab, cmdrail, coalesce, create_leaf_session, cubic_bezier,
-    diagnostics, files, hang_watch, input, marks, mouse_trace, presentation_physical_size, quake,
-    scrollback_quota, seats, shell_literal, termscroll,
+    RailJumpLanding, ReferenceCard, RowHost, Runtime, SelectionDrag, SelectionDragMode, Step,
+    TerminalReference, UserInputKind, apply_stored_terminal_font, attention_trace, born_in_tab,
+    cmdrail, coalesce, create_leaf_session, cubic_bezier, files, hang_watch, input, marks,
+    mouse_trace, presentation_physical_size, scrollback_quota, seats, shell_literal, termscroll,
 };
 use crate::{
     ClickIntent, DRAIN_SLICES_PER_TURN, DRAIN_TURN_BUDGET, HyperlinkActivation, LeafSeed, TabState,
@@ -68,9 +65,13 @@ impl<B: Backend> Runtime<'_, B> {
         };
         let Some(anchor) = leaf
             .session
-            .session
+            .terminal_model()
             .command_mark(mark)
-            .and_then(|mark| leaf.session.session.command_mark_anchor(mark.start))
+            .and_then(|mark| {
+                leaf.session
+                    .terminal_model()
+                    .command_mark_anchor(mark.start)
+            })
             .cloned()
         else {
             return Ok(None);
@@ -97,7 +98,7 @@ impl<B: Backend> Runtime<'_, B> {
             let unclamped = leaf
                 .view
                 .projection
-                .scroll_y(leaf.session.session.document())
+                .scroll_y(leaf.session.terminal_model().document())
                 .ok()
                 .flatten();
             RailJumpLanding {
@@ -146,7 +147,7 @@ impl<B: Backend> Runtime<'_, B> {
         let Some(leaf) = self.sessions.get(&seat) else {
             return Ok(());
         };
-        let marks = leaf.session.session.command_marks();
+        let marks = leaf.session.terminal_model().command_marks();
         if marks.is_empty() {
             return Ok(());
         }
@@ -159,7 +160,10 @@ impl<B: Backend> Runtime<'_, B> {
             .scroll_anchor()
             .map(|anchor| anchor.source.clone());
         let at = match &here {
-            Some(anchor) => leaf.session.session.command_mark_at_or_before(anchor),
+            Some(anchor) => leaf
+                .session
+                .terminal_model()
+                .command_mark_at_or_before(anchor),
             None => marks.last().map(|mark| mark.id),
         };
         let index = at.and_then(|id| marks.iter().position(|mark| mark.id == id));
@@ -214,7 +218,7 @@ impl<B: Backend> Runtime<'_, B> {
         let quota = scrollback_quota(lines);
         for tab in &mut self.window.tabs {
             for (_, leaf) in tab.leaves_mut() {
-                leaf.session.set_frozen_quota(quota);
+                leaf.model_set_frozen_quota(quota);
             }
         }
         // The scroll offset is clamped against a projection whose extent has just
@@ -325,7 +329,7 @@ impl<B: Backend> Runtime<'_, B> {
     /// canvas would scroll a document that is not on screen.
     fn terminal_scroll_body(&self, seat: SeatId) -> Option<[f32; 4]> {
         let crate::TerminalPane { session: leaf, .. } = self.sessions.get(&seat)?;
-        if leaf.session.terminal_modes().alternate_screen {
+        if leaf.terminal_model().terminal_modes().alternate_screen {
             return None;
         }
         let scale = self.window.renderer.scale_factor() as f32;
@@ -452,7 +456,11 @@ impl<B: Backend> Runtime<'_, B> {
             .filter_map(|(seat, leaf)| {
                 let situation = termscroll::ThumbSituation {
                     has_history: leaf.view.projection.scroll_extent_subpixels() > 0,
-                    alternate_screen: leaf.session.session.terminal_modes().alternate_screen,
+                    alternate_screen: leaf
+                        .session
+                        .terminal_model()
+                        .terminal_modes()
+                        .alternate_screen,
                     scrolled: leaf.view.projection.is_scrolled(),
                     near: self.terminal_thumb_hover == Some(*seat),
                     held: self
@@ -648,8 +656,8 @@ impl<B: Backend> Runtime<'_, B> {
         let Some(crate::TerminalPane { session: leaf, .. }) = self.sessions.get_mut(&seat) else {
             return Ok(());
         };
-        let transport = leaf.session.pty_transport();
-        leaf.session.reset_program_modes(transport)?;
+        let transport = leaf.terminal_model().pty_transport();
+        leaf.model_reset_program_modes(transport)?;
         self.apply_pointer_cursor();
         self.refresh_chrome();
         self.repaint_pane_change(seat)
@@ -721,7 +729,7 @@ impl<B: Backend> Runtime<'_, B> {
         // the old shell goes on being the one typed into until the new one lands
         // (`Runtime::land_births`), and a birth that fails leaves it as it was. A replacement
         // with no shell to wait for replaces it now.
-        if spawned.session.life.birth().is_some() {
+        if spawned.session.in_birth() {
             if let Some(leaf) = self.sessions.get_mut(&seat) {
                 leaf.await_successor(Box::new(spawned));
             }
@@ -874,7 +882,7 @@ impl<B: Backend> Runtime<'_, B> {
             return Ok(());
         };
         self.mark_session_dirty(Instant::now());
-        if spawned.session.life.birth().is_some() {
+        if spawned.session.in_birth() {
             if let Some(leaf) = self.window.tabs[tab_index].sessions.get_mut(&seat) {
                 leaf.await_successor(Box::new(spawned));
             }
@@ -942,8 +950,8 @@ impl<B: Backend> Runtime<'_, B> {
         let seat = self.window.tabs[active].focused_leaf;
         let insertion = shell_literal::paths_text(
             &[path.to_path_buf()],
-            &leaf.launch.paste_recipient,
-            input_line_needs_a_space_first(&leaf.session),
+            &leaf.launch_facts().paste_recipient,
+            input_line_needs_a_space_first(leaf.terminal_model()),
         );
         // A path refused leaves by the one door every paste refusal leaves by (review N7): its
         // line in `diagnostics.log` beside the notice it always raised.
@@ -978,25 +986,20 @@ impl<B: Backend> Runtime<'_, B> {
         }
 
         let crate::TerminalPane {
-            session:
-                ShellSession {
-                    life,
-                    session,
-                    paste_hold,
-                    ..
-                },
+            session,
             view: crate::TermView { projection, .. },
             ..
         } = self.window.tabs[active].shell_pane_mut();
         // The person's own gesture, so it waits behind a paste the shell is still owed, in order
         // (`clipboard_lane`), as a keystroke does.
-        let target = match paste_hold {
-            Some(hold) => PtyTarget::BehindAPaste(hold),
-            None => PtyTarget::of(life.pty(), life.birth()),
-        };
-        paste_text(session, projection, &text, |bytes| {
-            write_pty_input(target, bytes, "write an inserted files row path to PTY")
-        })?;
+        // The answer is let go, as `write_pty_input` lets it go: a refusal is said by the door.
+        session
+            .paste(
+                projection,
+                crate::PasteBody::Text(&text),
+                "write an inserted files row path to PTY",
+            )
+            .map(drop)?;
         // One user gesture, landing in one named seat — so it answers what that seat was asking
         // (`attention` plan §10.3.2 row 4). The seat is the shell the path went into, which is the
         // tab's own focused leaf and the one `shell_mut` just wrote through.
@@ -1139,14 +1142,14 @@ impl<B: Backend> Runtime<'_, B> {
             |tab| {
                 for (_, leaf) in tab.leaves_mut() {
                     hang_watch::during(hang_watch::Station::DrainBegin, || {
-                        leaf.session.begin_feed_turn()
+                        leaf.model_begin_feed_turn()
                     });
                 }
             },
             |tab| {
                 hang_watch::during(hang_watch::Station::DrainSettle, || {
                     for (_, leaf) in tab.leaves_mut() {
-                        leaf.session.end_feed_turn();
+                        leaf.model_end_feed_turn();
                     }
                 });
             },
@@ -1318,10 +1321,10 @@ impl<B: Backend> Runtime<'_, B> {
         // frame of a grid the pane no longer has, and the resize present gate reads the pane's
         // grid as it stands: left in the slot for the drain's coalescing wait below, it is the
         // frame a redraw would take and the gate would refuse.
-        let focused_grid = self.focused().map(|leaf| leaf.grid);
+        let focused_grid = self.focused().map(|leaf| leaf.proposed_grid());
         if rail_began {
             self.resize_leaves_to_layout(now, "reserve the command rail's room")?;
-            if self.focused().map(|leaf| leaf.grid) != focused_grid {
+            if self.focused().map(|leaf| leaf.proposed_grid()) != focused_grid {
                 self.publish_frame(FrameTrigger {
                     occurred_at: now,
                     source: FrameSource::Expose,
@@ -1461,7 +1464,7 @@ impl<B: Backend> Runtime<'_, B> {
         self.sessions
             .values()
             .fold(0u64, |sum, crate::TerminalPane { session: leaf, .. }| {
-                sum.wrapping_add(leaf.session.command_marks_revision())
+                sum.wrapping_add(leaf.terminal_model().command_marks_revision())
             })
     }
 
@@ -1896,7 +1899,11 @@ impl<B: Backend> Runtime<'_, B> {
             // pane whose widest line fits across it has nothing to be a picture
             // of, exactly as a pane with no scrollback has nothing above it.
             has_history: leaf.view.projection.horizontal().max_x_origin().0 > 0,
-            alternate_screen: leaf.session.session.terminal_modes().alternate_screen,
+            alternate_screen: leaf
+                .session
+                .terminal_model()
+                .terminal_modes()
+                .alternate_screen,
             scrolled: leaf.view.projection.horizontal().is_scrolled(),
             near: self.terminal_column_hover == Some(seat),
             held: self
@@ -1923,7 +1930,7 @@ impl<B: Backend> Runtime<'_, B> {
             return;
         };
         if let Some(crate::TerminalPane { session: leaf, .. }) = self.sessions.get_mut(&seat) {
-            leaf.session.re_ask_about_link_target(path);
+            leaf.model_re_ask_about_link_target(path);
         }
     }
 
@@ -1987,7 +1994,7 @@ impl<B: Backend> Runtime<'_, B> {
         if let Some(crate::TerminalPane { session: leaf, .. }) =
             self.window.tabs[active].sessions.get_mut(&seat)
         {
-            leaf.session.note_user_input();
+            leaf.model_note_user_input();
         }
     }
 
@@ -2027,9 +2034,9 @@ impl<B: Backend> Runtime<'_, B> {
             return false;
         }
         let leaf = self.shell_pane_mut();
-        let changed = leaf.session.session.view_selection().is_some()
+        let changed = leaf.session.terminal_model().view_selection().is_some()
             || leaf.view.projection.is_scrolled()
-            || leaf.session.session.port_release_presentation_hold();
+            || leaf.session.model_port_release_presentation_hold();
         self.clear_selection();
         self.shell_pane_mut().view.projection.scroll_to_bottom();
         changed
@@ -2107,7 +2114,7 @@ pub(crate) fn output_revision(
 /// The background and the ink are read from the *painted* canvas rather than off
 /// the scheme, because a `BT_BG` override moves the glass without moving the
 /// settings, and what a program asks about is the glass.
-fn terminal_palette_in_force() -> TerminalPalette {
+pub(crate) fn terminal_palette_in_force() -> TerminalPalette {
     terminal_palette(scheme_in_force(), background_rgb(), foreground_rgb())
 }
 
@@ -2146,284 +2153,6 @@ pub(crate) fn synchronized_update_committed(
     session: &bt_term::DualPlaneSession,
 ) -> bool {
     session.synchronized_update_commits() != before
-}
-
-/// Drain one shell's pipe into its own screen.
-///
-/// "Name" and not "title", and the difference was a live bug. This used to watch
-/// `window_title` alone, which is one of the two things [`crate::resolve_title`] reads
-/// off a shell; the other is the folder it reported over OSC 7, and that is the
-/// layer that names most tabs most of the time. A `cd` therefore moved a tab's
-/// name without marking the chrome for redrawing, and the strip went on showing
-/// the previous folder until some unrelated event — a click, a resize, a tab
-/// switch — repainted it. Measured on a Command Prompt pane: `cd` into
-/// `C:\Program Files` left the tab reading `BetterTerminal` while the prompt one
-/// line below it read `C:\Program Files>`, and it stayed that way indefinitely.
-///
-/// It was invisible while `window_title` was the layer that named things, and
-/// every profile has it: a PowerShell tab is folder-named too. What made it
-/// surface now is Command Prompt, whose only report *is* the folder.
-///
-/// `holds_the_keyboard` is [`seat_holds_the_keyboard`] already answered for this
-/// pane — the four bits are the window's and the tab's, and a leaf can supply
-/// none of them about itself.
-pub(crate) fn drain_leaf_pty(
-    leaf: &mut ShellSession,
-    holds_the_keyboard: bool,
-) -> Result<DrainOutcome> {
-    if leaf.life.pty().is_none() {
-        return Ok(DrainOutcome::default());
-    }
-    let name_before = leaf.name_evidence();
-    // Told on every turn rather than at each of the half-dozen places a theme,
-    // a scheme or a scheme *file* can change, because a list of those places is
-    // a list somebody has to remember to extend. The call is a comparison and a
-    // nineteen-colour copy; it queues bytes only when the canvas actually moved
-    // and only for a pane that asked to hear about it (DEC 2031).
-    hang_watch::during(hang_watch::Station::DrainPalette, || {
-        leaf.session.set_color_palette(terminal_palette_in_force())
-    });
-    let mut changed = false;
-    // **One slice, and then back to the caller that is holding the clock.**
-    //
-    // This was `loop { read; if empty { break } ; feed }`, and the exit it named
-    // is one a busy pane never reaches. The read is
-    // [`bt_pty::OutputRing::try_pop`] over a one-MiB ring that a *reader thread*
-    // refills while this runs, so "the ring is empty" is a question about one
-    // instant, and while the child prints at least as fast as `feed_at` absorbs
-    // it that instant never arrives. Measured on 2026-08-24, release build, one
-    // pane running `for(;;){ [Console]::Out.WriteLine('x'*4000) }` and nothing
-    // else — no second pane, no page, nobody touching the frame: the window
-    // stopped answering **two seconds** after launch and never answered again,
-    // one core burned flat, ~35 MB/s of memory on top, `IsHungAppWindow` true
-    // and the window thread `Running` — not blocked on anything, simply never
-    // returning. That is the whole of the "drag it bigger and the program dies"
-    // report: hosting a page takes a frame from 26 ms to 50 ms, so a pane that
-    // stays just ahead of the terminal at rest falls behind while the frame is
-    // being dragged, and once it is behind the loop stops terminating.
-    //
-    // The budget is not a number invented here. [`bt_pty::TERM_READ_QUANTUM`] is
-    // *already* "the serialized Term actor quantum" of `DESIGN.md` §1.3 — the
-    // unit of output one turn is meant to carry — and `try_pop` already takes at
-    // most one of them. So the fix is to stop asking for a second one on the
-    // same turn, and to say out loud that more is owed.
-    //
-    // Nothing is dropped and nothing waits on a clock: the leftover is answered
-    // on the very next turn, which [`Runtime::drain_pty`] guarantees by raising
-    // the wake. A pane that outruns the window is throttled by the ring and the
-    // pipe behind it, which is what backpressure is for and what the ring was
-    // built to do.
-    //
-    // **What T-DRAIN-BURST changed is the size of the ask, and nothing else in
-    // this function.** A quantum bounds a turn in *bytes*, and the owner's
-    // diagnostics log says what that is worth: holds of 4386, 2791, 1862 and
-    // 3112 ms charged to `drain_pty`, page faults near zero beside them, while
-    // a pane printed a build log. A number of bytes is not a length of time,
-    // because the time a quantum costs is the time its *lines* cost — see
-    // [`DRAIN_TURN_BUDGET`] for the account. So the read is a
-    // [`bt_pty::TERM_READ_SLICE`] now, and the quantum is spent a slice at a
-    // time by [`Runtime::drain_pty`], which looks at the clock in between. One
-    // read per call is unchanged and load-bearing: the caller cannot stop a call
-    // it is already inside, so the loop that repeats this one lives up there,
-    // where the deadline is.
-    let slice = hang_watch::during(hang_watch::Station::DrainRingRead, || {
-        leaf.life
-            .pty()
-            .expect("PTY mode checked above")
-            .read_output_slice()
-    });
-    let bytes = slice.bytes;
-    hang_watch::counters(bytes.len(), 0, 0);
-    // **Was this pane's picture under the program's own control across this slice?**
-    //
-    // A *counter* and not the deadline, and the difference was a defect: a 1,024-byte capped read
-    // holding `BSU … ESU` whole opens and commits a block inside one feed, so the deadline is
-    // `None` on both sides of it and a completed frame would have waited three milliseconds for
-    // nothing. What is compared is how many updates this pane has committed — a question that
-    // cannot fall between two samples. [`crate::coalesce`] declines to wait on either answer.
-    let sync_commits_before = leaf.session.synchronized_update_commits();
-    if !bytes.is_empty() {
-        debug_assert!(bytes.len() <= bt_pty::TERM_READ_SLICE.get());
-        // The drain brackets all of its slices with begin/end_feed_turn, so a
-        // repaint's proven records stay protected until the whole turn settles.
-        hang_watch::during(hang_watch::Station::DrainFeed, || {
-            leaf.session
-                .feed_at(&bytes, Instant::now())
-                .context("apply PTY output")
-        })?;
-        hang_watch::during(hang_watch::Station::DrainReplies, || -> Result<()> {
-            for reply in hang_watch::during(hang_watch::Station::DrainChannel, || {
-                leaf.session.take_pty_writes()
-            }) {
-                write_pty_input(
-                    leaf.input_target(),
-                    &reply,
-                    "return terminal protocol reply to PTY",
-                )?;
-            }
-            Ok(())
-        })?;
-        changed = true;
-    }
-    // Asked of the ring itself rather than guessed from the chunk's length: a
-    // pop that happened to return exactly one quantum may have emptied it, and a
-    // pop that returned less may already have been overtaken by the reader.
-    let pending = hang_watch::during(hang_watch::Station::DrainRingStats, || {
-        leaf.life
-            .pty()
-            .expect("PTY mode checked above")
-            .ring_stats()
-            .current_bytes
-            > 0
-    });
-    // **Where the keyboard is, told to whoever subscribed to hear it** (DEC
-    // 1004; attention plan slice A0.5). Told on every turn for the palette's
-    // reason one screen up — the answer is four facts a window can move in a
-    // dozen places — and the call is a comparison that queues bytes only when
-    // the answer actually changed and only for a pane that asked.
-    //
-    // **After the feed and not beside the palette**, because the bit it consults
-    // is written by the bytes just fed: ConPTY sends `\e[?1004h` ahead of the
-    // first program, so a pane subscribes on the very turn it is born, and a
-    // reconciliation that ran before the feed would owe that pane its opening
-    // report until something else happened to wake the loop.
-    hang_watch::during(hang_watch::Station::DrainKeyboardFocus, || {
-        leaf.report_keyboard_focus(holds_the_keyboard)
-    });
-    // A canvas notification, a focus report, and any colour answer queued behind
-    // them, are owed to a child that has said nothing — so the reply channel is
-    // drained once more outside the read above, which only feeds when the child
-    // speaks.
-    hang_watch::during(hang_watch::Station::DrainReplies, || -> Result<()> {
-        for reply in hang_watch::during(hang_watch::Station::DrainChannel, || {
-            leaf.session.take_pty_writes()
-        }) {
-            write_pty_input(
-                leaf.input_target(),
-                &reply,
-                "return terminal protocol reply to PTY",
-            )?;
-        }
-        Ok(())
-    })?;
-    // The one place a shell is heard to speak. Every leaf of every tab passes
-    // through here on every turn of the loop, which is what lets a pane nobody
-    // is watching keep an honest account of itself — the frame path cannot, and
-    // never could: it runs for the focused pane of the tab on screen and for
-    // nothing else.
-    let outcome_parent = hang_watch::enter(hang_watch::Station::DrainMarks);
-    let outcome = (|| {
-        leaf.output_revision = output_revision(
-            leaf.output_revision,
-            changed,
-            leaf.session.resize_finish_deadline().is_some(),
-        );
-        // **And the one line a restored pane is owed, typed at the moment there is a
-        // prompt to type it at** (§7.54e ④ and ⑤).
-        //
-        // Here for the reason the command ledger below is here: this is the one place
-        // every leaf of every tab passes through on every turn, so a pane nobody is
-        // looking at is served too — and the fact this waits on is read off that very
-        // ledger. **An open mark with nothing executed is a shell reading a line**
-        // (`OSC 133;B` seen, no `C`), which is precisely "there is a prompt and the
-        // cursor is on it"; writing before that would put the command inside a login
-        // banner, or hand it to a shell still sourcing its profile.
-        //
-        // Taken rather than read, so one prompt receives it once.
-        if leaf
-            .session
-            .command_marks()
-            .last()
-            .is_some_and(|mark| mark.executed.is_none() && mark.finished.is_none())
-            && let Some((command, submit)) = leaf.take_typing()
-        {
-            let bytes = quake::typed_into_a_prompt(&command, submit);
-            if !bytes.is_empty() {
-                write_pty_input(
-                    leaf.input_target(),
-                    &bytes,
-                    "type a restored command at the prompt",
-                )?;
-            }
-        }
-        // **A command ending is heard here or nowhere.** The ledger is the shell's
-        // own account of itself (`OSC 133;D`), and this is the one place every leaf's
-        // bytes pass through — so a `git commit` finished in a pane behind a Git page
-        // is noticed whether or not that pane is the focused one.
-        let finished = leaf
-            .session
-            .command_marks()
-            .iter()
-            .rev()
-            .find(|mark| mark.finished.is_some())
-            .map(|mark| mark.id);
-        let ended = finished > leaf.last_finished_command;
-        if ended {
-            leaf.last_finished_command = finished;
-        }
-        // **And the first mark is heard here too**, for the same reason: it is
-        // what gives this pane a rail, and a pane behind another tab earns one at
-        // its first prompt exactly as the pane on screen does.
-        let rail_began = leaf.hear_first_mark();
-        let name_after = leaf.name_evidence();
-        // **A keyboard flag a program asked for and Folio does not honour** is written to the
-        // log the first time this session sees it (T-KEYBOARD-PROTOCOL, design note §3) — here,
-        // because every leaf's bytes pass through here, the pane on screen or not.
-        for line in leaf.session.take_keyboard_protocol_notes() {
-            diagnostics::note(&line);
-        }
-        // **A pane whose PSReadLine is not Folio's after its profile ran** says so once, in the
-        // log and nowhere else (T-INTEGRATION-INJECT-2-BUILD round 2), on the same road.
-        for line in leaf.session.take_line_editor_notes() {
-            diagnostics::note(&line);
-        }
-        Ok(DrainOutcome {
-            // Taken here because this is the one place every leaf of every tab
-            // passes through on every turn, which is the same sentence
-            // `output_revision` and the command ledger above are written under: a
-            // pane nobody is watching is exactly the pane whose notification matters.
-            // The seat is filled in by `drain_tab_pty`, which is the level that knows
-            // it.
-            notifications: leaf
-                .session
-                .take_notifications()
-                .into_iter()
-                .map(|notification| (SeatId(0), notification))
-                .collect(),
-            command_ends: leaf
-                .session
-                .working_directory()
-                .filter(|_| ended)
-                .map(Path::to_path_buf)
-                .into_iter()
-                .collect(),
-            arrived: changed,
-            pending,
-            // **Bytes arrived and the transport did not say there was more**, folded here because a
-            // slice's read boundary is visible nowhere else — see [`crate::coalesce`]. A pane whose
-            // slice ended on a whole capped read is a pane a millisecond ahead of the rest of a
-            // burst; a pane whose slice ended anywhere else has nothing to wait for, and says so.
-            arrived_uncapped: changed && !slice.ends_capped,
-            bytes: bytes.len(),
-            // **The program named its own frame's end during this turn.** That frame is complete and
-            // must not be made to wait behind a timer — however far inside one read the naming fell.
-            sync_bracket_closed: synchronized_update_committed(sync_commits_before, &leaf.session),
-            // **A block is open on this pane.** Asked of every pane and not only the one the frame
-            // path composes: a sibling holding a block open is a sibling whose bytes the parser is
-            // withholding, and a window that waited on its account would be waiting for a program
-            // that has already said where its frame ends.
-            sync_open: leaf.session.synchronized_update_deadline().is_some(),
-            // A leaf cannot know whether it is the one the frame path will compose;
-            // that is a fact about the tab, and [`drain_tab_pty`] is where it is
-            // known and where this is filled in.
-            arrived_off_focus: false,
-            renamed: name_after != name_before,
-            moved: name_after.1 != name_before.1,
-            rail_began,
-        })
-    })();
-    hang_watch::at(outcome_parent);
-    outcome
 }
 
 /// **Whether one seat's shell is, right now, the true owner of the keyboard** —
@@ -2499,7 +2228,7 @@ pub(crate) fn apply_leaf_metrics(
     leaf.view.metrics = metrics;
     leaf.session.propose_cell(metrics);
     leaf.session
-        .session
+        .terminal_model()
         .refresh_projection(&mut leaf.view.projection);
     true
 }
@@ -2837,7 +2566,7 @@ fn drain_tab_pty(
                 owner_is_a_shell,
             );
             let pane_parent = hang_watch::enter_pane(hang_watch::Station::DrainPane, seat.0);
-            let result = drain_leaf_pty(leaf, holds_the_keyboard);
+            let result = leaf.drain_shell_output(holds_the_keyboard);
             hang_watch::counters(0, 0, 1);
             hang_watch::at(pane_parent);
             let mut leaf_outcome = result?;
@@ -2878,12 +2607,11 @@ pub(crate) fn tell_the_registry(
             continue;
         };
         let incarnation = *incarnation;
-        let revision = pane.session.session.command_marks_revision();
-        if revision == pane.session.marks_told {
+        if pane.session.marks_moved().is_none() {
             continue;
         }
-        pane.session.marks_told = revision;
-        let marks = crate::agent_resume::observed_marks(pane.session.session.command_marks());
+        let marks =
+            crate::agent_resume::observed_marks(pane.session.terminal_model().command_marks());
         let heard = registry.observe_commands(pane.identity, incarnation, &marks);
         recorded |= heard.record_changed;
         released.extend(crate::heard_arrivals(
@@ -2949,7 +2677,5 @@ pub(in crate::runtime) fn take_the_seat(
         );
         let _ = registry.take_effect(replaced.identity, incarnation);
     }
-    if let Some(pty) = replaced.session.life.retire() {
-        bt_pty::retire_session(pty);
-    }
+    replaced.session.retire_shell();
 }

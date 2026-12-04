@@ -634,6 +634,7 @@ hold or look up the same fact.
 | **A3b** | `App` holds the registry and `boot`; `TerminalPane` holds a `SessionId` and its reservation; the construction purposes (§2.4) and the launch/view split (§2.1); every road reserves, commits, aborts and reports exits (§2.3); **the attention capability is minted by `reserve_child`, injected from the reservation, held only in the registry and looked up only through `by_attention` — `AttentionAccount::capability` and `mint_capability`'s call in `create_leaf_session` go**; parked lines; the fallback seam in `bt-pty` (§2.4); `next_incarnation` and `ShellSession::incarnation` deleted, and `PasteTarget`, the formula menu's origin and `foreground_program`'s request name `{session, incarnation}` | the registry: `session`, `incarnation`, the attention capability |
 | **A3c** | `AgentAccount` moves whole into the registry's run state (§2.7) with `agent_epoch` numbering, the conversation log (replacing `open_starts`), the held lines and the pending effect; the eight ingress adapters (§2.6) call its transitions, and every writer in §2.7's table is replaced in this commit; `handing_back` becomes the `HandBack` reservation; the evidence: the shell integration's command number (`FOLIO_COMMAND` and the `OSC 133;C` option), `bt_platform::system_ticks()`, the hook verb's `command` and `sent` keys, and the running command's mark on `bt_term::session::TerminalNotification`; the layout writer composes `AgentRecordV1` from the registry | the registry: `agent_epoch`, `vendor_session` and the rest of the run state |
 | **A3d** | `TermLeafV1.session`, schema 18, the migration step and degradation (§2.7); restore through `Registry::restore` with tombstones (§2.5) | the registry supplies; `SessionStore` stays the transaction owner |
+| **A15** (bounded, 0.5.0) | `ShellSession` moves into `bt-app`'s `session_domain` with every field private: the PTY drain (`drain_leaf_pty` → `ShellSession::drain_shell_output`), the births (`await_shell`, `finish_leaf_birth`'s session half → `ShellSession::finish_birth`, `place_leaf` → `ShellSession::place_born_shell`), the exit probe (`ShellSession::probe_exit` over `PtySession::try_wait`), the life's edges and retirement through `retire_session`, the owed resize (`apply_owed_shell_resize` → `ShellSession::apply_owed_resize`, door `PtyResize`), the foreground answer and cadence, the paste and the hold, and every `DualPlaneSession` write become its methods; the roads stay the window's and call them. No input queue (C2 lands with `pane_send`, 0.5.1); no windowless host (0.6) | one semantic owner of the mechanics, on the window thread: the façade |
 | **A4** | `Site { session, incarnation }`; the attention ledger and its `WaitClock` leave `AttentionAccount` for the incarnation's record, and every strong wait and deadline gains its owner (§2.9), each clear and expiry filtered by it; every reader and mutator moves in the same commit — `deliver_attention` (`main.rs:23514`), `attention_delivery` (`:23472`), `settle_attention`, `deliver_osc_attention`, `answer_attention_in` (`runtime/attention.rs:1365`, `:1554`, `:1731`), `expire_leaf_attention` (`:1500`), the transfer's place surrender (`main.rs:47746`), and the readers in `runtime/frame.rs` and `runtime/palette.rs` (on `20e522be8`: 8 sites in `main.rs`, 7 in `runtime/attention.rs`, one each in the other two; the census is the authority). `Places` stays the window's. `bt-workbench` drops `bt-layout`; trace lines name `{session, incarnation}`, with the `boot=` line | the registry's record: the ledger |
 
 The first revision's A4b (`vendor_session` alone) is folded into A3c: a partial
@@ -648,7 +649,7 @@ the asker on the card; A15 moves the mechanics.
 | I1 a move keeps identity | `bt-app` · `a_moved_pane_keeps_its_session_its_incarnation_and_its_capability` (`transfer_tab`, `pane_into_new_tab`, `move_seat_content`; an attention line from the moved pane reaches it in its new place) | A3b; T2 extends it to the tool credential |
 | I2 a replacement invalidates capabilities | `bt-workbench` · `a_committed_child_refuses_the_previous_credentials`; `bt-app` · `a_restarted_shell_answers_nothing_to_its_predecessors_capability` (restart, hand-back, fallback) | A3a, A3b; T2 |
 | I3 a pending card cannot authorise a replacement | `bt-app` · `a_card_pending_across_a_restart_authorises_nothing` | V6a, C5 (tickets 15, 22), on A3b's commit |
-| I4 an agent's exit ends its run's access, the shell lives on | `bt-workbench` · `an_ended_run_resolves_to_no_agent_and_the_incarnation_stands`; `bt-app` · `after_an_agents_end_its_bound_connection_is_refused_and_the_shells_capability_still_answers` | A3c; C6 and MC1 (tickets 19, 23) |
+| I4 an agent's exit ends its run's access, the shell lives on | `bt-workbench` · `an_ended_run_resolves_to_no_agent_and_the_incarnation_stands`; `bt-app` · `after_an_agents_end_its_bound_connection_is_refused_and_the_shells_capability_still_answers`, and through the session façade `an_agents_exit_ends_its_runs_access_and_the_facade_keeps_the_shell` | A3c; A15; C6 and MC1 (tickets 19, 23) |
 
 **Acceptance cases the registry's tests carry** (A3a's pure tests unless marked
 `bt-app`; each states what is refused, not only what passes):
@@ -738,7 +739,9 @@ does not prove an old path is gone, so the A3b brief lists the deleted items.
 ## 6. Ledger rows, and the documents that change at implementation
 
 - **D-1**: **narrowed** by A3 and A4 — the five C1 facts leave the window; the
-  mechanics remain until A15.
+  mechanics remain until A15. **Narrowed again by A15** (bounded): the mechanics
+  have one owner, the session façade (`ShellSession` in `session_domain`), still on
+  the window thread; the backend stays 0.6.
 - **D-54**: **narrowed** — the registry issues the class's epochs (reservations,
   incarnations, runs). Fact 14 (`LeafWake`) is untouched (`LeafWake::rebind`
   works; the wake moves with A15). Fact 20 (WebView2) is accounted in §3.6 and
@@ -1019,6 +1022,43 @@ does not prove an old path is gone, so the A3b brief lists the deleted items.
     file's until something else changed. A pane reminted as it was built is
     therefore in the assembled document at once, and the store owes a write
     exactly when that document differs from the one it holds.
+58. Decided by A15: the façade is `ShellSession` itself, moved into its own
+    module (`bt-app`'s `session_domain`, the remote-seam note's SD) with every
+    field private there, rather than a new type wrapping it: the census has named
+    the record `ShellSession` since O-5a, its facts and pins carry over, and field
+    privacy makes the compiler the first guard of the one writer. The census's
+    `the_session_facade_is_the_only_writer_of_its_mechanics` is the second: every
+    write and lend of a `ShellSession` or `LaunchFacts` fact is a façade method.
+59. Decided by A15: the façade holds no view binding and no identity. `identity`
+    and `child` stay on `TerminalPane`: the session is the registry's, the child
+    the registry's answer the pane holds (A3b), and the view side binds a seat to
+    the session (§1). A façade call that acts for one incarnation is handed the
+    child the pane shows and refuses any other
+    (`ShellSession::apply_foreground_answer`), so the check is the façade's.
+60. Decided by A15: the roads that decide when — the reaper, the landings, the
+    close roads, the frame's decoration pass, the foreground request door
+    (`foreground_program::request`, whose name `window_waits.tsv` and the
+    completions ledger keep) — stay the window's and are its adapter; each
+    edge they take is a façade method, and the façade reaches the platform only
+    through the doors that existed (`PtyResize`, row 19's rings,
+    `PtySession::try_wait`, `retire_session`). No door was added.
+61. Decided by A15: a read is lent, a write is named. The façade lends for reading
+    only the parts that cannot write through a shared reference (`terminal_model()`,
+    `launch_facts()`, the grids, the attention account); a `&mut` to a part is lent
+    only to tests (`*_for_test`), and a helper that needs the terminal mutably
+    (`commit_leaf_resize`, `paste_body`, `dispatch_pending_math_tasks`) is called by
+    the façade with its own field. **Fix round (Codex review 2026-12-04):** the
+    shell's life, the pseudoconsole, a birth's typed bytes, the paste hold, an input
+    target and the wake all write through `&self` (`PtySession::resize`,
+    `read_output_slice`, `PaneBirth::hold`, `PasteHold::hold`, `LeafWake::rebind`), so
+    none is lent, not even shared: the product reads them through observations
+    (`has_shell`, `in_birth`, `birth_reading`, `holds_a_paste`, …) and acts through
+    named operations (`offer_input`, `write_person_input`, `deliver_birth_input`,
+    `clear_shell_host_buffer`, `rebind_wake`, …), in the order and with the admission
+    the runtime's own calls had. A part moved off the pane (`take_shell_birth`,
+    `take_paste_hold`) is the taker's until it is given back. `bt-source` holds both:
+    no product façade method returns such a part by reference, and every `&self`
+    write of one is reached only from the façade.
 
 ## 8. Architecture impact
 

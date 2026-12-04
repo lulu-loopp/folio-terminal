@@ -273,7 +273,7 @@ fn a_second_multi_line_paste_replaces_the_pending_one() {
             .get_mut(seat)
             .unwrap()
             .session
-            .launch
+            .launch_for_test()
             .paste_recipient
             .encoder
             .grammar = shell_literal::ShellGrammar::Cmd;
@@ -296,7 +296,7 @@ fn a_second_multi_line_paste_replaces_the_pending_one() {
     let held: Vec<SeatId> = tab
         .sessions
         .iter()
-        .filter(|(_, leaf)| leaf.session.pending_paste.is_some())
+        .filter(|(_, leaf)| leaf.session.pending_paste().is_some())
         .map(|(seat, _)| *seat)
         .collect();
     assert_eq!(held, vec![seats[1]], "one question, the newest");

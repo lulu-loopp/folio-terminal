@@ -143,8 +143,7 @@ fn no_page_but_the_owner_hears_the_wheel_under_a_capture() {
             .get_mut(&seat)
             .expect("the shell")
             .session
-            .session
-            .feed(text.as_bytes())
+            .feed_locally(text.as_bytes())
             .expect("the shell prints");
         runtime
             .publish_frame(bt_render::FrameTrigger {
@@ -514,8 +513,7 @@ fn a_shell_with_history(
         .get_mut(&seat)
         .expect("the shell")
         .session
-        .session
-        .feed(text.as_bytes())
+        .feed_locally(text.as_bytes())
         .expect("the shell prints");
     runtime
         .publish_frame(bt_render::FrameTrigger {

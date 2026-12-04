@@ -1611,7 +1611,9 @@ impl<B: Backend> Runtime<'_, B> {
             has_selection: self
                 .sessions
                 .get(&seat)
-                .and_then(|TerminalPane { session: leaf, .. }| leaf.session.selection_text())
+                .and_then(|TerminalPane { session: leaf, .. }| {
+                    leaf.terminal_model().selection_text()
+                })
                 .is_some_and(|text| !text.is_empty()),
             // A successor in birth beside this pane's shell (`TerminalPane::successor`).
             restart_in_flight: self
@@ -1733,7 +1735,7 @@ impl<B: Backend> Runtime<'_, B> {
             self.sessions
                 .get(&seat)
                 .and_then(|TerminalPane { session: leaf, .. }| {
-                    profiles::position_of(&leaf.launch.profile)
+                    profiles::position_of(&leaf.launch_facts().profile)
                 });
         let programs = &self.app.profile_programs;
         let (gpu, renderer) = (&mut self.app.gpu, &mut self.window.renderer);
