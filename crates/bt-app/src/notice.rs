@@ -277,12 +277,18 @@ pub fn wrap_record(
     wrapped
 }
 
-/// **The record panel laid out under `bar`**, inside `body` (the pane's body below the strip):
-/// `page` of `wrapped` ([`wrap_record`]'s lines), at most [`RECORD_PAGE_LINES`] of them and as
-/// many as the body has room for, and a foot holding the pager when there is more than one page
-/// and `spill` — the answers the strip had no room for, with their measured widths — flowed in
-/// rows the panel's width. `page` past the last is the last. `None` when the body has no room for
-/// one line and the foot.
+/// **The record panel laid out under `bar`**, from the top of `body` (the pane's body below the
+/// strip): `page` of `wrapped` ([`wrap_record`]'s lines), at most [`RECORD_PAGE_LINES`] of them
+/// and as many as the body has room for, and a foot flowed in rows the panel's width — the pager
+/// first when there is more than one page, then `spill`, the answers the strip had no room for,
+/// with their measured widths. `page` past the last is the last. `None` only when there is
+/// nothing to show.
+///
+/// **The panel always opens** (Codex second pass, 2026-12-04): a body too short for the padded
+/// panel loses the padding first, and a page is never less than one line. A body shorter than
+/// one line and the foot's rows — a pane squeezed to a sliver — gets that much all the same: the
+/// panel hangs past the body's foot over what is below, as a menu does, so the `⌄` always shows
+/// the record and the answers the row dropped.
 #[must_use]
 pub fn lay_out_record(
     bar: &NoticeBar,
@@ -292,62 +298,55 @@ pub fn lay_out_record(
     spill: &[(NoticeVerb, f32)],
     scale: f32,
 ) -> Option<NoticeRecord> {
+    let total = wrapped.len();
+    if total == 0 && spill.is_empty() {
+        return None;
+    }
     let line = (RECORD_LINE_LOGICAL_PX * scale).round().max(1.0);
     let foot_row = (RECORD_FOOT_ROW_LOGICAL_PX * scale).round().max(1.0);
     let pad_y = (RECORD_PAD_Y_LOGICAL_PX * scale).round();
     let pad_x = (PADDING_LEFT_LOGICAL_PX * scale).round();
     let gap = gap_px(scale);
     let inner = [bar.frame[0] + pad_x, bar.frame[2] - pad_x];
+    let tool = (CLOSE_BOX_LOGICAL_PX * scale).round();
+    let label = (RECORD_PAGE_LABEL_LOGICAL_PX * scale).round();
+    let answers: Vec<(NoticeVerb, f32)> = spill
+        .iter()
+        .map(|(verb, width)| (*verb, verb_box_width(*width, scale)))
+        .collect();
+    let height = body[3] - body[1];
 
-    // The answers first, because the rows they need are known from the width alone.
-    let mut spill_rows: Vec<Vec<(NoticeVerb, f32)>> = Vec::new();
-    let mut row_width = 0.0;
-    for (verb, width) in spill {
-        let box_width = verb_box_width(*width, scale);
-        let wanted = if row_width > 0.0 {
-            gap + box_width
-        } else {
-            box_width
-        };
-        match spill_rows.last_mut() {
-            Some(row) if row_width + wanted <= inner[1] - inner[0] => {
-                row.push((*verb, box_width));
-                row_width += wanted;
-            }
-            _ => {
-                spill_rows.push(vec![(*verb, box_width)]);
-                row_width = box_width;
-            }
-        }
-    }
-    let room = body[3] - body[1] - 2.0 * pad_y - foot_row * spill_rows.len() as f32;
-    if room < 0.0 {
-        return None;
-    }
-    let fit = ((room / line).floor().max(0.0) as usize).min(RECORD_PAGE_LINES);
-    let total = wrapped.len();
-    let (per_page, pager) = if total <= fit {
-        (total, false)
-    } else {
-        let left = room - foot_row;
-        let per_page = ((left / line).floor().max(0.0) as usize).min(RECORD_PAGE_LINES);
-        (per_page, true)
+    // How many lines a page shows above a foot of `rows` rows, and the padding it keeps: padded
+    // while a padded line still fits, unpadded after, and never fewer than one line.
+    let lines_above = |rows: usize| -> (usize, f32) {
+        let left = height - foot_row * rows as f32;
+        let pad = if left - 2.0 * pad_y >= line { pad_y } else { 0.0 };
+        let fit = ((left - 2.0 * pad) / line).floor().max(1.0) as usize;
+        (fit.min(RECORD_PAGE_LINES), pad)
     };
-    if per_page == 0 && total > 0 {
-        return None;
-    }
-    if total == 0 && spill_rows.is_empty() {
-        return None;
-    }
+    let answer_widths: Vec<f32> = answers.iter().map(|(_, width)| *width).collect();
+    let plain = flow_record_foot(&answer_widths, inner[1] - inner[0], gap);
+    let (fit, pad) = lines_above(plain.len());
+    let (pager, rows, per_page, pad) = if total <= fit {
+        (false, plain, total, pad)
+    } else {
+        // The pager is the foot's first unit, so it shares a row with the answers it has room for.
+        let widths: Vec<f32> = std::iter::once(2.0 * tool + label)
+            .chain(answer_widths.iter().copied())
+            .collect();
+        let rows = flow_record_foot(&widths, inner[1] - inner[0], gap);
+        let (per_page, pad) = lines_above(rows.len());
+        (true, rows, per_page, pad)
+    };
     let pages = if pager { total.div_ceil(per_page) } else { 1 };
     let page = page.min(pages - 1);
     let first = page * per_page;
     let shown = &wrapped[first.min(total)..(first + per_page).min(total)];
     // A paged record keeps one height on every page, so the pager does not move under the hand.
-    let rows = if pager { per_page } else { shown.len() };
+    let shown_rows = if pager { per_page } else { shown.len() };
 
     let top = bar.frame[3];
-    let mut y = top + pad_y;
+    let mut y = top + pad;
     let lines = shown
         .iter()
         .enumerate()
@@ -359,47 +358,37 @@ pub fn lay_out_record(
             )
         })
         .collect();
-    y += line * rows as f32;
+    y += line * shown_rows as f32;
 
     let verb_height = (VERB_HEIGHT_LOGICAL_PX * scale).round();
-    let box_top = |row_top: f32| (row_top + (foot_row - verb_height) / 2.0).round();
     let mut verbs = Vec::new();
     let mut page_label = None;
-    if pager {
-        let tool = (CLOSE_BOX_LOGICAL_PX * scale).round();
-        let label = (RECORD_PAGE_LABEL_LOGICAL_PX * scale).round();
-        let row_top = box_top(y);
-        let earlier = [inner[0], row_top, inner[0] + tool, row_top + verb_height];
-        let label_box = [
-            earlier[2],
-            row_top,
-            earlier[2] + label,
-            row_top + verb_height,
-        ];
-        let later = [
-            label_box[2],
-            row_top,
-            label_box[2] + tool,
-            row_top + verb_height,
-        ];
-        verbs.push((NoticeVerb::RecordEarlier, earlier));
-        verbs.push((NoticeVerb::RecordLater, later));
-        page_label = Some((label_box, format!("{} / {}", page + 1, pages)));
-        y += foot_row;
-    }
-    for row in &spill_rows {
-        let row_top = box_top(y);
+    for row in &rows {
+        let row_top = (y + (foot_row - verb_height) / 2.0).round();
         let mut left = inner[0];
-        for (verb, box_width) in row {
-            verbs.push((
-                *verb,
-                [left, row_top, left + box_width, row_top + verb_height],
-            ));
-            left += box_width + gap;
+        for &unit in row {
+            if pager && unit == 0 {
+                let earlier = [left, row_top, left + tool, row_top + verb_height];
+                let label_box = [earlier[2], row_top, earlier[2] + label, row_top + verb_height];
+                let later = [
+                    label_box[2],
+                    row_top,
+                    label_box[2] + tool,
+                    row_top + verb_height,
+                ];
+                verbs.push((NoticeVerb::RecordEarlier, earlier));
+                verbs.push((NoticeVerb::RecordLater, later));
+                page_label = Some((label_box, format!("{} / {}", page + 1, pages)));
+                left = later[2] + gap;
+            } else {
+                let (verb, box_width) = answers[if pager { unit - 1 } else { unit }];
+                verbs.push((verb, [left, row_top, left + box_width, row_top + verb_height]));
+                left += box_width + gap;
+            }
         }
         y += foot_row;
     }
-    let frame = [bar.frame[0], top, bar.frame[2], y + pad_y];
+    let frame = [bar.frame[0], top, bar.frame[2], y + pad];
     Some(NoticeRecord {
         frame,
         lines,
@@ -408,6 +397,27 @@ pub fn lay_out_record(
         verbs,
         page_label,
     })
+}
+
+/// **The record panel's foot, flowed**: each unit of `widths` in order, a row taking units while
+/// they fit `room` with `gap` between them; a unit wider than `room` stands alone on its row.
+/// Answers each row's units by index.
+fn flow_record_foot(widths: &[f32], room: f32, gap: f32) -> Vec<Vec<usize>> {
+    let mut rows: Vec<Vec<usize>> = Vec::new();
+    let mut used = 0.0;
+    for (at, &width) in widths.iter().enumerate() {
+        match rows.last_mut() {
+            Some(row) if used + gap + width <= room => {
+                row.push(at);
+                used += gap + width;
+            }
+            _ => {
+                rows.push(vec![at]);
+                used = width;
+            }
+        }
+    }
+    rows
 }
 
 /// What the strip is saying, which decides what it offers.
@@ -1781,9 +1791,113 @@ mod tests {
         assert!(squeezed.frame[3] <= short[3]);
         let all = squeezed.pages * squeezed.lines.len();
         assert!(all >= wrapped.len(), "every line on some page");
+        let sliver = lay_out_record(&bar, [0.0, 30.0, 400.0, 40.0], &wrapped, 0, &[], 1.0)
+            .expect("a body with no room for a line still opens the panel");
+        assert_eq!(sliver.lines.len(), 1, "one line, never none");
+        assert!(sliver.page_label.is_some(), "and the pager to reach the rest");
         assert!(
-            lay_out_record(&bar, [0.0, 30.0, 400.0, 40.0], &wrapped, 0, &[], 1.0).is_none(),
-            "no room for a line is no panel"
+            lay_out_record(&bar, body, &[], 0, &[], 1.0).is_none(),
+            "nothing to show is no panel"
         );
+    }
+
+    /// **A short pane still opens the whole record and every dropped answer** (Codex second
+    /// pass, 2026-12-04): an 80 px body under a strip whose row dropped two answers, over a
+    /// multiline record, used to leave no line once the padding, the pager's row and the
+    /// answers' row were taken — `None`, and the `⌄` opened nothing. Now the pager shares the
+    /// answers' row and the padding gives way: every height opens a panel with at least one
+    /// line, the pager and every answer; from the first height that holds one line and the foot
+    /// it fits inside the body, and below that it hangs past the body's foot.
+    #[test]
+    fn a_short_pane_opens_the_record_with_its_pager_and_its_answers() {
+        use crate::grant_card::GrantVerb;
+        let bar = lay_out(
+            [0.0, 0.0, 400.0, 30.0],
+            NoticeSay::band(Notice::DiskDeleted),
+            &[],
+            1.0,
+        );
+        // A multiline record: each of its lines is one of the panel's.
+        let wrapped: Vec<String> = [
+            "program: claude",
+            "root: ~/.claude",
+            "resource: mail · work",
+            "operation: read",
+            "why: the agent asked to read today's mail",
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        let spill = [
+            (NoticeVerb::Grant(GrantVerb::Allow), 40.0),
+            (NoticeVerb::Grant(GrantVerb::AlwaysAllow), 90.0),
+        ];
+        let at = |height: f32| {
+            let body = [0.0, 30.0, 400.0, 30.0 + height];
+            let record = lay_out_record(&bar, body, &wrapped, 0, &spill, 1.0)
+                .unwrap_or_else(|| panic!("a {height} px body opens the panel"));
+            (body, record)
+        };
+        let foot = |record: &NoticeRecord| -> Vec<NoticeVerb> {
+            record.verbs.iter().map(|(verb, _)| *verb).collect()
+        };
+
+        let (body, eighty) = at(80.0);
+        assert!(!eighty.lines.is_empty(), "an 80 px body shows the record");
+        assert_eq!(eighty.lines[0].1, "program: claude");
+        assert_eq!(
+            foot(&eighty),
+            [
+                NoticeVerb::RecordEarlier,
+                NoticeVerb::RecordLater,
+                NoticeVerb::Grant(GrantVerb::Allow),
+                NoticeVerb::Grant(GrantVerb::AlwaysAllow),
+            ],
+            "the pager and both answers the row dropped"
+        );
+        assert!(eighty.frame[3] <= body[3], "inside the body");
+        assert!(
+            eighty.pages * eighty.lines.len() >= wrapped.len(),
+            "every line on some page"
+        );
+        let last = lay_out_record(&bar, body, &wrapped, usize::MAX, &spill, 1.0).expect("a panel");
+        assert_eq!(
+            last.lines.last().map(|(_, text)| text.as_str()),
+            Some("why: the agent asked to read today's mail"),
+            "the last page reaches the last line"
+        );
+
+        // One line and one foot row, unpadded, is the first height that fits.
+        let first_fit = RECORD_LINE_LOGICAL_PX + RECORD_FOOT_ROW_LOGICAL_PX;
+        let (body, fits) = at(first_fit);
+        assert_eq!(fits.lines.len(), 1);
+        assert!(fits.frame[3] <= body[3], "the first height that fits holds the panel");
+        assert_eq!(foot(&fits), foot(&eighty));
+        let (body, short) = at(first_fit - 1.0);
+        assert_eq!(short.lines.len(), 1, "one line all the same");
+        assert_eq!(foot(&short), foot(&eighty), "and the whole foot");
+        assert!(short.frame[3] > body[3], "hanging past the body's foot");
+        for height in 0..=200 {
+            let (body, record) = at(height as f32);
+            assert!(!record.lines.is_empty(), "{height} px: a line");
+            let answers = foot(&record)
+                .into_iter()
+                .filter(|verb| matches!(verb, NoticeVerb::Grant(_)))
+                .collect::<Vec<_>>();
+            assert_eq!(answers, spill.map(|(verb, _)| verb), "{height} px: every answer");
+            assert_eq!(
+                record.page_label.is_some(),
+                record.pages > 1,
+                "{height} px: a pager whenever there is more than one page"
+            );
+            assert!(
+                record.pages * record.lines.len() >= wrapped.len(),
+                "{height} px: every line on some page"
+            );
+            assert_eq!(
+                record.frame[3] <= body[3],
+                height as f32 >= first_fit,
+                "{height} px: inside the body exactly from the first height that fits"
+            );
+        }
     }
 }

@@ -6064,6 +6064,7 @@ impl PreviewBuffer {
                 mode: crate::document_request::Mode::Restore,
                 link_policy: crate::document_request::LinkPolicy::PlainWriter,
                 no_exchange: ON_A_VOLUME_THAT_CANNOT_EXCHANGE,
+                unreadable_edit: crate::document_request::UnreadableEdit::KeptBeside,
                 asker: body,
                 kept: self.on_disk.kept().to_vec(),
                 answer,

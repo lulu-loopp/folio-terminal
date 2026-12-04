@@ -461,3 +461,71 @@ fn one_key_edited_on_both_sides_is_one_row() {
     assert!(store.is_grant_saved(&always(&renewed).key));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// RED (Codex second pass, 2026-12-04, P1 1) — **a damaged edit that crosses Folio's write is put
+/// back under the file's name and refuses the file**: the exchange displaced the person's bytes
+/// with Folio's, and they will not read; the worker puts them back (the write is answered as a
+/// conflict), the drain hears that the file will not read before any re-read of the watch, no
+/// grant stands, the kept key is handed to the revocation owner, and nothing more is written. The
+/// mended file, read again, is merged from where it started and in force, and the store writes
+/// again.
+///
+/// MUTATIONS: drop `document.put_back_unreadable_edits()` in `GrantStore::at_on` — Folio's bytes
+/// stay over the person's file and the grant stays in force; drop `found_unreadable` in
+/// `DocumentState::on_document` — the conflict is heard and the grant stays in force; let a later
+/// look at the file replace only one of the same base in `keep_for_the_merge` — the mended file
+/// never folds in and the store never writes again.
+#[test]
+fn a_damaged_edit_that_crosses_a_write_is_put_back_and_refuses_the_file() {
+    let (dir, path) = scratch("folio-grant-crossed-damaged");
+    let request = mailbox_read_at(2);
+    let renewed = mailbox_read_at(3);
+    let key = always(&request).key;
+    std::fs::write(&path, file_of(&table(&[row_of(&request, 1)]))).expect("a kept grant");
+    let (lane, jobs) = crate::persist::StorageLane::scripted();
+    let mut store = GrantStore::at_on(path.clone(), lane);
+    assert!(store.grant_matches(&request));
+
+    assert!(store.record_always(&always(&renewed), 2));
+    let write = crate::test_support::next_document(&jobs);
+    crate::test_support::serve_on_a_worker(write, Some(b"{ damaged".to_vec()));
+    store.drain_alone();
+    assert_eq!(
+        on_disk(&path),
+        b"{ damaged",
+        "the person's bytes are back under the file's name"
+    );
+    assert!(!store.keeps_grants(), "refused before any re-read");
+    assert!(!store.grant_matches(&request));
+    assert!(!store.grant_matches(&renewed));
+    assert_eq!(store.withdrawn_grants(), std::slice::from_ref(&key));
+    assert_eq!(
+        store.take_fault(),
+        Some(crate::i18n::grants_file_unreadable(GRANTS_FILE_NAME))
+    );
+    assert!(!store.record_always(&always(&renewed), 3));
+    store.drain_alone();
+    assert!(jobs.next().is_none(), "nothing is written over it");
+
+    std::fs::write(&path, file_of(&table(&[row_of(&request, 4)]))).expect("mended");
+    store.ask_reread();
+    let Some(crate::persist::ScriptedJob::Read(read)) = jobs.next() else {
+        panic!("the re-read is on the lane");
+    };
+    (read.answer)(
+        read.generation,
+        bt_persist::StableRead::Bytes(std::sync::Arc::from(on_disk(&path))),
+    );
+    store.drain_alone();
+    assert!(store.keeps_grants(), "the mended file reads");
+    assert!(
+        store.grant_matches(&renewed),
+        "and in force, with Folio's press — made before the damage — laid over it by key"
+    );
+    assert!(store.record_always(&always(&renewed), 5));
+    assert!(
+        matches!(jobs.next(), Some(crate::persist::ScriptedJob::Document(_))),
+        "and the store writes again"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

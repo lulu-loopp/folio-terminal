@@ -16,7 +16,8 @@
 //!   conflict road, and the merged table is the one in force at once
 //!   ([`GrantStore::answers_heard`]). A grant the file took away or changed is handed to the
 //!   revocation owner ([`GrantStore::hand_withdrawn_grants`]); a file refused mid-run refuses
-//!   every grant until it reads again.
+//!   every grant until it reads again — whether a re-read finds it or a write's answer does (a
+//!   precondition that saw it, or an exchange it crossed, which puts it back under its name).
 //! - **Written on the storage worker** as the hand-editable documents are
 //!   ([`crate::document_request::DocumentState`]): one writer of record, one write in flight, a
 //!   write landed only over the bytes the store last knew, an update's trial holding it back
@@ -113,6 +114,9 @@ impl GrantStore {
             lane,
         );
         document.withhold_writes(refused);
+        // An edit that will not read and crosses a write goes back under the file's name: a
+        // refused file is never left with Folio's bytes over it.
+        document.put_back_unreadable_edits();
         Self {
             document,
             fault,

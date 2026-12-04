@@ -182,3 +182,71 @@ fn a_grants_file_damaged_while_folio_runs_is_refused_through_the_drain() {
         "not written over"
     );
 }
+
+/// RED (Codex second pass, 2026-12-04, P1 1) — **a `grants.json` damaged beside Folio and met
+/// by Folio's own write is refused through the drain, before the watch reads it again**: the
+/// write's precondition finds the damaged bytes (`Moved`), the drain hears that the file will
+/// not read, no grant stands, the key goes to the revocation owner, *Always allow* records
+/// nothing, and the damaged bytes stay. Mended and heard by the watch, the file is in force
+/// again and Folio writes again.
+///
+/// MUTATION: drop `found_unreadable` in `DocumentState::on_document` — the grant stays in force
+/// and *Always allow* stays offered until the watch happens to read the file.
+#[test]
+fn a_grants_file_damaged_and_met_by_a_write_is_refused_through_the_drain() {
+    let (mut application, root, asker) = application_with_an_agent("grants-followed-moved");
+    let request = read_by(&asker);
+    let key = kept_and_landed(&mut application, &request);
+
+    let path = root.join(GRANTS_FILE_NAME);
+    std::fs::write(&path, b"{ damaged").expect("damaged");
+    let renewed = GrantRequest::new(
+        asker.clone(),
+        bt_workbench::grant::Resource::new(
+            request.resource().id().clone(),
+            bt_workbench::grant::Generation::new(3),
+            "Work mail",
+        ),
+        bt_workbench::grant::Operation::Read,
+    );
+    assert!(
+        app(&mut application)
+            .grant_store
+            .record_always(&always(&renewed), 2)
+    );
+    drain_until(&mut application, "the write meets the damage", |app| {
+        !app.grant_store.keeps_grants()
+    });
+    assert!(!app(&mut application).grant_store.grant_matches(&request));
+    assert!(!app(&mut application).grant_store.grant_matches(&renewed));
+    assert_eq!(
+        app(&mut application).grant_store.withdrawn_grants(),
+        std::slice::from_ref(&key)
+    );
+    assert!(
+        !app(&mut application)
+            .grant_store
+            .record_always(&always(&renewed), 3)
+    );
+    application
+        .folio
+        .take_document_answers()
+        .expect("a later drain");
+    assert_eq!(
+        std::fs::read(&path).expect("the file"),
+        b"{ damaged",
+        "not written over"
+    );
+
+    let mended = bt_persist::serialize_grants(&bt_persist::GrantsV1::default()).expect("a table");
+    std::fs::write(&path, mended).expect("mended");
+    the_watch_hears_the_file(&mut application, &root);
+    drain_until(&mut application, "the mended file is followed", |app| {
+        app.grant_store.keeps_grants()
+    });
+    let record = always(&renewed);
+    assert!(app(&mut application).grant_store.record_always(&record, 4));
+    drain_until(&mut application, "Folio writes again", |app| {
+        app.grant_store.is_grant_saved(&record.key)
+    });
+}
