@@ -55,7 +55,7 @@ crates/bt-app/src/main.rs:42179 code sample: the indentation after an escaped li
 crates/bt-app/src/main.rs:44807 code sample: the indentation after an escaped line break is the sample's own
 crates/bt-app/src/main.rs:45501 code sample: the indentation after an escaped line break is the sample's own
 crates/bt-app/src/main.rs:46435 code sample: the indentation after an escaped line break is the sample's own
-crates/bt-app/src/main.rs:61733 code sample: the indentation after an escaped line break is the sample's own
+crates/bt-app/src/main.rs:61744 code sample: the indentation after an escaped line break is the sample's own
 crates/bt-app/src/preview_live.rs:1686 table fixture: each cell padded to its column
 crates/bt-app/src/preview_select.rs:777 code sample: the indentation after an escaped line break is the sample's own
 crates/bt-app/src/preview.rs:11877 a diff line sample: the code's indentation after the `+`/`-` sign is the input
@@ -104,12 +104,12 @@ crates/bt-detect/tests/strand_lines.rs:28 terminal screen fixture: the columns a
 crates/bt-detect/tests/strand_lines.rs:44 terminal screen fixture: the columns are where the terminal draws them
 crates/bt-detect/tests/strand_lines.rs:49 terminal screen fixture: the columns are where the terminal draws them
 crates/bt-detect/tests/strand_lines.rs:54 terminal screen fixture: the columns are where the terminal draws them
-crates/bt-platform/src/lib.rs:23288 code sample: the indentation after an escaped line break is the sample's own
-crates/bt-platform/src/lib.rs:23340 code sample: the indentation after an escaped line break is the sample's own
-crates/bt-platform/src/lib.rs:23743 code sample: the indentation after an escaped line break is the sample's own
-crates/bt-platform/src/lib.rs:24061 code sample: the indentation after an escaped line break is the sample's own
-crates/bt-platform/src/lib.rs:24452 code sample: the indentation after an escaped line break is the sample's own
-crates/bt-platform/src/lib.rs:24658 code sample: the indentation after an escaped line break is the sample's own
+crates/bt-platform/src/lib.rs:23360 code sample: the indentation after an escaped line break is the sample's own
+crates/bt-platform/src/lib.rs:23412 code sample: the indentation after an escaped line break is the sample's own
+crates/bt-platform/src/lib.rs:23815 code sample: the indentation after an escaped line break is the sample's own
+crates/bt-platform/src/lib.rs:24133 code sample: the indentation after an escaped line break is the sample's own
+crates/bt-platform/src/lib.rs:24524 code sample: the indentation after an escaped line break is the sample's own
+crates/bt-platform/src/lib.rs:24730 code sample: the indentation after an escaped line break is the sample's own
 crates/bt-platform/src/macos_update_mount_tests.rs:13 recorded `hdiutil` output: its columns as the tool prints them
 crates/bt-platform/src/macos_update_mount_tests.rs:26 recorded `hdiutil` output: its columns as the tool prints them
 crates/bt-platform/src/macos_update_mount_tests.rs:139 recorded `hdiutil` output: its columns as the tool prints them
@@ -127,10 +127,10 @@ crates/bt-source/tests/index.rs:487 code sample: the indentation after an escape
 crates/bt-source/tests/index.rs:1435 code sample: the indentation after an escaped line break is the sample's own
 crates/bt-source/tests/tripwire.rs:9024 code sample: the indentation after an escaped line break is the sample's own
 crates/bt-source/tests/tripwire.rs:9406 code sample: the indentation after an escaped line break is the sample's own
-crates/bt-term/src/session.rs:22619 recorded terminal byte stream: the blank cells a repaint wrote
-crates/bt-term/src/session.rs:22736 terminal screen fixture: the columns are where the terminal draws them
-crates/bt-term/src/session.rs:36019 terminal screen fixture: the columns are where the terminal draws them
-crates/bt-term/src/session.rs:38893 terminal screen fixture: the columns are where the terminal draws them
+crates/bt-term/src/session.rs:22620 recorded terminal byte stream: the blank cells a repaint wrote
+crates/bt-term/src/session.rs:22737 terminal screen fixture: the columns are where the terminal draws them
+crates/bt-term/src/session.rs:36020 terminal screen fixture: the columns are where the terminal draws them
+crates/bt-term/src/session.rs:38894 terminal screen fixture: the columns are where the terminal draws them
 crates/bt-term/src/session/pane_columns_tests.rs:135 terminal screen fixture: the columns are where the terminal draws them
 crates/bt-term/src/session/pane_columns_tests.rs:137 terminal screen fixture: the columns are where the terminal draws them
 crates/bt-term/src/session/pane_columns_tests.rs:144 terminal screen fixture: the columns are where the terminal draws them

@@ -311,6 +311,14 @@ bt-platform	[target_os = "macos"]	crate::macos_watch::DirWatchSet::retire_within
 bt-platform	[target_os = "macos"]	crate::tls::arm::Shared::wait_for	std::sync::Condvar::wait_timeout_while 1	worker-door-body	WorkerCtx	
 bt-platform	[target_os = "macos"]	crate::macos_watch::resolve	std::fs::canonicalize 1, std::fs::metadata 1	worker-door-body	WorkerCtx	
 bt-platform	[target_os = "macos"]	crate::webview::macos::WebHost::request_environment	std::fs::create_dir_all 1	owner-door-body	WaitToken	WebEnvironment
+bt-platform	[windows]	crate::blank_keeper::read_records	std::fs::read_dir 1	worker-door-body	WorkerCtx	
+bt-platform	[windows]	crate::blank_keeper::<WindowsKeeper as KeeperEffects>::next	std::sync::mpsc::Receiver::recv 1, std::sync::mpsc::Receiver::recv_timeout 1	worker-door-body	WorkerCtx	
+bt-platform	[windows]	crate::blank_keeper::KeptBrowser::exited_within	windows::Win32::System::Threading::WaitForSingleObject 1	worker-door-body	WorkerCtx	
+bt-platform	[windows]	crate::blank_keeper::write_record	std::fs::create_dir_all 1, std::fs::rename 1, std::fs::write 1	worker-door-body	WorkerCtx	
+bt-platform	[windows]	crate::blank_keeper::reserve_fresh	std::fs::create_dir_all 1	worker-door-body	WorkerCtx	
+bt-platform	[windows]	crate::blank_keeper::write_new_record	std::fs::File::sync_all 1	worker-door-body	WorkerCtx	
+bt-platform	[windows]	crate::blank_keeper::<WindowsKeeper as KeeperEffects>::reserve	std::fs::canonicalize 1	worker-door-body	WorkerCtx	
+bt-platform	-	crate::blank_keeping::end_by_deadline	std::sync::mpsc::Receiver::recv 1	worker-door-body	WorkerCtx	
 bt-render	-	crate::WindowRenderer::compose_frame	wgpu::Queue::present 1, wgpu::Queue::submit 1	owner-door-body	WaitToken	PresentFrame
 bt-render	-	crate::WindowRenderer::handle_surface_failure	wgpu::Queue::submit 1	owner-door-body	WaitToken	PresentFrame
 
@@ -454,6 +462,8 @@ update transaction sweep	<Machine as World>::on_a_worker	bt-update-sweep	detache
 the uninstaller's door process	uninstall::run	folio-uninstall-cleanup	return	each entry's fate in the door's report; a refused spawn is a refused entry; a started remover is let go with no handle kept and no completion sink; a panic is the door's exit with Rust's own panic code, since this process installs no panic hook	one per process	the door's report and its exit code	D-86
 the copied native remover	uninstall::remover_standalone	folio-uninstall-remove	return	the removal's failure is written beside the plan and is its exit code; the remover is let go once started, with no handle kept and no completion sink; a panic is its exit with Rust's own panic code, since this process installs no panic hook	one per process	the plan's folder	D-86
 stale claim sweep	main	folio-claim-sweep	detached	a refused start, or a panic contained by the lane executor, is said once; a sweep is one line	one per start	—	conforms
+Blank browsers left behind	main	folio-blank-sweep	detached	a refused start is said once in `diagnostics.log`; a record the sweep cannot settle is left for the next start and said, one line each; a panic ends the worker and leaves every record unsettled for the next start	one per start	—	conforms
+an agent's Blank browser kept, closed and ended	bt_platform::webview::start_keeper	folio-blank-keeper, folio-blank-ender	WebPageSpoke	a worker that cannot start refuses the environment, which is the page's fault card; the keeper's failures are its reports (`KeeperReport`), read by `pump_web_environments` on the spoke; a panic ends that worker: the keeper's leaves the folder and its record for the next start's sweep, the ender's leaves the browser to its `Browser.close` and, failing that, to the next start's sweep	one keeper and one ender per Blank profile, never asked for twice	the profile's owner on the window thread: a report whose pane is gone is still carried out (the exit, the cleanup) and its outcome is told to no pane	conforms
 video prewarm	bt_platform::video::prewarm	folio-video-prewarm	detached	a refused start is answered to `main`, which says it once (the first hover starts the platform itself); a panic ends the process under the resident hook	one per start	—	conforms
 a video seat's engine	VideoSeats::open	folio-video-engine	polled	an engine not built within `OPEN_BUDGET` reads `Unresponsive` on both platforms, and so does a refused spawn (plan row 189 closed row 152's R7); a seat whose engine reads it is given one more `OPEN_BUDGET` from that first reading, on the clocked pass's handed instant, and is retired only if it still reads it, saying the player did not start (row 189); a source neither loaded nor refused within `LOAD_BUDGET` of the open is the engine's own refusal, `NotLoaded`, said once, and the seat is retired with its sentence; a panic ends the process under the resident hook	the newest generation	the seat owns it; a replaced seat's engine is shut down	D-86, D-88
 video seat shutdown	VideoSeats::close	window (row 25)	return	none: the door sends `Shutdown` and lets the engine thread go, which cannot fail; a thread that does not leave is the way out's (`MediaQuiet`, row 27), which says it	—	—	conforms
@@ -585,6 +595,7 @@ VideoSeats::open	window	bt_platform::spawn_at_priority@2, bt_platform::spawn_at_
 trace_sink::offer_stderr_line	window	trace_sink::Queue::offer	—	lane::lock
 diagnostics::stderr_line	window	bt_platform::spawn_at_priority@2, diagnostics::Queue::offer	—	—
 diagnostics::note	window	bt_platform::spawn_at_priority@2, diagnostics::Queue::offer	—	—
+bt_platform::webview::start_keeper	window	bt_platform::spawn_at_priority@2	—	—
 PageShrinker::send	window	std::sync::mpsc::Sender::send	—	lane::lock
 EarHandle::want	window	std::sync::Condvar::notify_one, bt_platform::spawn_at_priority@2, bt_platform::spawn_at_priority_with_stack@3	—	lane::lock, watch_steward::lock, watch_steward::Steward::lock
 

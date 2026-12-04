@@ -53931,6 +53931,9 @@ impl ApplicationHandler<AppEvent> for FolioApp {
                 // parked or retiring, so a browser event is met before a page could take it;
                 // while it is still being made, only on a quiet turn (SW-6) — never here.
                 .map(|()| {
+                    // **And what the Blank browsers' keepers said** (ticket 6): a keeper wakes
+                    // the window with the asking page's nudge, and its page may be gone by now.
+                    bt_platform::pump_web_environments();
                     if let Some(app) = self.app.as_mut() {
                         let bound = app.run_retiring_until;
                         let _ = app.web_spare.advance(
@@ -59748,6 +59751,11 @@ fn main() -> Result<()> {
     // costs, so no read anywhere is its first use. Pinned before `parse` in `window_waits_tests`;
     // its witness is what `FolioApp::new` takes.
     let registry = profiles::settle_registry();
+    // **WebView2's override variables, gone before anything can create a web environment**
+    // (0.5.0 ticket 6, BMI §3): an inherited one would add browser arguments to Folio's own, or
+    // move a profile's folder — which a Blank profile's cleanup would then delete. Every creation
+    // route refuses until this has run.
+    bt_platform::clear_webview2_overrides();
     // **Every diagnostic door, read once, here** (`entry_doors`, T-DIAGNOSTIC-DOORS-AT-THE-ENTRY):
     // the recordings and traces this run was asked for, handed to each library that writes one
     // before any station can be reached. Nothing below reads them from the environment again.
@@ -60093,6 +60101,9 @@ fn main() -> Result<()> {
     // answer on the window thread instead of looking there. The look is beside the image the
     // links lead to, so a start through a WinGet link (winget before 1.9) finds the file too.
     let notices = settings::settle_notices();
+    // **And the Blank browsers a Folio that died left behind** (0.5.0 ticket 6, BMI §3): swept
+    // through their records on a worker, in the process that owns the loop, before any page.
+    webhost::sweep_blank_browsers_at_start();
     // **And from here no trace line is written by the thread that made it**
     // (T-TRACE-OFF-THREAD). `trace_sink` starts one writer thread — and only
     // for a run that asked for a trace — behind a bounded queue that drops and

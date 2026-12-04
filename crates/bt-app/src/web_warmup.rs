@@ -400,7 +400,9 @@ mod web_warmup_tests {
             match asked {
                 EnvironmentAsk::Answer(answer) => answer(None),
                 EnvironmentAsk::Create(ticket) => self.creations.push(ticket),
-                EnvironmentAsk::Joined | EnvironmentAsk::AlreadyAsked => {}
+                EnvironmentAsk::Joined
+                | EnvironmentAsk::AlreadyAsked
+                | EnvironmentAsk::AfterOutstanding => {}
             }
         }
 
@@ -416,6 +418,9 @@ mod web_warmup_tests {
             let (waiting, error) = self.slot.arrived(ticket, result);
             for answer in waiting {
                 answer(error.clone());
+            }
+            if let Some(next) = self.slot.take_retry() {
+                self.creations.push(next);
             }
         }
     }
