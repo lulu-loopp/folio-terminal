@@ -6899,7 +6899,7 @@ pub struct BrowserProfileLine {
     /// *Social sites*.
     pub social: bool,
     /// What the line says under its switches (`browser_profiles::ProfileNote`), if anything.
-    pub note: Option<&'static str>,
+    pub says: Option<&'static str>,
 }
 
 /// **The name form's facts**: whether it renames a profile or names a new one, and why its last
@@ -14212,7 +14212,7 @@ impl StackMetrics {
     /// switches, and one line of sentence more while a refused delete says why.
     fn browser_line_height(&self, line: &BrowserProfileLine) -> f32 {
         self.row_height
-            + if line.note.is_some() {
+            + if line.says.is_some() {
                 ROW_DESC_LINE_LOGICAL_PX * self.scale
             } else {
                 0.0
@@ -17283,7 +17283,7 @@ fn push_browser_lines(
                 stack.quads.extend(focus_ring(rect, scale, palette.accent));
             }
         }
-        if let Some(note) = line.note {
+        if let Some(note) = line.says {
             stack.labels.push(label(
                 placed.note,
                 note,

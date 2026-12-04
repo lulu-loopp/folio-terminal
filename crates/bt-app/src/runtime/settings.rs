@@ -1091,8 +1091,8 @@ impl<B: Backend> Runtime<'_, B> {
                     name: record.name.clone(),
                     ask_before_acting: record.ask_before_acting,
                     social: record.social,
-                    note: rows
-                        .note(&record.id)
+                    says: rows
+                        .line_note(&record.id)
                         .map(browser_profiles::ProfileNote::text),
                 })
                 .collect(),

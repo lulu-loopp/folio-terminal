@@ -458,7 +458,7 @@ pub(crate) struct ProfileRows {
 
 impl ProfileRows {
     /// What `id`'s line says, if anything.
-    pub(crate) fn note(&self, id: &str) -> Option<ProfileNote> {
+    pub(crate) fn line_note(&self, id: &str) -> Option<ProfileNote> {
         self.notes.get(id).copied()
     }
 

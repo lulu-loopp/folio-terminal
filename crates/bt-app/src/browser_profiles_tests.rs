@@ -518,7 +518,7 @@ fn a_folio_that_does_not_write_adds_deletes_and_opens_no_named_profile() {
     );
     assert!(!rows.add_is_out());
     rows.ask_delete("p1", false);
-    assert_eq!(rows.note("p1"), Some(ProfileNote::NotThisFolio));
+    assert_eq!(rows.line_note("p1"), Some(ProfileNote::NotThisFolio));
     assert!(rows.deletes.is_empty(), "nothing is decided");
     let items: Vec<ProfileListItem> = profile_list(&browser, false)
         .into_iter()
@@ -532,7 +532,11 @@ fn a_folio_that_does_not_write_adds_deletes_and_opens_no_named_profile() {
         ]
     );
     rows.forget_passing_notes();
-    assert_eq!(rows.note("p1"), None, "the next press takes the line away");
+    assert_eq!(
+        rows.line_note("p1"),
+        None,
+        "the next press takes the line away"
+    );
 }
 
 /// What the platform was asked, in order: `may_remove` and `retire`, each with its profile's id.
@@ -589,7 +593,7 @@ fn a_delete_is_marked_then_retired_then_removed_and_the_record_goes_last() {
         profile_state_in(&browser, "p1"),
         Some(BrowserProfileStateV1::Removing)
     );
-    assert_eq!(rows.note("p1"), Some(ProfileNote::Deleting));
+    assert_eq!(rows.line_note("p1"), Some(ProfileNote::Deleting));
     assert_eq!(*asked.borrow(), vec![("may_remove", "p1".to_owned())]);
     assert!(
         rig.removals.folders().is_empty(),
@@ -647,7 +651,7 @@ fn a_delete_is_marked_then_retired_then_removed_and_the_record_goes_last() {
         None,
         "the record goes last"
     );
-    assert_eq!(rows.note("p1"), None);
+    assert_eq!(rows.line_note("p1"), None);
     assert_eq!(
         profile_state_in(&browser, "p2"),
         Some(BrowserProfileStateV1::Ready),
@@ -685,7 +689,7 @@ fn a_profile_open_anywhere_or_running_is_not_deleted() {
     );
     assert!(!moved.records_changed);
     assert_eq!(browser, before, "a page in some window is on it");
-    assert_eq!(rows.note("p1"), Some(ProfileNote::InUse));
+    assert_eq!(rows.line_note("p1"), Some(ProfileNote::InUse));
 
     rows.forget_passing_notes();
     rows.ask_delete("p1", true);
@@ -695,7 +699,7 @@ fn a_profile_open_anywhere_or_running_is_not_deleted() {
     };
     let _ = rig.turn(&mut browser, &before, false, &mut rows, &running);
     assert_eq!(browser, before, "its browser runs");
-    assert_eq!(rows.note("p1"), Some(ProfileNote::InUse));
+    assert_eq!(rows.line_note("p1"), Some(ProfileNote::InUse));
 
     rows.ask_delete("p1", true);
     let _ = rig.turn(&mut browser, &before, false, &mut rows, &FREE);
@@ -711,7 +715,7 @@ fn a_profile_open_anywhere_or_running_is_not_deleted() {
         Some(BrowserProfileStateV1::Ready),
         "put back"
     );
-    assert_eq!(rows.note("p1"), Some(ProfileNote::InUse));
+    assert_eq!(rows.line_note("p1"), Some(ProfileNote::InUse));
     assert!(rig.removals.folders().is_empty(), "nothing removed");
 }
 
@@ -746,7 +750,7 @@ fn a_folder_left_keeps_its_record_and_delete_begins_it_again() {
         profile_state_in(&browser, "p1"),
         Some(BrowserProfileStateV1::Removing)
     );
-    assert_eq!(rows.note("p1"), Some(ProfileNote::FolderLeft));
+    assert_eq!(rows.line_note("p1"), Some(ProfileNote::FolderLeft));
     assert!(
         profile_list(&browser, true).len() == 3,
         "still offered nowhere"
@@ -767,7 +771,7 @@ fn a_folder_left_keeps_its_record_and_delete_begins_it_again() {
     rig.removals.abandon();
     let _ = rig.turn(&mut browser, &on_disk, false, &mut rows, &FREE);
     assert_eq!(
-        rows.note("p1"),
+        rows.line_note("p1"),
         Some(ProfileNote::FolderLeft),
         "an answer that never came"
     );
@@ -808,7 +812,7 @@ fn a_mark_the_file_refused_puts_the_profile_back() {
         profile_state_in(&browser, "p1"),
         Some(BrowserProfileStateV1::Ready)
     );
-    assert_eq!(rows.note("p1"), Some(ProfileNote::NotWritten));
+    assert_eq!(rows.line_note("p1"), Some(ProfileNote::NotWritten));
     assert!(rig.removals.folders().is_empty());
 }
 

@@ -2512,33 +2512,26 @@ impl Shared {
 /// **A controller's way into its host's queue** (Codex review of T-05-BROWSER-PROFILES, P2):
 /// the queue, and the epoch the controller's handlers were put on under. What it pushes after
 /// the host moved to another epoch is dropped where it arrives: a page moved to another browser
-/// profile, or a browser rebuilt, is never told what the controller before it said.
+/// profile, or a browser rebuilt, is never told what the controller before it said. It has no
+/// road to the host's unstamped [`Shared::push`]: a handler reads the host's other fields through
+/// `host_shared` by name.
 #[cfg(windows)]
 struct PageEvents {
-    shared: Rc<Shared>,
+    host_shared: Rc<Shared>,
     epoch: u64,
 }
 
 #[cfg(windows)]
 impl PageEvents {
-    fn push(&self, event: WebEvent) {
-        if self.shared.epoch.get() != self.epoch {
+    fn queue_page_event(&self, event: WebEvent) {
+        if self.host_shared.epoch.get() != self.epoch {
             return;
         }
-        self.shared
+        self.host_shared
             .events
             .borrow_mut()
             .push_back((Some(self.epoch), event));
-        (self.shared.wake)();
-    }
-}
-
-#[cfg(windows)]
-impl std::ops::Deref for PageEvents {
-    type Target = Shared;
-
-    fn deref(&self) -> &Shared {
-        &self.shared
+        (self.host_shared.wake)();
     }
 }
 
@@ -2698,7 +2691,7 @@ impl WebHost {
     /// the epoch they are put on under ([`PageEvents`]).
     fn page_events(&self) -> PageEvents {
         PageEvents {
-            shared: Rc::clone(&self.shared),
+            host_shared: Rc::clone(&self.shared),
             epoch: self.shared.epoch.get(),
         }
     }
@@ -3450,24 +3443,25 @@ impl WebHost {
                         // second time: normalisation is idempotent, so a second
                         // answer could only be the same one, and asking anyway
                         // is what a loop looks like from the inside.
-                        let in_flight =
-                            shared.rewriting_to.borrow().as_deref() == Some(uri.as_str());
+                        let in_flight = shared.host_shared.rewriting_to.borrow().as_deref()
+                            == Some(uri.as_str());
                         let verdict = if in_flight {
-                            *shared.rewriting_to.borrow_mut() = None;
+                            *shared.host_shared.rewriting_to.borrow_mut() = None;
                             WebNavigationVerdict::Proceed
                         } else {
-                            (shared.gate)(&uri)
+                            (shared.host_shared.gate)(&uri)
                         };
                         let cancelled = match &verdict {
                             WebNavigationVerdict::Proceed => false,
                             WebNavigationVerdict::Cancel => {
                                 args.SetCancel(true)?;
-                                *shared.rewriting_to.borrow_mut() = None;
+                                *shared.host_shared.rewriting_to.borrow_mut() = None;
                                 true
                             }
                             WebNavigationVerdict::CancelAndNavigateTo(target) => {
                                 args.SetCancel(true)?;
-                                *shared.rewriting_to.borrow_mut() = Some(target.clone());
+                                *shared.host_shared.rewriting_to.borrow_mut() =
+                                    Some(target.clone());
                                 if let Some(view) = view.as_ref() {
                                     view.Navigate(&HSTRING::from(target.as_str()))?;
                                 }
@@ -3475,9 +3469,9 @@ impl WebHost {
                             }
                         };
                         if !cancelled {
-                            *shared.navigating_to.borrow_mut() = Some(uri.clone());
+                            *shared.host_shared.navigating_to.borrow_mut() = Some(uri.clone());
                         }
-                        shared.push(WebEvent::NavigationStarting { uri, cancelled });
+                        shared.queue_page_event(WebEvent::NavigationStarting { uri, cancelled });
                         Ok(())
                     })),
                     &mut token,
@@ -3500,13 +3494,16 @@ impl WebHost {
                     &NavigationStartingEventHandler::create(Box::new(move |_, args| {
                         let Some(args) = args else { return Ok(()) };
                         let uri = read_string(|out| args.Uri(out));
-                        if matches!((shared.request_gate)(&uri), WebRequestVerdict::Allow) {
+                        if matches!(
+                            (shared.host_shared.request_gate)(&uri),
+                            WebRequestVerdict::Allow
+                        ) {
                             return Ok(());
                         }
                         // `SetCancel` cannot be decided later, exactly as it
                         // cannot in the main frame's handler above.
                         args.SetCancel(true)?;
-                        shared.push(WebEvent::RequestRefused { uri });
+                        shared.queue_page_event(WebEvent::RequestRefused { uri });
                         Ok(())
                     })),
                     &mut token,
@@ -3536,7 +3533,10 @@ impl WebHost {
                             // empty string is refused by every arm of the rule.
                             Err(_) => String::new(),
                         };
-                        if matches!((shared.request_gate)(&uri), WebRequestVerdict::Allow) {
+                        if matches!(
+                            (shared.host_shared.request_gate)(&uri),
+                            WebRequestVerdict::Allow
+                        ) {
                             return Ok(());
                         }
                         // **Answered, not merely dropped.** A handler that
@@ -3553,7 +3553,7 @@ impl WebHost {
                             &HSTRING::from(""),
                         )?;
                         args.SetResponse(&response)?;
-                        shared.push(WebEvent::RequestRefused { uri });
+                        shared.queue_page_event(WebEvent::RequestRefused { uri });
                         Ok(())
                     })),
                     &mut token,
@@ -3605,7 +3605,7 @@ impl WebHost {
                     &ScriptDialogOpeningEventHandler::create(Box::new(move |_, args| {
                         let Some(args) = args else { return Ok(()) };
                         let kind = read::<COREWEBVIEW2_SCRIPT_DIALOG_KIND>(|out| args.Kind(out)).0;
-                        shared.push(WebEvent::ScriptDialogDismissed { kind });
+                        shared.queue_page_event(WebEvent::ScriptDialogDismissed { kind });
                         Ok(())
                     })),
                     &mut token,
@@ -3632,7 +3632,7 @@ impl WebHost {
                         let uri = view
                             .map(|view| read_string(|out| view.Source(out)))
                             .unwrap_or_default();
-                        shared.push(WebEvent::NavigationCompleted {
+                        shared.queue_page_event(WebEvent::NavigationCompleted {
                             uri,
                             success,
                             status,
@@ -3656,7 +3656,7 @@ impl WebHost {
                 .add_HistoryChanged(
                     &HistoryChangedEventHandler::create(Box::new(move |view, _| {
                         if let Some(view) = view.as_ref() {
-                            shared.push(WebEvent::HistoryChanged {
+                            shared.queue_page_event(WebEvent::HistoryChanged {
                                 can_go_back: read_bool(|out| view.CanGoBack(out)),
                                 can_go_forward: read_bool(|out| view.CanGoForward(out)),
                             });
@@ -3672,7 +3672,7 @@ impl WebHost {
                 .add_DocumentTitleChanged(
                     &DocumentTitleChangedEventHandler::create(Box::new(move |view, _| {
                         if let Some(view) = view.as_ref() {
-                            shared.push(WebEvent::DocumentTitleChanged {
+                            shared.queue_page_event(WebEvent::DocumentTitleChanged {
                                 title: read_string(|out| view.DocumentTitle(out)),
                             });
                         }
@@ -3687,7 +3687,7 @@ impl WebHost {
                 .add_SourceChanged(
                     &SourceChangedEventHandler::create(Box::new(move |view, _| {
                         if let Some(view) = view.as_ref() {
-                            shared.push(WebEvent::SourceChanged {
+                            shared.queue_page_event(WebEvent::SourceChanged {
                                 uri: read_string(|out| view.Source(out)),
                             });
                         }
@@ -3721,7 +3721,7 @@ impl WebHost {
                         let status = read::<i32>(|out| response.StatusCode(out));
                         let served = serves_the_navigation(
                             &uri,
-                            shared.navigating_to.borrow().as_deref(),
+                            shared.host_shared.navigating_to.borrow().as_deref(),
                             status,
                         );
                         if !served {
@@ -3738,7 +3738,7 @@ impl WebHost {
                             return Ok(());
                         }
                         let content_type = take_pwstr(value);
-                        shared.push(WebEvent::DocumentServed { uri, content_type });
+                        shared.queue_page_event(WebEvent::DocumentServed { uri, content_type });
                         Ok(())
                     })),
                     &mut token,
@@ -3763,7 +3763,7 @@ impl WebHost {
                             }
                             None => String::new(),
                         };
-                        shared.push(WebEvent::StatusBarTextChanged { text });
+                        shared.queue_page_event(WebEvent::StatusBarTextChanged { text });
                         Ok(())
                     })),
                     &mut token,
@@ -3804,7 +3804,7 @@ impl WebHost {
                                     }
                                     None => false,
                                 };
-                                shared.push(WebEvent::PlayingAudioChanged { playing });
+                                shared.queue_page_event(WebEvent::PlayingAudioChanged { playing });
                                 Ok(())
                             },
                         )),
@@ -3833,7 +3833,7 @@ impl WebHost {
                             read_bool(|out| args.IsUserInitiated(out)),
                         );
                         args.SetHandled(answer.handled)?;
-                        shared.push(answer.event);
+                        shared.queue_page_event(answer.event);
                         Ok(())
                     })),
                     &mut token,
@@ -3861,7 +3861,7 @@ impl WebHost {
                             ),
                             Err(_) => (String::new(), String::new()),
                         };
-                        shared.push(WebEvent::DownloadStarting { uri, file_name });
+                        shared.queue_page_event(WebEvent::DownloadStarting { uri, file_name });
                         Ok(())
                     })),
                     &mut token,
@@ -3907,7 +3907,7 @@ impl WebHost {
                             }
                             None => String::new(),
                         };
-                        shared.push(WebEvent::FaviconChanged { uri });
+                        shared.queue_page_event(WebEvent::FaviconChanged { uri });
                         Ok(())
                     })),
                     &mut token,
@@ -3943,7 +3943,7 @@ impl WebHost {
                             Ok(args2) => read_string(|out| args2.ProcessDescription(out)),
                             Err(_) => String::new(),
                         };
-                        shared.push(WebEvent::ProcessFailed { kind, description });
+                        shared.queue_page_event(WebEvent::ProcessFailed { kind, description });
                         Ok(())
                     })),
                     &mut token,
@@ -3973,13 +3973,13 @@ impl WebHost {
                         // window's thread *before* the page sees the key, so a
                         // chord this window owns can be taken back here — and
                         // only here, synchronously.
-                        let handled = shared.chords.borrow().contains(&chord);
+                        let handled = shared.host_shared.chords.borrow().contains(&chord);
                         if handled {
                             args.SetHandled(true)?;
                         }
                         // 0 = KEY_DOWN, 2 = SYSTEM_KEY_DOWN.
                         let down = kind == 0 || kind == 2;
-                        shared.push(WebEvent::AcceleratorKey {
+                        shared.queue_page_event(WebEvent::AcceleratorKey {
                             key: WebKey { chord, down },
                             handled,
                         });
@@ -3999,7 +3999,7 @@ impl WebHost {
                         // The Tab contract: the page walked off its own last
                         // control, and the window takes the keyboard back.
                         args.SetHandled(true)?;
-                        shared.push(WebEvent::MoveFocusRequested { reason });
+                        shared.queue_page_event(WebEvent::MoveFocusRequested { reason });
                         Ok(())
                     })),
                     &mut token,
@@ -4010,7 +4010,7 @@ impl WebHost {
             controller
                 .add_GotFocus(
                     &FocusChangedEventHandler::create(Box::new(move |_, _| {
-                        shared.push(WebEvent::GotFocus);
+                        shared.queue_page_event(WebEvent::GotFocus);
                         Ok(())
                     })),
                     &mut token,
@@ -4021,7 +4021,7 @@ impl WebHost {
             controller
                 .add_LostFocus(
                     &FocusChangedEventHandler::create(Box::new(move |_, _| {
-                        shared.push(WebEvent::LostFocus);
+                        shared.queue_page_event(WebEvent::LostFocus);
                         Ok(())
                     })),
                     &mut token,
@@ -4036,7 +4036,7 @@ impl WebHost {
                         if let Some(controller) = controller {
                             let mut id = 0u32;
                             let _ = controller.SystemCursorId(&mut id);
-                            shared.push(WebEvent::CursorChanged {
+                            shared.queue_page_event(WebEvent::CursorChanged {
                                 system_cursor_id: id,
                             });
                         }
@@ -4080,7 +4080,7 @@ impl WebHost {
                                 .0
                             })
                             .unwrap_or(-1);
-                        shared.push(WebEvent::BrowserProcessExited { kind });
+                        shared.queue_page_event(WebEvent::BrowserProcessExited { kind });
                         Ok(())
                     })),
                     &mut token,
@@ -4092,7 +4092,7 @@ impl WebHost {
             environment
                 .add_NewBrowserVersionAvailable(
                     &NewBrowserVersionAvailableEventHandler::create(Box::new(move |_, _| {
-                        shared.push(WebEvent::NewBrowserVersionAvailable);
+                        shared.queue_page_event(WebEvent::NewBrowserVersionAvailable);
                         Ok(())
                     })),
                     &mut token,
@@ -4361,7 +4361,7 @@ impl WebHost {
             find.Start(
                 &options,
                 &FindStartCompletedHandler::create(Box::new(move |_| {
-                    shared.push(WebEvent::FindMatches {
+                    shared.queue_page_event(WebEvent::FindMatches {
                         count: read::<i32>(|out| session.MatchCount(out)),
                         active: read::<i32>(|out| session.ActiveMatchIndex(out)),
                     });
@@ -4422,7 +4422,7 @@ impl WebHost {
             find.add_MatchCountChanged(
                 &FindMatchCountChangedEventHandler::create(Box::new(move |session, _| {
                     if let Some(session) = session.as_ref() {
-                        shared.push(WebEvent::FindMatches {
+                        shared.queue_page_event(WebEvent::FindMatches {
                             count: read::<i32>(|out| session.MatchCount(out)),
                             active: read::<i32>(|out| session.ActiveMatchIndex(out)),
                         });
@@ -4436,7 +4436,7 @@ impl WebHost {
             find.add_ActiveMatchIndexChanged(
                 &FindActiveMatchIndexChangedEventHandler::create(Box::new(move |session, _| {
                     if let Some(session) = session.as_ref() {
-                        shared.push(WebEvent::FindMatches {
+                        shared.queue_page_event(WebEvent::FindMatches {
                             count: read::<i32>(|out| session.MatchCount(out)),
                             active: read::<i32>(|out| session.ActiveMatchIndex(out)),
                         });
@@ -4540,7 +4540,7 @@ impl WebHost {
         let handler = CapturePreviewCompletedHandler::create(Box::new(
             move |result: windows::core::Result<()>| {
                 let png = result.ok().and_then(|()| read_stream(&sink));
-                shared.push(WebEvent::Captured { png });
+                shared.queue_page_event(WebEvent::Captured { png });
                 Ok(())
             },
         ));
@@ -4590,7 +4590,7 @@ impl WebHost {
                 let png = result
                     .ok()
                     .and_then(|()| stream.as_ref().and_then(read_stream));
-                shared.push(WebEvent::Favicon { png });
+                shared.queue_page_event(WebEvent::Favicon { png });
                 Ok(())
             },
         ));
@@ -7174,7 +7174,7 @@ mod install_and_close_contract_tests {
     fn a_closed_controllers_page_events_are_never_read_as_the_next_ones() {
         let mut host = a_host();
         let before = host.page_events();
-        before.push(WebEvent::HistoryChanged {
+        before.queue_page_event(WebEvent::HistoryChanged {
             can_go_back: true,
             can_go_forward: false,
         });
@@ -7182,16 +7182,16 @@ mod install_and_close_contract_tests {
             generation: 3,
             error: None,
         });
-        before.push(WebEvent::DocumentTitleChanged {
+        before.queue_page_event(WebEvent::DocumentTitleChanged {
             title: "the page before".to_owned(),
         });
         assert!(host.has_events());
         host.close();
-        before.push(WebEvent::SourceChanged {
+        before.queue_page_event(WebEvent::SourceChanged {
             uri: "https://before.example/".to_owned(),
         });
         let after = host.page_events();
-        after.push(WebEvent::DocumentTitleChanged {
+        after.queue_page_event(WebEvent::DocumentTitleChanged {
             title: "the page now".to_owned(),
         });
         let heard = host.drain();
@@ -7206,7 +7206,7 @@ mod install_and_close_contract_tests {
             "only the ask's answer and the next controller's word: {heard:?}"
         );
         host.close();
-        after.push(WebEvent::GotFocus);
+        after.queue_page_event(WebEvent::GotFocus);
         assert!(host.drain().is_empty(), "every closed controller alike");
     }
 
