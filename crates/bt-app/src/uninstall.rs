@@ -311,7 +311,9 @@ const INVENTORY: &[Mark] = &[
         says: Text::CleanupMarkRoaming,
         kind: Kind::Data,
         remover: Remover::Data(HostPlatform::Windows, Base::Roaming, "Folio"),
-        writer: "persist.rs:storage_location",
+        // The agent action log is in the data folder and goes with it, with `--purge` only (L2;
+        // RS §4; MCN §9): no ordinary uninstall removes it.
+        writer: "persist.rs:storage_location;action_log_file.rs:ActionLogWriter::append_action_record",
         carry: &[
             CarryRule::Document {
                 readers: DATA_FOLDER_READERS,
@@ -360,7 +362,7 @@ const INVENTORY: &[Mark] = &[
             Base::Library("Application Support"),
             "Folio",
         ),
-        writer: "persist.rs:storage_location;webhost.rs:web_engine_folder;update_homes.rs:record_update_home",
+        writer: "persist.rs:storage_location;webhost.rs:web_engine_folder;update_homes.rs:record_update_home;action_log_file.rs:ActionLogWriter::append_action_record",
         carry: &[
             CarryRule::Document {
                 readers: DATA_FOLDER_READERS,
@@ -443,7 +445,7 @@ const INVENTORY: &[Mark] = &[
         says: Text::CleanupMarkUnixData,
         kind: Kind::Data,
         remover: Remover::Data(HostPlatform::OtherUnix, Base::Xdg, "Folio"),
-        writer: "persist.rs:storage_location",
+        writer: "persist.rs:storage_location;action_log_file.rs:ActionLogWriter::append_action_record",
         carry: &[
             CarryRule::Document {
                 readers: DATA_FOLDER_READERS,

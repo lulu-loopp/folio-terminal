@@ -34,8 +34,22 @@
 //! never "not executed"**. Each call gets an operation id Folio mints ([`OperationId`]), apart from
 //! the pipe's request id and the MCP id.
 //!
-//! **The action log** ([`action_log`]): one line per call, reserved before admission — a call
-//! whose line cannot be reserved is refused and nothing runs — and completed with its outcome.
+//! **The action log** ([`action_log`]): one line per call, reserved before the call reaches the
+//! face — a call whose line cannot be reserved is refused and nothing runs
+//! ([`ToolFace::unlogged_refusal`]) — and completed once, with its outcome.
+//!
+//! **Routing** (C6; MCN §3, "one namespace"; T-05-ROUTE-ENVELOPE-LOG): a call names a tool by its
+//! exported name, and the face's one list ([`tool_names::ToolNamespace`]) routes it — to one of
+//! Folio's verbs, or to a hosted server's tool under `<server>__<tool>` — **by that name and
+//! nothing else**: never by the order calls arrived in, never to a route a later entry tried to
+//! take. The list is published whole ([`ToolFace::publish_hosted`]). A hosted tool's class is
+//! Folio's ([`ToolClass::of_hosted_tool`], Q35), never its server's say-so. A hosted call is
+//! admitted at the same admission point as Folio's own — its server's start and the dispatch are
+//! the effect — and only under a grant ([`ToolHost::standing_grant`]; the card that asks for one is
+//! the grant door's, ticket 22). Its answer comes back by its operation id
+//! ([`ToolFace::hosted_answered`]) and reaches the agent in the envelope, every MCP result form
+//! mapped ([`source_envelope::hosted_reply`]). A connection that goes takes its waiting calls with
+//! it, each `outcome_unknown` ([`ToolFace::connection_closed`]).
 //!
 //! **Results that carry outside text** arrive in the untrusted-result envelope
 //! ([`source_envelope`]); **names** follow one collision-proof grammar ([`tool_names`]).
@@ -57,11 +71,14 @@ use std::fmt;
 
 use action_log::{ActionLog, ActionOutcome, ActionRecord, ActionWho, LogSlot};
 use source_envelope::{
-    ContentBlock, INVALID_PARAMS, RpcError, ToolReply, ToolResult, WireValue, bounded_text,
-    folio_source_reply,
+    ContentBlock, INVALID_PARAMS, RpcError, ServerAnswer, ToolReply, ToolResult, WireValue,
+    bounded_text, folio_source_reply, hosted_reply,
 };
+use tool_names::{NotExported, ServerId, ToolNamespace, ToolRoute};
 
-use crate::grant::{GrantRequest, Operation, OperationClass, Requester, Resource, ResourceKind};
+use crate::grant::{
+    GrantRequest, Operation, OperationClass, ProgramName, Requester, Resource, ResourceKind,
+};
 use crate::session::{
     AgentEpoch, ChildPhase, ConnectionId, ConnectionStanding, Incarnation, Registry, SessionId,
     ToolVerifier,
@@ -104,6 +121,37 @@ impl ToolClass {
         matches!(self, Self::SocialWrite)
     }
 
+    /// The word an action-log line says.
+    #[must_use]
+    pub const fn word(self) -> &'static str {
+        match self {
+            Self::Read => "read",
+            Self::Operate => "operate",
+            Self::Write => "write",
+            Self::SocialWrite => "social_write",
+        }
+    }
+
+    /// **A hosted tool's class, decided by Folio** (Q35, ruled 2026-11-30; MCN §6.3), in the
+    /// note's precedence: a server the person marked as a social site's keeps every tool a social
+    /// write, whatever else says; then the class the person set for the tool in Settings; then
+    /// *read* for a tool its server hints read-only — only on a server the person marked trusted,
+    /// since a hint is the server's claim, not a fact; and *write* for everything else.
+    #[must_use]
+    pub const fn of_hosted_tool(policy: HostedToolPolicy) -> Self {
+        if policy.social_server {
+            return Self::SocialWrite;
+        }
+        if let Some(class) = policy.person_class {
+            return class;
+        }
+        if policy.trusted_server && policy.read_only_hint {
+            Self::Read
+        } else {
+            Self::Write
+        }
+    }
+
     /// The `readOnlyHint` Folio exports for it — derived from Folio's own class, never taken from
     /// a server.
     #[must_use]
@@ -129,6 +177,25 @@ impl ToolClass {
         };
         GrantRequest::new(requester, resource, operation)
     }
+}
+
+/// **What Folio knows of a hosted tool when it decides the tool's class** (MCN §6.3): the person's
+/// marks on its server, the class the person set for the tool, and the server's `readOnlyHint`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct HostedToolPolicy {
+    pub social_server: bool,
+    pub trusted_server: bool,
+    pub person_class: Option<ToolClass>,
+    pub read_only_hint: bool,
+}
+
+/// **One hosted tool to export**: its server, the name the server gave it, and the class Folio
+/// gave it ([`ToolClass::of_hosted_tool`]).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct HostedTool {
+    pub server: ServerId,
+    pub tool: String,
+    pub class: ToolClass,
 }
 
 /// **What the face declares about one verb**: its plain name, its class, the kind of resource and
@@ -340,6 +407,10 @@ pub enum CallRefusal {
     CancelledBeforeAdmission,
     /// The action log could not reserve the call's line.
     LogUnavailable,
+    /// At admission: the call needs the person's grant and none stands for it — a hosted tool, a
+    /// social write, or a program in the pane, which holds no run's grants. The card that asks for
+    /// one is the grant door's (ticket 22).
+    GrantRequired,
 }
 
 impl CallRefusal {
@@ -362,6 +433,7 @@ impl CallRefusal {
             Self::NoScreen => "no_screen",
             Self::CancelledBeforeAdmission => "cancelled_before_admission",
             Self::LogUnavailable => "log_unavailable",
+            Self::GrantRequired => "grant_required",
         }
     }
 }
@@ -491,6 +563,29 @@ pub trait ToolHost: ActionLog {
 
     /// **Take the card of `operation` away unanswered.**
     fn withdraw_card(&mut self, operation: OperationId);
+
+    /// **Whether a grant the person gave stands for `caller`'s run calling a `class` tool of
+    /// `server` now** — an *Always allow* row, or an answer that holds for the run (C5's table, the
+    /// grant door's, ticket 22). Never asked for a social write or a program in the pane.
+    fn standing_grant(&self, caller: &ToolCaller, server: &ServerId, class: ToolClass) -> bool;
+
+    /// **Start `call` on its hosted server for `caller`** (the hosting, ticket 28): the server's
+    /// start, if it is not running, and the dispatch are this call's effect. Answered later through
+    /// [`ToolFace::hosted_answered`] with `operation`.
+    fn dispatch_hosted(&mut self, caller: &ToolCaller, operation: OperationId, call: HostedCall);
+
+    /// **Cancel the dispatched call `operation`** on its server (the transport's cancellation): its
+    /// effect may have happened.
+    fn cancel_hosted(&mut self, operation: OperationId);
+}
+
+/// **A hosted call as its server is asked it**: the server, the tool by the name the server gave
+/// it, and the arguments as the caller sent them — handed to the server and to nothing else.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HostedCall {
+    pub server: ServerId,
+    pub tool: String,
+    pub arguments: WireValue,
 }
 
 // ---------------------------------------------------------------------------
@@ -508,12 +603,20 @@ pub struct ToolRequest<'a> {
 }
 
 /// A call's arguments, read.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 enum ReadCall {
     PaneList,
-    PaneRead { pane: Option<SessionId> },
+    PaneRead {
+        pane: Option<SessionId>,
+    },
     RecentFiles,
     CardAsk(CardQuestion),
+    /// A hosted tool, under its exported name, with the class Folio gave it.
+    Hosted {
+        exported: String,
+        call: HostedCall,
+        class: ToolClass,
+    },
 }
 
 /// **A call that arrived and is not yet admitted**: its caller, its read arguments and its reserved
@@ -551,25 +654,80 @@ pub enum CallProgress {
     Waiting(OperationId),
 }
 
-/// A call admitted and waiting on a person.
+/// What an admitted call waits on.
+#[derive(Debug)]
+enum WaitsOn {
+    /// A person, on the card `card_ask` raised.
+    Card,
+    /// A hosted server's answer, the agent told it under `exported`.
+    Server { exported: String },
+}
+
+/// A call admitted and waiting: on a person, or on a hosted server.
 #[derive(Debug)]
 struct WaitingCall {
     record: ActionRecord,
     slot: LogSlot,
+    connection: ConnectionId,
+    on: WaitsOn,
 }
 
-/// **The face**: the operation ids it minted and the calls waiting on a person. One per process,
-/// beside the session registry.
+/// **The face**: the operation ids it minted, the one list of exported names, and the calls
+/// waiting on a person or a server. One per process, beside the session registry.
 #[derive(Debug, Default)]
 pub struct ToolFace {
     last_operation: u64,
+    namespace: ToolNamespace,
     waiting: HashMap<OperationId, WaitingCall>,
+}
+
+/// **A hosted tool the list did not export**, and why (Settings says which, ticket 26).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Unexported {
+    pub server: ServerId,
+    pub tool: String,
+    pub why: NotExported,
 }
 
 impl ToolFace {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// **Publish the hosted servers' tools** (MCN §3: the list stored explicitly and validated
+    /// whole before it is published, on every `list_changed` too): a new list of Folio's own verbs
+    /// and then `tools`, in the order given, replaces the old whole. A tool whose exported name
+    /// breaks the client-facing rules or repeats one already in the list without case is not
+    /// exported, and never takes an earlier route; each is answered. A call already waiting keeps
+    /// the route it was admitted under.
+    pub fn publish_hosted(&mut self, tools: &[HostedTool]) -> Vec<Unexported> {
+        let mut namespace = ToolNamespace::new();
+        let mut unexported = Vec::new();
+        for hosted in tools {
+            if let Err(why) = namespace.add_hosted(&hosted.server, &hosted.tool, hosted.class) {
+                unexported.push(Unexported {
+                    server: hosted.server.clone(),
+                    tool: hosted.tool.clone(),
+                    why,
+                });
+            }
+        }
+        self.namespace = namespace;
+        unexported
+    }
+
+    /// **The route an exported name has now**, exactly as spelled, or nothing.
+    #[must_use]
+    pub fn route_of(&self, name: &str) -> Option<&ToolRoute> {
+        self.namespace.route(name)
+    }
+
+    /// **What a call is answered when its line could not be reserved** (Q11's default, assumed):
+    /// `not_executed`, `log_unavailable` — the face never saw it, so it names no operation.
+    #[must_use]
+    pub fn unlogged_refusal() -> ToolReply {
+        status_line_reply(None, "not_executed", CallRefusal::LogUnavailable.word())
     }
 
     /// **`tools/list`**: every verb, with Folio's own annotation.
@@ -607,27 +765,30 @@ impl ToolFace {
             .ok_or(CallRefusal::ChildGone)
     }
 
-    /// **One call, from arrival to its answer** — [`Self::arrive`], then [`Self::admit`].
+    /// **One call, from arrival to its answer** — [`Self::arrive`], then [`Self::admit`] — with
+    /// the log line the transport reserved for it.
     pub fn call<L, H: ToolHost>(
         &mut self,
         registry: &Registry<L>,
         host: &mut H,
         request: ToolRequest<'_>,
+        slot: LogSlot,
     ) -> CallProgress {
-        match self.arrive(registry, host, request) {
+        match self.arrive(registry, host, request, slot) {
             Ok(arrival) => self.admit(registry, host, arrival),
             Err(reply) => CallProgress::Replied(reply),
         }
     }
 
-    /// **A call arrives**: its caller is resolved from the credential and the connection, its tool
-    /// and arguments are read, and its log line is reserved — or it is refused, with a line of its
-    /// own, and nothing runs.
+    /// **A call arrives, its line reserved** (`slot`): its caller is resolved from the credential
+    /// and the connection, its tool is routed by its exported name, and its arguments are read —
+    /// or it is refused, its line completed, and nothing runs.
     pub fn arrive<L, H: ToolHost>(
         &mut self,
         registry: &Registry<L>,
         host: &mut H,
         request: ToolRequest<'_>,
+        slot: LogSlot,
     ) -> Result<CallArrival, ToolReply> {
         self.last_operation += 1;
         let operation = OperationId(self.last_operation);
@@ -635,23 +796,51 @@ impl ToolFace {
             when: host.now_seconds(),
             boot: registry.boot(),
             who: None,
+            program: None,
             operation,
             tool: None,
+            class: None,
         };
         let caller = match identify(registry, request.connection, request.credential) {
             Ok(caller) => caller,
-            Err(refusal) => return Err(refuse_now(host, &record, refusal)),
+            Err(refusal) => return Err(settle_refused(host, &record, slot, refusal)),
         };
         record.who = Some(caller.who());
-        let Some(verb) = FolioVerb::named(request.tool) else {
-            return Err(refuse_now(host, &record, CallRefusal::UnknownTool));
+        record.program = program_of(registry, &caller);
+        let read = match self.namespace.route(request.tool) {
+            None => None,
+            Some(ToolRoute::Folio(verb)) => {
+                let spec = verb.spec();
+                record.tool = Some(spec.name.to_owned());
+                record.class = Some(spec.class);
+                read_arguments(*verb, request.arguments)
+            }
+            Some(ToolRoute::Hosted {
+                server,
+                tool,
+                class,
+            }) => {
+                record.tool = Some(request.tool.to_owned());
+                record.class = Some(*class);
+                // An object of arguments, or none; what is in it is the server's to read.
+                members(request.arguments).map(|_| ReadCall::Hosted {
+                    exported: request.tool.to_owned(),
+                    call: HostedCall {
+                        server: server.clone(),
+                        tool: tool.clone(),
+                        arguments: request.arguments.clone(),
+                    },
+                    class: *class,
+                })
+            }
         };
-        record.tool = Some(verb.spec().name);
-        let Some(call) = read_arguments(verb, request.arguments) else {
-            return Err(refuse_now(host, &record, CallRefusal::InvalidArguments));
-        };
-        let Ok(slot) = host.reserve_action(&record) else {
-            return Err(refusal_reply(operation, CallRefusal::LogUnavailable));
+        let Some(call) = read else {
+            let refusal = if record.tool.is_none() {
+                CallRefusal::UnknownTool
+            } else {
+                CallRefusal::InvalidArguments
+            };
+            return Err(settle_refused(host, &record, slot, refusal));
         };
         Ok(CallArrival {
             operation,
@@ -688,14 +877,42 @@ impl ToolFace {
             ReadCall::RecentFiles => recent_files(host, &caller),
             ReadCall::CardAsk(question) => {
                 host.raise_card(&caller, operation, question);
-                self.waiting.insert(operation, WaitingCall { record, slot });
+                self.waiting.insert(
+                    operation,
+                    WaitingCall {
+                        record,
+                        slot,
+                        connection: caller.connection,
+                        on: WaitsOn::Card,
+                    },
+                );
+                return CallProgress::Waiting(operation);
+            }
+            ReadCall::Hosted {
+                exported,
+                call,
+                class,
+            } => {
+                if let Err(refusal) = granted(host, &caller, &call.server, class) {
+                    return CallProgress::Replied(settle_refused(host, &record, slot, refusal));
+                }
+                host.dispatch_hosted(&caller, operation, call);
+                self.waiting.insert(
+                    operation,
+                    WaitingCall {
+                        record,
+                        slot,
+                        connection: caller.connection,
+                        on: WaitsOn::Server { exported },
+                    },
+                );
                 return CallProgress::Waiting(operation);
             }
         };
         CallProgress::Replied(match answered {
             Ok(source) => {
                 host.settle_action(slot, record.line(ActionOutcome::Ok));
-                folio_source_reply(record.tool.unwrap_or_default(), &source)
+                folio_source_reply(record.tool.as_deref().unwrap_or_default(), &source)
             }
             Err(refusal) => settle_refused(host, &record, slot, refusal),
         })
@@ -721,7 +938,10 @@ impl ToolFace {
         operation: OperationId,
         answer: CardAnswer,
     ) -> Option<ToolReply> {
-        let WaitingCall { record, slot } = self.waiting.remove(&operation)?;
+        if !matches!(self.waiting.get(&operation)?.on, WaitsOn::Card) {
+            return None;
+        }
+        let WaitingCall { record, slot, .. } = self.waiting.remove(&operation)?;
         host.settle_action(slot, record.line(ActionOutcome::Ok));
         let mut members = vec![("folio_card".to_owned(), WireValue::Integer(1))];
         match answer {
@@ -746,20 +966,78 @@ impl ToolFace {
         }))
     }
 
+    /// **A hosted call's answer came back**, by the operation id it was dispatched under: the
+    /// server's result in the envelope, every MCP result form mapped and `isError` kept, or its
+    /// JSON-RPC error as `server_error`; the line completed with that outcome. `None` for an
+    /// operation that is not a hosted call waiting.
+    pub fn hosted_answered<H: ToolHost>(
+        &mut self,
+        host: &mut H,
+        operation: OperationId,
+        answer: &ServerAnswer,
+    ) -> Option<ToolReply> {
+        if !matches!(self.waiting.get(&operation)?.on, WaitsOn::Server { .. }) {
+            return None;
+        }
+        let WaitingCall {
+            record, slot, on, ..
+        } = self.waiting.remove(&operation)?;
+        let WaitsOn::Server { exported } = on else {
+            return None;
+        };
+        let outcome = match answer {
+            ServerAnswer::RpcError { .. } => ActionOutcome::ServerError,
+            ServerAnswer::Result { is_error: true, .. } => ActionOutcome::ToolError,
+            ServerAnswer::Result {
+                is_error: false, ..
+            } => ActionOutcome::Ok,
+        };
+        host.settle_action(slot, record.line(outcome));
+        Some(ToolReply::Result(hosted_reply(&exported, answer)))
+    }
+
     /// **An admitted call ended without its answer** — withdrawn by the agent, its caller's wait
-    /// run out, its connection gone: its card is taken away and it is `outcome_unknown`, never
-    /// `not_executed` (the card was raised; whether it was seen is not known). `None` for an
-    /// operation that is not waiting.
+    /// run out, its connection gone: its card is taken away, or its dispatch cancelled on its
+    /// server, and it is `outcome_unknown`, never `not_executed` (the card was raised, the server
+    /// asked; what came of it is not known). `None` for an operation that is not waiting.
     pub fn cancel<H: ToolHost>(
         &mut self,
         host: &mut H,
         operation: OperationId,
         cause: CancelCause,
     ) -> Option<ToolReply> {
-        let WaitingCall { record, slot } = self.waiting.remove(&operation)?;
-        host.withdraw_card(operation);
+        let WaitingCall {
+            record, slot, on, ..
+        } = self.waiting.remove(&operation)?;
+        match on {
+            WaitsOn::Card => host.withdraw_card(operation),
+            WaitsOn::Server { .. } => host.cancel_hosted(operation),
+        }
         host.settle_action(slot, record.line(ActionOutcome::OutcomeUnknown(cause)));
         Some(status_reply(operation, "outcome_unknown", cause.word()))
+    }
+
+    /// **A connection went** (its `folio mcp` closed, or the wire lost it): every call waiting on
+    /// it ends `outcome_unknown:disconnected`, oldest first, each answered once — the binding of a
+    /// call to the connection it came on, which nothing else inherits.
+    pub fn connection_closed<H: ToolHost>(
+        &mut self,
+        host: &mut H,
+        connection: ConnectionId,
+    ) -> Vec<(OperationId, ToolReply)> {
+        let mut gone: Vec<OperationId> = self
+            .waiting
+            .iter()
+            .filter(|(_, waiting)| waiting.connection == connection)
+            .map(|(operation, _)| *operation)
+            .collect();
+        gone.sort_unstable();
+        gone.into_iter()
+            .filter_map(|operation| {
+                self.cancel(host, operation, CancelCause::Disconnected)
+                    .map(|reply| (operation, reply))
+            })
+            .collect()
     }
 
     /// How many calls wait on a person.
@@ -802,6 +1080,36 @@ fn identify<L>(
         principal,
         connection,
     })
+}
+
+/// **The agent program of `caller`'s run**, as the run's hook line named it (MCN §3: "the hook's
+/// line", never the caller's claim); `None` for a program in the pane.
+fn program_of<L>(registry: &Registry<L>, caller: &ToolCaller) -> Option<ProgramName> {
+    match caller.principal {
+        ToolPrincipal::Run(_) => registry
+            .record(caller.session, caller.incarnation)
+            .and_then(|record| ProgramName::recognised(&record.vendor)),
+        ToolPrincipal::ProgramInPane => None,
+    }
+}
+
+/// **Whether a grant stands for a hosted call at its admission** (C5; Q35): never for a program in
+/// the pane, which holds no run's grants, nor for a social write, which is asked every time; for
+/// anything else, the host's answer now.
+fn granted<H: ToolHost>(
+    host: &H,
+    caller: &ToolCaller,
+    server: &ServerId,
+    class: ToolClass,
+) -> Result<(), CallRefusal> {
+    let stands = matches!(caller.principal, ToolPrincipal::Run(_))
+        && !class.never_always()
+        && host.standing_grant(caller, server, class);
+    if stands {
+        Ok(())
+    } else {
+        Err(CallRefusal::GrantRequired)
+    }
 }
 
 /// **The admission check** (C6 finding 1; the session note §2.8): the session live, the credential
@@ -1041,13 +1349,20 @@ fn recent_files<H: ToolHost>(host: &H, caller: &ToolCaller) -> Result<WireValue,
 
 /// **Folio's own statement of a call's outcome**: one line of JSON, written by Folio alone.
 fn status_reply(operation: OperationId, outcome: &str, reason: &str) -> ToolReply {
-    let line = WireValue::Object(vec![
+    status_line_reply(Some(operation), outcome, reason)
+}
+
+/// [`status_reply`], naming the operation when the face minted one.
+fn status_line_reply(operation: Option<OperationId>, outcome: &str, reason: &str) -> ToolReply {
+    let mut members = vec![
         ("folio_status".to_owned(), WireValue::Integer(1)),
         ("outcome".to_owned(), WireValue::text(outcome)),
         ("reason".to_owned(), WireValue::text(reason)),
-        ("operation".to_owned(), operation_value(operation)),
-    ])
-    .to_line();
+    ];
+    if let Some(operation) = operation {
+        members.push(("operation".to_owned(), operation_value(operation)));
+    }
+    let line = WireValue::Object(members).to_line();
     ToolReply::Result(ToolResult {
         content: vec![ContentBlock::Text(line)],
         is_error: true,
@@ -1068,15 +1383,6 @@ fn refusal_reply(operation: OperationId, refusal: CallRefusal) -> ToolReply {
         }),
         _ => status_reply(operation, "not_executed", refusal.word()),
     }
-}
-
-/// **A refusal before anything was reserved**: its line reserved and completed in one step (a log
-/// that cannot take it changes nothing — the call is refused either way), and its reply.
-fn refuse_now<H: ToolHost>(host: &mut H, record: &ActionRecord, refusal: CallRefusal) -> ToolReply {
-    if let Ok(slot) = host.reserve_action(record) {
-        host.settle_action(slot, record.line(ActionOutcome::Refused(refusal)));
-    }
-    refusal_reply(record.operation, refusal)
 }
 
 /// **A refusal of a call whose line is reserved**: the line completed, and the reply.

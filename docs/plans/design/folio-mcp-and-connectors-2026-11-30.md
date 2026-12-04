@@ -312,6 +312,20 @@ structured error saying Folio is not running; `folio mcp` never starts Folio.
   If the owner rules otherwise (act even when the record fails), every text
   that says "every call is logged" becomes "every call is logged where the
   log can be written".
+  **Assumed (packet Q11), 2026-12-04** by ticket 19
+  (T-05-ROUTE-ENVELOPE-LOG), which builds it so: the transport reserves each
+  call's line from the log's writer before it hands the call to the tool
+  face, and the face takes no call without one; the writer reserves only
+  after it has opened `agent-actions.log` in the data folder for appending,
+  room made; a refused reservation answers the call `not_executed`,
+  `log_unavailable`. The line is completed once, with the call's duration,
+  and a line the writer could not write is counted by the next line it does
+  write (`lost=<n>`). The named constants: a record's maximum size
+  (`ACTION_RECORD_BOUND`, 384 bytes), one file's budget
+  (`ACTION_LOG_FILE_BYTES`, 1 MiB, the full file becoming
+  `agent-actions.1.log` and replacing the one before), and the most lines
+  reserved and not completed (`PENDING_LINES_LIMIT`, 4,096: the bound reached
+  with nothing evictable).
 - **Untrusted text** (C6 finding 2). Any result carrying outside text — a
   mail's body, a page's text, a terminal's screen, a hosted server's answer —
   arrives in the envelope below, C2's form, with the line that says source
@@ -1210,6 +1224,8 @@ recommended answer, written here as the default, until he rules:
 - **Q11 — the log cannot be written** (§3): the record reserved before
   admission, the operation refused when it cannot be; "logged" is accepted
   into the file, not durable across a power loss.
+  **Assumed (packet Q11), 2026-12-04** by ticket 19's store and route
+  (§3).
 
 **Open items from the ruling of 2026-12-01** (answered at MC2's ticket): the
 calendar scopes asked and their class as Google's console shows it; how fresh

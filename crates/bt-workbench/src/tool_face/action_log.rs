@@ -1,31 +1,44 @@
 //! **One action-log line per call** (L2; MCN §3, "one log line per action", and "when the log
 //! cannot be written"; RS §4.4): the face's half — what a record holds and the one order it is
-//! written in. The store itself (the file, its byte budget, oldest-first eviction, `--purge`) is
-//! the log's own owner (T-05-ROUTE-ENVELOPE-LOG), behind [`ActionLog`].
+//! written in. The store itself (the file under the data folder, its byte budget, oldest-first
+//! eviction, `--purge`) is `bt-app`'s `action_log_file`, behind [`ActionLog`].
 //!
-//! **The order** (the owner's packet Q11, *assumed*: its recommendation is the tickets' default):
-//! before a call is admitted the face **reserves** its record; when the reservation fails — the
-//! disk full, the file held, the bound reached with nothing evictable — the call is refused with
-//! that reason and nothing runs. The record is completed with the outcome once the call has one:
-//! `ok`, `tool_error`, `refused:<reason>`, or `outcome_unknown:<cause>` for a call admitted and then
-//! timed out, cancelled or disconnected. A refusal before admission — the caller unknown, the
-//! session gone — is a line too, reserved and completed in one step; one before the caller is
-//! authenticated names no identity.
+//! **The order** (the owner's packet Q11, *assumed*: its recommendation is the tickets' default,
+//! written into MCN §3 as such): **before a call reaches the face its line is reserved** — the
+//! transport asks the store for a [`LogSlot`] and hands it in with the call, so the face cannot
+//! take a call without one; when the store refuses — the disk full, the file held, the bound
+//! reached with nothing evictable, the writer stalled — the call is refused `log_unavailable`
+//! ([`super::ToolFace::unlogged_refusal`]) and nothing runs. The slot is **completed once**, with
+//! the outcome the call came to: `ok`, `tool_error`, `server_error`, `refused:<reason>`, or
+//! `outcome_unknown:<cause>` for a call admitted and then timed out, cancelled or disconnected. A
+//! refusal before admission — the caller unknown, the session gone — completes its slot too; one
+//! before the caller is authenticated names no identity. "Logged" means accepted into the log
+//! file, not durable across a power loss; a line the store could not complete after its effect is
+//! said by the store at its next write.
 //!
 //! **What a record holds** is built only from typed, authoritative fields: the time; the boot; the
-//! session, its child and the agent run the call was admitted under; the operation id Folio minted;
-//! the registered tool name — never a spelling the caller sent that names no tool; and the outcome
-//! from a closed list. Never an argument, a result, a request object or a secret, on refusal paths
-//! too: the types here have no field that could carry one.
+//! session, its child and the agent run the call was admitted under; the agent program as the
+//! run's hook line named it, never as the caller says; the operation id Folio minted; the
+//! registered tool name — a hosted tool's under its exported `<server>__<tool>` name, never a
+//! spelling the caller sent that names no tool; the class Folio gives the tool; and the outcome
+//! from a closed list. The store adds how long the call took. Never an argument, a result, a
+//! request object or a secret, on refusal paths too: the types here have no field that could carry
+//! one.
 
 use std::fmt;
 
-use super::{CallRefusal, CancelCause, OperationId};
+use super::{CallRefusal, CancelCause, OperationId, ToolClass};
+use crate::grant::ProgramName;
 use crate::session::{AgentEpoch, Boot, Incarnation, SessionId};
 
-/// **The longest line a record writes**, in bytes: every field is a number, an id or a registered
-/// name of bounded length, so no record reaches it; the store may rely on it.
-pub const ACTION_RECORD_BOUND: usize = 320;
+/// **The longest line a record writes, with the store's duration after it**, in bytes: every field
+/// is a number, an id, a word from a closed list or a registered name of bounded length, so no
+/// record reaches it; the store may rely on it.
+pub const ACTION_RECORD_BOUND: usize = 384;
+
+/// **The longest agent program a line names**, in characters; a longer one, or one spelled with
+/// anything but lowercase ASCII letters, digits and hyphens, is written `other`.
+pub const PROGRAM_WORD_LIMIT: usize = 32;
 
 /// **Who a call came from**, as the face authenticated it: the session, its child, and the agent
 /// run it was admitted under (`None`: a program in the pane, no run recognised).
@@ -44,9 +57,15 @@ pub struct ActionRecord {
     pub boot: Boot,
     /// `None` for a call refused before its caller was authenticated.
     pub who: Option<ActionWho>,
+    /// The agent program the run's hook line named; `None` for a program in the pane, or a run
+    /// whose program is not established.
+    pub program: Option<ProgramName>,
     pub operation: OperationId,
-    /// The registered name of the tool called; `None` when the call named no registered tool.
-    pub tool: Option<&'static str>,
+    /// The registered name of the tool called — a hosted tool's exported name; `None` when the
+    /// call named no registered tool.
+    pub tool: Option<String>,
+    /// The class Folio gives that tool; `None` with it.
+    pub class: Option<ToolClass>,
 }
 
 /// **How a call ended**, from a closed list.
@@ -56,6 +75,8 @@ pub enum ActionOutcome {
     Ok,
     /// Admitted, and the tool answered with an error.
     ToolError,
+    /// Admitted, and the hosted server answered the call with a JSON-RPC error.
+    ServerError,
     /// Not executed: refused before admission, or at it.
     Refused(CallRefusal),
     /// Admitted, then timed out, cancelled or disconnected: the effect may have happened.
@@ -67,6 +88,7 @@ impl fmt::Display for ActionOutcome {
         match self {
             Self::Ok => formatter.write_str("ok"),
             Self::ToolError => formatter.write_str("tool_error"),
+            Self::ServerError => formatter.write_str("server_error"),
             Self::Refused(reason) => write!(formatter, "refused:{}", reason.word()),
             Self::OutcomeUnknown(cause) => write!(formatter, "outcome_unknown:{}", cause.word()),
         }
@@ -75,7 +97,7 @@ impl fmt::Display for ActionOutcome {
 
 impl ActionRecord {
     /// **The record's line, with its outcome**: space-separated `key=value` fields after the time,
-    /// `-` for a field the call has none of.
+    /// `-` for a field the call has none of. The store writes its duration after it (` ms=<n>`).
     #[must_use]
     pub fn line(&self, outcome: ActionOutcome) -> String {
         let (session, incarnation, run) = self.who.map_or_else(
@@ -90,17 +112,36 @@ impl ActionRecord {
             },
         );
         format!(
-            "{} boot={} session={session} child={incarnation} run={run} op={} tool={} outcome={outcome}",
+            "{} boot={} session={session} child={incarnation} run={run} program={} op={} tool={} \
+             class={} outcome={outcome}",
             self.when,
             self.boot,
+            self.program.as_ref().map_or("-", program_word),
             self.operation,
-            self.tool.unwrap_or("-"),
+            self.tool.as_deref().unwrap_or("-"),
+            self.class.map_or("-", ToolClass::word),
         )
     }
 }
 
+/// **The program as a line names it**: the hook's family when it is a short word of lowercase
+/// letters, digits and hyphens — what Folio's hooks send — and `other` for anything else, so no
+/// line carries a spelling it cannot bound.
+fn program_word(program: &ProgramName) -> &str {
+    let name = program.as_str();
+    if name.len() <= PROGRAM_WORD_LIMIT
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+    {
+        name
+    } else {
+        "other"
+    }
+}
+
 /// **A reserved line**, spent by exactly one [`ActionLog::settle_action`]. Neither `Clone` nor
-/// `Copy`; the store mints it.
+/// `Copy`; the store mints it, and the transport hands it to the face with its call.
 #[derive(Debug, Eq, PartialEq)]
 #[must_use = "a reserved line is completed with the call's outcome"]
 pub struct LogSlot(u64);
@@ -122,12 +163,10 @@ impl LogSlot {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct LogUnavailable;
 
-/// **The action log's store, as the face writes to it** (the store is T-05-ROUTE-ENVELOPE-LOG's).
+/// **The action log's store, as the face completes its lines** (`bt-app`'s `action_log_file`). The
+/// reservation is the transport's, before the call reaches the face (the module's head).
 pub trait ActionLog {
-    /// **Reserve room for `record`'s line**, or refuse.
-    fn reserve_action(&mut self, record: &ActionRecord) -> Result<LogSlot, LogUnavailable>;
-
-    /// **Complete a reserved line** with its outcome: `line` is the record's
-    /// [`ActionRecord::line`], at most [`ACTION_RECORD_BOUND`] bytes.
+    /// **Complete a reserved line** with its outcome, once: `line` is the record's
+    /// [`ActionRecord::line`]. Never waits.
     fn settle_action(&mut self, slot: LogSlot, line: String);
 }

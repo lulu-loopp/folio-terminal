@@ -17,7 +17,7 @@
 //!
 //! The list of routes is stored explicitly ([`ToolNamespace`]) and checked whole as it is built.
 
-use super::FolioVerb;
+use super::{FolioVerb, ToolClass};
 
 /// **The longest hosted server id**, in characters.
 pub const SERVER_ID_LIMIT: usize = 32;
@@ -109,8 +109,13 @@ pub fn split_hosted(name: &str) -> Option<(ServerId, &str)> {
 pub enum ToolRoute {
     /// One of Folio's own verbs.
     Folio(FolioVerb),
-    /// Tool `tool` of hosted server `server`, by the name the server gave it.
-    Hosted { server: ServerId, tool: String },
+    /// Tool `tool` of hosted server `server`, by the name the server gave it, with the class Folio
+    /// gave it.
+    Hosted {
+        server: ServerId,
+        tool: String,
+        class: ToolClass,
+    },
 }
 
 /// **The exported name → route map**, built in order and checked as it grows: Folio's own verbs
@@ -138,9 +143,14 @@ impl ToolNamespace {
         }
     }
 
-    /// **Export tool `tool` of hosted server `server`**, or say why it is not exported: a later
-    /// entry never overwrites an earlier route.
-    pub fn add_hosted(&mut self, server: &ServerId, tool: &str) -> Result<String, NotExported> {
+    /// **Export tool `tool` of hosted server `server`**, of class `class`, or say why it is not
+    /// exported: a later entry never overwrites an earlier route.
+    pub fn add_hosted(
+        &mut self,
+        server: &ServerId,
+        tool: &str,
+        class: ToolClass,
+    ) -> Result<String, NotExported> {
         let name = hosted_name(server, tool)?;
         if self
             .routes
@@ -154,6 +164,7 @@ impl ToolNamespace {
             ToolRoute::Hosted {
                 server: server.clone(),
                 tool: tool.to_owned(),
+                class,
             },
         ));
         Ok(name)

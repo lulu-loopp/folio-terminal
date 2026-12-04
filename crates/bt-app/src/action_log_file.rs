@@ -1,0 +1,327 @@
+//! **The agent action log's store: one line per tool call, in a file the person can read** (L2,
+//! `docs/plans/roadmap-0.5-2026-09-27.md`; C6, `docs/plans/design/folio-mcp-and-connectors-2026-11-30.md`
+//! §3, "one log line per action" and "when the log cannot be written"; RS §4.4; 0.5.0
+//! T-05-ROUTE-ENVELOPE-LOG).
+//!
+//! The face (`bt_workbench::tool_face`) decides what a line says and when it is completed; this
+//! module keeps the lines. They live in the data folder as [`ACTION_LOG_FILE_NAME`], one line per
+//! call, appended and never rewritten, and the person reads them there (a Settings ▸ Agents row
+//! later, ticket 26; `diagnostics.log` names the file once a run).
+//!
+//! - **Reserved before the call reaches the face** ([`ActionLogFile::reserve_line`]; the owner's
+//!   packet Q11, *assumed*: its recommendation, the tickets' default, written into MCN §3): the
+//!   writer opens the file for appending — making room first when the file is full — and only
+//!   then hands out a slot. When it cannot — the folder or the file not writable, the file held,
+//!   room not made, more lines reserved and not completed than [`PENDING_LINES_LIMIT`], the
+//!   writer's queue full — the reservation is refused, and the transport refuses the call
+//!   (`ToolFace::unlogged_refusal`): nothing runs. "Logged" means accepted into the file, not
+//!   durable across a power loss.
+//! - **Completed once** ([`ActionLogFile::settle_line`], the face's
+//!   [`ActionLog::settle_action`]): the record's line, with how long the call took after it
+//!   (` ms=<n>`, from its reservation to its completion), appended in one write. A slot completed
+//!   a second time, or never reserved, writes nothing. A line that could not be written — the
+//!   write refused, the queue full — is counted and said by the next line that is written
+//!   (`lost=<n>`), as MCN §3 asks of a record that could not be completed after its effect.
+//! - **Bounded, the oldest evicted first** ([`ACTION_LOG_FILE_BYTES`]): when the next line could
+//!   take the file past its budget, the file becomes [`ACTION_LOG_OLDER_NAME`], replacing the one
+//!   before it, and a new file is begun — so the log never holds more than two budgets, and what
+//!   goes is always the oldest complete lines. A line is written only once complete, so nothing
+//!   evicted was waiting for its outcome.
+//! - **What a line holds is the face's** (`bt_workbench::tool_face::action_log`): typed fields
+//!   only — never an argument, a result or a secret. This store adds nothing but the duration and
+//!   the count of lost lines.
+//! - **Removed by `--uninstall-cleanup --purge`** with the data folder, and by no ordinary
+//!   uninstall (RS §4; MCN §9): the inventory's data rows name this writer. An update's trial does
+//!   not hold it back: like `diagnostics.log` it is an append-only account, not state a later run
+//!   reads (`update_trial`'s F-7 exemption).
+//!
+//! **Its thread** is a worker of its own, `folio-action-log`, below normal, so no file is touched
+//! on the window thread: the window thread's half only hands orders over and never waits — a
+//! reservation is answered on the worker, through the answer it was given.
+
+use std::collections::HashMap;
+use std::fs::{File, OpenOptions};
+use std::io::{self, Write as _};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
+use std::time::Instant;
+
+use bt_platform::admission::WorkerCtx;
+use bt_workbench::tool_face::action_log::{ActionLog, LogSlot, LogUnavailable};
+
+/// The log's file in the data folder.
+pub(crate) const ACTION_LOG_FILE_NAME: &str = "agent-actions.log";
+
+/// The file the log's older half is kept in, once the current one is full.
+pub(crate) const ACTION_LOG_OLDER_NAME: &str = "agent-actions.1.log";
+
+/// **The byte budget of one file** — the log holds at most two of them, about 5,000 lines of
+/// calls in each at their usual length.
+pub(crate) const ACTION_LOG_FILE_BYTES: u64 = 1024 * 1024;
+
+/// **The most lines reserved and not yet completed** — calls waiting on a person or a server. Past
+/// it a reservation is refused: the bound reached with nothing evictable (MCN §3).
+pub(crate) const PENDING_LINES_LIMIT: usize = 4_096;
+
+/// How many orders the writer's queue holds before a reservation is refused and a completion
+/// counted lost.
+const ACTION_LOG_ORDERS: usize = 256;
+
+/// The answer a reservation is given, called once on the writer's thread.
+type SlotAnswer = Box<dyn FnOnce(Result<LogSlot, LogUnavailable>) + Send>;
+
+/// One order for the writer.
+enum LogOrder {
+    Reserve(SlotAnswer),
+    Settle { slot: u64, line: String },
+}
+
+/// **The log, as the rest of the process holds it**: where orders go, and the completions the
+/// queue could not take, which the writer says at its next line. Every method returns at once.
+pub(crate) struct ActionLogFile {
+    orders: SyncSender<LogOrder>,
+    unqueued: Arc<AtomicU64>,
+}
+
+impl ActionLogFile {
+    /// **The log of the data folder `folder`, its writer started.**
+    ///
+    /// # Errors
+    ///
+    /// The system's refusal of the writer's thread: then there is no log, and every call is
+    /// refused for want of one.
+    #[allow(
+        dead_code,
+        reason = "T-05-MCP-SERVER until 2027-01-31: the tool endpoint's wire (ticket 23) opens the log beside the tool face and reserves each call's line"
+    )]
+    pub(crate) fn start(folder: PathBuf) -> io::Result<Self> {
+        Self::start_with_budget(folder, ACTION_LOG_FILE_BYTES)
+    }
+
+    /// [`Self::start`], with each file's budget `file_bytes`.
+    fn start_with_budget(folder: PathBuf, file_bytes: u64) -> io::Result<Self> {
+        let (orders, taken) = sync_channel(ACTION_LOG_ORDERS);
+        let unqueued = Arc::new(AtomicU64::new(0));
+        let writer = ActionLogWriter {
+            folder,
+            file_bytes,
+            issued: 0,
+            pending: HashMap::new(),
+            unwritten: 0,
+            unqueued: Arc::clone(&unqueued),
+            fault_noted: false,
+            said_where: false,
+        };
+        bt_platform::spawn_at_priority(
+            "folio-action-log",
+            bt_platform::ThreadPriority::BelowNormal,
+            move |ctx| writer.serve(ctx, &taken),
+        )?;
+        Ok(Self { orders, unqueued })
+    }
+
+    /// **Reserve one line for a call that has not reached the face yet**: `answer` is called once,
+    /// on the writer's thread, with the slot — or with the refusal when the file cannot take a
+    /// line. Returns at once.
+    ///
+    /// # Errors
+    ///
+    /// The writer's queue is full or the writer has gone: refused now, and `answer` is never
+    /// called.
+    #[allow(
+        dead_code,
+        reason = "T-05-MCP-SERVER until 2027-01-31: the tool endpoint's wire (ticket 23) reserves each call's line before it hands the call to the face"
+    )]
+    pub(crate) fn reserve_line(
+        &self,
+        answer: impl FnOnce(Result<LogSlot, LogUnavailable>) + Send + 'static,
+    ) -> Result<(), LogUnavailable> {
+        self.orders
+            .try_send(LogOrder::Reserve(Box::new(answer)))
+            .map_err(|_| LogUnavailable)
+    }
+
+    /// **Complete reserved line `slot`** with the face's `line`. Never waits: a full queue counts
+    /// the line lost, and the writer says so at its next line.
+    pub(crate) fn settle_line(&self, slot: LogSlot, line: String) {
+        let order = LogOrder::Settle {
+            slot: slot.number(),
+            line,
+        };
+        if self.orders.try_send(order).is_err() {
+            self.unqueued.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+}
+
+impl ActionLog for ActionLogFile {
+    fn settle_action(&mut self, slot: LogSlot, line: String) {
+        self.settle_line(slot, line);
+    }
+}
+
+/// **The writer**, on its own thread: the slots it handed out and when, and the lines it could
+/// not write.
+struct ActionLogWriter {
+    folder: PathBuf,
+    file_bytes: u64,
+    issued: u64,
+    pending: HashMap<u64, Instant>,
+    /// Lines the writer could not write since its last line.
+    unwritten: u64,
+    /// Lines the queue could not take, counted by the window thread's half.
+    unqueued: Arc<AtomicU64>,
+    /// The file's fault has been said in `diagnostics.log` and not yet its recovery.
+    fault_noted: bool,
+    /// `diagnostics.log` has named the file this run.
+    said_where: bool,
+}
+
+impl ActionLogWriter {
+    /// **The writer's whole body**: each order in the order it was handed over, until every
+    /// holder of the log has let it go.
+    fn serve(mut self, ctx: &WorkerCtx, taken: &Receiver<LogOrder>) {
+        while let Ok(order) = taken.recv() {
+            match order {
+                LogOrder::Reserve(answer) => answer(self.reserve(ctx)),
+                LogOrder::Settle { slot, line } => self.settle(ctx, slot, &line),
+            }
+        }
+    }
+
+    /// A slot, once the file is open for a line — or the refusal.
+    fn reserve(&mut self, ctx: &WorkerCtx) -> Result<LogSlot, LogUnavailable> {
+        if self.pending.len() >= PENDING_LINES_LIMIT {
+            return Err(LogUnavailable);
+        }
+        match self.open_for_a_record(ctx) {
+            Ok(_) => {
+                self.recovered();
+                self.issued += 1;
+                self.pending.insert(self.issued, Instant::now());
+                Ok(LogSlot::new(self.issued))
+            }
+            Err(error) => {
+                self.failed(&error);
+                Err(LogUnavailable)
+            }
+        }
+    }
+
+    /// Slot `slot`'s line, with its duration; nothing for a slot not reserved or completed before.
+    fn settle(&mut self, ctx: &WorkerCtx, slot: u64, line: &str) {
+        let Some(reserved) = self.pending.remove(&slot) else {
+            return;
+        };
+        let took = reserved.elapsed().as_millis();
+        let lost = self.unwritten + self.unqueued.swap(0, Ordering::Relaxed);
+        let mut text = String::with_capacity(line.len() + 32);
+        if lost > 0 {
+            text.push_str(&lost_records_line(lost));
+            text.push('\n');
+        }
+        text.push_str(line);
+        text.push_str(" ms=");
+        text.push_str(&took.to_string());
+        text.push('\n');
+        match self.append_action_record(ctx, &text) {
+            Ok(()) => {
+                self.unwritten = 0;
+                self.recovered();
+            }
+            Err(error) => {
+                self.unwritten = lost + 1;
+                self.failed(&error);
+            }
+        }
+    }
+
+    /// **The file, open to append, with room for one more line**: the folder made, and the file
+    /// moved to the older name — replacing the older one — when one more line could take it past
+    /// its budget.
+    fn open_for_a_record(&mut self, ctx: &WorkerCtx) -> io::Result<File> {
+        let _ = ctx;
+        std::fs::create_dir_all(&self.folder)?;
+        let path = self.folder.join(ACTION_LOG_FILE_NAME);
+        let file = open_to_append(&path)?;
+        let room = bt_workbench::tool_face::action_log::ACTION_RECORD_BOUND as u64;
+        if file.metadata()?.len() + room <= self.file_bytes {
+            self.say_where();
+            return Ok(file);
+        }
+        drop(file);
+        rotate_action_log(ctx, &self.folder)?;
+        let file = open_to_append(&path)?;
+        self.say_where();
+        Ok(file)
+    }
+
+    /// **Append `text`**, one write, to a file with room for it.
+    fn append_action_record(&mut self, ctx: &WorkerCtx, text: &str) -> io::Result<()> {
+        let mut file = self.open_for_a_record(ctx)?;
+        file.write_all(text.as_bytes())
+    }
+
+    /// `diagnostics.log` names the file, once a run, when it is first open.
+    fn say_where(&mut self) {
+        if !self.said_where {
+            self.said_where = true;
+            crate::diagnostics::note(&format!(
+                "Folio: agent tool calls are logged in {ACTION_LOG_FILE_NAME} in the data folder"
+            ));
+        }
+    }
+
+    /// The file could not take a line: said once until it can again.
+    fn failed(&mut self, error: &io::Error) {
+        if !self.fault_noted {
+            self.fault_noted = true;
+            crate::diagnostics::note(&format!(
+                "Folio: the agent action log cannot be written ({:?}); agent tool calls are refused until it can",
+                error.kind()
+            ));
+        }
+    }
+
+    /// The file took a line again after a fault.
+    fn recovered(&mut self) {
+        if self.fault_noted {
+            self.fault_noted = false;
+            crate::diagnostics::note("Folio: the agent action log can be written again");
+        }
+    }
+}
+
+/// The file at `path`, created if missing, opened to append.
+fn open_to_append(path: &Path) -> io::Result<File> {
+    OpenOptions::new().create(true).append(true).open(path)
+}
+
+/// **The current file becomes the older one** — the older one it replaces is the log's oldest
+/// complete lines, evicted first. A file another writer of the folder moved already is no fault.
+fn rotate_action_log(ctx: &WorkerCtx, folder: &Path) -> io::Result<()> {
+    let _ = ctx;
+    let older = folder.join(ACTION_LOG_OLDER_NAME);
+    match std::fs::remove_file(&older) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+        _ => {}
+    }
+    match std::fs::rename(folder.join(ACTION_LOG_FILE_NAME), &older) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
+}
+
+/// The line that says how many lines before it could not be written.
+fn lost_records_line(lost: u64) -> String {
+    let when = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs());
+    format!("{when} lost={lost}")
+}
+
+#[cfg(test)]
+#[path = "action_log_file_tests.rs"]
+mod action_log_file_tests;

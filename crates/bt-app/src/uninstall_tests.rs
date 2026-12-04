@@ -409,6 +409,40 @@ fn uninstall_purge_removes_the_v2_update_check_file() {
     fs::remove_dir_all(root).unwrap();
 }
 
+/// PIN (L2; 0.5.0 T-05-ROUTE-ENVELOPE-LOG) — **the agent action log goes with `--purge` and with
+/// nothing less** (RS §4; MCN §9): written into the sandbox's data root by the log's own writer,
+/// it is still there after `--uninstall-cleanup`, and gone after `--uninstall-cleanup --purge`.
+#[test]
+fn uninstall_purge_alone_removes_the_agent_action_log() {
+    let (root, scope) = sandbox("purge-action-log");
+    let data = &scope.data[0];
+    let log = crate::action_log_file::ActionLogFile::start(data.clone()).expect("the writer");
+    let (answer, answered) = std::sync::mpsc::channel();
+    log.reserve_line(move |slot| {
+        let _ = answer.send(slot);
+    })
+    .expect("queued");
+    let slot = answered.recv().expect("answered").expect("a slot");
+    log.settle_line(slot, "1764800000 op=1 tool=pane_list outcome=ok".to_owned());
+    let (fence, fenced) = std::sync::mpsc::channel();
+    log.reserve_line(move |slot| {
+        let _ = fence.send(slot);
+    })
+    .expect("queued");
+    let _ = fenced.recv().expect("answered");
+    drop(log);
+    let file = data.join(crate::action_log_file::ACTION_LOG_FILE_NAME);
+    assert!(file.exists(), "the line was written");
+
+    let report = execute(&scope, false, system_absent);
+    assert_eq!(report.code, 0, "{}", report.stderr());
+    assert!(file.exists(), "an ordinary cleanup keeps the log");
+    let report = execute(&scope, true, system_absent);
+    assert_eq!(report.code, 0, "{}", report.stderr());
+    assert!(!file.exists(), "the log went with the data root");
+    fs::remove_dir_all(root).unwrap();
+}
+
 #[cfg(windows)]
 #[test]
 fn uninstall_purge_junction_refuses_root_without_touching_target() {
@@ -1310,6 +1344,40 @@ fn uninstall_source_guard_pins_known_writers_and_inventory() {
             app,
             function("crate::persist", "storage_location"),
             "storage_location",
+        ),
+        // The agent action log (0.5.0 T-05-ROUTE-ENVELOPE-LOG): in the data folder, with
+        // `--purge` only.
+        (
+            Remover::Data(HostPlatform::Windows, Base::Roaming, "Folio"),
+            app,
+            ItemQuery::method("ActionLogWriter", "append_action_record")
+                .in_module("crate::action_log_file")
+                .one_per_variant(),
+            "action_log_file.rs:ActionLogWriter::append_action_record",
+        ),
+        // The agent action log (0.5.0 T-05-ROUTE-ENVELOPE-LOG): in the data folder, with
+        // `--purge` only.
+        (
+            Remover::Data(
+                HostPlatform::MacOs,
+                Base::Library("Application Support"),
+                "Folio",
+            ),
+            app,
+            ItemQuery::method("ActionLogWriter", "append_action_record")
+                .in_module("crate::action_log_file")
+                .one_per_variant(),
+            "action_log_file.rs:ActionLogWriter::append_action_record",
+        ),
+        // The agent action log (0.5.0 T-05-ROUTE-ENVELOPE-LOG): in the data folder, with
+        // `--purge` only.
+        (
+            Remover::Data(HostPlatform::OtherUnix, Base::Xdg, "Folio"),
+            app,
+            ItemQuery::method("ActionLogWriter", "append_action_record")
+                .in_module("crate::action_log_file")
+                .one_per_variant(),
+            "action_log_file.rs:ActionLogWriter::append_action_record",
         ),
         (
             Remover::Data(HostPlatform::OtherUnix, Base::Temp, "folio/clipboard"),
