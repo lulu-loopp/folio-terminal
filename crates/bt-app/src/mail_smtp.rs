@@ -15,7 +15,7 @@ use bt_platform::tls::{TlsError, TlsPeer, TlsStream};
 
 use super::wire::{Redactor, SecuredWire, Wire};
 use super::writer::SendRecord;
-use super::{LINE_CEILING, MailCredentials, MailError, MailRoad, MailSecurity};
+use super::{LINE_CEILING, MailCredentials, MailError, MailRoad, MailSecurity, ServerWords};
 
 /// **The most lines one reply may have** (an `EHLO` lists its extensions one to a line).
 const REPLY_LINES_CEILING: usize = 200;
@@ -31,10 +31,11 @@ struct Reply {
 }
 
 impl Reply {
-    /// The reply's words, redacted, its lines joined.
-    fn reply_words(&self, redactor: &Redactor) -> String {
-        let joined = self.lines.join(&b' ');
-        format!("{} {}", self.code, redactor.server_words(&joined))
+    /// The reply's words, its code first and its lines joined, as [`ServerWords`].
+    fn reply_words(&self, redactor: &Redactor) -> ServerWords {
+        let mut joined = format!("{} ", self.code).into_bytes();
+        joined.extend_from_slice(&self.lines.join(&b' '));
+        redactor.server_words(&joined)
     }
 }
 

@@ -4,7 +4,7 @@
 //! No test reaches the network (`docs/CONVENTIONS.md`, D-60). Every errand goes through the
 //! door, [`MailErrands::begin_mail_errand`], and runs on its `folio-mail` worker.
 
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Condvar, Mutex, mpsc};
 
 use super::writer::{MailAddress, MailDraft, SendRecord};
 use super::*;
@@ -15,23 +15,36 @@ const LOGIN: &str = "reader@example.com";
 /// The app password every test account has, spaced the way a provider shows one.
 const PASSWORD: &str = "abcd efgh ijkl mnop";
 
-/// **Every form of the test's secrets** a line must not carry.
-fn secret_forms() -> Vec<String> {
+/// **An app password with IMAP's two escaped characters in it**, which `LOGIN` sends as
+/// `"…\"…\\…"`: a server that echoes the command echoes that form.
+const QUOTED_PASSWORD: &str = "ab\"cd\\ef gh";
+
+/// **Every form of `login` and `password`** a line must not carry: as they are, in base64
+/// (SASL `PLAIN` and each alone), and as IMAP's quoted string carries them.
+fn secret_forms_of(login: &str, password: &str) -> Vec<String> {
     use base64::Engine as _;
     let engine = base64::engine::general_purpose::STANDARD;
+    let quoted = |value: &str| value.replace('\\', "\\\\").replace('"', "\\\"");
     vec![
-        PASSWORD.to_owned(),
-        LOGIN.to_owned(),
-        engine.encode(format!("\0{LOGIN}\0{PASSWORD}")),
-        engine.encode(LOGIN),
-        engine.encode(PASSWORD),
+        password.to_owned(),
+        login.to_owned(),
+        quoted(password),
+        quoted(login),
+        engine.encode(format!("\0{login}\0{password}")),
+        engine.encode(login),
+        engine.encode(password),
     ]
 }
 
-/// Asserts `text` carries none of the test's secrets.
+/// Asserts `text` carries none of the test account's secrets.
 fn holds_no_secret(text: &str) {
-    for secret in secret_forms() {
-        assert!(!text.contains(&secret), "a secret in {text:?}");
+    holds_none_of(text, &secret_forms_of(LOGIN, PASSWORD));
+}
+
+/// Asserts `text` carries none of `secrets`.
+fn holds_none_of(text: &str, secrets: &[String]) {
+    for secret in secrets {
+        assert!(!text.contains(secret.as_str()), "a secret in {text:?}");
     }
 }
 
@@ -64,13 +77,22 @@ fn run_errand(
 
 /// The test account on `localhost`'s two ports.
 fn credentials(imap: (u16, MailSecurity), smtp: (u16, MailSecurity)) -> MailCredentials {
+    credentials_with(PASSWORD, imap, smtp)
+}
+
+/// The test account with `password`, on `localhost`'s two ports.
+fn credentials_with(
+    password: &str,
+    imap: (u16, MailSecurity),
+    smtp: (u16, MailSecurity),
+) -> MailCredentials {
     MailCredentials {
         account: MailAccountKey {
             id: "mail-test".to_owned(),
             generation: 1,
         },
         login: LOGIN.to_owned(),
-        password: MailSecret::from_pasted(PASSWORD.to_owned()),
+        password: MailSecret::from_pasted(password.to_owned()),
         imap: MailServer {
             host: "localhost".to_owned(),
             port: imap.0,
@@ -86,10 +108,15 @@ fn credentials(imap: (u16, MailSecurity), smtp: (u16, MailSecurity)) -> MailCred
 
 /// A frozen send from the test account, at `generation`.
 fn frozen_send(generation: u64) -> SendRecord {
+    frozen_send_as("mail-test", generation, LOGIN)
+}
+
+/// A frozen send for the account `id` at `generation`, from `sender`.
+fn frozen_send_as(id: &str, generation: u64, sender: &str) -> SendRecord {
     let draft = MailDraft {
         from: MailAddress {
             name: Some("Reader".to_owned()),
-            address: LOGIN.to_owned(),
+            address: sender.to_owned(),
         },
         to: vec![MailAddress {
             name: None,
@@ -107,7 +134,7 @@ fn frozen_send(generation: u64) -> SendRecord {
     SendRecord::freeze(
         "op-test",
         &MailAccountKey {
-            id: "mail-test".to_owned(),
+            id: id.to_owned(),
             generation,
         },
         &draft,
@@ -117,77 +144,158 @@ fn frozen_send(generation: u64) -> SendRecord {
     .expect("a plain draft freezes")
 }
 
-/// The door's own cap: one errand more than [`ERRANDS_CEILING`] is refused at once, and a
-/// place is given back when its errand ends.
+/// **A gate the door's diagnostics line waits at**: each errand's worker writes its line
+/// before it gives its place back, so a closed gate holds every errand out, whatever its
+/// connection did. Opened once, it lets every line through.
+struct LineGate {
+    open: Mutex<bool>,
+    opened: Condvar,
+}
+
+impl LineGate {
+    fn closed() -> Arc<Self> {
+        Arc::new(Self {
+            open: Mutex::new(false),
+            opened: Condvar::new(),
+        })
+    }
+
+    fn pass(&self) {
+        let mut open = self.open.lock().unwrap();
+        while !*open {
+            open = self.opened.wait(open).unwrap();
+        }
+    }
+
+    fn open(&self) {
+        *self.open.lock().unwrap() = true;
+        self.opened.notify_all();
+    }
+}
+
+/// RED — **the door's own cap**: one errand more than [`ERRANDS_CEILING`] is refused at
+/// once, and the places are given back when the errands end. The errands are held out by
+/// explicit synchronisation — their workers wait at a closed gate in the diagnostics line,
+/// which comes before a place is given back — not by a connection that has not timed out
+/// yet; each errand fails at once, against a port nobody listens on.
 #[test]
 fn the_door_refuses_one_errand_past_its_ceiling() {
-    // A listener that never accepts: each connection waits in its backlog, so every errand
-    // stays out until the listener goes and the connections with it.
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a loopback listener");
-    let port = listener.local_addr().unwrap().port();
-    let (errands, _) = door_on(MailRoad {
-        trust: TlsTrust::System,
-        timeouts: TlsTimeouts::STANDARD,
-    });
+    let port = {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a loopback listener");
+        listener.local_addr().unwrap().port()
+    };
+    let gate = LineGate::closed();
+    let (written, lines_written) = mpsc::channel();
+    let errands = {
+        let gate = Arc::clone(&gate);
+        MailErrands::on_road(
+            MailRoad {
+                trust: TlsTrust::System,
+                timeouts: TlsTimeouts::STANDARD,
+            },
+            Arc::new(move |line: &str| {
+                let _ = written.send(line.to_owned());
+                gate.pass();
+            }),
+        )
+    };
+    let account = || {
+        credentials(
+            (port, MailSecurity::Implicit),
+            (port, MailSecurity::Implicit),
+        )
+    };
     let (sent, answered) = mpsc::channel();
     for _ in 0..ERRANDS_CEILING {
         let sent = sent.clone();
         errands
-            .begin_mail_errand(
-                credentials(
-                    (port, MailSecurity::Implicit),
-                    (port, MailSecurity::Implicit),
-                ),
-                MailErrand::Mailboxes,
-                move |outcome| {
-                    let _ = sent.send(outcome);
-                },
-            )
+            .begin_mail_errand(account(), MailErrand::Mailboxes, move |outcome| {
+                let _ = sent.send(outcome);
+            })
             .expect("under the ceiling");
     }
-    let refused = errands.begin_mail_errand(
-        credentials(
-            (port, MailSecurity::Implicit),
-            (port, MailSecurity::Implicit),
-        ),
-        MailErrand::Mailboxes,
-        |_| panic!("a refused errand never answers"),
-    );
+    // Every worker has run its errand and stands at the gate, its place still held.
+    for _ in 0..ERRANDS_CEILING {
+        lines_written.recv().unwrap();
+    }
+    let refused = errands.begin_mail_errand(account(), MailErrand::Mailboxes, |_| {
+        panic!("a refused errand never answers")
+    });
     assert_eq!(refused, Err(MailNotStarted::Busy));
-    drop(listener);
+    gate.open();
     drop(sent);
     let ended: Vec<_> = answered.iter().collect();
     assert_eq!(ended.len(), ERRANDS_CEILING);
-    assert!(ended.iter().all(Result::is_err), "{ended:?}");
+    assert!(
+        ended
+            .iter()
+            .all(|outcome| matches!(outcome, Err(MailError::Tls(_)))),
+        "{ended:?}"
+    );
     let (sent, answered) = mpsc::channel();
     errands
-        .begin_mail_errand(
-            credentials(
-                (port, MailSecurity::Implicit),
-                (port, MailSecurity::Implicit),
-            ),
-            MailErrand::Mailboxes,
-            move |outcome| {
-                let _ = sent.send(outcome);
-            },
-        )
+        .begin_mail_errand(account(), MailErrand::Mailboxes, move |outcome| {
+            let _ = sent.send(outcome);
+        })
         .expect("the places were given back");
     assert!(answered.recv().unwrap().is_err());
 }
 
-/// The diagnostics line of an errand names what and where, never who.
+/// RED — **the diagnostics line of an errand is Folio's own words**: what, where, and the
+/// failure's class — never a server's words, never who.
+///
+/// MUTATION (the review's P1): write the error's `Display` in the line instead of its class —
+/// the line is not the class word and this goes red.
 #[test]
-fn the_errands_line_names_what_and_where_and_no_secret() {
+fn the_errands_line_names_what_and_where_and_no_server_words() {
     let line = outcome_line(
         "read",
         "imap.example.org",
         &Err(MailError::PasswordRefused {
-            server_said: "<redacted> refused".to_owned(),
+            server_said: ServerWords::redacted(format!("Invalid credentials for {LOGIN}")),
         }),
     );
-    assert!(line.starts_with("mail: read at imap.example.org: failed: "));
-    assert!(line.contains("an app password that no longer works"));
-    holds_no_secret(&line);
+    assert_eq!(
+        line,
+        "mail: read at imap.example.org: failed: password-refused"
+    );
+    let line = outcome_line(
+        "send",
+        "smtp.example.org",
+        &Ok(MailAnswer::Sent {
+            sent_copy: SentCopy::NotFiled(MailError::Refused {
+                step: "filing the Sent copy",
+                server_said: ServerWords::redacted("[TRYCREATE] no such mailbox".to_owned()),
+            }),
+        }),
+    );
+    assert_eq!(
+        line,
+        "mail: send at smtp.example.org: accepted, Sent copy not filed: refused"
+    );
+}
+
+/// RED — **a server's words print as nothing**: an error's `Display` and `Debug` carry
+/// none of them; only [`ServerWords::redacted_text`] gives them, to a caller that asks.
+///
+/// MUTATION (the review's P1): print the server's words in the error's `Display` — this goes
+/// red.
+#[test]
+fn an_errors_printing_carries_no_server_words() {
+    let error = MailError::DataRefused {
+        code: 554,
+        server_said: ServerWords::redacted("554 5.7.1 spam detected near here".to_owned()),
+    };
+    for printed in [error.to_string(), format!("{error:?}")] {
+        assert!(!printed.contains("spam detected"), "{printed}");
+    }
+    let MailError::DataRefused { server_said, .. } = &error else {
+        unreachable!()
+    };
+    assert_eq!(
+        server_said.redacted_text(),
+        "554 5.7.1 spam detected near here"
+    );
 }
 
 /// A secret's `Debug` says what it is and never what it holds.
@@ -337,6 +445,16 @@ mod against_loopback_servers {
         messages: Vec<(u32, Vec<u8>)>,
         /// Bytes sent for a `UID FETCH` instead of an answer, and then the session's end.
         fetch_answer: Option<Vec<u8>>,
+        /// **Untagged lines sent before every answer under TLS** — an `[ALERT]`, the
+        /// server's news — which the client must read past.
+        noise: &'static str,
+        /// **Bytes sent before the `LIST` answer** (a flood).
+        before_list: Option<Vec<u8>>,
+        /// **A flags-only `FETCH` of the same UID before each body**, as a server that
+        /// tells of a flag change does (RFC 9051 §7.5.2).
+        flags_before_body: bool,
+        /// **The whole message whatever byte range was asked for.**
+        ignore_range: bool,
     }
 
     impl ImapScript {
@@ -350,6 +468,10 @@ mod against_loopback_servers {
                 inject_after_starttls: b"",
                 messages: Vec::new(),
                 fetch_answer: None,
+                noise: "",
+                before_list: None,
+                flags_before_body: false,
+                ignore_range: false,
             }
         }
     }
@@ -424,6 +546,7 @@ mod against_loopback_servers {
             };
             heard.secured.push(line.clone());
             let (tag, command) = tag_and_command(&line);
+            peer.say(script.noise);
             if command == "CAPABILITY" {
                 peer.say(&format!(
                     "* CAPABILITY {}\r\n{tag} OK done\r\n",
@@ -444,6 +567,9 @@ mod against_loopback_servers {
                     None => peer.say(&format!("{tag} OK logged in\r\n")),
                 }
             } else if command.starts_with("LIST") {
+                if let Some(flood) = &script.before_list {
+                    peer.say_bytes(flood);
+                }
                 peer.say(&format!(
                     "* LIST (\\HasNoChildren) \"/\" INBOX\r\n\
                      * LIST (\\HasNoChildren \\Sent) \"/\" \"&XfJT0ZAB-\"\r\n\
@@ -481,7 +607,17 @@ mod against_loopback_servers {
                     if !set.split(',').any(|asked| asked == uid.to_string()) {
                         continue;
                     }
-                    let sent = &bytes[..bytes.len().min(peek)];
+                    if script.flags_before_body {
+                        peer.say(&format!(
+                            "* {} FETCH (UID {uid} FLAGS (\\Seen))\r\n",
+                            index + 1
+                        ));
+                    }
+                    let sent = if script.ignore_range {
+                        &bytes[..]
+                    } else {
+                        &bytes[..bytes.len().min(peek)]
+                    };
                     peer.say(&format!(
                         "* {} FETCH (UID {uid} RFC822.SIZE {} BODY[]<0> {{{}}}\r\n",
                         index + 1,
@@ -809,13 +945,19 @@ mod against_loopback_servers {
         }
     }
 
-    /// RED — **a message larger than the fetch's bound is cut and says so**: the server holds
-    /// more than the summary's bound, and the summary is made from what was fetched.
+    /// RED — **a message larger than the fetch's bound is cut and says so**: a summary of a
+    /// message past [`SUMMARY_PEEK`] is marked `cut` and one within it is not, and a read of a
+    /// message past [`MESSAGE_CEILING`] is marked `truncated`, its text as far as it came.
     #[test]
     fn a_message_past_the_fetch_bound_is_marked_cut() {
         let mut script = ImapScript::implicit("IMAP4rev1 AUTH=PLAIN SASL-IR");
         let big = "y".repeat(usize::try_from(SUMMARY_PEEK).unwrap() * 3);
-        script.messages = vec![(5, stored_message("big", &big))];
+        let past_the_read = "w".repeat(usize::try_from(MESSAGE_CEILING).unwrap() + 4096);
+        script.messages = vec![
+            (5, stored_message("small", "A few words.")),
+            (6, stored_message("big", &big)),
+            (7, stored_message("past the read", &past_the_read)),
+        ];
         let (server, road) = imap_server(script);
         let port = server.port();
         let (errands, _) = door_on(road);
@@ -831,9 +973,36 @@ mod against_loopback_servers {
         let Ok(MailAnswer::Found(found)) = found else {
             panic!("a search answers: {found:?}");
         };
-        assert_eq!(found.len(), 1);
-        assert_eq!(found[0].snippet.chars().count(), model::SNIPPET_CEILING);
-        drop(heard_by(server));
+        assert_eq!(
+            found.iter().map(|one| one.uid).collect::<Vec<_>>(),
+            vec![7, 6, 5]
+        );
+        assert!(found[1].cut, "the big one was fetched only in part");
+        assert_eq!(found[1].snippet.chars().count(), model::SNIPPET_CEILING);
+        assert!(!found[2].cut, "the small one came whole");
+        let read = run_errand(
+            &errands,
+            credentials((port, MailSecurity::Implicit), (1, MailSecurity::Implicit)),
+            MailErrand::Read {
+                mailbox: "INBOX".to_owned(),
+                uid: 7,
+            },
+        );
+        let Ok(MailAnswer::Read(message)) = read else {
+            panic!("a message is read: {read:?}");
+        };
+        assert!(message.truncated, "read past the read's own bound");
+        let text = message.text.expect("its text, as far as it came");
+        assert!(text.text.len() < usize::try_from(MESSAGE_CEILING).unwrap());
+        assert!(text.text.starts_with("www"));
+        let heard = heard_by(server);
+        assert!(
+            heard
+                .iter()
+                .flat_map(|one| &one.secured)
+                .any(|line| line.contains(&format!("BODY.PEEK[]<0.{MESSAGE_CEILING}>"))),
+            "the read asked for its bound"
+        );
     }
 
     /// RED — **over `STARTTLS`, nothing but the capability question and `STARTTLS` is said in
@@ -971,23 +1140,237 @@ mod against_loopback_servers {
             MailErrand::Mailboxes,
         );
         let error = outcome.unwrap_err();
-        assert!(
-            matches!(error, MailError::PasswordRefused { .. }),
-            "{error:?}"
-        );
-        let words = error.to_string();
-        assert!(
-            words.contains("an app password that no longer works"),
-            "{words}"
+        let MailError::PasswordRefused { server_said } = &error else {
+            panic!("a refused password, not {error:?}");
+        };
+        assert_eq!(
+            error.to_string(),
+            "the server refused the password: an app password that no longer works"
         );
         assert!(
-            words.contains("Invalid credentials for <redacted>"),
-            "{words}"
+            server_said
+                .redacted_text()
+                .contains("Invalid credentials for <redacted>"),
+            "{}",
+            server_said.redacted_text()
         );
-        holds_no_secret(&words);
+        holds_no_secret(server_said.redacted_text());
+        holds_no_secret(&format!("{error:?}"));
         let lines = lines.lock().unwrap();
-        assert_eq!(lines.len(), 1);
-        holds_no_secret(&lines[0]);
+        assert_eq!(
+            lines.as_slice(),
+            ["mail: mailboxes at localhost: failed: password-refused"]
+        );
+        drop(heard_by(server));
+    }
+
+    /// RED — **a password with `"` and `\` in it, sent by `LOGIN` as IMAP's quoted string and
+    /// echoed back in that escaped form, reaches nothing**: not the error's words, not its
+    /// `Debug`, not the diagnostics line, and not the server's words kept for a caller.
+    ///
+    /// MUTATION (the review's P1): leave the quoted form out of the redactor's needles — the
+    /// kept words carry the escaped password and this goes red.
+    #[test]
+    fn imap_refused_quoted_password_echo_is_redacted() {
+        let escaped = QUOTED_PASSWORD.replace('\\', "\\\\").replace('"', "\\\"");
+        let mut script = ImapScript::implicit("IMAP4rev1");
+        script.refuse_login = Some(format!(
+            "LOGIN \"{LOGIN}\" \"{escaped}\" is not a valid login"
+        ));
+        let (server, road) = imap_server(script);
+        let port = server.port();
+        let (errands, lines) = door_on(road);
+        let outcome = run_errand(
+            &errands,
+            credentials_with(
+                QUOTED_PASSWORD,
+                (port, MailSecurity::Implicit),
+                (1, MailSecurity::Implicit),
+            ),
+            MailErrand::Mailboxes,
+        );
+        let error = outcome.unwrap_err();
+        let MailError::PasswordRefused { server_said } = &error else {
+            panic!("a refused password, not {error:?}");
+        };
+        let secrets = secret_forms_of(LOGIN, QUOTED_PASSWORD);
+        holds_none_of(server_said.redacted_text(), &secrets);
+        assert!(
+            server_said.redacted_text().contains("is not a valid login"),
+            "{}",
+            server_said.redacted_text()
+        );
+        holds_none_of(&error.to_string(), &secrets);
+        holds_none_of(&format!("{error:?}"), &secrets);
+        for line in lines.lock().unwrap().iter() {
+            holds_none_of(line, &secrets);
+        }
+        let heard = heard_by(server);
+        assert!(
+            heard[0]
+                .secured
+                .iter()
+                .any(|line| line.contains(&format!("LOGIN \"{LOGIN}\" \"{escaped}\""))),
+            "the password went as a quoted string: {:?}",
+            heard[0].secured
+        );
+    }
+
+    /// RED — **status responses are text, never tokens**: an `[ALERT]` with an unmatched `"`,
+    /// a `NO` warning, the server's `EXISTS` and `FLAGS` news, interleaved before every answer,
+    /// are read past; the mailboxes and the message come whole.
+    ///
+    /// MUTATION (the review's P2): tokenize every untagged response before classifying it —
+    /// the unmatched quote is "a quoted string with no end" and this goes red.
+    #[test]
+    fn imap_status_text_interleaved_with_answers_is_read_as_text() {
+        let mut script = ImapScript::implicit("IMAP4rev1 AUTH=PLAIN SASL-IR");
+        script.noise = "* OK [ALERT] unmatched \" in status text\r\n\
+                        * NO [ALERT] quota at 95% \"\r\n\
+                        * 7 EXISTS\r\n\
+                        * FLAGS (\\Seen \\Answered)\r\n";
+        script.messages = vec![(5, stored_message("noisy", "Still read."))];
+        let (server, road) = imap_server(script);
+        let port = server.port();
+        let (errands, _) = door_on(road);
+        let account = || credentials((port, MailSecurity::Implicit), (1, MailSecurity::Implicit));
+        let listed = run_errand(&errands, account(), MailErrand::Mailboxes);
+        let Ok(MailAnswer::Mailboxes(mailboxes)) = listed else {
+            panic!("the mailboxes are listed: {listed:?}");
+        };
+        assert_eq!(mailboxes.len(), 2);
+        let read = run_errand(
+            &errands,
+            account(),
+            MailErrand::Read {
+                mailbox: "INBOX".to_owned(),
+                uid: 5,
+            },
+        );
+        let Ok(MailAnswer::Read(message)) = read else {
+            panic!("the message is read: {read:?}");
+        };
+        assert_eq!(message.text.unwrap().text.trim_end(), "Still read.");
+        drop(heard_by(server));
+    }
+
+    /// RED — **a flood of empty lines is no IMAP response, and is refused at the first**,
+    /// before anything of it is kept; and a flood of well-formed status lines the command
+    /// did not ask for is read past and kept nowhere.
+    ///
+    /// MUTATION (the review's P1): keep every response that is not the completion — the
+    /// empty line is kept as one and the listing answers instead of the refusal.
+    #[test]
+    fn imap_floods_before_an_answer_are_refused_or_dropped() {
+        let mut script = ImapScript::implicit("IMAP4rev1 AUTH=PLAIN SASL-IR");
+        script.before_list = Some(b"\r\n".repeat(512 * 1024));
+        let (server, road) = imap_server(script);
+        let port = server.port();
+        let (errands, _) = door_on(road);
+        let outcome = run_errand(
+            &errands,
+            credentials((port, MailSecurity::Implicit), (1, MailSecurity::Implicit)),
+            MailErrand::Mailboxes,
+        );
+        assert_eq!(
+            outcome.unwrap_err(),
+            MailError::Garbled {
+                step: "listing the mailboxes",
+                what: "a response that is not one of IMAP's"
+            }
+        );
+        drop(heard_by(server));
+
+        let mut script = ImapScript::implicit("IMAP4rev1 AUTH=PLAIN SASL-IR");
+        script.before_list = Some(b"* OK still here\r\n".repeat(64 * 1024));
+        let (server, road) = imap_server(script);
+        let port = server.port();
+        let (errands, _) = door_on(road);
+        let outcome = run_errand(
+            &errands,
+            credentials((port, MailSecurity::Implicit), (1, MailSecurity::Implicit)),
+            MailErrand::Mailboxes,
+        );
+        assert!(
+            matches!(&outcome, Ok(MailAnswer::Mailboxes(found)) if found.len() == 2),
+            "{outcome:?}"
+        );
+        drop(heard_by(server));
+    }
+
+    /// RED — **a flags-only `FETCH` of the UID asked for is not the message**: it comes before
+    /// the body, and the message read and the summary found are the body's.
+    ///
+    /// MUTATION (the review's P2): keep a FETCH with a UID and no body as the message — the
+    /// first match is the empty one and this goes red.
+    #[test]
+    fn imap_flags_only_fetch_before_the_body_is_not_the_message() {
+        let mut script = ImapScript::implicit("IMAP4rev1 AUTH=PLAIN SASL-IR");
+        script.flags_before_body = true;
+        script.messages = vec![(5, stored_message("flagged", "The body."))];
+        let (server, road) = imap_server(script);
+        let port = server.port();
+        let (errands, _) = door_on(road);
+        let account = || credentials((port, MailSecurity::Implicit), (1, MailSecurity::Implicit));
+        let read = run_errand(
+            &errands,
+            account(),
+            MailErrand::Read {
+                mailbox: "INBOX".to_owned(),
+                uid: 5,
+            },
+        );
+        let Ok(MailAnswer::Read(message)) = read else {
+            panic!("the message is read: {read:?}");
+        };
+        assert_eq!(message.headers.subject, "flagged");
+        assert_eq!(message.text.unwrap().text.trim_end(), "The body.");
+        let found = run_errand(
+            &errands,
+            account(),
+            MailErrand::Search {
+                mailbox: "INBOX".to_owned(),
+                query: MailQuery::default(),
+                limit: 5,
+            },
+        );
+        let Ok(MailAnswer::Found(found)) = found else {
+            panic!("a search answers: {found:?}");
+        };
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].subject, "flagged");
+        assert_eq!(found[0].snippet, "The body.");
+        drop(heard_by(server));
+    }
+
+    /// RED — **a server that ignores the byte range is refused before the body is kept**: a
+    /// summary asks for [`SUMMARY_PEEK`] bytes and the server sends three times that.
+    ///
+    /// MUTATION (the review's P2): read the FETCH's literals against [`LITERAL_CEILING`]
+    /// alone — the oversized body is kept and the search answers.
+    #[test]
+    fn imap_body_past_the_asked_range_is_refused_on_receipt() {
+        let mut script = ImapScript::implicit("IMAP4rev1 AUTH=PLAIN SASL-IR");
+        script.ignore_range = true;
+        let message = stored_message(
+            "large",
+            &"z".repeat(usize::try_from(SUMMARY_PEEK).unwrap() * 3),
+        );
+        let length = message.len() as u64;
+        script.messages = vec![(5, message)];
+        let (server, road) = imap_server(script);
+        let port = server.port();
+        let (errands, _) = door_on(road);
+        let outcome = run_errand(
+            &errands,
+            credentials((port, MailSecurity::Implicit), (1, MailSecurity::Implicit)),
+            MailErrand::Search {
+                mailbox: "INBOX".to_owned(),
+                query: MailQuery::default(),
+                limit: 5,
+            },
+        );
+        assert_eq!(outcome.unwrap_err(), MailError::LiteralTooLong { length });
         drop(heard_by(server));
     }
 
@@ -1254,19 +1637,23 @@ mod against_loopback_servers {
             },
         );
         let error = outcome.unwrap_err();
+        let MailError::PasswordRefused { server_said } = &error else {
+            panic!("a refused password, not {error:?}");
+        };
         assert!(
-            matches!(error, MailError::PasswordRefused { .. }),
-            "{error:?}"
+            server_said
+                .redacted_text()
+                .starts_with("535 5.7.8 Username and Password not accepted: <redacted>"),
+            "{}",
+            server_said.redacted_text()
         );
-        let words = error.to_string();
-        assert!(
-            words.contains("an app password that no longer works"),
-            "{words}"
+        holds_no_secret(server_said.redacted_text());
+        holds_no_secret(&error.to_string());
+        holds_no_secret(&format!("{error:?}"));
+        assert_eq!(
+            lines.lock().unwrap().as_slice(),
+            ["mail: send at localhost: failed: password-refused"]
         );
-        holds_no_secret(&words);
-        for line in lines.lock().unwrap().iter() {
-            holds_no_secret(line);
-        }
         let heard = heard_by(server);
         assert!(
             heard[0]
@@ -1276,12 +1663,13 @@ mod against_loopback_servers {
         );
     }
 
-    /// RED — **a 4xx after the message and a 5xx to `DATA` are refusals with their codes**,
-    /// never an accepted send.
+    /// RED — **a 4xx and a 5xx after the message, and a 5xx to `DATA`, are refusals with
+    /// their codes**, never an accepted send, and no Sent copy is filed for any of them.
     #[test]
     fn smtp_data_refusals_keep_their_codes() {
         for (data_reply, message_reply, code) in [
             ("354 go ahead", "451 4.3.0 try again later", 451),
+            ("354 go ahead", "554 5.7.1 rejected after the message", 554),
             ("554 5.7.1 no thanks", "250 unused", 554),
         ] {
             let mut script = SmtpScript::implicit();
@@ -1340,5 +1728,39 @@ mod against_loopback_servers {
                 .all(|one| one.secured.iter().all(|line| !line.starts_with("MAIL"))),
             "the record's check comes before any byte: {heard:?}"
         );
+    }
+
+    /// RED — **a record frozen for another account, or from another sender, sends
+    /// nothing**: each is refused at the effect, before a connection is made.
+    ///
+    /// MUTATION (the brief's plant (a)): skip the record's check at the effect — the server
+    /// is reached and both go red.
+    #[test]
+    fn smtp_refuses_a_record_of_another_account_or_sender() {
+        for (record, what) in [
+            (
+                frozen_send_as("another-account", 1, LOGIN),
+                "the account it is sent from",
+            ),
+            (
+                frozen_send_as("mail-test", 1, "someone.else@example.com"),
+                "the sender",
+            ),
+        ] {
+            let (server, road) = smtp_server(SmtpScript::implicit());
+            let port = server.port();
+            let (errands, _) = door_on(road);
+            let outcome = run_errand(
+                &errands,
+                credentials((1, MailSecurity::Implicit), (port, MailSecurity::Implicit)),
+                MailErrand::Send {
+                    record,
+                    sent_copy: None,
+                },
+            );
+            assert_eq!(outcome.unwrap_err(), MailError::RecordMismatch { what });
+            let heard = heard_by(server);
+            assert!(heard.is_empty(), "no connection was made: {heard:?}");
+        }
     }
 }

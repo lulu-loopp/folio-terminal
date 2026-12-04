@@ -14,11 +14,13 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use bt_platform::tls::{TlsError, TlsPhase, TlsPlaintext, TlsStream};
 
-use super::{MailCredentials, MailError};
+use super::{MailCredentials, MailError, ServerWords};
 
-/// **The secrets of one errand, taken out of every server word** that may reach an error or
-/// the diagnostics log: the app password, the login, and the base64 forms a SASL exchange
-/// carries (`\0login\0password`, the login alone, the password alone).
+/// **The secrets of one errand, taken out of every server word** an error keeps: the app
+/// password and the login as they are, and in every form a login sends them in — base64
+/// (SASL `PLAIN`'s `\0login\0password`, and each alone) and IMAP's quoted string (`"` and
+/// `\` each escaped with `\`) — so a server that echoes what it heard echoes none of them.
+/// The second layer: the first is [`ServerWords`], which nothing prints.
 pub(crate) struct Redactor {
     needles: Vec<String>,
 }
@@ -41,22 +43,25 @@ impl Redactor {
         plain.extend_from_slice(password.as_bytes());
         let mut needles: Vec<String> = [
             password.to_owned(),
+            quoted_form(password),
             BASE64.encode(&plain),
             BASE64.encode(password),
             BASE64.encode(login),
             login.to_owned(),
+            quoted_form(login),
         ]
         .into_iter()
         .filter(|needle| !needle.is_empty())
         .collect();
         // The longest first, so a secret inside a longer one is not cut in half first.
         needles.sort_by_key(|needle| std::cmp::Reverse(needle.len()));
+        needles.dedup();
         Self { needles }
     }
 
     /// **A server's words, fit for an error**: read as UTF-8 (lossily), every secret
     /// replaced, control characters dropped, and cut at [`SERVER_WORDS_CEILING`].
-    pub(crate) fn server_words(&self, raw: &[u8]) -> String {
+    pub(crate) fn server_words(&self, raw: &[u8]) -> ServerWords {
         let mut text: String = String::from_utf8_lossy(raw)
             .chars()
             .filter(|character| !character.is_control())
@@ -70,8 +75,21 @@ impl Redactor {
         if text.trim().chars().count() > SERVER_WORDS_CEILING {
             words.push('…');
         }
-        words
+        ServerWords::redacted(words)
     }
+}
+
+/// **`value` as an IMAP quoted string carries it**, the quotes left off: `"` and `\` each
+/// after a `\` (how `mail_imap.rs`'s `quoted` writes `LOGIN`'s arguments).
+fn quoted_form(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for character in value.chars() {
+        if matches!(character, '"' | '\\') {
+            out.push('\\');
+        }
+        out.push(character);
+    }
+    out
 }
 
 /// **The TLS stream after its handshake**, with this module's read buffer in front of it.

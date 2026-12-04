@@ -133,17 +133,147 @@ fn announced_literal(line: &[u8]) -> Option<u64> {
     )
 }
 
+/// **The most literals one response may carry.** A FETCH of the items this client asks for
+/// carries one; a LIST name or a status item one more.
+const LITERALS_PER_RESPONSE: usize = 8;
+
+/// **How a command's answer is read**: the ceilings of its lines and of each literal in it,
+/// and which untagged data it keeps.
+#[derive(Clone, Copy)]
+struct Reading {
+    /// The longest line.
+    line: usize,
+    /// **The longest literal**: [`LITERAL_CEILING`], or the byte range a `FETCH` asked for,
+    /// so a server that ignores the range is refused before the body is kept.
+    literal: u64,
+    /// **The untagged data responses the command asked for**, by their name (`CAPABILITY`,
+    /// `LIST`, `SEARCH`, `FETCH`). Every other well-formed untagged response — a status, an
+    /// `EXISTS`, a server's news — is read, charged to the budget, and dropped.
+    wanted: &'static [&'static str],
+    /// **The most of them kept.**
+    kept: usize,
+    /// **What one past `kept` is**: refused as [`MailError::ResponseTooLong`], or dropped
+    /// (the answer is a list whose first `kept` entries are what is shown).
+    past_kept: PastKept,
+}
+
+/// What a data response past a [`Reading`]'s `kept` is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PastKept {
+    /// The answer is refused.
+    Refused,
+    /// The response is read and dropped.
+    Dropped,
+}
+
+impl Reading {
+    /// A command that asks for no untagged data.
+    const STATUS_ONLY: Self = Self {
+        line: LINE_CEILING,
+        literal: LITERAL_CEILING,
+        wanted: &[],
+        kept: 0,
+        past_kept: PastKept::Refused,
+    };
+}
+
+/// `CAPABILITY`'s answer: its `* CAPABILITY` lines (one, from every server this serves).
+const CAPABILITY_READING: Reading = Reading {
+    line: LINE_CEILING,
+    literal: LITERAL_CEILING,
+    wanted: &["CAPABILITY"],
+    kept: 8,
+    past_kept: PastKept::Refused,
+};
+
+/// `LIST`'s answer: a mailbox a line, the first [`MAILBOX_CEILING`] of them kept.
+const LIST_READING: Reading = Reading {
+    line: LINE_CEILING,
+    literal: LITERAL_CEILING,
+    wanted: &["LIST"],
+    kept: MAILBOX_CEILING,
+    past_kept: PastKept::Dropped,
+};
+
+/// `UID SEARCH`'s answer: its `* SEARCH` lines, each up to [`SEARCH_LINE_CEILING`].
+const SEARCH_READING: Reading = Reading {
+    line: SEARCH_LINE_CEILING,
+    literal: LITERAL_CEILING,
+    wanted: &["SEARCH"],
+    kept: 8,
+    past_kept: PastKept::Refused,
+};
+
+/// **What one response is**, from its first line alone, before any of it is tokenized.
+#[derive(Debug, PartialEq, Eq)]
+enum ResponseKind {
+    /// The command's tagged completion, and its text.
+    Completion(Completion, Vec<u8>),
+    /// A continuation request (`+ …`).
+    GoAhead,
+    /// **An untagged status** (`OK`, `NO`, `BAD`, `PREAUTH`): its text is text, never tokens.
+    Status,
+    /// An untagged `BYE`: the server is going.
+    Goodbye,
+    /// **An untagged data response**, by its name, upper-cased: `* CAPABILITY …`,
+    /// `* 3 FETCH …`.
+    Data(String),
+}
+
+/// **What `pieces` is**, for the command tagged `tag`.
+///
+/// # Errors
+///
+/// A response that is none of IMAP's forms (an empty line, a line with no tag, a `*` with
+/// no name after it), for [`MailError::Garbled`].
+fn kind_of(pieces: &[Piece], tag: &str) -> Result<ResponseKind, &'static str> {
+    let line = first_line(pieces);
+    if let Some((completion, words)) = completion_of(line, tag) {
+        return Ok(ResponseKind::Completion(completion, words));
+    }
+    if line == b"+" || line.starts_with(b"+ ") {
+        return Ok(ResponseKind::GoAhead);
+    }
+    let Some(rest) = line.strip_prefix(b"* ") else {
+        return Err("a response that is not one of IMAP's");
+    };
+    match status_word(line) {
+        Some("BYE") => return Ok(ResponseKind::Goodbye),
+        Some(_) => return Ok(ResponseKind::Status),
+        None => {}
+    }
+    let mut words = rest.split(|byte| *byte == b' ');
+    let first = words.next().unwrap_or_default();
+    let name = if !first.is_empty() && first.iter().all(u8::is_ascii_digit) {
+        words.next().unwrap_or_default()
+    } else {
+        first
+    };
+    let name = name.split(|byte| *byte == b'(').next().unwrap_or_default();
+    if name.is_empty()
+        || !name
+            .iter()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_'))
+    {
+        return Err("an untagged response with no name");
+    }
+    Ok(ResponseKind::Data(
+        String::from_utf8_lossy(name).to_ascii_uppercase(),
+    ))
+}
+
 /// **One response**: a line, and while it announces a literal, the literal and the line
 /// after it. Charged to `budget`, the bytes the command's answer may still carry.
 fn read_response(
     wire: &mut Wire<'_, '_>,
     step: &'static str,
-    line_ceiling: usize,
+    reading: Reading,
     budget: &mut usize,
 ) -> Result<Vec<Piece>, MailError> {
     let mut pieces = Vec::new();
+    let mut literals = 0usize;
     loop {
-        let line = wire.wire_line(step, line_ceiling)?;
+        let line = wire.wire_line(step, reading.line)?;
         *budget = budget
             .checked_sub(line.len() + 2)
             .ok_or(MailError::ResponseTooLong)?;
@@ -156,7 +286,14 @@ fn read_response(
         let Some(length) = literal else {
             return Ok(pieces);
         };
-        if length > LITERAL_CEILING {
+        literals += 1;
+        if literals > LITERALS_PER_RESPONSE {
+            return Err(MailError::Garbled {
+                step,
+                what: "more literals in one response than any answer carries",
+            });
+        }
+        if length > reading.literal {
             return Err(MailError::LiteralTooLong { length });
         }
         let charged = usize::try_from(length).map_err(|_| MailError::LiteralTooLong { length })?;
@@ -310,17 +447,80 @@ fn first_line(pieces: &[Piece]) -> &[u8] {
     }
 }
 
-/// **Send `args` as the command tagged `tag`, and read its answer.**
+/// **The answer so far**: the untagged data kept, and the budget left.
+struct Collecting {
+    budget: usize,
+    kept: Vec<Vec<Piece>>,
+}
+
+/// What [`Collecting::take`] made of one response.
+enum Taken {
+    /// The tagged completion: the answer is whole.
+    Done(Answer),
+    /// A continuation request.
+    GoAhead,
+    /// Read and kept or dropped; read the next one.
+    More,
+}
+
+impl Collecting {
+    fn new() -> Self {
+        Self {
+            budget: RESPONSE_CEILING,
+            kept: Vec::new(),
+        }
+    }
+
+    /// **Read one response and classify it before anything of it is tokenized**: the
+    /// completion ends the answer; a `BYE` refuses it; a status is dropped (its text is
+    /// text); a data response is kept when the command asked for its kind, up to
+    /// `reading.kept`, and dropped otherwise; anything that is none of IMAP's forms is
+    /// refused.
+    fn take(
+        &mut self,
+        wire: &mut Wire<'_, '_>,
+        tag: &str,
+        step: &'static str,
+        reading: Reading,
+        redactor: &Redactor,
+    ) -> Result<Taken, MailError> {
+        let response = read_response(wire, step, reading, &mut self.budget)?;
+        match kind_of(&response, tag).map_err(|what| MailError::Garbled { step, what })? {
+            ResponseKind::Completion(completion, words) => Ok(Taken::Done(Answer {
+                untagged: std::mem::take(&mut self.kept),
+                completion,
+                words,
+            })),
+            ResponseKind::GoAhead => Ok(Taken::GoAhead),
+            ResponseKind::Goodbye => Err(MailError::Refused {
+                step,
+                server_said: redactor.server_words(first_line(&response)),
+            }),
+            ResponseKind::Status => Ok(Taken::More),
+            ResponseKind::Data(name) => {
+                if reading.wanted.contains(&name.as_str()) {
+                    if self.kept.len() < reading.kept {
+                        self.kept.push(response);
+                    } else if reading.past_kept == PastKept::Refused {
+                        return Err(MailError::ResponseTooLong);
+                    }
+                }
+                Ok(Taken::More)
+            }
+        }
+    }
+}
+
+/// **Send `args` as the command tagged `tag`, and read its answer** as `reading` says.
 fn imap_command(
     wire: &mut Wire<'_, '_>,
     tag: &str,
     step: &'static str,
     args: &[Arg<'_>],
-    line_ceiling: usize,
+    reading: Reading,
     redactor: &Redactor,
 ) -> Result<Answer, MailError> {
-    let mut budget = RESPONSE_CEILING;
-    let mut untagged = Vec::new();
+    let mut collecting = Collecting::new();
     let mut line = tag.as_bytes().to_vec();
     for arg in args {
         line.push(b' ');
@@ -335,20 +535,11 @@ fn imap_command(
                     wire.wire_send(&line)?;
                     line.clear();
                     loop {
-                        let response = read_response(wire, step, line_ceiling, &mut budget)?;
-                        let first = first_line(&response);
-                        if first.starts_with(b"+") {
-                            break;
+                        match collecting.take(wire, tag, step, reading, redactor)? {
+                            Taken::Done(answer) => return Ok(answer),
+                            Taken::GoAhead => break,
+                            Taken::More => {}
                         }
-                        if let Some((completion, words)) = completion_of(first, tag) {
-                            return Ok(Answer {
-                                untagged,
-                                completion,
-                                words,
-                            });
-                        }
-                        refuse_goodbye(&response, step, redactor)?;
-                        untagged.push(response);
                     }
                     wire.wire_send(value)?;
                 }
@@ -358,33 +549,17 @@ fn imap_command(
     line.extend_from_slice(b"\r\n");
     wire.wire_send(&line)?;
     loop {
-        let response = read_response(wire, step, line_ceiling, &mut budget)?;
-        if let Some((completion, words)) = completion_of(first_line(&response), tag) {
-            return Ok(Answer {
-                untagged,
-                completion,
-                words,
-            });
+        match collecting.take(wire, tag, step, reading, redactor)? {
+            Taken::Done(answer) => return Ok(answer),
+            Taken::GoAhead => {
+                return Err(MailError::Garbled {
+                    step,
+                    what: "a continuation request nothing asked for",
+                });
+            }
+            Taken::More => {}
         }
-        refuse_goodbye(&response, step, redactor)?;
-        untagged.push(response);
     }
-}
-
-/// An untagged `BYE` in the middle of a command: the server is going, with its words.
-fn refuse_goodbye(
-    response: &[Piece],
-    step: &'static str,
-    redactor: &Redactor,
-) -> Result<(), MailError> {
-    let line = first_line(response);
-    if line.starts_with(b"* ") && status_word(line) == Some("BYE") {
-        return Err(MailError::Refused {
-            step,
-            server_said: redactor.server_words(&line[2..]),
-        });
-    }
-    Ok(())
 }
 
 /// **The answer, or its refusal**: a `NO` or `BAD` completion as [`MailError::Refused`].
@@ -428,7 +603,7 @@ fn ask_capabilities(
             tag,
             step,
             &[Arg::Syntax("CAPABILITY")],
-            LINE_CEILING,
+            CAPABILITY_READING,
             redactor,
         )?,
         step,
@@ -463,8 +638,8 @@ fn read_greeting(
     redactor: &Redactor,
 ) -> Result<Option<Vec<String>>, MailError> {
     let step = "the greeting";
-    let mut budget = LINE_CEILING;
-    let greeting = read_response(wire, step, LINE_CEILING, &mut budget)?;
+    let mut budget = LINE_CEILING + 2;
+    let greeting = read_response(wire, step, Reading::STATUS_ONLY, &mut budget)?;
     let line = first_line(&greeting);
     if line.starts_with(b"* ") && status_word(line) == Some("OK") {
         return Ok(capability_code(line));
@@ -498,7 +673,7 @@ fn ask_for_tls(
             "s2",
             step,
             &[Arg::Syntax("STARTTLS")],
-            LINE_CEILING,
+            Reading::STATUS_ONLY,
             redactor,
         )?,
         step,
@@ -544,7 +719,7 @@ fn log_in_on(
                 tag,
                 step,
                 &[Arg::Syntax("AUTHENTICATE PLAIN"), Arg::Syntax(&encoded)],
-                LINE_CEILING,
+                Reading::STATUS_ONLY,
                 redactor,
             )?
         } else {
@@ -556,7 +731,7 @@ fn log_in_on(
             tag,
             step,
             &[Arg::Syntax("LOGIN"), Arg::Text(login), Arg::Text(password)],
-            LINE_CEILING,
+            Reading::STATUS_ONLY,
             redactor,
         )?
     } else {
@@ -592,36 +767,26 @@ fn authenticate_after_go_ahead(
 ) -> Result<Answer, MailError> {
     let step = "the login";
     wire.wire_send(format!("{tag} AUTHENTICATE PLAIN\r\n").as_bytes())?;
-    let mut budget = RESPONSE_CEILING;
-    let mut untagged = Vec::new();
+    let mut collecting = Collecting::new();
     loop {
-        let response = read_response(wire, step, LINE_CEILING, &mut budget)?;
-        let first = first_line(&response);
-        if let Some((completion, words)) = completion_of(first, tag) {
-            return Ok(Answer {
-                untagged,
-                completion,
-                words,
-            });
+        match collecting.take(wire, tag, step, Reading::STATUS_ONLY, redactor)? {
+            Taken::Done(answer) => return Ok(answer),
+            Taken::GoAhead => break,
+            Taken::More => {}
         }
-        if first.starts_with(b"+") {
-            break;
-        }
-        refuse_goodbye(&response, step, redactor)?;
-        untagged.push(response);
     }
     wire.wire_send(format!("{encoded}\r\n").as_bytes())?;
     loop {
-        let response = read_response(wire, step, LINE_CEILING, &mut budget)?;
-        if let Some((completion, words)) = completion_of(first_line(&response), tag) {
-            return Ok(Answer {
-                untagged,
-                completion,
-                words,
-            });
+        match collecting.take(wire, tag, step, Reading::STATUS_ONLY, redactor)? {
+            Taken::Done(answer) => return Ok(answer),
+            Taken::GoAhead => {
+                return Err(MailError::Garbled {
+                    step,
+                    what: "a second continuation request in a login",
+                });
+            }
+            Taken::More => {}
         }
-        refuse_goodbye(&response, step, redactor)?;
-        untagged.push(response);
     }
 }
 
@@ -637,7 +802,7 @@ impl<'w> ImapSession<'w> {
         &mut self,
         step: &'static str,
         args: &[Arg<'_>],
-        line_ceiling: usize,
+        reading: Reading,
         redactor: &Redactor,
     ) -> Result<Answer, MailError> {
         let tag = self.next_imap_tag();
@@ -646,7 +811,7 @@ impl<'w> ImapSession<'w> {
             &tag,
             step,
             args,
-            line_ceiling,
+            reading,
             redactor,
         )
     }
@@ -674,7 +839,7 @@ impl<'w> ImapSession<'w> {
         let answer = self.session_command(
             step,
             &[Arg::Syntax("EXAMINE"), Arg::Text(mailbox.as_bytes())],
-            LINE_CEILING,
+            Reading::STATUS_ONLY,
             redactor,
         )?;
         require_ok(answer, step, redactor).map(drop)
@@ -695,6 +860,16 @@ impl<'w> ImapSession<'w> {
             .collect::<Vec<_>>()
             .join(",");
         let items = format!("(UID RFC822.SIZE BODY.PEEK[]<0.{peek}>)");
+        // Each UID may be answered by its body and by the server's news about it (its flags,
+        // RFC 9051 §7.5.2), in any order; a server that ignores the byte range is refused
+        // before the body is kept, by the literal's ceiling and by the length check below.
+        let reading = Reading {
+            line: LINE_CEILING,
+            literal: u64::from(peek),
+            wanted: &["FETCH"],
+            kept: uids.len().saturating_mul(FETCH_RESPONSES_PER_UID),
+            past_kept: PastKept::Refused,
+        };
         let answer = require_ok(
             self.session_command(
                 step,
@@ -703,39 +878,92 @@ impl<'w> ImapSession<'w> {
                     Arg::Syntax(&set),
                     Arg::Syntax(&items),
                 ],
-                LINE_CEILING,
+                reading,
                 redactor,
             )?,
             step,
             redactor,
         )?;
-        let mut fetched = Vec::new();
+        let mut fetched: Vec<Fetched> = Vec::new();
         for response in &answer.untagged {
             let tokens = tokens_of(response).map_err(|what| MailError::Garbled { step, what })?;
-            if let Some(one) =
-                fetched_of(&tokens).map_err(|what| MailError::Garbled { step, what })?
+            let Some(item) =
+                fetch_item_of(&tokens).map_err(|what| MailError::Garbled { step, what })?
+            else {
+                continue;
+            };
+            // A UID that was not asked for is the server's news about another message.
+            if !uids.contains(&item.uid) {
+                continue;
+            }
+            if let Some(body) = &item.body
+                && body.len() as u64 > u64::from(peek)
             {
-                fetched.push(one);
+                return Err(MailError::LiteralTooLong {
+                    length: body.len() as u64,
+                });
+            }
+            match fetched.iter_mut().find(|one| one.uid == item.uid) {
+                Some(one) => {
+                    one.size = one.size.or(item.size);
+                    if item.body.is_some() {
+                        if one.body.is_some() {
+                            return Err(MailError::Garbled {
+                                step,
+                                what: "a message's body sent twice",
+                            });
+                        }
+                        one.body = item.body;
+                    }
+                }
+                None => fetched.push(item),
             }
         }
+        // Only a UID whose body came is a message: flags alone are not one.
+        fetched.retain(|one| one.body.is_some());
         Ok(fetched)
     }
 
     /// **`LOGOUT`, and the end of the stream.** The errand's answer is already whole, so a
     /// server that leaves badly changes nothing.
     fn log_out(mut self, redactor: &Redactor) {
-        let _ = self.session_command("LOGOUT", &[Arg::Syntax("LOGOUT")], LINE_CEILING, redactor);
+        let _ = self.session_command(
+            "LOGOUT",
+            &[Arg::Syntax("LOGOUT")],
+            Reading::STATUS_ONLY,
+            redactor,
+        );
         self.wire.close_secured();
     }
 }
 
-/// **One message a `FETCH` answered.**
+/// **What one `FETCH` response said about one UID**: its size and its body, each when it
+/// came. Merged by UID in [`ImapSession::fetch_uids`].
 #[derive(Debug, PartialEq, Eq)]
 struct Fetched {
     uid: u32,
     size: Option<u64>,
-    bytes: Vec<u8>,
+    /// The section asked for (`BODY[]<0>`, or `BODY[]` when the server sent it whole).
+    body: Option<Vec<u8>>,
 }
+
+impl Fetched {
+    /// The body's bytes (every `Fetched` kept by [`ImapSession::fetch_uids`] has one).
+    fn body_bytes(&self) -> &[u8] {
+        self.body.as_deref().unwrap_or_default()
+    }
+
+    /// **Whether the message is longer than what came**: its size, when the server named it,
+    /// past the body's bytes.
+    fn cut(&self) -> bool {
+        self.size
+            .is_some_and(|size| size > self.body_bytes().len() as u64)
+    }
+}
+
+/// **How many `FETCH` responses one asked-for UID may bring**: its body, and the server's
+/// news about its flags before and after it.
+const FETCH_RESPONSES_PER_UID: usize = 4;
 
 /// A number token.
 fn number_of(token: &Token) -> Option<u64> {
@@ -748,8 +976,10 @@ fn number_of(token: &Token) -> Option<u64> {
 }
 
 /// **A `* n FETCH (…)` response's UID, size and body**; `None` for any other response, and
-/// for a `FETCH` with no UID (a server's news about flags).
-fn fetched_of(tokens: &[Token]) -> Result<Option<Fetched>, &'static str> {
+/// for a `FETCH` with no UID (a server's news about a message by its number alone). The body
+/// is taken only from the section asked for: `BODY[]<0>`, or `BODY[]` when the server sent
+/// the message whole; any other section is not the message.
+fn fetch_item_of(tokens: &[Token]) -> Result<Option<Fetched>, &'static str> {
     let [
         Token::Atom(star),
         number,
@@ -763,7 +993,7 @@ fn fetched_of(tokens: &[Token]) -> Result<Option<Fetched>, &'static str> {
     if star != b"*" || number_of(number).is_none() || !word.eq_ignore_ascii_case(b"FETCH") {
         return Ok(None);
     }
-    let (mut uid, mut size, mut bytes) = (None, None, None);
+    let (mut uid, mut size, mut body) = (None, None, None);
     let mut at = 0;
     loop {
         match items.get(at) {
@@ -777,8 +1007,13 @@ fn fetched_of(tokens: &[Token]) -> Result<Option<Fetched>, &'static str> {
                     uid = value.and_then(number_of);
                 } else if name.eq_ignore_ascii_case(b"RFC822.SIZE") {
                     size = value.and_then(number_of);
-                } else if name.len() >= 5 && name[..5].eq_ignore_ascii_case(b"BODY[") {
-                    bytes = match value {
+                } else if name.eq_ignore_ascii_case(b"BODY[]<0>")
+                    || name.eq_ignore_ascii_case(b"BODY[]")
+                {
+                    if body.is_some() {
+                        return Err("a FETCH that names the body twice");
+                    }
+                    body = match value {
                         Some(Token::Text(text)) => Some(text.clone()),
                         Some(Token::Nil) => Some(Vec::new()),
                         _ => return Err("a body that is not a string"),
@@ -793,11 +1028,7 @@ fn fetched_of(tokens: &[Token]) -> Result<Option<Fetched>, &'static str> {
         return Ok(None);
     };
     let uid = u32::try_from(uid).map_err(|_| "a UID past 32 bits")?;
-    Ok(Some(Fetched {
-        uid,
-        size,
-        bytes: bytes.unwrap_or_default(),
-    }))
+    Ok(Some(Fetched { uid, size, body }))
 }
 
 /// **Where the value at `at` ends**: past one token, or past a parenthesised list, nested
@@ -904,7 +1135,7 @@ pub(crate) fn list_mailboxes(
         session.session_command(
             step,
             &[Arg::Syntax("LIST"), Arg::Text(b""), Arg::Text(b"*")],
-            LINE_CEILING,
+            LIST_READING,
             redactor,
         )?,
         step,
@@ -915,7 +1146,6 @@ pub(crate) fn list_mailboxes(
         let tokens = tokens_of(response).map_err(|what| MailError::Garbled { step, what })?;
         if let Some(mailbox) =
             mailbox_of(&tokens).map_err(|what| MailError::Garbled { step, what })?
-            && mailboxes.len() < MAILBOX_CEILING
         {
             mailboxes.push(mailbox);
         }
@@ -1072,7 +1302,7 @@ pub(crate) fn search_mailbox(
         args.push(Arg::Syntax("ALL"));
     }
     let answer = require_ok(
-        session.session_command(step, &args, SEARCH_LINE_CEILING, redactor)?,
+        session.session_command(step, &args, SEARCH_READING, redactor)?,
         step,
         redactor,
     )?;
@@ -1106,10 +1336,7 @@ pub(crate) fn search_mailbox(
     Ok(uids
         .iter()
         .filter_map(|uid| fetched.iter().find(|one| one.uid == *uid))
-        .map(|one| {
-            let cut = one.size.is_some_and(|size| size > one.bytes.len() as u64);
-            model::summary_of(one.uid, &one.bytes, cut)
-        })
+        .map(|one| model::summary_of(one.uid, one.body_bytes(), one.cut()))
         .collect())
 }
 
@@ -1130,8 +1357,7 @@ pub(crate) fn read_message(
         .into_iter()
         .find(|one| one.uid == uid)
         .ok_or(MailError::NoSuchMessage { uid })?;
-    let cut = one.size.is_some_and(|size| size > one.bytes.len() as u64);
-    Ok(model::message_of(Some(uid), &one.bytes, cut))
+    Ok(model::message_of(Some(uid), one.body_bytes(), one.cut()))
 }
 
 /// **Append `message` to `mailbox`**, marked read: the Sent copy of a message the SMTP
@@ -1155,7 +1381,7 @@ pub(crate) fn file_sent_copy(
             // Always a literal: a message has line breaks.
             Arg::Text(message),
         ],
-        LINE_CEILING,
+        Reading::STATUS_ONLY,
         redactor,
     )?;
     require_ok(answer, step, redactor)?;
@@ -1171,8 +1397,8 @@ mod tests {
         Piece::Line(text.as_bytes().to_vec())
     }
 
-    /// RED — **a FETCH answer's UID, size and literal body are read**, and a flags-only
-    /// FETCH (no UID) is no message.
+    /// RED — **a FETCH answer's UID, size and literal body are read**; a FETCH with no UID
+    /// is no message, and a flags-only FETCH with a UID carries no body.
     #[test]
     fn a_fetch_response_gives_its_uid_size_and_body() {
         let pieces = vec![
@@ -1182,15 +1408,26 @@ mod tests {
         ];
         let tokens = tokens_of(&pieces).unwrap();
         assert_eq!(
-            fetched_of(&tokens).unwrap(),
+            fetch_item_of(&tokens).unwrap(),
             Some(Fetched {
                 uid: 41,
                 size: Some(9),
-                bytes: b"hello".to_vec()
+                body: Some(b"hello".to_vec())
             })
         );
         let news = tokens_of(&[line("* 3 FETCH (FLAGS (\\Seen))")]).unwrap();
-        assert_eq!(fetched_of(&news).unwrap(), None);
+        assert_eq!(fetch_item_of(&news).unwrap(), None);
+        let flags = tokens_of(&[line("* 3 FETCH (UID 41 FLAGS (\\Seen))")]).unwrap();
+        assert_eq!(
+            fetch_item_of(&flags).unwrap(),
+            Some(Fetched {
+                uid: 41,
+                size: None,
+                body: None
+            })
+        );
+        let other_section = tokens_of(&[line("* 3 FETCH (UID 41 BODY[HEADER] \"x\")")]).unwrap();
+        assert_eq!(fetch_item_of(&other_section).unwrap().unwrap().body, None);
     }
 
     /// RED — **a list nested past the ceiling is refused**, not walked.
@@ -1202,7 +1439,7 @@ mod tests {
             ")".repeat(NESTING_CEILING + 1)
         );
         let tokens = tokens_of(&[line(&deep)]).unwrap();
-        assert_eq!(fetched_of(&tokens), Err("a list nested too deep"));
+        assert_eq!(fetch_item_of(&tokens), Err("a list nested too deep"));
     }
 
     /// RED — **quoted strings unescape only what IMAP escapes**, and refuse anything else.

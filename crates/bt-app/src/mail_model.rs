@@ -106,6 +106,9 @@ pub(crate) struct MailSummary {
     pub snippet: String,
     /// Whether it carries attachments (that the part fetched shows).
     pub has_attachments: bool,
+    /// **Whether only its start was fetched**: the summary is made from that start, so an
+    /// attachment or text past it is not in it.
+    pub cut: bool,
 }
 
 /// **A message read from its bytes**; `cut` says the bytes are only its start.
@@ -165,6 +168,7 @@ pub(crate) fn summary_of(uid: u32, bytes: &[u8], cut: bool) -> MailSummary {
         date: message.headers.date,
         snippet,
         has_attachments: !message.attachments.is_empty(),
+        cut: message.truncated,
     }
 }
 
@@ -673,9 +677,17 @@ fn raw_header_text(bytes: &[u8]) -> String {
     }
 }
 
+/// **The longest an encoded word is** (RFC 2047 §2): its end is looked for within this many
+/// bytes of its start, never further, so a header of unclosed `=?` costs a bounded look at
+/// each and the whole decode stays linear in the header. A longer "word" is left as the
+/// text it is.
+const ENCODED_WORD_CEILING: usize = 75;
+
 /// **One encoded word at the start of `text`** — `=?charset?B|Q?payload?=` — decoded, and
-/// how many bytes it took; `None` when `text` does not start with one.
+/// how many bytes it took; `None` when `text` does not start with one that ends within
+/// [`ENCODED_WORD_CEILING`] bytes.
 fn encoded_word(text: &[u8]) -> Option<(String, usize)> {
+    let text = &text[..text.len().min(ENCODED_WORD_CEILING)];
     let rest = text.strip_prefix(b"=?")?;
     let charset_end = rest.iter().position(|byte| *byte == b'?')?;
     let charset = String::from_utf8_lossy(&rest[..charset_end]);
@@ -707,6 +719,31 @@ fn encoded_word(text: &[u8]) -> Option<(String, usize)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// RED — **an encoded word ends within 75 bytes of its start** (RFC 2047 §2): a word of
+    /// exactly 75 decodes, and one whose `?=` is the 76th byte's is left as its text.
+    ///
+    /// MUTATION (the review's P1, unbounded lookahead): look for the end in the whole rest of
+    /// the header — the 76-byte word decodes and this goes red.
+    #[test]
+    fn an_encoded_word_ends_within_seventy_five_bytes() {
+        let word = |payload: usize| format!("=?utf-8?Q?{}?=", "a".repeat(payload));
+        assert_eq!(word(63).len(), ENCODED_WORD_CEILING);
+        assert_eq!(decode_header_value(word(63).as_bytes()), "a".repeat(63));
+        assert_eq!(decode_header_value(word(64).as_bytes()), word(64));
+    }
+
+    /// RED — **a header of unclosed encoded words is read in one pass**: 4 MiB of
+    /// `=?utf-8?B?AAAA` with no `?=` anywhere is left as its own text. Each start is looked
+    /// past for at most [`ENCODED_WORD_CEILING`] bytes, so this is linear in the header; the
+    /// unbounded look it replaced took about 6 x 10^11 comparisons here (the suite's watchdog
+    /// is what would stop that, as `check-timing-bound` keeps clocks out of tests).
+    #[test]
+    fn a_header_of_unclosed_encoded_words_is_read_in_one_pass() {
+        let unit = "=?utf-8?B?AAAA";
+        let header = unit.repeat(4 * 1024 * 1024 / unit.len());
+        assert_eq!(decode_header_value(header.as_bytes()), header);
+    }
 
     /// RED — **encoded words decode in every charset the model reads**, the white space
     /// between two of them dropped and the text around them kept.

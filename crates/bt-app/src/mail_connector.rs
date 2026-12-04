@@ -290,8 +290,35 @@ pub(crate) enum SentCopy {
     NotFiled(MailError),
 }
 
-/// **Why an errand failed**, in words that may be shown or returned to an agent: none
-/// carries a secret (a server's words pass [`wire::Redactor`] first).
+/// **A server's own words** — the text of a refusal, a `BYE`, a 5xx reply — kept for the one
+/// caller that means to show them, and printed by nothing else: this type has no `Display`,
+/// and its `Debug` says only what it is. The words were also passed through
+/// [`wire::Redactor`] before they were kept, which takes out the login and the app password
+/// in every form a login sent them in: a second layer, not the first.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct ServerWords(String);
+
+impl ServerWords {
+    /// Words already redacted (by [`wire::Redactor::server_words`]).
+    fn redacted(words: String) -> Self {
+        Self(words)
+    }
+
+    /// **The words, redacted**, for a caller that shows them on purpose (the mail tools,
+    /// plan ticket 27).
+    pub(crate) fn redacted_text(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for ServerWords {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ServerWords(<withheld>)")
+    }
+}
+
+/// **Why an errand failed.** Its `Display` and `Debug` are Folio's own words: what a server
+/// said is a [`ServerWords`], which neither prints.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum MailError {
     /// The connection or its TLS failed.
@@ -305,29 +332,29 @@ pub(crate) enum MailError {
     NoLoginOffered,
     /// **The server refused the app password.**
     PasswordRefused {
-        /// The server's words, redacted.
-        server_said: String,
+        /// The server's words.
+        server_said: ServerWords,
     },
     /// A command was refused.
     Refused {
         /// Which step.
         step: &'static str,
-        /// The server's words, redacted.
-        server_said: String,
+        /// The server's words.
+        server_said: ServerWords,
     },
     /// The SMTP server refused a recipient, so nothing was sent.
     RecipientRefused {
         /// The recipient.
         recipient: String,
-        /// The server's words, redacted.
-        server_said: String,
+        /// The server's words.
+        server_said: ServerWords,
     },
     /// **The SMTP server did not accept the message.**
     DataRefused {
         /// The reply code (4xx: try later; 5xx: refused).
         code: u16,
-        /// The server's words, redacted.
-        server_said: String,
+        /// The server's words.
+        server_said: ServerWords,
     },
     /// **The connection ended before the protocol's own end** of what was asked.
     Cut {
@@ -373,24 +400,17 @@ impl fmt::Display for MailError {
             Self::NoLoginOffered => {
                 f.write_str("the server offers no way to log in with a password over TLS")
             }
-            Self::PasswordRefused { server_said } => write!(
-                f,
-                "the server refused the password: an app password that no longer works (the server said: {server_said})"
-            ),
-            Self::Refused { step, server_said } => {
-                write!(f, "the server refused {step}: {server_said}")
+            Self::PasswordRefused { .. } => {
+                f.write_str("the server refused the password: an app password that no longer works")
             }
-            Self::RecipientRefused {
-                recipient,
-                server_said,
-            } => write!(
+            Self::Refused { step, .. } => write!(f, "the server refused {step}"),
+            Self::RecipientRefused { recipient, .. } => write!(
                 f,
-                "the server refused the recipient {recipient}, so the message was not sent: {server_said}"
+                "the server refused the recipient {recipient}, so the message was not sent"
             ),
-            Self::DataRefused { code, server_said } => write!(
-                f,
-                "the server did not accept the message ({code}): {server_said}"
-            ),
+            Self::DataRefused { code, .. } => {
+                write!(f, "the server did not accept the message ({code})")
+            }
             Self::Cut { step } => write!(f, "the connection ended during {step}"),
             Self::LineTooLong => {
                 f.write_str("the server sent a line longer than a mail server sends")
@@ -418,6 +438,43 @@ impl fmt::Display for MailError {
 }
 
 impl std::error::Error for MailError {}
+
+impl MailError {
+    /// **The error's class, in a word of Folio's own**: what the diagnostics line says. No
+    /// server's words, no host, no address, no system message is in it.
+    pub(crate) fn outcome_word(&self) -> &'static str {
+        match self {
+            Self::Tls(error) => match error {
+                TlsError::Unresolved { .. } => "tls-unresolved",
+                TlsError::Unreachable { .. } => "tls-unreachable",
+                TlsError::TimedOut(_) => "tls-timed-out",
+                TlsError::CertificateRefused { .. } => "tls-certificate-refused",
+                TlsError::Handshake { .. } => "tls-handshake-failed",
+                TlsError::PlaintextBeforeHandshake => "tls-plaintext-before-handshake",
+                TlsError::PlaintextTooLong => "tls-plaintext-too-long",
+                TlsError::Closed(_) => "tls-closed",
+                TlsError::RenegotiationRefused => "tls-renegotiation-refused",
+                TlsError::Refused { .. } => "tls-upgrade-refused",
+                TlsError::Transport { .. } => "tls-transport-failed",
+                TlsError::Unsupported => "tls-unsupported",
+            },
+            Self::NoTls { .. } => "no-starttls",
+            Self::NoLoginOffered => "no-login-offered",
+            Self::PasswordRefused { .. } => "password-refused",
+            Self::Refused { .. } => "refused",
+            Self::RecipientRefused { .. } => "recipient-refused",
+            Self::DataRefused { code, .. } if *code >= 500 => "message-refused",
+            Self::DataRefused { .. } => "message-deferred",
+            Self::Cut { .. } => "cut",
+            Self::LineTooLong => "line-too-long",
+            Self::LiteralTooLong { .. } => "literal-too-long",
+            Self::ResponseTooLong => "response-too-long",
+            Self::Garbled { .. } => "garbled",
+            Self::RecordMismatch { .. } => "record-mismatch",
+            Self::NoSuchMessage { .. } => "no-such-message",
+        }
+    }
+}
 
 /// **Why the door started no errand.**
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -593,9 +650,11 @@ fn outcome_line(word: &str, host: &str, outcome: &Result<MailAnswer, MailError>)
         Ok(MailAnswer::Sent { sent_copy }) => match sent_copy {
             SentCopy::NotAsked => "accepted".to_owned(),
             SentCopy::Filed => "accepted, Sent copy filed".to_owned(),
-            SentCopy::NotFiled(error) => format!("accepted, Sent copy not filed: {error}"),
+            SentCopy::NotFiled(error) => {
+                format!("accepted, Sent copy not filed: {}", error.outcome_word())
+            }
         },
-        Err(error) => format!("failed: {error}"),
+        Err(error) => format!("failed: {}", error.outcome_word()),
     };
     format!("mail: {word} at {host}: {ended}")
 }
