@@ -2619,6 +2619,7 @@ crates/bt-app/src/main.rs	bt-app crate::FolioApp::announce_recovered_edits	Ambig
 crates/bt-app/src/main.rs	bt-app crate::FolioApp::announce_recovered_edits	Ambiguous	then_some	1	
 crates/bt-app/src/main.rs	bt-app crate::FolioApp::announce_recovered_edits	Dynamic	oldest_standing	1	
 crates/bt-app/src/main.rs	bt-app crate::FolioApp::answer_a_menu_row	Ambiguous	map	1	
+crates/bt-app/src/main.rs	bt-app crate::FolioApp::answer_connectors	Ambiguous	or	1	2026-12-03: T-05-CONNECTOR-ACCOUNTS (0.5.0 plan ticket 11b); std's Option::or on the asking window's id, in memory: no file, no wait
 crates/bt-app/src/main.rs	bt-app crate::FolioApp::bring_the_window_back	Ambiguous	is_some	1	2026-11-18: T-TRAY-87A-WINDOWS-PUT-AWAY (0.4.10 plan row 87, part 87a); `brought.is_some()` on the Option the door's own loop over the windows fills; an in-memory read, no wait
 crates/bt-app/src/main.rs	bt-app crate::FolioApp::bring_the_window_back	Dynamic	(value)	1	2026-11-18: T-TRAY-87A-WINDOWS-PUT-AWAY (0.4.10 plan row 87, part 87a); the application's `carry_ask` (an fn pointer: carry_pass::begin_carry_pass in the product, which hands one HOOKS round to the below-normal carry worker and returns; a counter in the tests); no wait
 crates/bt-app/src/main.rs	bt-app crate::FolioApp::close	Ambiguous	then	1	2026-11-18: T-CLOSE-REQUEST-SAYS-WHICH-WINDOW-AND-HOW (0.4.10 plan row 103); the ordinary windows left read through bool::then only when the close does not end the run (std)
