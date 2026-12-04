@@ -45,6 +45,8 @@ append_note: .open
 drain: .read_to_end
 append_healed: .open
 append_panic_report: .open
+# The agent action log (T-05-ROUTE-ENVELOPE-LOG): a write-only append open on its own worker.
+open_to_append: .open
 open_first_window: GpuContext::open
 open_the_data_directorys_endpoints: attention_wire::open
 open_the_data_directorys_endpoints: launch_wire::open
