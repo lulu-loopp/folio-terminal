@@ -1026,7 +1026,8 @@ fn resolved_folder(
                 .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound);
         if !missing {
             return Err(format!(
-                "{} is there but could not be resolved through the file system ({unresolved}),                  so what it lies in is unknown and it is not this pane's",
+                "{} is there but could not be resolved through the file system ({unresolved}), \
+                 so what it lies in is unknown and it is not this pane's",
                 at.display()
             ));
         }
