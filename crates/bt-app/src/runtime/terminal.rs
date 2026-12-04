@@ -1203,7 +1203,6 @@ impl<B: Backend> Runtime<'_, B> {
             // rather than on the animation tick.
             deliver_osc_attention(
                 tab,
-                index,
                 index == active_tab,
                 place,
                 switches,

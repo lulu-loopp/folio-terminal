@@ -334,8 +334,9 @@ bt-effects      ← bt-platform, bt-render, bt-math, bt-term (itself: std and
 bt-transcript   ← bt-doc, bt-detect, bt-viewport, bt-render, bt-term, bt-pty,
                   bt-platform
 bt-doc          ← bt-detect, bt-viewport, bt-render, bt-term, bt-math, bt-compose
-bt-layout       ← bt-workbench, bt-app (itself: no dependencies at all; pure solver)
-bt-workbench    ← bt-app (itself: bt-layout only — §3.3's shrink-only exception)
+bt-layout       ← bt-app (itself: no dependencies at all; pure solver)
+bt-workbench    ← bt-app (itself: no dependencies at all; its `bt-layout` edge,
+                  §3.3's shrink-only exception, went with A4 on 2026-12-04)
 bt-platform     ← bt-persist, bt-app, bt-lint-probe
 bt-viewport     ← bt-render, bt-term, bt-compose, bt-render-probe
 bt-detect       ← bt-term, bt-compose, bt-app (the preview reads `fence`, `table` and
@@ -579,8 +580,8 @@ those manifests actually practise, restated here from what they say:
   `docs/plans/design/ownership-census-2026-09-25.md` §5.4):
 
   ```
-  bt-workbench   normal: bt-layout (exception: `Site.seat: SeatId`; shrink-only;
-                         goes when `Site` names a session — D-1, 0.4.7)
+  bt-workbench   normal: none (the exception `Site.seat: SeatId` went when `Site`
+                         named a session's child — D-1, A4, 2026-12-04)
                  build: none      dev: none
                  dependents: bt-app only
                  never: bt-app, bt-platform, bt-render, bt-term, bt-pty, winit,
@@ -2773,8 +2774,8 @@ counts as seen" rule of §12.2 decision 2 (`bt-app` keeps calling it
 window's place allocator, whose counter and only mutator are private to the
 ledger — a `compile_fail` doctest on `Places` is the proof that nothing outside
 can advance it. **Its rule:** it reads no window, no clock, no file and no
-environment; every fact arrives as an argument; it depends on `bt-layout` only
-(§3.3's entry) and only `bt-app` depends on it. **Its public surface** is what
+environment; every fact arrives as an argument; it depends on no workspace crate
+(§3.3's entry; its `bt-layout` edge went with A4) and only `bt-app` depends on it. **Its public surface** is what
 `bt-app` names and nothing more: `AttentionLedger` with `apply`, `weak_edge`,
 `ticket`, `state`, `claim_episode`, `surrender_place`, `announce`,
 `announce_turn_end` and `admits_a_frame`; the vocabulary `Site`, `Reach`,

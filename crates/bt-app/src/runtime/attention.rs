@@ -1162,14 +1162,16 @@ impl<B: Backend> Runtime<'_, B> {
             });
             return Ok(());
         }
-        // `tab=` is the **index**, which is what every other station in this file
-        // means by the word (`attention::Site`); `id=` is the `TabId` the toast
-        // was written with. Both, because they are two different numbers and the
-        // whole point of this line is being able to line it up against the
-        // `toast` line that raised it.
+        // `tab=` is the **index** and `seat=` the seat: where the pane is now, which only this
+        // window can say; `id=` is the `TabId` the toast was written with; and the child the pane
+        // shows is named as the `toast` line that raised this names it (`attention::Site`), so
+        // the two can be lined up across a tab that moved in between.
+        let shown = self.window.tabs[index].sessions[&seat]
+            .attention_site()
+            .map_or_else(|| "session=- incarnation=-".to_owned(), |at| at.to_string());
         attention_trace::line(|| {
             format!(
-                "open tab={index} seat={seat:?} id={} by={by} restored={}",
+                "open tab={index} seat={seat:?} {shown} id={} by={by} restored={}",
                 route.tab,
                 u8::from(restored)
             )
@@ -1221,7 +1223,6 @@ impl<B: Backend> Runtime<'_, B> {
         } = &mut self.window;
         answer_attention_in(
             &mut tabs[index],
-            index,
             seat,
             by,
             reach,
@@ -1250,12 +1251,12 @@ impl<B: Backend> Runtime<'_, B> {
             attention_next_place,
             ..
         } = &mut self.window;
-        for (seat, leaf) in tabs[index].leaves_mut() {
-            let at = attention::Site {
-                tab: index,
-                seat: *seat,
+        for (_, pane) in tabs[index].panes_mut() {
+            let Some(at) = pane.attention_site() else {
+                continue;
             };
-            let lines = leaf
+            let lines = pane
+                .session
                 .attention
                 .ledger
                 .apply(
@@ -1451,65 +1452,67 @@ pub(crate) fn settle_attention(
         // title's three-layer chain reads the pane's own name and its profile's — both facts of
         // this tab, and both out of reach while its leaves are borrowed.
         let mut allowed: Vec<(SeatId, attention::Raised)> = Vec::new();
-        for (seat, leaf) in tab.leaves_mut() {
-            let at = attention::Site {
-                tab: index,
-                seat: *seat,
-            };
-            for expired in leaf.attention.clock.due(now) {
+        for (seat, pane) in tab.panes_mut() {
+            let site = pane.attention_site();
+            let leaf = &mut pane.session;
+            // A pane that shows no child has no ledger to settle (C1; the note's §3.2): a probe,
+            // a banner, a pane whose child is still being born. Its look still spends its latches.
+            if let Some(at) = site {
+                for expired in leaf.attention.clock.due(now) {
+                    let outcome = leaf
+                        .attention
+                        .ledger
+                        .apply(at, reach, expired, next_place, now);
+                    emit_attention_lines(trace, outcome.lines);
+                    allowed.extend(outcome.raised.map(|one| (*seat, one)));
+                }
+                // **The weak tier, which is a level on a status snapshot and has to become an edge.**
+                // `bt-term` mints a generation on the `None → Some` rise of `RequestAttention=yes` and
+                // clears the live value on `=no`; the translation is the ledger's own, next to the
+                // mirror it compares against, so no call site keeps a second copy of what was last
+                // seen. A program restating `yes` every second produces no edge and therefore no line.
+                //
+                // One snapshot for both this and the bell below: `status()` is a coherent reading of
+                // the session, and asking twice would let two decisions in one turn be taken from two
+                // readings of one shell.
+                let reported = leaf.session.status();
+                if let Some(edge) = leaf.attention.ledger.weak_edge(reported.attention_request) {
+                    let outcome = leaf
+                        .attention
+                        .ledger
+                        .apply(at, reach, edge, next_place, now);
+                    emit_attention_lines(trace, outcome.lines);
+                    allowed.extend(outcome.raised.map(|one| (*seat, one)));
+                }
+                if let Some(rang) = reported.bell.filter(|_| !leaf.attention.bell_reported) {
+                    leaf.attention.bell_reported = true;
+                    // **Neither ringer carries a sentence**, which is the whole of what is wrong with
+                    // reading a bell as "it is waiting for you" — so the interruption this raises is
+                    // worded from the i18n table rather than quoted from anybody. What the two *do*
+                    // differ in is how they arrived, and §13.2.2 is emphatic that only a literal
+                    // `0x07` may be recorded as a bell: a `RequestAttention=once` written down by a
+                    // program that has found this terminal is a different fact from a program that has
+                    // fallen back to the oldest byte there is, and recording them alike makes "is the
+                    // far end reaching us over OSC?" unanswerable.
+                    let (source, via) = attention_map::bell_provenance(rang);
+                    let outcome = leaf
+                        .attention
+                        .ledger
+                        .announce_turn_end(at, reach, switches, source, via, None);
+                    emit_attention_lines(trace, outcome.lines);
+                    allowed.extend(outcome.raised.map(|one| (*seat, one)));
+                }
+                let settle = attention::Event::Settle {
+                    active: tab_is_active,
+                    focused: place.focused,
+                };
                 let outcome = leaf
                     .attention
                     .ledger
-                    .apply(at, reach, expired, next_place, now);
+                    .apply(at, reach, settle, next_place, now);
                 emit_attention_lines(trace, outcome.lines);
                 allowed.extend(outcome.raised.map(|one| (*seat, one)));
             }
-            // **The weak tier, which is a level on a status snapshot and has to become an edge.**
-            // `bt-term` mints a generation on the `None → Some` rise of `RequestAttention=yes` and
-            // clears the live value on `=no`; the translation is the ledger's own, next to the
-            // mirror it compares against, so no call site keeps a second copy of what was last
-            // seen. A program restating `yes` every second produces no edge and therefore no line.
-            //
-            // One snapshot for both this and the bell below: `status()` is a coherent reading of
-            // the session, and asking twice would let two decisions in one turn be taken from two
-            // readings of one shell.
-            let reported = leaf.session.status();
-            if let Some(edge) = leaf.attention.ledger.weak_edge(reported.attention_request) {
-                let outcome = leaf
-                    .attention
-                    .ledger
-                    .apply(at, reach, edge, next_place, now);
-                emit_attention_lines(trace, outcome.lines);
-                allowed.extend(outcome.raised.map(|one| (*seat, one)));
-            }
-            if let Some(rang) = reported.bell.filter(|_| !leaf.attention.bell_reported) {
-                leaf.attention.bell_reported = true;
-                // **Neither ringer carries a sentence**, which is the whole of what is wrong with
-                // reading a bell as "it is waiting for you" — so the interruption this raises is
-                // worded from the i18n table rather than quoted from anybody. What the two *do*
-                // differ in is how they arrived, and §13.2.2 is emphatic that only a literal
-                // `0x07` may be recorded as a bell: a `RequestAttention=once` written down by a
-                // program that has found this terminal is a different fact from a program that has
-                // fallen back to the oldest byte there is, and recording them alike makes "is the
-                // far end reaching us over OSC?" unanswerable.
-                let (source, via) = attention_map::bell_provenance(rang);
-                let outcome = leaf
-                    .attention
-                    .ledger
-                    .announce_turn_end(at, reach, switches, source, via, None);
-                emit_attention_lines(trace, outcome.lines);
-                allowed.extend(outcome.raised.map(|one| (*seat, one)));
-            }
-            let settle = attention::Event::Settle {
-                active: tab_is_active,
-                focused: place.focused,
-            };
-            let outcome = leaf
-                .attention
-                .ledger
-                .apply(at, reach, settle, next_place, now);
-            emit_attention_lines(trace, outcome.lines);
-            allowed.extend(outcome.raised.map(|one| (*seat, one)));
             if consumed {
                 leaf.session.clear_attention();
             }
@@ -1615,7 +1618,6 @@ pub(crate) fn expire_leaf_attention(
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn deliver_osc_attention(
     tab: &mut TabState,
-    index: usize,
     tab_is_active: bool,
     place: notify::WindowPlace,
     switches: attention::NotificationSwitches,
@@ -1632,17 +1634,17 @@ pub(crate) fn deliver_osc_attention(
         // chain reads facts of the tab that its leaves' borrow is holding. The carried title travels
         // with each one because it is the announcement's own field and no two arrivals share it.
         let mut allowed: Vec<(SeatId, Option<String>, attention::Raised)> = Vec::new();
-        for (seat, leaf) in tab.leaves_mut() {
+        for (seat, pane) in tab.panes_mut() {
+            let Some(at) = pane.attention_site() else {
+                continue;
+            };
+            let leaf = &mut pane.session;
             let Some(event) = leaf
                 .attention
                 .ledger
                 .weak_edge(leaf.session.status().attention_request)
             else {
                 continue;
-            };
-            let at = attention::Site {
-                tab: index,
-                seat: *seat,
             };
             let outcome = leaf
                 .attention
@@ -1661,18 +1663,19 @@ pub(crate) fn deliver_osc_attention(
             {
                 continue;
             }
-            let Some(TerminalPane { session: leaf, .. }) = tab.sessions.get_mut(seat) else {
+            let Some(pane) = tab.sessions.get_mut(seat) else {
                 continue;
             };
+            let Some(at) = pane.attention_site() else {
+                continue;
+            };
+            let leaf = &mut pane.session;
             let words = attention_map::announced_words(notification);
             if leaf.attention.ledger.announce(words) {
                 continue;
             }
             let outcome = leaf.attention.ledger.announce_turn_end(
-                attention::Site {
-                    tab: index,
-                    seat: *seat,
-                },
+                at,
                 reach,
                 switches,
                 attention_map::OSC_TRANSPORT,
@@ -1785,14 +1788,8 @@ pub(crate) fn next_attention_stop<T: Copy>(
 /// A free function rather than a method, because [`Runtime::answer_attention`] is this call plus
 /// one borrow split, and a fixture holding a bare tab should exercise the window's own rule rather
 /// than a second copy of it.
-// Eight, and `settle_attention`'s allowance for its reason: every one is a different question about
-// one answer — whose panes, which of them, what kind of action it was, how far this window is from
-// the reader's eyes, what serial to draw a place from, when now is, and where the lines go. A struct
-// would move the list rather than shorten it.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn answer_attention_in(
     tab: &mut TabState,
-    index: usize,
     seat: SeatId,
     by: UserInputKind,
     reach: attention::Reach,
@@ -1803,14 +1800,18 @@ pub(crate) fn answer_attention_in(
     let Some(answered) = by.answer_kind() else {
         return;
     };
-    let Some(TerminalPane { session: leaf, .. }) = tab.sessions.get_mut(&seat) else {
+    let Some(pane) = tab.sessions.get_mut(&seat) else {
         return;
     };
-    let lines = leaf
+    let Some(at) = pane.attention_site() else {
+        return;
+    };
+    let lines = pane
+        .session
         .attention
         .ledger
         .apply(
-            attention::Site { tab: index, seat },
+            at,
             reach,
             attention::Event::Answer(answered),
             next_place,

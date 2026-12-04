@@ -245,6 +245,8 @@ fn a_due_credential_is_spent_on_its_own_turn_whatever_the_strips_gates_say() {
             .values_mut()
             .next()
             .expect("the one pane");
+        // The wait is a running child's (C1), so the pane shows one.
+        let _ = crate::test_support::admit_fixture(&mut runtime.app.session_registry, leaf);
         leaf.session.attention.clock.arm(
             &bt_workbench::attention::WaitSlot::Level(bt_workbench::attention::WaitKind::Agent),
             armed,

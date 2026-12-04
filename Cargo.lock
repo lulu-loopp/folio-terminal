@@ -591,9 +591,6 @@ dependencies = [
 [[package]]
 name = "bt-workbench"
 version = "0.4.11"
-dependencies = [
- "bt-layout",
-]
 
 [[package]]
 name = "bumpalo"

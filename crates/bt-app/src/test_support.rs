@@ -964,10 +964,7 @@ impl LedgerPane {
 
     /// One arrival, and the lines it decided.
     pub(crate) fn at(&mut self, event: attention::Event) -> Vec<String> {
-        let site = attention::Site {
-            tab: 1,
-            seat: SeatId(2),
-        };
+        let site = attention_site(10, 1);
         self.ledger
             .apply(
                 site,
@@ -1072,7 +1069,6 @@ pub(crate) fn answer(
 ) {
     answer_attention_in(
         &mut tabs[index],
-        index,
         seat,
         by,
         attention::Reach::Nothing,
@@ -3110,15 +3106,22 @@ pub(crate) fn admit_fixture(
     admit_fixture_resuming(registry, pane, None)
 }
 
-/// [`admit_fixture`], for a child reserved as `resume`.
+/// [`admit_fixture`], for a child reserved as `resume`. A pane that is already a session of
+/// `registry` with no child (a headless window's fixture pane, [`admit_session`]) keeps its session
+/// and is given its first child; any other pane is given a new session.
 pub(crate) fn admit_fixture_resuming(
     registry: &mut crate::SessionRegistry,
     pane: &mut TerminalPane,
     resume: Option<&crate::agent_resume::Resume>,
 ) -> bt_workbench::session::AttentionCap {
-    let session = registry
-        .create(bt_platform::attention_pipe::unguessable_bits())
-        .expect("fresh bits are no issued id");
+    let session = if matches!(pane.child, crate::PaneChild::None) && registry.is_live(pane.identity)
+    {
+        pane.identity
+    } else {
+        registry
+            .create(bt_platform::attention_pipe::unguessable_bits())
+            .expect("fresh bits are no issued id")
+    };
     let token = registry
         .reserve_child(
             session,
@@ -3194,6 +3197,18 @@ pub(crate) fn child_key(session: u128, incarnation: u32) -> crate::ChildKey {
     }
 }
 
+/// **The site child `incarnation` of session `session` is to the attention ledger** — a value, made
+/// by walking a registry of its own ([`child_key`]), for a line that names one.
+pub(crate) fn attention_site(session: u128, incarnation: u32) -> attention::Site {
+    let key = child_key(session, incarnation);
+    attention::Site {
+        session: key.session,
+        incarnation: key
+            .incarnation
+            .expect("a session walked to a child has one"),
+    }
+}
+
 /// What the shell filed under `seat` has on its screen — the identity check.
 pub(crate) fn leaf_says(tab: &TabState, seat: SeatId) -> String {
     tab.sessions
@@ -3229,14 +3244,20 @@ pub(crate) fn cross_seats(panes: usize) -> seats::Seats {
     seats
 }
 
-/// A tab of `texts.len()` panes, each shell saying its own word.
+/// A tab of `texts.len()` panes, each shell saying its own word. Each pane shows a running child of
+/// this thread's registry ([`attended`]), as a landed pane shows one, so what its shell writes
+/// reaches an attention ledger.
 pub(crate) fn cross_tab(id: u64, texts: &[&str]) -> TabState {
     let seats = cross_seats(texts.len());
     let terminals = seats.terminals();
     let sessions: BTreeMap<SeatId, TerminalPane> = terminals
         .iter()
         .zip(texts)
-        .map(|(seat, text)| (*seat, leaf_saying(text)))
+        .map(|(seat, text)| {
+            let mut pane = leaf_saying(text);
+            let _ = attended(&mut pane);
+            (*seat, pane)
+        })
         .collect();
     let focused = terminals[0];
     let (layout, overflow) = cross_solve(&seats);

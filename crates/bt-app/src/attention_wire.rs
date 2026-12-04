@@ -1666,8 +1666,7 @@ mod tests {
     /// restatement of the answered one.
     #[test]
     fn a_permission_request_crosses_the_endpoint_and_mints_an_episode() {
-        use crate::attention::{AnswerKind, AttentionLedger, Reach, Site, State};
-        use bt_layout::SeatId;
+        use crate::attention::{AnswerKind, AttentionLedger, Reach, State};
         use bt_platform::attention_pipe::{AttentionPipe, send_line};
         use std::sync::mpsc;
 
@@ -1683,10 +1682,7 @@ mod tests {
         .expect("open an endpoint");
         let capability = format!("{:032x}", bt_platform::attention_pipe::unguessable_bits());
         let installed = installed(CLAUDE_CODE);
-        let at = Site {
-            tab: 0,
-            seat: SeatId(0),
-        };
+        let at = crate::test_support::attention_site(0, 1);
         let mut ledger = AttentionLedger::default();
         let mut place = crate::attention::Places::default();
         let mut trace = Vec::new();
@@ -1821,14 +1817,14 @@ mod tests {
         assert_eq!(
             trace,
             [
-                "mint tab=0 seat=SeatId(0) episode=1 src=pipe gen=1 grounds=awaiting prev=-",
-                "admit tab=0 seat=SeatId(0) ticket=0 episode=1 grounds=awaiting active=0 focused=0",
-                "toast tab=0 seat=SeatId(0) why=awaiting ticket=0 episode=1 reach=flash",
-                "answer tab=0 seat=SeatId(0) ticket=0 episode=1 by=keyboard weak=0 strong=1",
-                "clear tab=0 seat=SeatId(0) episode=1 src=pipe gen=1 reason=hook",
-                "drop tab=0 seat=SeatId(0) episode=1 reason=hook",
-                "toast tab=0 seat=SeatId(0) why=turn-end episode=- reach=flash src=pipe via=stop",
-                "mint tab=0 seat=SeatId(0) episode=2 src=pipe gen=2 grounds=awaiting prev=1",
+                "mint session=00000000000000000000000000000000 incarnation=1 episode=1 src=pipe gen=1 grounds=awaiting prev=-",
+                "admit session=00000000000000000000000000000000 incarnation=1 ticket=0 episode=1 grounds=awaiting active=0 focused=0",
+                "toast session=00000000000000000000000000000000 incarnation=1 why=awaiting ticket=0 episode=1 reach=flash",
+                "answer session=00000000000000000000000000000000 incarnation=1 ticket=0 episode=1 by=keyboard weak=0 strong=1",
+                "clear session=00000000000000000000000000000000 incarnation=1 episode=1 src=pipe gen=1 reason=hook",
+                "drop session=00000000000000000000000000000000 incarnation=1 episode=1 reason=hook",
+                "toast session=00000000000000000000000000000000 incarnation=1 why=turn-end episode=- reach=flash src=pipe via=stop",
+                "mint session=00000000000000000000000000000000 incarnation=1 episode=2 src=pipe gen=2 grounds=awaiting prev=1",
             ],
             "the trace is the evidence this chain works, so its exact words are the assertion"
         );
@@ -1843,8 +1839,7 @@ mod tests {
     /// What this asserts is the sentence a reader would actually see.
     #[test]
     fn a_turn_that_ended_with_words_says_them_on_the_desktop() {
-        use crate::attention::{AttentionLedger, NotificationSwitches, Reach, Site, Why};
-        use bt_layout::SeatId;
+        use crate::attention::{AttentionLedger, NotificationSwitches, Reach, Why};
 
         let path =
             bt_testpath::temp_path("folio-attention-wire-transcript").with_extension("jsonl");
@@ -1880,10 +1875,7 @@ mod tests {
         let asks = asks_of(&installed(CLAUDE_CODE), &arrived);
         let raised = AttentionLedger::default()
             .announce_turn_end(
-                Site {
-                    tab: 0,
-                    seat: SeatId(0),
-                },
+                crate::test_support::attention_site(0, 1),
                 Reach::Toast,
                 NotificationSwitches {
                     turn_end: true,

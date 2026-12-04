@@ -163,25 +163,29 @@ fn one_pane_two_producers_and_one_episode_between_them() {
         .expect("a rising edge");
     assert_eq!(
         pane.at(rose),
-        ["mint tab=1 seat=SeatId(2) episode=1 src=osc gen=1 grounds=requested prev=-"]
+        [
+            "mint session=0000000000000000000000000000000a incarnation=1 episode=1 src=osc gen=1 grounds=requested prev=-"
+        ]
     );
     assert_eq!(
         pane.at(ledger_strong_wait(attention::WaitKind::Permission)),
-        ["upgrade tab=1 seat=SeatId(2) episode=1 grounds=awaiting src=pipe gen=1"],
+        [
+            "upgrade session=0000000000000000000000000000000a incarnation=1 episode=1 grounds=awaiting src=pipe gen=1"
+        ],
         "the same request, confirmed by the other producer"
     );
     assert_eq!(
         pane.away(),
         [
-            "admit tab=1 seat=SeatId(2) ticket=0 episode=1 grounds=awaiting active=0 focused=0",
-            "toast tab=1 seat=SeatId(2) why=awaiting ticket=0 episode=1 reach=flash",
+            "admit session=0000000000000000000000000000000a incarnation=1 ticket=0 episode=1 grounds=awaiting active=0 focused=0",
+            "toast session=0000000000000000000000000000000a incarnation=1 why=awaiting ticket=0 episode=1 reach=flash",
         ]
     );
     assert_eq!(
         pane.at(ledger_clear_all(attention::ClearReason::Hook)),
         [
-            "clear tab=1 seat=SeatId(2) episode=1 src=pipe gen=1 reason=hook",
-            "downgrade tab=1 seat=SeatId(2) ticket=0 episode=1 grounds=requested src=pipe \
+            "clear session=0000000000000000000000000000000a incarnation=1 episode=1 src=pipe gen=1 reason=hook",
+            "downgrade session=0000000000000000000000000000000a incarnation=1 ticket=0 episode=1 grounds=requested src=pipe \
              reason=clear",
         ],
         "the strong layer withdrew; the weak one is still up, so the place stays and the wording \
@@ -196,7 +200,9 @@ fn one_pane_two_producers_and_one_episode_between_them() {
         .expect("a falling edge");
     assert_eq!(
         pane.at(fell),
-        ["withdraw tab=1 seat=SeatId(2) ticket=0 episode=1 reason=program src=osc"]
+        [
+            "withdraw session=0000000000000000000000000000000a incarnation=1 ticket=0 episode=1 reason=program src=osc"
+        ]
     );
     assert_eq!(pane.state(), attention::State::Idle);
 }

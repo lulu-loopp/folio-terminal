@@ -76,7 +76,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use bt_layout::SeatId;
+use crate::session::{Incarnation, SessionId};
 
 pub mod expiry;
 
@@ -98,16 +98,26 @@ const MAX_WAIT_KEY_BYTES: usize = 64;
 // Vocabulary
 // ---------------------------------------------------------------------------
 
-/// The pane a line is about. `claim` is the one verb that is about a tab instead.
+/// **The child a line is about** — a session and which of its children (C1; the
+/// session-identity note's §3.2): never the tab or the seat that shows it, which a move changes
+/// and a restart does not. `claim` is the one verb that is about a tab instead.
+///
+/// Both halves, because a ledger is one child's: its episode and generation counters start again
+/// with the next child's fresh ledger, so `{session, episode}` alone could repeat within a boot. The
+/// trace qualifies what it writes by the process's `boot=` line.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Site {
-    pub tab: usize,
-    pub seat: SeatId,
+    pub session: SessionId,
+    pub incarnation: Incarnation,
 }
 
 impl fmt::Display for Site {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(formatter, "tab={} seat={:?}", self.tab, self.seat)
+        write!(
+            formatter,
+            "session={} incarnation={}",
+            self.session, self.incarnation
+        )
     }
 }
 

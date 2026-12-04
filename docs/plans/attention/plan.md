@@ -1106,21 +1106,24 @@ queued       = ticket.is_some()
 死角 4 说的是:`Requested(e)` 与 `Acknowledged(e)` **没有 ticket**,却被 e7/e14 描述成 `withdraw`,而 `withdraw` 行强制 `ticket=<t>`;`Idle` **没有 episode**,却被 e16 要求写 `expire`。**正解是按「有没有号」把动词分开**,产品语义一个字不变:
 
 ```text
-mint      tab=<i> seat=<s> episode=<e> src=<osc|pipe> gen=<g> grounds=<requested|awaiting> prev=<e|->
-admit     tab=<i> seat=<s> ticket=<t> episode=<e> grounds=<requested|awaiting> active=<0|1> focused=<0|1>
-refuse    tab=<i> seat=<s> episode=<e> reason=watched active=1 focused=1
-upgrade   tab=<i> seat=<s> [ticket=<t>] episode=<e> grounds=awaiting  src=pipe gen=<g>
-downgrade tab=<i> seat=<s> [ticket=<t>] episode=<e> grounds=requested src=pipe reason=<clear|ttl|session-end|overflow>
-toast     tab=<i> seat=<s> why=awaiting ticket=<t> episode=<e>  reach=<nothing|flash|toast>
-toast     tab=<i> seat=<s> why=turn-end            episode=-    reach=<nothing|flash|toast> src=<pipe|osc|bel> via=<name>
-look      tab=<i> seat=<s> ticket=<t> episode=<e> kept=1
-answer    tab=<i> seat=<s> [ticket=<t>] episode=<e> by=<keyboard|ime|paste|files-row|mouse-button|mouse-wheel> weak=<w> strong=<g>
-clear     tab=<i> seat=<s> episode=<e> src=<osc|pipe> gen=<g> reason=<program|hook|auto-resume|ttl|session-end|overflow>
-withdraw  tab=<i> seat=<s> ticket=<t> episode=<e> reason=program src=<osc|pipe>
-expire    tab=<i> seat=<s> ticket=<t> episode=<e> reason=leaf-gone
-drop      tab=<i> seat=<s> episode=<e> reason=<leaf-gone|program|hook|auto-resume|ttl|session-end|overflow>
+boot=<id>
+mint      session=<id> incarnation=<n> episode=<e> src=<osc|pipe> gen=<g> grounds=<requested|awaiting> prev=<e|->
+admit     session=<id> incarnation=<n> ticket=<t> episode=<e> grounds=<requested|awaiting> active=<0|1> focused=<0|1>
+refuse    session=<id> incarnation=<n> episode=<e> reason=watched active=1 focused=1
+upgrade   session=<id> incarnation=<n> [ticket=<t>] episode=<e> grounds=awaiting  src=pipe gen=<g>
+downgrade session=<id> incarnation=<n> [ticket=<t>] episode=<e> grounds=requested src=pipe reason=<clear|ttl|session-end|overflow>
+toast     session=<id> incarnation=<n> why=awaiting ticket=<t> episode=<e>  reach=<nothing|flash|toast>
+toast     session=<id> incarnation=<n> why=turn-end            episode=-    reach=<nothing|flash|toast> src=<pipe|osc|bel> via=<name>
+look      session=<id> incarnation=<n> ticket=<t> episode=<e> kept=1
+answer    session=<id> incarnation=<n> [ticket=<t>] episode=<e> by=<keyboard|ime|paste|files-row|mouse-button|mouse-wheel> weak=<w> strong=<g>
+clear     session=<id> incarnation=<n> episode=<e> src=<osc|pipe> gen=<g> reason=<program|hook|auto-resume|ttl|session-end|overflow>
+withdraw  session=<id> incarnation=<n> ticket=<t> episode=<e> reason=program src=<osc|pipe>
+expire    session=<id> incarnation=<n> ticket=<t> episode=<e> reason=leaf-gone
+drop      session=<id> incarnation=<n> episode=<e> reason=<leaf-gone|program|hook|auto-resume|ttl|session-end|overflow>
 claim     tab=<i> episode=<e|-> was=<C> now=<C>
 ```
+
+**A4 就地改(2026-12-04,会话身份笔记 §3.2、§2.9)**:**原文记作** `tab=<i> seat=<s>` —— 那是 pane 所在 tab 的位置,一次拖动就换;现在每一行写 `session=<id> incarnation=<n>`,即它说的是哪个会话的第几个子进程(一个子进程一本账,episode 与 gen 随新子进程重新计数,所以两者都要写)。文件跨启动追加,每个进程在第一行之前写一行 `boot=<id>`,其后的 `session=` 都按它读。`claim` 说的是 tab 的点,仍写 `tab=<i>`。
 
 字段合同(**它们让上面那张网格与这张 schema 逐格自洽**)。**v5 就地改**:**v4 原文记作**「三条字段合同」,而当时列出的其实已是四条;v5 补两条(`src=`/`via=` 的定义、`claim` 的 `episode=`),**共六条**:
 

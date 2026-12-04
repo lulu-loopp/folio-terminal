@@ -514,17 +514,19 @@ fn a_halo_whose_credential_runs_out_between_two_looks_goes_out_on_that_turn() {
         let runtime = folio.runtime();
         let reach = crate::notify::desktop_reach(false, runtime.window.observed_place);
         let places = &mut runtime.window.attention_next_place;
-        let leaf = &mut runtime.window.tabs[1]
+        let pane = runtime.window.tabs[1]
             .sessions
             .get_mut(&waiting)
-            .expect("the background tab's pane")
-            .session;
+            .expect("the background tab's pane");
+        // The wait is a running child's (C1), so the pane shows one.
+        let _ = crate::test_support::admit_fixture(&mut runtime.app.session_registry, pane);
+        let at = pane
+            .attention_site()
+            .expect("an admitted pane shows its child");
+        let leaf = &mut pane.session;
         leaf.attention.clock.arm(&slot, armed);
         let _ = leaf.attention.ledger.apply(
-            bt_workbench::attention::Site {
-                tab: 1,
-                seat: waiting,
-            },
+            at,
             reach,
             bt_workbench::attention::Event::StrongWait(slot),
             places,

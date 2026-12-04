@@ -206,6 +206,15 @@ fn end_and_count<'t>(
     counts: &mut BTreeMap<(usize, SeatId), usize>,
 ) {
     let place = on_a_screen(false);
+    // A site names a child, not a seat; each is read back to the seat that shows it.
+    let tabs: Vec<(usize, &mut TabState)> = tabs.into_iter().collect();
+    let seats: Vec<(attention::Site, (usize, SeatId))> = tabs
+        .iter()
+        .flat_map(|(index, tab)| {
+            tab.panes()
+                .filter_map(move |(seat, pane)| Some((pane.attention_site()?, (*index, *seat))))
+        })
+        .collect();
     for site in end_leaves_of(
         tabs,
         &mut crate::test_support::fixture_registry(),
@@ -216,7 +225,11 @@ fn end_and_count<'t>(
         Instant::now(),
         None,
     ) {
-        *counts.entry((site.tab, site.seat)).or_default() += 1;
+        let (_, seat) = seats
+            .iter()
+            .find(|(at, _)| *at == site)
+            .expect("every site given up is a pane's of these tabs");
+        *counts.entry(*seat).or_default() += 1;
     }
 }
 
@@ -748,10 +761,13 @@ fn every_hook_that_reaches_a_pane_writes_a_hear_line() {
         .map(str::to_owned)
         .collect();
     let _ = std::fs::remove_file(&path);
+    let at = tabs[0].sessions[&seat]
+        .attention_site()
+        .expect("an attended pane shows its child");
     assert_eq!(
         heard,
         ["UserPromptSubmit", "PostToolUse", "Stop", "Stop"]
-            .map(|event| format!("hear tab=0 seat={seat:?} episode=- event=claude-code:{event}"))
+            .map(|event| format!("hear {at} episode=- event=claude-code:{event}"))
     );
 }
 

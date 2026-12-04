@@ -29,7 +29,9 @@ fn the_bytes_of_a_standing_request_become_one_episode_charged_to_the_osc_lane() 
     let rose = pane.ledger.weak_edge(level).expect("a rising edge");
     assert_eq!(
         pane.at(rose),
-        ["mint tab=1 seat=SeatId(2) episode=1 src=osc gen=1 grounds=requested prev=-"]
+        [
+            "mint session=0000000000000000000000000000000a incarnation=1 episode=1 src=osc gen=1 grounds=requested prev=-"
+        ]
     );
     let level = wrote(&mut session, b"\x1b]1337;RequestAttention=yes\x07");
     assert_eq!(
@@ -39,14 +41,18 @@ fn the_bytes_of_a_standing_request_become_one_episode_charged_to_the_osc_lane() 
     );
     assert_eq!(
         pane.away(),
-        ["admit tab=1 seat=SeatId(2) ticket=0 episode=1 grounds=requested active=0 focused=0"],
+        [
+            "admit session=0000000000000000000000000000000a incarnation=1 ticket=0 episode=1 grounds=requested active=0 focused=0"
+        ],
         "a program that wants you is not a program that is blocked on you: no interruption"
     );
     let level = wrote(&mut session, b"\x1b]1337;RequestAttention=no\x07");
     let fell = pane.ledger.weak_edge(level).expect("a falling edge");
     assert_eq!(
         pane.at(fell),
-        ["withdraw tab=1 seat=SeatId(2) ticket=0 episode=1 reason=program src=osc"]
+        [
+            "withdraw session=0000000000000000000000000000000a incarnation=1 ticket=0 episode=1 reason=program src=osc"
+        ]
     );
     assert_eq!(pane.state(), attention::State::Idle);
 }

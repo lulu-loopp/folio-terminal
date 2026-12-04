@@ -7940,6 +7940,7 @@ pub(crate) fn end_leaves_of<'t>(
                 continue;
             }
             let identity = pane.identity;
+            let site = pane.attention_site();
             let leaf = &mut pane.session;
             let moves = moving.is_some_and(|cargo| match cargo {
                 DragSource::Tab(tab) => *tab == id,
@@ -7947,13 +7948,13 @@ pub(crate) fn end_leaves_of<'t>(
                 DragSource::Row(_) => false,
             });
             if !moves && !leaf.attention_ended {
-                let at = attention::Site {
-                    tab: index,
-                    seat: *seat,
-                };
-                expire_leaf_attention(at, reach, leaf, next_place, now, trace);
+                // A pane that shows no child — one still being born, a banner — holds no ledger
+                // and has no place to give up (C1; the note's §3.2).
+                if let Some(at) = site {
+                    expire_leaf_attention(at, reach, leaf, next_place, now, trace);
+                    ended.push(at);
+                }
                 leaf.attention_ended = true;
-                ended.push(at);
             }
             if !moves {
                 registry.end(identity);

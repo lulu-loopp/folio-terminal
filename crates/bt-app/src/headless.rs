@@ -2045,10 +2045,15 @@ impl HeadlessFolio {
         );
         let mut app = app;
         // **The panes a test placed are sessions of this application** (C1), as panes its own
-        // roads made would be: each fixture pane is given a session of the app's registry.
+        // roads made would be: each fixture pane is given a session of the app's registry, and a
+        // pane that shows a child is given a running one there.
         for tab in &mut tabs {
             for (_, pane) in tab.panes_mut() {
-                crate::test_support::admit_session(&mut app.session_registry, pane);
+                if matches!(pane.child, crate::PaneChild::Committed(_)) {
+                    let _ = crate::test_support::admit_fixture(&mut app.session_registry, pane);
+                } else {
+                    crate::test_support::admit_session(&mut app.session_registry, pane);
+                }
             }
         }
         let parts = HeadlessParts::new(&app.gpu, 1, (1200, 800), 1.0, &ledger);

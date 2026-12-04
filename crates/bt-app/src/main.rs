@@ -23718,8 +23718,11 @@ fn deliver_attention(
                 continue;
             };
             let seat = *seat;
+            let at = attention::Site {
+                session: arrival.session,
+                incarnation: arrival.incarnation,
+            };
             let leaf = &mut pane.session;
-            let at = attention::Site { tab: index, seat };
             // **The session the agent is in was heard by the registry** (C1; the note's §2.6,
             // §2.7): its start, its turns and the person ending it are folded into the child's
             // run before any window is asked ([`hear_attention`]), so the record has moved whether
@@ -34870,6 +34873,19 @@ enum BirthDue {
 }
 
 impl TerminalPane {
+    /// **The child this pane shows, as the attention ledger names it** (C1; the note's §3.2): its
+    /// session and its committed incarnation. `None` for a pane that shows no child — a probe, a
+    /// banner, a pane whose child is still being born — which has no ledger to ask.
+    fn attention_site(&self) -> Option<attention::Site> {
+        match self.child {
+            PaneChild::Committed(incarnation) => Some(attention::Site {
+                session: self.identity,
+                incarnation,
+            }),
+            PaneChild::None | PaneChild::Reserved(_) => None,
+        }
+    }
+
     /// **Which shell this pane is now**: its session and the child it is waiting for or showing.
     fn child_key(&self) -> ChildKey {
         ChildKey {
@@ -37120,6 +37136,11 @@ impl Runtime<'_, Native> {
                         SessionRegistry::new(bt_workbench::session::Boot::from_bits(
                             bt_platform::attention_pipe::unguessable_bits(),
                         ));
+                    // **The attention trace is appended across launches**, and a site's
+                    // `{session, incarnation}` is this process's: each process writes its boot
+                    // before its first line, and a reader qualifies what follows by it (the
+                    // note's §3.2).
+                    attention_trace::line(|| attention_trace::boot_line(session_registry.boot()));
                     let mut tabs = Vec::with_capacity(restored_roots.len());
                     let mut conpty_sources = Vec::with_capacity(restored_roots.len());
                     for (index, (seats, seed, leaves, files, preview)) in
@@ -48120,7 +48141,7 @@ impl<B: Backend> FolioApp<B> {
                 target.web_thumbs.put(*leaf, picture);
             }
         }
-        for (_seat, leaf) in carried.panes_mut() {
+        for (_, leaf) in carried.panes_mut() {
             // **The wake-up is re-pointed here and nowhere else** — see
             // [`LeafWake`] for what a shell nudging the bit of a window that has
             // closed costs, which is silence rather than a wrong picture.
@@ -48143,16 +48164,10 @@ impl<B: Backend> FolioApp<B> {
             // `AttentionLedger::surrender_place` for why the serial cannot travel. The credentials
             // are untouched, so a pane that is still asking is admitted again, with a place drawn
             // from the serial of the window it arrived in.
-            let lines = leaf
-                .session
-                .attention
-                .ledger
-                .surrender_place(attention::Site {
-                    tab: index,
-                    seat: *_seat,
-                })
-                .lines;
-            emit_attention_lines(attention_trace::global(), lines);
+            if let Some(at) = leaf.attention_site() {
+                let lines = leaf.session.attention.ledger.surrender_place(at).lines;
+                emit_attention_lines(attention_trace::global(), lines);
+            }
         }
         target.tabs.push(carried);
         target.active_tab = target.tabs.len() - 1;

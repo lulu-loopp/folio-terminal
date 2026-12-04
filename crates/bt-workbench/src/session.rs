@@ -121,6 +121,12 @@ impl Incarnation {
     pub const fn get(self) -> u32 {
         self.0.get()
     }
+
+    /// Child `number` of a session, for a test of this crate that names one without a registry.
+    #[cfg(test)]
+    pub(crate) fn from_number(number: u32) -> Self {
+        Self(NonZeroU32::new(number).expect("a child is numbered from 1"))
+    }
 }
 
 impl fmt::Display for Incarnation {
