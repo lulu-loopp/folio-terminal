@@ -554,29 +554,26 @@ impl FolderAnswerer {
 
     /// **The removal ended**, with its outcome: queued for the window, and the window woken.
     pub(crate) fn answer(mut self, outcome: Result<(), String>) {
-        self.send(outcome);
+        self.hand_over_the_answer(outcome);
     }
 
-    fn send(&mut self, outcome: Result<(), String>) {
+    fn hand_over_the_answer(&mut self, outcome: Result<(), String>) {
         if self.answered {
             return;
         }
         self.answered = true;
         // A door that has gone (the application ended) has nobody left to tell.
-        let _ = std::sync::mpsc::Sender::send(
-            &self.answers,
-            FolderAnswer {
-                id: std::mem::take(&mut self.id),
-                outcome,
-            },
-        );
+        let _ = self.answers.send(FolderAnswer {
+            id: std::mem::take(&mut self.id),
+            outcome,
+        });
         (self.wake)();
     }
 }
 
 impl Drop for FolderAnswerer {
     fn drop(&mut self) {
-        self.send(Err(String::from("the removal ended without an answer")));
+        self.hand_over_the_answer(Err(String::from("the removal ended without an answer")));
     }
 }
 
