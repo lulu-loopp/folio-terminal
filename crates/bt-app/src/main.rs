@@ -11837,8 +11837,9 @@ struct WindowRuntime<B: Backend = Native> {
     /// the reason the badge is per title bar: a queue is a claim on *your*
     /// attention in *this* window, and two windows sharing one counter would make
     /// "who has been waiting longest" a question about a program rather than
-    /// about a screen. Never reset, never reused — see
-    /// [`AttentionAccount::ledger`] for why it is a serial and not a clock.
+    /// about a screen. Never reset, never reused — see the ledger the child's attention holds
+    /// ([`bt_workbench::attention::ChildAttention`], in the session registry since A4, reached
+    /// through [`bt_workbench::session::Registry::attend`]) for why it is a serial and not a clock.
     ///
     /// **One counter, since A2.** A3 ran a second one beside it while the ledger and the bell-fed
     /// queue were both alive, precisely so that neither could renumber the other; taking the bell
