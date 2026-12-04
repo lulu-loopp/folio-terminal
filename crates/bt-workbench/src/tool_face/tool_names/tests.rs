@@ -80,11 +80,11 @@ fn a_duplicate_without_case_is_not_exported_and_routes_stand() {
     let mut namespace = ToolNamespace::new();
     let server = ServerId::parse("srv").expect("an id");
     assert_eq!(
-        namespace.add_hosted(&server, "Search", ToolClass::Write),
+        namespace.add_hosted(&server, "Search", ToolClass::Write, Generation::new(1)),
         Ok("srv__Search".to_owned())
     );
     assert_eq!(
-        namespace.add_hosted(&server, "search", ToolClass::Read),
+        namespace.add_hosted(&server, "search", ToolClass::Read, Generation::new(1)),
         Err(NotExported::Duplicate)
     );
     assert_eq!(
@@ -93,6 +93,7 @@ fn a_duplicate_without_case_is_not_exported_and_routes_stand() {
             server,
             tool: "Search".to_owned(),
             class: ToolClass::Write,
+            generation: Generation::new(1),
         })
     );
     assert_eq!(namespace.route("srv__search"), None, "exactly as spelled");

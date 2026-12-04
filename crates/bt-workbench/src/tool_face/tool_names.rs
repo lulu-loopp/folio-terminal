@@ -18,6 +18,7 @@
 //! The list of routes is stored explicitly ([`ToolNamespace`]) and checked whole as it is built.
 
 use super::{FolioVerb, ToolClass};
+use crate::grant::Generation;
 
 /// **The longest hosted server id**, in characters.
 pub const SERVER_ID_LIMIT: usize = 32;
@@ -110,11 +111,12 @@ pub enum ToolRoute {
     /// One of Folio's own verbs.
     Folio(FolioVerb),
     /// Tool `tool` of hosted server `server`, by the name the server gave it, with the class Folio
-    /// gave it.
+    /// gave it and the generation of what stood behind the server when it was published.
     Hosted {
         server: ServerId,
         tool: String,
         class: ToolClass,
+        generation: Generation,
     },
 }
 
@@ -150,6 +152,7 @@ impl ToolNamespace {
         server: &ServerId,
         tool: &str,
         class: ToolClass,
+        generation: Generation,
     ) -> Result<String, NotExported> {
         let name = hosted_name(server, tool)?;
         if self
@@ -165,6 +168,7 @@ impl ToolNamespace {
                 server: server.clone(),
                 tool: tool.to_owned(),
                 class,
+                generation,
             },
         ));
         Ok(name)

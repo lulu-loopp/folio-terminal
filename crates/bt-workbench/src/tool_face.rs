@@ -37,7 +37,7 @@
 //!
 //! **The action log** ([`action_log`]): one line per call, reserved before the call reaches the
 //! face — a call whose line cannot be reserved is refused and nothing runs
-//! ([`ToolFace::unlogged_refusal`]) — and completed once, with its outcome.
+//! ([`ToolFace::call`], given no slot) — and completed once, with its outcome.
 //!
 //! **Routing** (C6; MCN §3, "one namespace"; T-05-ROUTE-ENVELOPE-LOG): a call names a tool by its
 //! exported name, and the face's one list ([`tool_names::ToolNamespace`]) routes it — to one of
@@ -70,7 +70,7 @@ pub mod tool_names;
 use std::collections::HashMap;
 use std::fmt;
 
-use action_log::{ActionOutcome, ActionRecord, ActionWho, LogSlot, ReservedAction};
+use action_log::{ActionOutcome, ActionRecord, ActionWho, LogSlot, LogUnavailable, ReservedAction};
 use source_envelope::{
     ContentBlock, INVALID_PARAMS, RpcError, ServerAnswer, ToolReply, ToolResult, WireValue,
     bounded_text, folio_source_reply, hosted_reply,
@@ -78,7 +78,8 @@ use source_envelope::{
 use tool_names::{NotExported, ServerId, ToolNamespace, ToolRoute};
 
 use crate::grant::{
-    GrantRequest, Operation, OperationClass, ProgramName, Requester, Resource, ResourceKind,
+    Generation, GrantRequest, Operation, OperationClass, ProgramName, Requester, Resource,
+    ResourceKind,
 };
 use crate::session::{
     AgentEpoch, ChildPhase, ConnectionId, ConnectionStanding, Incarnation, Registry, SessionId,
@@ -190,13 +191,15 @@ pub struct HostedToolPolicy {
     pub read_only_hint: bool,
 }
 
-/// **One hosted tool to export**: its server, the name the server gave it, and the class Folio
-/// gave it ([`ToolClass::of_hosted_tool`]).
+/// **One hosted tool to export**: its server, the name the server gave it, the class Folio gave
+/// it ([`ToolClass::of_hosted_tool`]), and the generation of what stands behind its server now —
+/// its command, its account (MCN §5): a grant holds for one generation and no other.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct HostedTool {
     pub server: ServerId,
     pub tool: String,
     pub class: ToolClass,
+    pub generation: Generation,
 }
 
 /// **What the face declares about one verb**: its plain name, its class, the kind of resource and
@@ -412,6 +415,10 @@ pub enum CallRefusal {
     /// social write, or a program in the pane, which holds no run's grants. The card that asks for
     /// one is the grant door's (ticket 22).
     GrantRequired,
+    /// At admission: the hosted tool the call arrived for is no longer exported as it was — removed,
+    /// renamed, given another class, or its server's generation moved since. The call is refused,
+    /// never sent on under a policy it did not arrive under, nor to another route.
+    ToolChanged,
 }
 
 impl CallRefusal {
@@ -435,6 +442,7 @@ impl CallRefusal {
             Self::CancelledBeforeAdmission => "cancelled_before_admission",
             Self::LogUnavailable => "log_unavailable",
             Self::GrantRequired => "grant_required",
+            Self::ToolChanged => "tool_changed",
         }
     }
 }
@@ -570,9 +578,16 @@ pub trait ToolHost {
     fn withdraw_card(&mut self, operation: OperationId);
 
     /// **Whether a grant the person gave stands for `caller`'s run calling a `class` tool of
-    /// `server` now** — an *Always allow* row, or an answer that holds for the run (C5's table, the
-    /// grant door's, ticket 22). Never asked for a social write or a program in the pane.
-    fn standing_grant(&self, caller: &ToolCaller, server: &ServerId, class: ToolClass) -> bool;
+    /// `server` now, under the server's `generation`** — an *Always allow* row, or an answer that
+    /// holds for the run (C5's table, the grant door's, ticket 22), given under that generation and
+    /// no other. Never asked for a social write or a program in the pane.
+    fn standing_grant(
+        &self,
+        caller: &ToolCaller,
+        server: &ServerId,
+        class: ToolClass,
+        generation: Generation,
+    ) -> bool;
 
     /// **Start `call` on its hosted server for `caller`** (the hosting, ticket 28): the server's
     /// start, if it is not running, and the dispatch are this call's effect. Answered later through
@@ -616,11 +631,13 @@ enum ReadCall {
     },
     RecentFiles,
     CardAsk(CardQuestion),
-    /// A hosted tool, under its exported name, with the class Folio gave it.
+    /// A hosted tool, under its exported name, with the class Folio gave it and its server's
+    /// generation, as published when the call arrived.
     Hosted {
         exported: String,
         call: HostedCall,
         class: ToolClass,
+        generation: Generation,
     },
 }
 
@@ -705,12 +722,18 @@ impl ToolFace {
     /// and then `tools`, in the order given, replaces the old whole. A tool whose exported name
     /// breaks the client-facing rules or repeats one already in the list without case is not
     /// exported, and never takes an earlier route; each is answered. A call already waiting keeps
-    /// the route it was admitted under.
+    /// the route it was admitted under; one that arrived and is not yet admitted is checked against
+    /// the new list at its admission ([`CallRefusal::ToolChanged`]).
     pub fn publish_hosted(&mut self, tools: &[HostedTool]) -> Vec<Unexported> {
         let mut namespace = ToolNamespace::new();
         let mut unexported = Vec::new();
         for hosted in tools {
-            if let Err(why) = namespace.add_hosted(&hosted.server, &hosted.tool, hosted.class) {
+            if let Err(why) = namespace.add_hosted(
+                &hosted.server,
+                &hosted.tool,
+                hosted.class,
+                hosted.generation,
+            ) {
                 unexported.push(Unexported {
                     server: hosted.server.clone(),
                     tool: hosted.tool.clone(),
@@ -726,13 +749,6 @@ impl ToolFace {
     #[must_use]
     pub fn route_of(&self, name: &str) -> Option<&ToolRoute> {
         self.namespace.route(name)
-    }
-
-    /// **What a call is answered when its line could not be reserved** (Q11's default, assumed):
-    /// `not_executed`, `log_unavailable` — the face never saw it, so it names no operation.
-    #[must_use]
-    pub fn unlogged_refusal() -> ToolReply {
-        status_line_reply(None, "not_executed", CallRefusal::LogUnavailable.word())
     }
 
     /// **`tools/list`**: every verb, with Folio's own annotation.
@@ -771,14 +787,23 @@ impl ToolFace {
     }
 
     /// **One call, from arrival to its answer** — [`Self::arrive`], then [`Self::admit`] — with
-    /// the log line the transport reserved for it.
+    /// the answer the log gave the transport's reservation of its line. A line that could not be
+    /// reserved (Q11's default, assumed) refuses the call `not_executed`, `log_unavailable`, before
+    /// anything is asked of the host or the registry: no operation is minted, nothing runs.
     pub fn call<L, H: ToolHost>(
         &mut self,
         registry: &Registry<L>,
         host: &mut H,
         request: ToolRequest<'_>,
-        slot: LogSlot,
+        reservation: Result<LogSlot, LogUnavailable>,
     ) -> CallProgress {
+        let Ok(slot) = reservation else {
+            return CallProgress::Replied(status_line_reply(
+                None,
+                "not_executed",
+                CallRefusal::LogUnavailable.word(),
+            ));
+        };
         match self.arrive(registry, host, request, slot) {
             Ok(arrival) => self.admit(registry, host, arrival),
             Err(reply) => CallProgress::Replied(reply),
@@ -798,7 +823,7 @@ impl ToolFace {
         self.last_operation += 1;
         let operation = OperationId(self.last_operation);
         let record = ActionRecord {
-            when: host.now_seconds(),
+            when: None,
             boot: registry.boot(),
             who: None,
             program: None,
@@ -806,8 +831,10 @@ impl ToolFace {
             tool: None,
             class: None,
         };
-        // From here the slot is the guard's: a refusal settles it, and so does an unwind.
+        // From here the slot is the guard's, before any host callback: a refusal settles it, and
+        // so does an unwind — the clock's included.
         let mut reserved = ReservedAction::new(record, slot);
+        reserved.record_mut().when = Some(host.now_seconds());
         let caller = match identify(registry, request.connection, request.credential) {
             Ok(caller) => caller,
             Err(refusal) => return Err(settle_refused(reserved, refusal)),
@@ -827,6 +854,7 @@ impl ToolFace {
                 server,
                 tool,
                 class,
+                generation,
             }) => {
                 record.tool = Some(request.tool.to_owned());
                 record.class = Some(*class);
@@ -839,6 +867,7 @@ impl ToolFace {
                         arguments: request.arguments.clone(),
                     },
                     class: *class,
+                    generation: *generation,
                 })
             }
         };
@@ -877,6 +906,22 @@ impl ToolFace {
         if let Err(refusal) = still_admitted(registry, &caller, credential) {
             return CallProgress::Replied(settle_refused(reserved, refusal));
         }
+        if let ReadCall::Hosted {
+            exported,
+            call: hosted,
+            class,
+            generation,
+        } = &call
+        {
+            // The policy the call arrived under must still be the tool's now (MCN §6.3: a class
+            // or trust change between discovery and a call is applied at the call's admission).
+            let admitted = self
+                .hosted_route_stands(exported, hosted, *class, *generation)
+                .and_then(|()| granted(host, &caller, &hosted.server, *class, *generation));
+            if let Err(refusal) = admitted {
+                return CallProgress::Replied(settle_refused(reserved, refusal));
+            }
+        }
         // From here the effect may run: a callback that unwinds drops `reserved`, which settles
         // the line `outcome_unknown:abandoned`.
         reserved.admit();
@@ -896,14 +941,7 @@ impl ToolFace {
                 );
                 return CallProgress::Waiting(operation);
             }
-            ReadCall::Hosted {
-                exported,
-                call,
-                class,
-            } => {
-                if let Err(refusal) = granted(host, &caller, &call.server, class) {
-                    return CallProgress::Replied(settle_refused(reserved, refusal));
-                }
+            ReadCall::Hosted { exported, call, .. } => {
                 host.dispatch_hosted(&caller, operation, call);
                 self.waiting.insert(
                     operation,
@@ -924,6 +962,34 @@ impl ToolFace {
             }
             Err(refusal) => settle_refused(reserved, refusal),
         })
+    }
+
+    /// **Whether a hosted call's route still stands as it arrived**: the exported name routes now
+    /// to the same server's same tool, with the same class, under the same generation — any
+    /// republish that changed one of them, or took the name away, refuses the call `tool_changed`;
+    /// it is never redirected to what the name routes to now.
+    fn hosted_route_stands(
+        &self,
+        exported: &str,
+        hosted: &HostedCall,
+        class: ToolClass,
+        generation: Generation,
+    ) -> Result<(), CallRefusal> {
+        match self.namespace.route(exported) {
+            Some(ToolRoute::Hosted {
+                server,
+                tool,
+                class: now_class,
+                generation: now_generation,
+            }) if *server == hosted.server
+                && *tool == hosted.tool
+                && *now_class == class
+                && *now_generation == generation =>
+            {
+                Ok(())
+            }
+            _ => Err(CallRefusal::ToolChanged),
+        }
     }
 
     /// **A call cancelled before it was admitted** (a card of the door between arrival and
@@ -1095,16 +1161,17 @@ fn program_of<L>(registry: &Registry<L>, caller: &ToolCaller) -> Option<ProgramN
 
 /// **Whether a grant stands for a hosted call at its admission** (C5; Q35): never for a program in
 /// the pane, which holds no run's grants, nor for a social write, which is asked every time; for
-/// anything else, the host's answer now.
+/// anything else, the host's answer now, for this caller, this class and this generation.
 fn granted<H: ToolHost>(
     host: &H,
     caller: &ToolCaller,
     server: &ServerId,
     class: ToolClass,
+    generation: Generation,
 ) -> Result<(), CallRefusal> {
     let stands = matches!(caller.principal, ToolPrincipal::Run(_))
         && !class.never_always()
-        && host.standing_grant(caller, server, class);
+        && host.standing_grant(caller, server, class, generation);
     if stands {
         Ok(())
     } else {
