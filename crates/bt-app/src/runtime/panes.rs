@@ -7951,7 +7951,7 @@ pub(crate) fn end_leaves_of<'t>(
                 // A pane that shows no child — one still being born, a banner — holds no ledger
                 // and has no place to give up (C1; the note's §3.2).
                 if let Some(at) = site {
-                    expire_leaf_attention(at, reach, leaf, next_place, now, trace);
+                    expire_leaf_attention(at, reach, registry, next_place, now, trace);
                     ended.push(at);
                 }
                 leaf.attention_ended = true;

@@ -77,13 +77,18 @@ fn deliver(
     lines: Vec<attention_wire::Message>,
 ) {
     let arrivals = resolve_attention(registry, lines);
-    deliver_arrived(tabs, &arrivals);
+    deliver_arrived(tabs, registry, &arrivals);
 }
 
 /// Arrivals already resolved, delivered to `tabs` with the user elsewhere.
-fn deliver_arrived(tabs: &mut [TabState], arrivals: &[AttentionArrival]) {
+fn deliver_arrived(
+    tabs: &mut [TabState],
+    registry: &mut SessionRegistry,
+    arrivals: &[AttentionArrival],
+) {
     deliver_attention(
         tabs,
+        registry,
         usize::MAX,
         on_a_screen(false),
         BOTH_NOTIFICATION_ROWS_ON,
@@ -96,9 +101,14 @@ fn deliver_arrived(tabs: &mut [TabState], arrivals: &[AttentionArrival]) {
     );
 }
 
-/// What the ledger of the pane in `seat` of `tab` holds.
-fn state_of(tab: &TabState, seat: SeatId) -> attention::State {
-    tab.sessions[&seat].session.attention.ledger.state()
+/// What the ledger of the child the pane in `seat` of `tab` shows holds — `Idle` for a pane that
+/// shows no child, which holds no ledger.
+fn state_of(tab: &TabState, registry: &SessionRegistry, seat: SeatId) -> attention::State {
+    tab.sessions[&seat]
+        .child_attention(registry)
+        .map_or(attention::State::Idle, |attention| {
+            attention.held_ledger().state()
+        })
 }
 
 /// RED (T-05-SESSION-REGISTRY, the note's invariant I1) — **a moved pane keeps its session, its
@@ -154,7 +164,7 @@ fn a_moved_pane_keeps_its_session_its_incarnation_and_its_capability() {
         vec![line(capability, "PermissionRequest")],
     );
     assert_eq!(
-        state_of(&tabs[1], arrived),
+        state_of(&tabs[1], &registry, arrived),
         attention::State::Requested(1),
         "its hooks reach it where it stands now"
     );
@@ -398,16 +408,18 @@ fn an_ended_sessions_line_never_reaches_the_pane_in_its_place() {
     let mut tabs = [tab];
     deliver_arrived(
         &mut tabs,
+        &mut registry,
         &[AttentionArrival {
             session: old.session,
             incarnation: old.incarnation.expect("the old child"),
             message: line(gone, "PermissionRequest"),
             program: bt_workbench::session::ChildProgram::Shell,
+            owner: attention::WaitOwner::Pane,
             recorded: false,
         }],
     );
     assert_eq!(
-        state_of(&tabs[0], seat),
+        state_of(&tabs[0], &registry, seat),
         attention::State::Idle,
         "the pane in its place is not rung"
     );

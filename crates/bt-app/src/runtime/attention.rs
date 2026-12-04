@@ -4,8 +4,8 @@
 use crate::window_seam::prelude::*;
 use crate::{
     AttentionDelivery, Motion, NoticeHost, NoticeStrip, OVER_IN_PANE_TOP_FIRST, OverInPane,
-    PointerTarget, PreviewSurface, Runtime, ShellSession, StatusClaim, TabState, TaskbarFlash,
-    TerminalPane, UserInputKind, WindowRuntime, attention, attention_is_consumed, attention_trace,
+    PointerTarget, PreviewSurface, Runtime, StatusClaim, TabState, TaskbarFlash, TerminalPane,
+    UserInputKind, WindowRuntime, attention, attention_is_consumed, attention_trace,
     document_request, emit_attention_lines, float, i18n, marks, notice, notify, profiles, quit,
     seats, taskbar_lane, toast,
 };
@@ -36,6 +36,7 @@ impl<B: Backend> Runtime<'_, B> {
         let switches = self.notification_switches();
         let recorded = crate::deliver_attention(
             &mut self.window.tabs,
+            &mut self.app.session_registry,
             self.window.active_tab,
             place,
             switches,
@@ -1223,6 +1224,7 @@ impl<B: Backend> Runtime<'_, B> {
         } = &mut self.window;
         answer_attention_in(
             &mut tabs[index],
+            &mut self.app.session_registry,
             seat,
             by,
             reach,
@@ -1251,23 +1253,20 @@ impl<B: Backend> Runtime<'_, B> {
             attention_next_place,
             ..
         } = &mut self.window;
+        let registry = &mut self.app.session_registry;
         for (_, pane) in tabs[index].panes_mut() {
-            let Some(at) = pane.attention_site() else {
-                continue;
-            };
-            let lines = pane
-                .session
-                .attention
-                .ledger
-                .apply(
+            let Some(outcome) = pane.attention_site().and_then(|at| {
+                registry.attend(
                     at,
                     reach,
                     attention::Event::MarkSeen,
                     attention_next_place,
                     now,
                 )
-                .lines;
-            emit_attention_lines(attention_trace::global(), lines);
+            }) else {
+                continue;
+            };
+            emit_attention_lines(attention_trace::global(), outcome.lines);
         }
     }
 
@@ -1296,27 +1295,23 @@ impl<B: Backend> Runtime<'_, B> {
     /// program takes back what it asked. That is what makes a second press walk on to the next one
     /// instead of finding the queue one shorter than it was.
     pub(in crate::runtime) fn jump_to_attention(&mut self) -> Result<()> {
+        let registry = &self.app.session_registry;
         let queue: Vec<((usize, SeatId), u64)> = self
             .window
             .tabs
             .iter()
             .enumerate()
             .flat_map(|(index, tab)| {
-                tab.sessions
-                    .iter()
-                    .filter_map(move |(seat, TerminalPane { session: leaf, .. })| {
-                        leaf.attention
-                            .ledger
-                            .ticket()
-                            .map(|ticket| ((index, *seat), ticket))
-                    })
+                tab.sessions.iter().filter_map(move |(seat, pane)| {
+                    pane_ticket(pane, registry).map(|ticket| ((index, *seat), ticket))
+                })
             })
             .collect();
         let active = self.window.active_tab;
         let standing_on = self.window.tabs[active]
             .sessions
             .get(&self.focused_leaf)
-            .and_then(|TerminalPane { session: leaf, .. }| leaf.attention.ledger.ticket());
+            .and_then(|pane| pane_ticket(pane, registry));
         let waiting = queue.len();
         let Some((tab, seat)) = next_attention_stop(&queue, standing_on) else {
             attention_trace::line(|| format!("jump queue={waiting} from=none to=none"));
@@ -1351,14 +1346,18 @@ impl<B: Backend> Runtime<'_, B> {
 /// The one the queue would send you to ([`next_attention_stop`]'s 先到先服务), which
 /// is what makes it the honest answer to "which request is this dot reporting" — a tab is a lid
 /// over panes, and the claim it wears is the loudest of theirs.
-fn tab_queue_leader(tab: &TabState) -> Option<SeatId> {
+fn tab_queue_leader(tab: &TabState, registry: &crate::SessionRegistry) -> Option<SeatId> {
     tab.sessions
         .iter()
-        .filter_map(|(seat, TerminalPane { session: leaf, .. })| {
-            leaf.attention.ledger.ticket().map(|ticket| (ticket, *seat))
-        })
+        .filter_map(|(seat, pane)| pane_ticket(pane, registry).map(|ticket| (ticket, *seat)))
         .min_by_key(|(ticket, _)| *ticket)
         .map(|(_, seat)| seat)
+}
+
+/// **The place in the queue the child a pane shows holds**, read off its ledger in the registry
+/// (A4).
+fn pane_ticket(pane: &TerminalPane, registry: &crate::SessionRegistry) -> Option<u64> {
+    pane.child_attention(registry)?.held_ledger().ticket()
 }
 
 /// **One turn of the attention queue, for every shell in this window** (`attention` plan §11.1.4;
@@ -1419,14 +1418,21 @@ fn tab_queue_leader(tab: &TabState) -> Option<SeatId> {
 /// withdrawn by the drain (`OSC` attention) or by the hook pipe on this turn or since the last look
 /// is answered the same way. It is one fold over each tab's fleet per turn, beside the walk over
 /// its leaves this pass already makes.
-// Seven, and each is a different question about one pass: where the panes are, which of them the
-// reader is looking at, where this window is with respect to the reader's eyes, what serial to
-// draw a place from, when now is, where the lines go, and where the interruptions the ledger
-// allows are collected. A struct would move the list rather than shorten it — `place` is not that
-// struct, it is the third question, which happens to take three bits to ask.
+// Nine, and each is a different question about one pass: where the panes are, whose ledgers they
+// are (the registry's, A4), which of them the reader is looking at, where this window is with
+// respect to the reader's eyes, which notification rows are on, what serial to draw a place from,
+// when now is, where the lines go, and where the interruptions the ledger allows are collected. A
+// struct would move the list rather than shorten it — `place` is not that struct, it is the fourth
+// question, which happens to take three bits to ask.
+///
+/// **And the lines the ends of runs wrote since the last pass** are written first
+/// ([`bt_workbench::session::Registry::take_attention_lines`]): a run ended by its command's end,
+/// its child's exit or a `Left` heard on the drain removed its waits in that step, and this is the
+/// first pass with a trace in hand after it.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn settle_attention(
     tabs: &mut [TabState],
+    registry: &mut crate::SessionRegistry,
     active_tab: usize,
     place: notify::WindowPlace,
     switches: attention::NotificationSwitches,
@@ -1435,6 +1441,7 @@ pub(crate) fn settle_attention(
     trace: Option<&attention_trace::Trace>,
     raised: &mut Vec<AttentionDelivery>,
 ) -> bool {
+    emit_attention_lines(trace, registry.take_attention_lines());
     let traced = trace.is_some();
     let mut claims_changed = false;
     for (index, tab) in tabs.iter_mut().enumerate() {
@@ -1446,8 +1453,8 @@ pub(crate) fn settle_attention(
         // every shell in the tab, and the strip's question below needs only the claim after it.
         // The leader is sampled beside it, because a dot that goes *out* this turn is reported by
         // the pane that was holding it.
-        let was = traced.then(|| tab.fleet_claim_for(tab_is_active));
-        let leader_before = traced.then(|| tab_queue_leader(tab)).flatten();
+        let was = traced.then(|| tab.fleet_claim_for(registry, tab_is_active));
+        let leader_before = traced.then(|| tab_queue_leader(tab, registry)).flatten();
         // Collected while the tab is held mutably and turned into deliveries below, because the
         // title's three-layer chain reads the pane's own name and its profile's — both facts of
         // this tab, and both out of reach while its leaves are borrowed.
@@ -1458,60 +1465,65 @@ pub(crate) fn settle_attention(
             // A pane that shows no child has no ledger to settle (C1; the note's §3.2): a probe,
             // a banner, a pane whose child is still being born. Its look still spends its latches.
             if let Some(at) = site {
-                for expired in leaf.attention.clock.due(now) {
-                    let outcome = leaf
-                        .attention
-                        .ledger
-                        .apply(at, reach, expired, next_place, now);
-                    emit_attention_lines(trace, outcome.lines);
-                    allowed.extend(outcome.raised.map(|one| (*seat, one)));
+                // What came due is applied through the registry's door, each its own owner's.
+                let expired = registry
+                    .child_attention_at_mut(at)
+                    .map(|attention| attention.expired_waits(now))
+                    .unwrap_or_default();
+                for event in expired {
+                    if let Some(outcome) = registry.attend(at, reach, event, next_place, now) {
+                        emit_attention_lines(trace, outcome.lines);
+                        allowed.extend(outcome.raised.map(|one| (*seat, one)));
+                    }
                 }
-                // **The weak tier, which is a level on a status snapshot and has to become an edge.**
-                // `bt-term` mints a generation on the `None → Some` rise of `RequestAttention=yes` and
-                // clears the live value on `=no`; the translation is the ledger's own, next to the
-                // mirror it compares against, so no call site keeps a second copy of what was last
-                // seen. A program restating `yes` every second produces no edge and therefore no line.
+                // **The weak tier, which is a level on a status snapshot and has to become an
+                // edge.** `bt-term` mints a generation on the `None → Some` rise of
+                // `RequestAttention=yes` and clears the live value on `=no`; the translation is the
+                // ledger's own, next to the mirror it compares against, so no call site keeps a
+                // second copy of what was last seen. A program restating `yes` every second
+                // produces no edge and therefore no line.
                 //
-                // One snapshot for both this and the bell below: `status()` is a coherent reading of
-                // the session, and asking twice would let two decisions in one turn be taken from two
-                // readings of one shell.
+                // One snapshot for both this and the bell below: `status()` is a coherent reading
+                // of the session, and asking twice would let two decisions in one turn be taken
+                // from two readings of one shell.
                 let reported = leaf.session.status();
-                if let Some(edge) = leaf.attention.ledger.weak_edge(reported.attention_request) {
-                    let outcome = leaf
-                        .attention
-                        .ledger
-                        .apply(at, reach, edge, next_place, now);
+                let edge = registry.child_attention_at(at).and_then(|attention| {
+                    attention
+                        .held_ledger()
+                        .weak_edge(reported.attention_request)
+                });
+                if let Some(outcome) =
+                    edge.and_then(|edge| registry.attend(at, reach, edge, next_place, now))
+                {
                     emit_attention_lines(trace, outcome.lines);
                     allowed.extend(outcome.raised.map(|one| (*seat, one)));
                 }
                 if let Some(rang) = reported.bell.filter(|_| !leaf.attention.bell_reported) {
                     leaf.attention.bell_reported = true;
-                    // **Neither ringer carries a sentence**, which is the whole of what is wrong with
-                    // reading a bell as "it is waiting for you" — so the interruption this raises is
-                    // worded from the i18n table rather than quoted from anybody. What the two *do*
-                    // differ in is how they arrived, and §13.2.2 is emphatic that only a literal
-                    // `0x07` may be recorded as a bell: a `RequestAttention=once` written down by a
-                    // program that has found this terminal is a different fact from a program that has
-                    // fallen back to the oldest byte there is, and recording them alike makes "is the
-                    // far end reaching us over OSC?" unanswerable.
+                    // **Neither ringer carries a sentence**, which is the whole of what is wrong
+                    // with reading a bell as "it is waiting for you" — so the interruption this
+                    // raises is worded from the i18n table rather than quoted from anybody. What the
+                    // two *do* differ in is how they arrived, and §13.2.2 is emphatic that only a
+                    // literal `0x07` may be recorded as a bell: a `RequestAttention=once` written
+                    // down by a program that has found this terminal is a different fact from a
+                    // program that has fallen back to the oldest byte there is, and recording them
+                    // alike makes "is the far end reaching us over OSC?" unanswerable.
                     let (source, via) = attention_map::bell_provenance(rang);
-                    let outcome = leaf
-                        .attention
-                        .ledger
-                        .announce_turn_end(at, reach, switches, source, via, None);
-                    emit_attention_lines(trace, outcome.lines);
-                    allowed.extend(outcome.raised.map(|one| (*seat, one)));
+                    if let Some(attention) = registry.child_attention_at_mut(at) {
+                        let outcome =
+                            attention.announce_the_turn_end(at, reach, switches, source, via, None);
+                        emit_attention_lines(trace, outcome.lines);
+                        allowed.extend(outcome.raised.map(|one| (*seat, one)));
+                    }
                 }
                 let settle = attention::Event::Settle {
                     active: tab_is_active,
                     focused: place.focused,
                 };
-                let outcome = leaf
-                    .attention
-                    .ledger
-                    .apply(at, reach, settle, next_place, now);
-                emit_attention_lines(trace, outcome.lines);
-                allowed.extend(outcome.raised.map(|one| (*seat, one)));
+                if let Some(outcome) = registry.attend(at, reach, settle, next_place, now) {
+                    emit_attention_lines(trace, outcome.lines);
+                    allowed.extend(outcome.raised.map(|one| (*seat, one)));
+                }
             }
             if consumed {
                 leaf.session.clear_attention();
@@ -1523,7 +1535,7 @@ pub(crate) fn settle_attention(
         for (seat, one) in allowed {
             raised.push(attention_delivery(tab, tab_id, seat, None, one));
         }
-        let now_claim = tab.fleet_claim_for(tab_is_active);
+        let now_claim = tab.fleet_claim_for(registry, tab_is_active);
         claims_changed |= tab.last_looked_claim != Some(now_claim);
         if let Some(was) = was
             && now_claim != was
@@ -1532,18 +1544,19 @@ pub(crate) fn settle_attention(
             // branch is the common one — most claim changes are unread, bell or work in flight,
             // and none of those belongs to a request.
             let leader = if now_claim == StatusClaim::Awaiting {
-                tab_queue_leader(tab)
+                tab_queue_leader(tab, registry)
             } else {
                 leader_before
             };
-            let episode = leader.and_then(|seat| tab.sessions.get(&seat)).and_then(
-                |TerminalPane { session: leaf, .. }| {
-                    leaf.attention.ledger.claim_episode(
+            let episode = leader
+                .and_then(|seat| tab.sessions.get(&seat))
+                .and_then(|pane| pane.child_attention(registry))
+                .and_then(|attention| {
+                    attention.held_ledger().claim_episode(
                         was == StatusClaim::Awaiting,
                         now_claim == StatusClaim::Awaiting,
                     )
-                },
-            );
+                });
             attention_trace::emit(trace, || {
                 attention::claim_line(
                     index,
@@ -1565,17 +1578,16 @@ pub(crate) fn settle_attention(
 pub(crate) fn expire_leaf_attention(
     at: attention::Site,
     reach: attention::Reach,
-    leaf: &mut ShellSession,
+    registry: &mut crate::SessionRegistry,
     next_place: &mut attention::Places,
     now: Instant,
     trace: Option<&attention_trace::Trace>,
 ) {
-    let lines = leaf
-        .attention
-        .ledger
-        .apply(at, reach, attention::Event::LeafGone, next_place, now)
-        .lines;
-    emit_attention_lines(trace, lines);
+    let Some(outcome) = registry.attend(at, reach, attention::Event::LeafGone, next_place, now)
+    else {
+        return;
+    };
+    emit_attention_lines(trace, outcome.lines);
 }
 
 /// **The other lane: what a program wrote down its own tty** (`attention` plan §11.6, slice A1).
@@ -1611,13 +1623,15 @@ pub(crate) fn expire_leaf_attention(
 /// Run from the animation tick instead, the announcement would arrive at a pane with no live
 /// request and its sentence would be dropped — the program's own words lost to a scheduling
 /// detail.
-// Nine, and `settle_attention`'s allowance for its reason: every one is a different question about
-// one turn of one tab's OSC lane, and a struct would move the list rather than shorten it. The
-// ninth is when now is, which this lane needs because a `RequestAttention=yes` arriving on it is a
-// program speaking in that pane (`attention` plan §11.10.4).
+// Ten, and `settle_attention`'s allowance for its reason: every one is a different question about
+// one turn of one tab's OSC lane — the registry among them, because the ledgers are its (A4) — and
+// a struct would move the list rather than shorten it. One of them is when now is, which this lane
+// needs because a `RequestAttention=yes` arriving on it is a program speaking in that pane
+// (`attention` plan §11.10.4).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn deliver_osc_attention(
     tab: &mut TabState,
+    registry: &mut crate::SessionRegistry,
     tab_is_active: bool,
     place: notify::WindowPlace,
     switches: attention::NotificationSwitches,
@@ -1638,18 +1652,16 @@ pub(crate) fn deliver_osc_attention(
             let Some(at) = pane.attention_site() else {
                 continue;
             };
-            let leaf = &mut pane.session;
-            let Some(event) = leaf
-                .attention
-                .ledger
-                .weak_edge(leaf.session.status().attention_request)
+            let reported = pane.session.session.status().attention_request;
+            let Some(event) = registry
+                .child_attention_at(at)
+                .and_then(|attention| attention.held_ledger().weak_edge(reported))
             else {
                 continue;
             };
-            let outcome = leaf
-                .attention
-                .ledger
-                .apply(at, reach, event, next_place, now);
+            let Some(outcome) = registry.attend(at, reach, event, next_place, now) else {
+                continue;
+            };
             emit_attention_lines(trace, outcome.lines);
             allowed.extend(outcome.raised.map(|one| (*seat, None, one)));
         }
@@ -1663,18 +1675,21 @@ pub(crate) fn deliver_osc_attention(
             {
                 continue;
             }
-            let Some(pane) = tab.sessions.get_mut(seat) else {
+            let Some(at) = tab
+                .sessions
+                .get(seat)
+                .and_then(TerminalPane::attention_site)
+            else {
                 continue;
             };
-            let Some(at) = pane.attention_site() else {
+            let Some(attention) = registry.child_attention_at_mut(at) else {
                 continue;
             };
-            let leaf = &mut pane.session;
             let words = attention_map::announced_words(notification);
-            if leaf.attention.ledger.announce(words) {
+            if attention.lend_words(words) {
                 continue;
             }
-            let outcome = leaf.attention.ledger.announce_turn_end(
+            let outcome = attention.announce_the_turn_end(
                 at,
                 reach,
                 switches,
@@ -1751,8 +1766,7 @@ pub(crate) fn merge_notice_card(
 ///
 /// * **先到先服务** — the queue is ordered by the serial each place was handed
 ///   when it was taken, so the stop is the one that has been waiting longest.
-///   `min_by_key` over a serial and never over a clock: see
-///   [`crate::AttentionAccount::ledger`].
+///   `min_by_key` over a serial and never over a clock: see [`attention::Places`].
 /// * **已在队列中再按 = 走到下一个** — `standing_on` is the serial of the seat
 ///   the keyboard is already in, if that seat is itself in the queue. When it is,
 ///   the answer is the next one *after* it rather than the oldest, so a second
@@ -1788,8 +1802,13 @@ pub(crate) fn next_attention_stop<T: Copy>(
 /// A free function rather than a method, because [`Runtime::answer_attention`] is this call plus
 /// one borrow split, and a fixture holding a bare tab should exercise the window's own rule rather
 /// than a second copy of it.
+// Eight since A4: the ledger it answers is the child's and lives in the session registry, which
+// joined the tab, the seat, who answered, how far the notice reaches, the window's serial, when,
+// and where the lines go.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn answer_attention_in(
     tab: &mut TabState,
+    registry: &mut crate::SessionRegistry,
     seat: SeatId,
     by: UserInputKind,
     reach: attention::Reach,
@@ -1800,25 +1819,24 @@ pub(crate) fn answer_attention_in(
     let Some(answered) = by.answer_kind() else {
         return;
     };
-    let Some(pane) = tab.sessions.get_mut(&seat) else {
+    let Some(at) = tab
+        .sessions
+        .get(&seat)
+        .and_then(TerminalPane::attention_site)
+    else {
         return;
     };
-    let Some(at) = pane.attention_site() else {
+    // **A person's answer answers every owner** (the note's §2.9): the run's waits and the pane's.
+    let Some(outcome) = registry.attend(
+        at,
+        reach,
+        attention::Event::Answer(answered),
+        next_place,
+        now,
+    ) else {
         return;
     };
-    let lines = pane
-        .session
-        .attention
-        .ledger
-        .apply(
-            at,
-            reach,
-            attention::Event::Answer(answered),
-            next_place,
-            now,
-        )
-        .lines;
-    emit_attention_lines(trace, lines);
+    emit_attention_lines(trace, outcome.lines);
 }
 
 #[cfg(test)]

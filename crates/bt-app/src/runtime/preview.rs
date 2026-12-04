@@ -13362,6 +13362,7 @@ impl<B: Backend> Runtime<'_, B> {
         let switches = self.notification_switches();
         let claims_changed = settle_attention(
             &mut self.window.tabs,
+            &mut self.app.session_registry,
             self.window.active_tab,
             place,
             switches,
@@ -13421,6 +13422,7 @@ impl<B: Backend> Runtime<'_, B> {
                 _ => None,
             };
             let peeking = self.peeking_tab();
+            let registry = &self.app.session_registry;
             let mut owes_frame = false;
             for (index, tab) in self.window.tabs.iter_mut().enumerate() {
                 // A new progress reading starts the arc easing toward it. This runs
@@ -13461,14 +13463,14 @@ impl<B: Backend> Runtime<'_, B> {
                     tab.last_drawn_landing = Some(landed);
                     owes_frame = true;
                 }
-                let showing = tab.mark_state(index == active, now, motion, &palette);
+                let showing = tab.mark_state(registry, index == active, now, motion, &palette);
                 if tab_owes_frame(tab.last_drawn_mark, showing) {
                     tab.last_drawn_mark = Some(showing);
                     owes_frame = true;
                 }
                 // What the settle pass compares against on every turn, to know
                 // that a claim changed since this look.
-                tab.last_looked_claim = Some(tab.fleet_claim_for(index == active));
+                tab.last_looked_claim = Some(tab.fleet_claim_for(registry, index == active));
             }
             // The `˅` is the strip's own and belongs to no tab, so it settles its
             // debt outside the loop — but on exactly the same terms: the angle that
@@ -13871,7 +13873,7 @@ impl<B: Backend> Runtime<'_, B> {
                 .window
                 .tabs
                 .iter()
-                .any(|tab| tab.mark_is_animating(now, motion));
+                .any(|tab| tab.mark_is_animating(&self.app.session_registry, now, motion));
         // The `˅` belongs to the strip and not to any tab, so a window with the
         // picker mid-turn and nothing else happening still has to be woken —
         // and, once the arrow lands, must stop being woken. Under reduced

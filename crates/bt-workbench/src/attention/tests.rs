@@ -109,18 +109,25 @@ impl Pane {
 }
 
 fn strong_wait(kind: WaitKind) -> Event {
-    Event::StrongWait(WaitSlot::Level(kind))
+    Event::StrongWait {
+        owner: WaitOwner::Pane,
+        slot: WaitSlot::Level(kind),
+    }
 }
 
 fn keyed_wait(kind: WaitKind, key: &str) -> Event {
-    Event::StrongWait(WaitSlot::Keyed {
-        kind,
-        key: key.to_owned(),
-    })
+    Event::StrongWait {
+        owner: WaitOwner::Pane,
+        slot: WaitSlot::Keyed {
+            kind,
+            key: key.to_owned(),
+        },
+    }
 }
 
 fn clear_all(reason: ClearReason) -> Event {
     Event::StrongClear {
+        owner: WaitOwner::Pane,
         selector: ClearSelector::All,
         class: ClearClass::Boundary,
         reason,
@@ -930,6 +937,7 @@ fn two_permission_requests_across_a_turn_end_on_the_level_path() {
     // t4 — the turn ends and clears everything.
     assert_eq!(
         pane.at(Event::StrongClear {
+            owner: WaitOwner::Pane,
             selector: ClearSelector::All,
             class: ClearClass::Boundary,
             reason: ClearReason::Hook,
@@ -1040,6 +1048,7 @@ fn the_authoritative_end_of_a_wait_is_not_gated_on_an_answer() {
     // A kind-only receipt on an unanswered credential: refused, and silent about it.
     assert!(
         pane.at(Event::StrongClear {
+            owner: WaitOwner::Pane,
             selector: ClearSelector::Kind(WaitKind::Quota),
             class: ClearClass::Receipt,
             reason: ClearReason::Hook,
@@ -1059,6 +1068,7 @@ fn the_authoritative_end_of_a_wait_is_not_gated_on_an_answer() {
     // The program's own end of the wait: through, and it says why.
     assert_eq!(
         pane.at(Event::StrongClear {
+            owner: WaitOwner::Pane,
             selector: ClearSelector::Kind(WaitKind::Quota),
             class: ClearClass::BoundaryKind,
             reason: ClearReason::AutoResume,
@@ -1084,6 +1094,7 @@ fn a_named_receipt_removes_what_it_names_and_an_unnamed_one_waits_its_turn() {
     keyed.away();
     assert_eq!(
         keyed.at(Event::StrongClear {
+            owner: WaitOwner::Pane,
             selector: ClearSelector::Key {
                 kind: WaitKind::Permission,
                 key: "A".to_owned(),
@@ -1104,6 +1115,7 @@ fn a_named_receipt_removes_what_it_names_and_an_unnamed_one_waits_its_turn() {
     assert!(
         level
             .at(Event::StrongClear {
+                owner: WaitOwner::Pane,
                 selector: ClearSelector::Kind(WaitKind::Permission),
                 class: ClearClass::Receipt,
                 reason: ClearReason::Hook,
@@ -1119,6 +1131,7 @@ fn a_named_receipt_removes_what_it_names_and_an_unnamed_one_waits_its_turn() {
     assert!(
         keyed
             .at(Event::StrongClear {
+                owner: WaitOwner::Pane,
                 selector: ClearSelector::Key {
                     kind: WaitKind::Permission,
                     key: "gone".to_owned(),
@@ -1388,6 +1401,7 @@ fn a_long_run() -> Vec<String> {
     lines.extend(pane.away());
     lines.extend(pane.at(strong_wait(WaitKind::Permission)));
     lines.extend(pane.at(Event::StrongClear {
+        owner: WaitOwner::Pane,
         selector: ClearSelector::Kind(WaitKind::Permission),
         class: ClearClass::BoundaryKind,
         reason: ClearReason::AutoResume,
@@ -1531,6 +1545,7 @@ fn an_association_key_never_appears_in_the_trace() {
     let mut lines = pane.at(keyed_wait(WaitKind::Permission, "C.-secret_tool:99"));
     lines.extend(pane.away());
     lines.extend(pane.at(Event::StrongClear {
+        owner: WaitOwner::Pane,
         selector: ClearSelector::Key {
             kind: WaitKind::Permission,
             key: "C.-secret_tool:99".to_owned(),
@@ -1596,12 +1611,19 @@ fn random_event(roll: &mut Roll, weak_generation: &mut u64) -> Event {
             Event::WeakYes(*weak_generation)
         }
         1 => Event::WeakNo,
-        2 | 3 => Event::StrongWait(WaitSlot::Level(kind)),
-        4 => Event::StrongWait(WaitSlot::Keyed {
-            kind,
-            key: format!("k{}", roll.pick(3)),
-        }),
+        2 | 3 => Event::StrongWait {
+            owner: WaitOwner::Pane,
+            slot: WaitSlot::Level(kind),
+        },
+        4 => Event::StrongWait {
+            owner: WaitOwner::Pane,
+            slot: WaitSlot::Keyed {
+                kind,
+                key: format!("k{}", roll.pick(3)),
+            },
+        },
         5 => Event::StrongClear {
+            owner: WaitOwner::Pane,
             selector: match roll.pick(2) {
                 0 => ClearSelector::All,
                 _ => ClearSelector::Kind(kind),

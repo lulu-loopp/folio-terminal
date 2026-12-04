@@ -2767,8 +2767,9 @@ and session identity, then editable documents, then terminal lifecycle — not a
 **Born 2026-09-25 (0.4.6 census-3, D-57).** `crates/bt-workbench` holds
 `attention` — the ledger, moved whole with its grid of tests — and
 `attention::expiry` (`WAIT_TTL`, `WaitClock` and the clock's own three tests),
-so the dependency on `attention_wire` now points the other way:
-`attention_wire` re-imports `WaitClock`. `attention::is_consumed` is the "what
+so the dependency on `attention_wire` pointed the other way until A4, which took the
+re-import away: the clock is the child's, beside its ledger in `ChildAttention`, and no
+`bt-app` code names it. `attention::is_consumed` is the "what
 counts as seen" rule of §12.2 decision 2 (`bt-app` keeps calling it
 `attention_is_consumed` through one root alias), and `attention::Places` is a
 window's place allocator, whose counter and only mutator are private to the
@@ -2778,13 +2779,20 @@ environment; every fact arrives as an argument; it depends on no workspace crate
 (§3.3's entry; its `bt-layout` edge went with A4) and only `bt-app` depends on it. **Its public surface** is what
 `bt-app` names and nothing more: `AttentionLedger` with `apply`, `weak_edge`,
 `ticket`, `state`, `claim_episode`, `surrender_place`, `announce`,
-`announce_turn_end` and `admits_a_frame`; the vocabulary `Site`, `Reach`,
+`announce_turn_end` and `admits_a_frame`; since A4 the child's `ChildAttention`
+(`held_ledger`, `next_expiry`, `expired_waits`, `lend_words`,
+`announce_the_turn_end`, `spend_a_frame`, `leave_the_queue`), which the session
+registry holds in each child's record and `bt-app` reaches through
+`session::Registry::{child_attention_at, child_attention_at_mut, attend,
+take_attention_lines}` — `attend` is the one door events go in by, and refuses a wait
+whose run is not the child's open run — and `WaitOwner`, the run or the pane a strong
+wait and its clear belong to; the vocabulary `Site`, `Reach`,
 `Credential`, `State`, `Transport`, `Via`, `NotificationSwitches` (and its two
 fields), `WaitKind`, `WaitSlot`, `wait_key_is_well_formed`, `ClearSelector`,
 `ClearClass`, `ClearReason`, `AnswerKind`, `Mode`, `Tier`, `IdSource`,
 `ClearScope`, `MappedAction`, `MappingRow` (with `is_wait` and `slot`),
 `duplicated_tier`, `kind_mode`, `Event`, `Raised`, `Why`, `Outcome`,
-`claim_line`; `expiry::{WAIT_TTL, WaitClock}`, `is_consumed`, `Places`
+`claim_line`; `expiry::WAIT_TTL`, `is_consumed`, `Places`
 (`issued` only). `Grounds`, `is_agent_seat` and
 `MAX_FRAMES_PER_PANE_PER_SECOND` stay crate-private because `bt-app` names none
 of them. The crate's `lib.rs` doc is the in/out table above and the ledger's

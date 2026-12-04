@@ -95,7 +95,7 @@ use bt_term::{AttentionRequest, BellSource, NotificationSource, TerminalNotifica
 
 use crate::attention::{
     ClearClass, ClearReason, ClearScope, ClearSelector, Credential, Event, IdSource, MappedAction,
-    MappingRow, Mode, Tier, Transport, Via, WaitKind, WaitSlot, kind_mode,
+    MappingRow, Mode, Tier, Transport, Via, WaitKind, WaitOwner, WaitSlot, kind_mode,
 };
 
 /// Anthropic's Claude Code.
@@ -1052,18 +1052,29 @@ pub(crate) fn installed_rows(
 /// The whole of the per-family logic, and there is none: a row declares its verb, its kind, its
 /// class and where its identifier lives, and this reads the declaration. `id` is whatever the
 /// payload gave for the row's declared path — `None` when the row declares none, which today is
-/// every row.
+/// every row. `owner` is whose the line is, as the registry placed it (A4; the session-identity
+/// note's §2.9): the wait it raises is that owner's, and the clear it makes reaches only that
+/// owner's waits — a `ClearScope::All` is all of *that owner's*.
 #[must_use]
-pub(crate) fn event_for(installed: &[MappingRow], row: &MappingRow, id: Option<&str>) -> Event {
+pub(crate) fn event_for(
+    installed: &[MappingRow],
+    row: &MappingRow,
+    id: Option<&str>,
+    owner: WaitOwner,
+) -> Event {
     let mode = kind_mode(installed, row.family, row.kind);
     match row.action {
-        MappedAction::Wait { .. } => Event::StrongWait(row.slot(mode, id)),
+        MappedAction::Wait { .. } => Event::StrongWait {
+            owner,
+            slot: row.slot(mode, id),
+        },
         MappedAction::Clear {
             class,
             scope,
             reason,
             begins_turn,
         } => Event::StrongClear {
+            owner,
             selector: selector(row, mode, scope, id),
             class,
             reason,
@@ -1508,8 +1519,9 @@ mod tests {
         let installed = claude_installed(true);
         let post_tool_use = row(ROWS, CLAUDE_CODE, "PostToolUse").expect("row");
         assert_eq!(
-            event_for(&installed, post_tool_use, Some("toolu_01")),
+            event_for(&installed, post_tool_use, Some("toolu_01"), WaitOwner::Pane),
             Event::StrongClear {
+                owner: WaitOwner::Pane,
                 selector: ClearSelector::Kind(WaitKind::Permission),
                 class: ClearClass::Receipt,
                 reason: ClearReason::Hook,
@@ -1530,8 +1542,9 @@ mod tests {
         };
         let upgraded = vec![keyed, keyed_wait];
         assert_eq!(
-            event_for(&upgraded, &keyed, Some("toolu_01")),
+            event_for(&upgraded, &keyed, Some("toolu_01"), WaitOwner::Pane),
             Event::StrongClear {
+                owner: WaitOwner::Pane,
                 selector: ClearSelector::Key {
                     kind: WaitKind::Permission,
                     key: "toolu_01".to_owned(),
@@ -1654,8 +1667,11 @@ mod tests {
         assert_eq!(installed.len(), 3, "codex is three rows");
         let request = row(ROWS, CODEX, "permission-request").expect("row");
         assert_eq!(
-            event_for(&installed, request, None),
-            Event::StrongWait(WaitSlot::Level(WaitKind::Permission)),
+            event_for(&installed, request, None, WaitOwner::Pane),
+            Event::StrongWait {
+                owner: WaitOwner::Pane,
+                slot: WaitSlot::Level(WaitKind::Permission),
+            },
             "codex is born without an identifier and rides the watermark"
         );
         assert_eq!(turn_end(CODEX, "stop"), Some(Via::Stop));
@@ -1688,15 +1704,21 @@ mod tests {
         );
         let prompt = row(ROWS, COPILOT, "notification.permission_prompt").expect("row");
         assert_eq!(
-            event_for(&copilot, prompt, Some("ignored")),
-            Event::StrongWait(WaitSlot::Level(WaitKind::Permission)),
+            event_for(&copilot, prompt, Some("ignored"), WaitOwner::Pane),
+            Event::StrongWait {
+                owner: WaitOwner::Pane,
+                slot: WaitSlot::Level(WaitKind::Permission),
+            },
             "the `notification` payload carries no request identifier, so an identifier offered \
              from anywhere else must not be taken"
         );
         let elicitation = row(ROWS, COPILOT, "notification.elicitation_dialog").expect("row");
         assert_eq!(
-            event_for(&copilot, elicitation, None),
-            Event::StrongWait(WaitSlot::Level(WaitKind::Elicitation)),
+            event_for(&copilot, elicitation, None, WaitOwner::Pane),
+            Event::StrongWait {
+                owner: WaitOwner::Pane,
+                slot: WaitSlot::Level(WaitKind::Elicitation),
+            },
             "two kinds on one hook, and each keeps its own slot"
         );
         // `agentStop` is in both tables, and the two say different sentences about one instant.
@@ -1705,9 +1727,11 @@ mod tests {
             event_for(
                 &copilot,
                 row(ROWS, COPILOT, "agentStop").expect("row"),
-                None
+                None,
+                WaitOwner::Pane
             ),
             Event::StrongClear {
+                owner: WaitOwner::Pane,
                 selector: ClearSelector::All,
                 class: ClearClass::Boundary,
                 reason: ClearReason::Hook,

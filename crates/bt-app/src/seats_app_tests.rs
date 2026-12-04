@@ -496,10 +496,18 @@ fn the_breath_stands_down_on_the_alternate_screen() {
         b"\x1b]133;A\x07PS> \x1b]133;B\x07claude\x1b]133;C\x07",
     );
     assert!(tab.fleet_working(), "a command is running");
-    assert!(tab.mark_is_animating(mid_breath, Motion::Full));
+    assert!(crate::test_support::with_attended(
+        |registry| tab.mark_is_animating(registry, mid_breath, Motion::Full)
+    ));
     assert!(
-        tab.mark_state(true, mid_breath, Motion::Full, &palette)
-            .opacity
+        crate::test_support::with_attended(|registry| tab.mark_state(
+            registry,
+            true,
+            mid_breath,
+            Motion::Full,
+            &palette
+        ))
+        .opacity
             < 1.0,
         "and the mark is drawn breathing"
     );
@@ -511,12 +519,22 @@ fn the_breath_stands_down_on_the_alternate_screen() {
         "a TUI holding the screen is not a shell with work in flight"
     );
     assert!(
-        !tab.mark_is_animating(mid_breath, Motion::Full),
+        !crate::test_support::with_attended(|registry| tab.mark_is_animating(
+            registry,
+            mid_breath,
+            Motion::Full
+        )),
         "and nothing in the slot is moving, so no frame is owed for it"
     );
     assert_eq!(
-        tab.mark_state(true, mid_breath, Motion::Full, &palette)
-            .opacity,
+        crate::test_support::with_attended(|registry| tab.mark_state(
+            registry,
+            true,
+            mid_breath,
+            Motion::Full,
+            &palette
+        ))
+        .opacity,
         1.0,
         "the mark is simply itself"
     );
@@ -524,7 +542,11 @@ fn the_breath_stands_down_on_the_alternate_screen() {
     // The two channels that stay open across the exemption, on purpose.
     feed(&mut tab, b"\x1b]9;4;3\x07");
     assert!(
-        tab.mark_is_animating(mid_breath, Motion::Full),
+        crate::test_support::with_attended(|registry| tab.mark_is_animating(
+            registry,
+            mid_breath,
+            Motion::Full
+        )),
         "an indeterminate ring reported from the alternate screen still spins"
     );
     assert_eq!(
@@ -545,7 +567,9 @@ fn the_breath_stands_down_on_the_alternate_screen() {
         tab.fleet_working(),
         "back on the primary screen the shell's own C is authoritative again"
     );
-    assert!(tab.mark_is_animating(mid_breath, Motion::Full));
+    assert!(crate::test_support::with_attended(
+        |registry| tab.mark_is_animating(registry, mid_breath, Motion::Full)
+    ));
 
     feed(&mut tab, b"\x1b]133;D;0\x07");
     assert!(!tab.fleet_working(), "and the shell's D ends it");
@@ -591,10 +615,18 @@ fn a_command_on_the_primary_screen_breathes_from_c_to_d() {
             .feed(b"   Compiling bt-app v0.0.0\r\n")
             .expect("the fixture's bytes parse");
         assert!(tab.fleet_working(), "still between C and D");
-        assert!(tab.mark_is_animating(mid_breath, Motion::Full));
+        assert!(crate::test_support::with_attended(
+            |registry| tab.mark_is_animating(registry, mid_breath, Motion::Full)
+        ));
         assert!(
-            tab.mark_state(true, mid_breath, Motion::Full, &palette)
-                .opacity
+            crate::test_support::with_attended(|registry| tab.mark_state(
+                registry,
+                true,
+                mid_breath,
+                Motion::Full,
+                &palette
+            ))
+            .opacity
                 < 1.0
         );
     }
@@ -608,8 +640,14 @@ fn a_command_on_the_primary_screen_breathes_from_c_to_d() {
         .expect("the fixture's bytes parse");
     assert!(!tab.fleet_working(), "D ends it, as it always did");
     assert_eq!(
-        tab.mark_state(true, mid_breath, Motion::Full, &palette)
-            .opacity,
+        crate::test_support::with_attended(|registry| tab.mark_state(
+            registry,
+            true,
+            mid_breath,
+            Motion::Full,
+            &palette
+        ))
+        .opacity,
         1.0
     );
 }
@@ -693,9 +731,14 @@ fn a_waiting_tabs_pulse_is_one_reading_of_one_clock() {
 
     // Nothing is standing in the queue yet, so there is no sample at all.
     assert_eq!(
-        tabs[0]
-            .mark_state(false, quarter, Motion::Full, &palette)
-            .pulse,
+        crate::test_support::with_attended(|registry| tabs[0].mark_state(
+            registry,
+            false,
+            quarter,
+            Motion::Full,
+            &palette
+        ))
+        .pulse,
         None,
         "a tab with nobody waiting on it has no breath to hand down"
     );
@@ -708,7 +751,9 @@ fn a_waiting_tabs_pulse_is_one_reading_of_one_clock() {
         "the fixture's own precondition: this pane really is in the queue"
     );
 
-    let state = tabs[0].mark_state(false, quarter, Motion::Full, &palette);
+    let state = crate::test_support::with_attended(|registry| {
+        tabs[0].mark_state(registry, false, quarter, Motion::Full, &palette)
+    });
     assert_eq!(
         state.pulse,
         Some(wait_pulse(elapsed, Motion::Full)),
@@ -726,11 +771,19 @@ fn a_waiting_tabs_pulse_is_one_reading_of_one_clock() {
     // rail's rows, the two surfaces that wear no halo and whose dot is
     // therefore the only thing on them that moves.
     assert!(
-        tabs[0].mark_is_animating(quarter, Motion::Full),
+        crate::test_support::with_attended(|registry| tabs[0].mark_is_animating(
+            registry,
+            quarter,
+            Motion::Full
+        )),
         "a queue place that stands owes the next frame"
     );
     assert!(
-        !tabs[0].mark_is_animating(quarter, Motion::Reduced),
+        !crate::test_support::with_attended(|registry| tabs[0].mark_is_animating(
+            registry,
+            quarter,
+            Motion::Reduced
+        )),
         "and none at all with the system's animations off, where nothing moves"
     );
 
@@ -745,20 +798,32 @@ fn a_waiting_tabs_pulse_is_one_reading_of_one_clock() {
         "the fixture's second precondition: answering it takes the place back"
     );
     assert_eq!(
-        tabs[0]
-            .mark_state(false, quarter, Motion::Full, &palette)
-            .pulse,
+        crate::test_support::with_attended(|registry| tabs[0].mark_state(
+            registry,
+            false,
+            quarter,
+            Motion::Full,
+            &palette
+        ))
+        .pulse,
         None,
         "no claim, no sample"
     );
     assert!(
-        !tabs[0].mark_is_animating(quarter, Motion::Full),
+        !crate::test_support::with_attended(|registry| tabs[0].mark_is_animating(
+            registry,
+            quarter,
+            Motion::Full
+        )),
         "and nothing in the slot is moving, so no frame is owed for it"
     );
 }
 
 fn ticket_at(tab: &TabState, seat: SeatId) -> Option<u64> {
-    tab.sessions[&seat].session.attention.ledger.ticket()
+    crate::test_support::attended_attention(&tab.sessions[&seat], |attention| {
+        attention.held_ledger().ticket()
+    })
+    .flatten()
 }
 
 /// PIN (`attention` plan §4 B2, user ruling 2026-08-25) — **a bell takes no place, anywhere.**
@@ -802,7 +867,9 @@ fn a_bell_takes_no_place_wherever_it_rings() {
                 "the latch is spent by a look and by nothing else"
             );
             assert_eq!(
-                tabs[0].fleet_claim_for(tab_is_active),
+                crate::test_support::with_attended(
+                    |registry| tabs[0].fleet_claim_for(registry, tab_is_active)
+                ),
                 if watched {
                     StatusClaim::Silent
                 } else {
@@ -843,7 +910,9 @@ fn a_standing_request_asks_for_a_place_only_where_nobody_was_looking() {
                 "a request on active={tab_is_active} focused={window_is_focused}"
             );
             assert_eq!(
-                tabs[0].fleet_claim_for(tab_is_active),
+                crate::test_support::with_attended(
+                    |registry| tabs[0].fleet_claim_for(registry, tab_is_active)
+                ),
                 if watched {
                     StatusClaim::Silent
                 } else {
@@ -933,7 +1002,10 @@ fn a_place_taken_behind_a_closed_tab_waits_for_an_action_in_its_own_seat() {
         Some(0),
         "看一眼阻塞的 agent 不解除阻塞"
     );
-    assert_eq!(tabs[1].fleet_claim_for(true), StatusClaim::Awaiting);
+    assert_eq!(
+        crate::test_support::with_attended(|registry| tabs[1].fleet_claim_for(registry, true)),
+        StatusClaim::Awaiting
+    );
 
     // A keystroke in the sibling seat answers nothing: typing at the shell beside a blocked
     // agent does not unblock it either.
@@ -948,7 +1020,9 @@ fn a_place_taken_behind_a_closed_tab_waits_for_an_action_in_its_own_seat() {
     // A key in its own seat is what does it.
     answer(&mut tabs, 1, b, UserInputKind::Keyboard, &mut next, None);
     assert_eq!(ticket_at(&tabs[1], b), None);
-    assert!(!tabs[1].fleet_awaiting());
+    assert!(!crate::test_support::with_attended(
+        |registry| tabs[1].fleet_awaiting(registry)
+    ));
 
     // And a later turn does not hand it back: the request is still standing, but it has been
     // answered, and `Acknowledged` is a fixed point under the pass. **This is the state a bit
@@ -976,7 +1050,10 @@ fn a_withdrawn_request_gives_up_its_place_without_anybody_answering() {
     request_attention(&mut tabs[1], seat, "no");
     one_turn(&mut tabs, 0, true, &mut next);
     assert_eq!(ticket_at(&tabs[1], seat), None);
-    assert_eq!(tabs[1].fleet_claim_for(false), StatusClaim::Silent);
+    assert_eq!(
+        crate::test_support::with_attended(|registry| tabs[1].fleet_claim_for(registry, false)),
+        StatusClaim::Silent
+    );
 
     // And asking again after a withdrawal is a **new** request, with a new place: the generation
     // it mints is above every watermark the last one was compared against.
@@ -3417,12 +3494,13 @@ fn the_last_shell_of_a_files_and_shell_tab_leaves_a_whole_folder_tab_behind() {
     assert_eq!(tab.display_title(), "folio");
     assert_eq!(tab.tab_mark(&BTreeMap::new()), marks::ChromeMark::Folder);
     assert_eq!(
-        tab.mark_state(
+        crate::test_support::with_attended(|registry| tab.mark_state(
+            registry,
             true,
             Instant::now(),
             Motion::Full,
             &bt_render::chrome_palette()
-        )
+        ))
         .dot,
         None,
         "and no ledger left to report a dot from"

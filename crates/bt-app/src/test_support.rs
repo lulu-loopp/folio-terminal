@@ -1044,16 +1044,19 @@ pub(crate) fn one_turn(
     focused: bool,
     next: &mut attention::Places,
 ) {
-    settle_attention(
-        tabs,
-        active,
-        on_a_screen(focused),
-        BOTH_NOTIFICATION_ROWS_ON,
-        next,
-        Instant::now(),
-        None,
-        &mut Vec::new(),
-    );
+    with_attended(|registry| {
+        settle_attention(
+            tabs,
+            registry,
+            active,
+            on_a_screen(focused),
+            BOTH_NOTIFICATION_ROWS_ON,
+            next,
+            Instant::now(),
+            None,
+            &mut Vec::new(),
+        )
+    });
 }
 
 /// The out door, over a bare tab — **the runtime's own function**, so a fixture cannot drift
@@ -1067,15 +1070,18 @@ pub(crate) fn answer(
     next: &mut attention::Places,
     trace: Option<&attention_trace::Trace>,
 ) {
-    answer_attention_in(
-        &mut tabs[index],
-        seat,
-        by,
-        attention::Reach::Nothing,
-        next,
-        Instant::now(),
-        trace,
-    );
+    with_attended(|registry| {
+        answer_attention_in(
+            &mut tabs[index],
+            registry,
+            seat,
+            by,
+            attention::Reach::Nothing,
+            next,
+            Instant::now(),
+            trace,
+        );
+    });
 }
 
 /// The same window, in logical pixels, on a 200% display and on a 150% one —
@@ -2889,9 +2895,7 @@ pub(crate) fn leaf_saying(text: &str) -> TerminalPane {
             },
             session,
             attention: crate::AttentionAccount {
-                ledger: attention::AttentionLedger::default(),
                 bell_reported: false,
-                clock: attention_wire::WaitClock::default(),
             },
             attention_ended: false,
             grid,
@@ -2966,6 +2970,29 @@ pub(crate) fn with_attended<R>(ask: impl FnOnce(&mut crate::SessionRegistry) -> 
     ATTENDED.with(|registry| ask(&mut registry.borrow_mut()))
 }
 
+/// **What the attention of the child an attended pane shows answers** (A4: the ledger is the
+/// child's and lives in the registry) — `None` for a pane that shows no committed child.
+pub(crate) fn attended_attention<R>(
+    pane: &TerminalPane,
+    read: impl FnOnce(&bt_workbench::attention::ChildAttention) -> R,
+) -> Option<R> {
+    with_attended(|registry| pane.child_attention(registry).map(read))
+}
+
+/// The state of an attended pane's ledger — `Idle` for a pane that shows no child, which holds
+/// none.
+pub(crate) fn attended_state(pane: &TerminalPane) -> attention::State {
+    attended_attention(pane, |attention| attention.held_ledger().state())
+        .unwrap_or(attention::State::Idle)
+}
+
+/// The facts an attended pane's shell reports to its tab's mark, its standing in the queue read
+/// from the registry as the window reads it.
+pub(crate) fn attended_facts(pane: &TerminalPane, tab_is_active: bool) -> crate::SessionFacts {
+    let awaiting = with_attended(|registry| pane.awaiting(registry));
+    pane.session.session_facts(awaiting, tab_is_active)
+}
+
 /// **The agent record the layout would write for an attended pane** — the one the registry
 /// composes for the child the pane shows.
 pub(crate) fn attended_record(pane: &TerminalPane) -> Option<bt_persist::AgentRecordV1> {
@@ -3027,11 +3054,13 @@ pub(crate) fn deliver_lines(
             message
         })
         .collect();
-    let arrivals =
-        ATTENDED.with(|registry| crate::resolve_attention(&mut registry.borrow_mut(), stamped));
-    crate::deliver_attention(
-        tabs, active_tab, place, switches, next_place, &arrivals, installed, now, trace, raised,
-    )
+    with_attended(|registry| {
+        let arrivals = crate::resolve_attention(registry, stamped);
+        crate::deliver_attention(
+            tabs, registry, active_tab, place, switches, next_place, &arrivals, installed, now,
+            trace, raised,
+        )
+    })
 }
 
 /// **What the drain tells the registry of tabs a test holds**, through the drain's own function
@@ -3048,18 +3077,21 @@ pub(crate) fn tell_attended(tabs: &mut [TabState]) -> bool {
         }
     });
     if !released.is_empty() {
-        recorded |= crate::deliver_attention(
-            tabs,
-            0,
-            on_a_screen(false),
-            BOTH_NOTIFICATION_ROWS_ON,
-            &mut attention::Places::default(),
-            &released,
-            &[],
-            Instant::now(),
-            None,
-            &mut Vec::new(),
-        );
+        recorded |= with_attended(|registry| {
+            crate::deliver_attention(
+                tabs,
+                registry,
+                0,
+                on_a_screen(false),
+                BOTH_NOTIFICATION_ROWS_ON,
+                &mut attention::Places::default(),
+                &released,
+                &[],
+                Instant::now(),
+                None,
+                &mut Vec::new(),
+            )
+        });
     }
     recorded
 }

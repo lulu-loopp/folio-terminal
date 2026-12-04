@@ -1333,6 +1333,110 @@ fn stop(session: &str, cwd: &str) -> serde_json::Value {
     })
 }
 
+/// **Claude Code's `PermissionRequest` payload** for `session`: the hook that raises a wait.
+fn permission_request(session: &str) -> serde_json::Value {
+    serde_json::json!({
+        "session_id": session,
+        "transcript_path": format!(r"{FOLDER}\{session}.jsonl"),
+        "cwd": FOLDER,
+        "hook_event_name": "PermissionRequest",
+    })
+}
+
+/// What the one pane's child's clock owes the loop next.
+fn deadline_of(tabs: &[TabState], seat: SeatId) -> Option<Instant> {
+    crate::test_support::attended_attention(&tabs[0].sessions[&seat], |attention| {
+        attention.next_expiry()
+    })
+    .flatten()
+}
+
+/// RED (A4; the session-identity note's §5 case 21, the window's half) — **a foreign agent's end
+/// cannot clear the run's wait**: the agent in the pane asks for permission, and another
+/// conversation's `SessionEnd` arrives on the pane's capability — an agent a command inside it
+/// started, which left. Through the verb's reading of each payload and the window's delivery, the
+/// end is the pane's line and not the run's, so it clears the pane's waits and the run's wait
+/// stands, with its ten minutes.
+///
+/// MUTATION: drop the owner test from `strong_clear`'s `removes` (`bt-workbench`; the report's
+/// plant 1) and the foreign end takes the run's wait.
+#[test]
+fn a_foreign_agents_end_leaves_the_runs_wait_standing() {
+    let (mut tabs, seat, capability) = a_claude_pane(None);
+    let _ = claude_says(
+        &mut tabs,
+        &capability,
+        "SessionStart",
+        &session_start(SESSION, "startup"),
+    );
+    let _ = claude_says(
+        &mut tabs,
+        &capability,
+        "PermissionRequest",
+        &permission_request(SESSION),
+    );
+    let asking = crate::test_support::attended_state(&tabs[0].sessions[&seat]);
+    assert_ne!(
+        asking,
+        attention::State::Idle,
+        "the fixture's own precondition: the run asks"
+    );
+    let _ = claude_says(
+        &mut tabs,
+        &capability,
+        "SessionEnd",
+        &session_end(NEXT_SESSION, "prompt_input_exit"),
+    );
+    assert_eq!(
+        crate::test_support::attended_state(&tabs[0].sessions[&seat]),
+        asking,
+        "another conversation's end is not the run's: its wait stands"
+    );
+    assert!(
+        deadline_of(&tabs, seat).is_some(),
+        "and so do its ten minutes"
+    );
+}
+
+/// RED (A4; §5 case 22, the window's half) — **a run's end removes its waits**: the person's
+/// `/exit` of the conversation the pane's agent is in ends the run, and the wait it raised goes in
+/// that step, with its deadline — nothing is left for the ten minutes to retire.
+///
+/// MUTATION: drop the `run_ended` call from the registry's `follow_runs` (`bt-workbench`) and the
+/// deadline outlives the run.
+#[test]
+fn the_runs_own_end_takes_its_wait_and_its_deadline() {
+    let (mut tabs, seat, capability) = a_claude_pane(None);
+    let _ = claude_says(
+        &mut tabs,
+        &capability,
+        "SessionStart",
+        &session_start(SESSION, "startup"),
+    );
+    let _ = claude_says(
+        &mut tabs,
+        &capability,
+        "PermissionRequest",
+        &permission_request(SESSION),
+    );
+    assert!(
+        deadline_of(&tabs, seat).is_some(),
+        "the fixture's own precondition: the wait's clock runs"
+    );
+    let _ = claude_says(
+        &mut tabs,
+        &capability,
+        "SessionEnd",
+        &session_end(SESSION, "prompt_input_exit"),
+    );
+    assert_eq!(
+        crate::test_support::attended_state(&tabs[0].sessions[&seat]),
+        attention::State::Idle,
+        "the run's end took its wait"
+    );
+    assert_eq!(deadline_of(&tabs, seat), None, "and its deadline");
+}
+
 /// RED (row 195, review F2) — **a typed agent's record belongs to its command**: heard in the
 /// shell's numbered command, kept while that command goes on even when its mark is retired under
 /// it (an `ED 3` from the agent's own redraw, Clear scrollback, eviction), heard on there — a

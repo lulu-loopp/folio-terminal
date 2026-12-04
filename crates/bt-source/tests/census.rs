@@ -1360,23 +1360,24 @@ fn the_launch_facts_are_launch_facts() {
     }
 }
 
-/// RED (O-4a) — **a pane's attention account is one fact, `ShellSession.attention`,
-/// written by the attention roads that wrote its four parts.**
+/// RED (O-4a; A4) — **a pane's attention account is one fact, `ShellSession.attention`,
+/// and since A4 it holds only the bell's edge, written by the one road that announces it.**
 ///
-/// The ownership contract's M7 (§3.3) nests the ledger, the bell's edge, the
+/// The ownership contract's M7 (§3.3) nested the ledger, the bell's edge, the
 /// credentials' clock and the capability as `ShellSession.attention:
 /// AttentionAccount`. The account is not one of the census's structs: the nest
 /// is the fact (the contract counts "4 rows → 1"), so a write of any part is a
-/// row of `ShellSession.attention`. The three facts that merged into it had
-/// writers that were all already its writers, so its writer set is the one it
-/// had: seven items in the root and `runtime::attention`. Whether a road that
-/// ends the pane has given its place up, `attention_ended`, stays on the leaf;
-/// its writer, `end_leaves_of` in `runtime::panes`, is not one of these.
+/// row of `ShellSession.attention`. A3b moved the capability into the session
+/// registry, and A4 the ledger and its clock (the child's `ChildAttention`, in the
+/// registry's record of the child; the session-identity note's §2.9), so the seven
+/// writers it had are one: `settle_attention`, which keeps `bell_reported`. Whether
+/// a road that ends the pane has given its place up, `attention_ended`, stays on the
+/// leaf; its writer, `end_leaves_of` in `runtime::panes`, is not this one.
 ///
 /// MUTATION: leave `bell_reported` on `ShellSession`, and the first assertion
 /// names it; reset `leaf.attention.bell_reported` in `end_leaves_of` (a new
-/// writer module), or drop `transfer_tab`'s re-point of the ledger, and the
-/// writer set differs.
+/// writer module), or put the ledger back on the account, and the writer set
+/// differs.
 #[test]
 fn the_attention_account_is_one_fact() {
     let census = the_census();
@@ -1406,18 +1407,7 @@ fn the_attention_account_is_one_fact() {
         .filter(|row| row.fact == "ShellSession.attention")
         .map(|row| (row.column.name(), row.function.as_str()))
         .collect();
-    assert_eq!(
-        writers,
-        BTreeSet::from([
-            ("write", "FolioApp::transfer_tab"),
-            ("write", "Runtime::mark_attention_seen"),
-            ("write", "answer_attention_in"),
-            ("write", "deliver_attention"),
-            ("write", "deliver_osc_attention"),
-            ("write", "expire_leaf_attention"),
-            ("write", "settle_attention"),
-        ])
-    );
+    assert_eq!(writers, BTreeSet::from([("write", "settle_attention")]));
 }
 
 /// `ShellLife`'s transitions (O-4b): the only calls that may write `ShellSession.life`.
@@ -1628,14 +1618,15 @@ fn the_drain_reads_no_view_field() {
 /// RED (O-5b, ruling E10; the census half of the ownership contract's pin 1) — **a session ends
 /// without reading its view.**
 ///
-/// The four roads that end a pane's shell — `end_leaves_of` (a close: the attention it held
-/// expired, its shell retired), `expire_leaf_attention` (that expiry, per leaf),
-/// `TabState::retire_all_shells` (a window's teardown) and `take_the_seat` (a successor taking the
-/// pane's seat retires the shell it replaces, 0.4.11 plan row 19) — are the session's turn and
-/// nobody else's: the first three walk the record through the session accessors (`leaves_mut`,
-/// one leaf lent), and `take_the_seat` is handed the sessions' map and takes the replaced leaf
-/// out of it, so the census has no row of any column of any `TermView` fact, nor of the nest
-/// `TerminalPane.view`, whose function is one of them. A road that took the pane to end it
+/// The three roads that end a pane's shell — `end_leaves_of` (a close: the attention it held
+/// expired, its shell retired), `TabState::retire_all_shells` (a window's teardown) and
+/// `take_the_seat` (a successor taking the pane's seat retires the shell it replaces, 0.4.11 plan
+/// row 19) — are the session's turn and nobody else's: the first two walk the record through the
+/// session accessors (`leaves_mut`, one leaf lent), and `take_the_seat` is handed the sessions'
+/// map and takes the replaced leaf out of it, so the census has no row of any column of any
+/// `TermView` fact, nor of the nest `TerminalPane.view`, whose function is one of them. The
+/// expiry itself, `expire_leaf_attention`, is handed the session registry and no pane since A4
+/// (the ledger is the child's), so it can reach neither. A road that took the pane to end it
 /// (`panes_mut`) and read what the view holds would show as such a row. Each road's own rows are
 /// asserted present, so a renamed road cannot pass by matching nothing. The behaviour half — the
 /// view's ending observed from a running pane — is O-6's.
@@ -1644,9 +1635,8 @@ fn the_drain_reads_no_view_field() {
 /// `pane.view.card_skip` beside the retire, and its row is named.
 #[test]
 fn a_session_ends_without_reading_its_view() {
-    const ENDINGS: [&str; 4] = [
+    const ENDINGS: [&str; 3] = [
         "end_leaves_of",
-        "expire_leaf_attention",
         "TabState::retire_all_shells",
         "take_the_seat",
     ];

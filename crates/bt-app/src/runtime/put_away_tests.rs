@@ -1521,12 +1521,15 @@ fn a_credential_that_runs_out_while_away_changes_the_icon_on_that_turn() {
         let at = pane
             .attention_site()
             .expect("a ringing tab's pane shows its child");
-        let leaf = &mut pane.session;
-        leaf.attention.clock.arm(&slot, armed);
-        let _ = leaf.attention.ledger.apply(
+        // Through the registry's door, as a hook's line goes: the child's clock is armed beside
+        // its ledger (A4).
+        let _ = runtime.app.session_registry.attend(
             at,
             reach,
-            bt_workbench::attention::Event::StrongWait(slot),
+            bt_workbench::attention::Event::StrongWait {
+                owner: bt_workbench::attention::WaitOwner::Pane,
+                slot,
+            },
             places,
             armed,
         );
@@ -1551,7 +1554,10 @@ fn a_credential_that_runs_out_while_away_changes_the_icon_on_that_turn() {
     }
     let before = turn_and_tell(&mut run, id, due - std::time::Duration::from_millis(1));
     assert!(
-        run.window().tabs[1].fleet_awaiting(),
+        {
+            let runtime = run.application.folio.runtime(id).expect("the window");
+            runtime.window.tabs[1].fleet_awaiting(&runtime.app.session_registry)
+        },
         "the fixture's own precondition: the background tab holds a place"
     );
     assert_eq!(

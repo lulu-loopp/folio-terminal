@@ -1162,7 +1162,7 @@ pub(crate) fn hook_line(
     session: Option<attention_map::SessionStep>,
 ) -> bt_workbench::session::HookLine {
     use bt_workbench::session::LineSays;
-    let named = message
+    let named: Option<bt_workbench::session::NamedSession> = message
         .resume
         .as_ref()
         .filter(|heard| heard.is_well_formed())
@@ -1172,6 +1172,14 @@ pub(crate) fn hook_line(
             home: heard.home.clone(),
             launch: heard.launch.as_ref().map(registry_launch),
         });
+    // **The conversation the line names, whatever it says** (A4; the note's §2.9): a run's wait is
+    // its own only when the line naming one names one of the run's, so a foreign agent's end
+    // cannot reach it — whether that end said how it ended or not.
+    let conversation = match (&message.ended, &named) {
+        (Some(ended), _) => Some(ended.id.clone()),
+        (None, Some(named)) => Some(named.id.clone()),
+        (None, None) => None,
+    };
     let says = if vendor(&message.family).is_none() {
         LineSays::Other
     } else {
@@ -1198,6 +1206,7 @@ pub(crate) fn hook_line(
         sent: message
             .sent
             .map(bt_workbench::session::SendStamp::from_ticks),
+        conversation,
     }
 }
 

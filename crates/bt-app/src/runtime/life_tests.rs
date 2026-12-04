@@ -1232,6 +1232,7 @@ fn a_child_dead_at_its_landing_replays_no_start_it_parked() {
     let active = runtime.window.active_tab;
     crate::deliver_attention(
         &mut runtime.window.tabs,
+        &mut runtime.app.session_registry,
         active,
         test_support::on_a_screen(false),
         test_support::BOTH_NOTIFICATION_ROWS_ON,
@@ -2104,14 +2105,15 @@ fn a_record_changed_while_the_panes_frames_are_spent_is_still_saved() {
         assert!(names(&runtime, A), "{name}: the saved session holds A");
         let later = start + Duration::from_secs(5);
         let active = runtime.window.active_tab;
-        let ledger = &mut runtime.window.tabs[active]
-            .sessions
-            .get_mut(&seat)
-            .expect("the pane")
-            .session
-            .attention
-            .ledger;
-        while ledger.admits_a_frame(later) {}
+        let at = runtime.window.tabs[active].sessions[&seat]
+            .attention_site()
+            .expect("the pane shows its child");
+        let attention = runtime
+            .app
+            .session_registry
+            .child_attention_at_mut(at)
+            .expect("the child's attention");
+        while attention.spend_a_frame(later) {}
         let due = runtime.app.session_store.deadline();
         say(&mut runtime, &ending, later);
         assert_ne!(

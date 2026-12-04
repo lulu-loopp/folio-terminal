@@ -2436,7 +2436,7 @@ impl<B: Backend> Runtime<'_, B> {
             // strip's next tick while the pass stood behind those gates
             // (T-WINDOW-THREAD-UNDER-LOAD), when a due credential refused by them was an instant
             // the loop would otherwise have spun on until they opened.
-            attention_ledger_deadline(&self.window.tabs),
+            attention_ledger_deadline(&self.window.tabs, &self.app.session_registry),
             // The tip's 380ms while one is settling, and the fade's own frames
             // until it lands. A window with no tip under the pointer reports
             // nothing and costs no wake-ups at all.
@@ -3583,10 +3583,16 @@ pub(crate) fn sample_window_place(
 ///
 /// `None` for a window with nothing standing, which is every window almost always — so an idle
 /// Folio asks for no frames at all because of this.
-pub(crate) fn attention_ledger_deadline(tabs: &[TabState]) -> Option<Instant> {
+///
+/// The deadlines are the ledgers', and a ledger is the child's record in the session registry
+/// (A4): each pane asks it for the child it shows.
+pub(crate) fn attention_ledger_deadline(
+    tabs: &[TabState],
+    registry: &crate::SessionRegistry,
+) -> Option<Instant> {
     tabs.iter()
-        .flat_map(|tab| tab.leaves())
-        .filter_map(|(_, leaf): (&SeatId, &ShellSession)| leaf.attention.clock.deadline())
+        .flat_map(|tab| tab.sessions.values())
+        .filter_map(|pane| pane.child_attention(registry)?.next_expiry())
         .min()
 }
 

@@ -684,22 +684,25 @@ fn one_turn_reaching(
     next: &mut attention::Places,
 ) -> Vec<AttentionDelivery> {
     let mut raised = Vec::new();
-    settle_attention(
-        tabs,
-        active,
-        notify::WindowPlace {
-            hidden,
-            ..on_a_screen(focused)
-        },
-        attention::NotificationSwitches {
-            turn_end: turn_end_enabled,
-            desktop_messages: true,
-        },
-        next,
-        Instant::now(),
-        None,
-        &mut raised,
-    );
+    crate::test_support::with_attended(|registry| {
+        settle_attention(
+            tabs,
+            registry,
+            active,
+            notify::WindowPlace {
+                hidden,
+                ..on_a_screen(focused)
+            },
+            attention::NotificationSwitches {
+                turn_end: turn_end_enabled,
+                desktop_messages: true,
+            },
+            next,
+            Instant::now(),
+            None,
+            &mut raised,
+        )
+    });
     raised
 }
 
@@ -815,16 +818,19 @@ fn the_attention_trace_writes_one_line_per_decision_and_none_otherwise() {
             .collect()
     };
     let turn = |tabs: &mut [TabState], active: usize, next: &mut attention::Places| {
-        settle_attention(
-            tabs,
-            active,
-            on_a_screen(true),
-            BOTH_NOTIFICATION_ROWS_ON,
-            next,
-            Instant::now(),
-            Some(&trace),
-            &mut Vec::new(),
-        );
+        crate::test_support::with_attended(|registry| {
+            settle_attention(
+                tabs,
+                registry,
+                active,
+                on_a_screen(true),
+                BOTH_NOTIFICATION_ROWS_ON,
+                next,
+                Instant::now(),
+                Some(&trace),
+                &mut Vec::new(),
+            )
+        });
     };
 
     let mut tabs = vec![ringing_tab(1, 1), ringing_tab(2, 2)];

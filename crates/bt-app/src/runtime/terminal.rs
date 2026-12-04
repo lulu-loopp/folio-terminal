@@ -1203,6 +1203,7 @@ impl<B: Backend> Runtime<'_, B> {
             // rather than on the animation tick.
             deliver_osc_attention(
                 tab,
+                &mut self.app.session_registry,
                 index == active_tab,
                 place,
                 switches,

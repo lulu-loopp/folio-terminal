@@ -952,6 +952,45 @@ does not prove an old path is gone, so the A3b brief lists the deleted items.
     restore through `Registry::restore`, tombstones and reminting (§2.5) —
     stays A3d's: until then a pane restored from a file is `New`, as §2.7
     has a pane read without an id.
+48. Decided by A4: the child's attention is one value, `ChildAttention` (its
+    ledger and its `WaitClock`), held in the child's record in the registry: a
+    commit starts a fresh one, and a superseded child's goes with it.
+    `AttentionAccount` keeps only `bell_reported`. Every event goes in through
+    one door, `Registry::attend`, which mirrors the clock (a wait arms its
+    owner's deadline, a clear forgets its owner's, `LeafGone` forgets all) and
+    refuses a `Run(e)` wait when `e` is not the child's open run — a wait cannot
+    outlive the run that owns it. `WaitClock` became crate-private; `bt-app`
+    reads `ChildAttention::{held_ledger, next_expiry}` through
+    `Registry::child_attention_at`. Its methods have names of their own, none
+    the ledger's, so no call to one is ambiguous.
+49. Decided by A4: a line's owner is decided where the registry places it
+    (`HeardLine::owner`): `Run(epoch)` for a line placed in a run — the open one,
+    or an ended one whose span its stamp falls in — unless the line names a
+    conversation that is not the run's own (a foreign agent's end), which is the
+    pane's; every other line is `Pane`, including a line in a scope with no open
+    run. So a `Pane` wait raised before a run opens is not cleared by that run's
+    end: it goes with an answer, its ten minutes, the child's end or the pane's.
+50. Decided by A4: a run's end removes its waits inside the registry, in the
+    step that ends it; the lines it writes wait in `Registry::take_attention_lines`
+    and are written at the head of `deliver_attention` and of `settle_attention`.
+    A clear's `ClearScope::All` is all of its owner's; an answer answers every
+    owner; the per-pane bound evicts across owners (it bounds the pane, not a
+    run). Trace lines carry no `owner=`: the `reason=` of a clear says why.
+51. Decided by A4, on §2.9's "the incarnation's end removes all": a child's exit
+    first ends its runs (their waits go with `reason=run-end`) and then removes
+    every strong wait left, the pane's included, with the new
+    `reason=child-end`, and every deadline; the weak lane stays the pane's. The
+    attention plan's trace vocabulary gains `run-end` and `child-end`.
+52. Decided by A4: the trace names the child as `session=<32 hex>
+    incarnation=<n>`; the process writes `boot=<id>` once, after the registry is
+    made and before any other line. The toast-open line adds the child's site
+    beside its seat (`session=- incarnation=-` for a pane that shows none);
+    `claim` and the jump line keep `tab=` (and `seat=`), since they are about the
+    view. `bt-workbench` drops its `bt-layout` edge and is layer 0.
+53. Decided by A4: the cross-window surrender (`transfer_tab`) and
+    `expire_leaf_attention` (from `end_leaves_of`, before the session ends) go
+    through the registry; `Places` stays the window's. The WebView2 generations
+    (§3.6) are listed in the A4 report and left unchanged.
 
 ## 8. Architecture impact
 

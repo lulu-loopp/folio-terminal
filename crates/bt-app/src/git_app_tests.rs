@@ -126,11 +126,15 @@ fn a_seed_is_read_from_the_first_terminal_in_the_tree() {
 }
 
 fn ledger_strong_wait(kind: attention::WaitKind) -> attention::Event {
-    attention::Event::StrongWait(attention::WaitSlot::Level(kind))
+    attention::Event::StrongWait {
+        owner: attention::WaitOwner::Pane,
+        slot: attention::WaitSlot::Level(kind),
+    }
 }
 
 fn ledger_clear_all(reason: attention::ClearReason) -> attention::Event {
     attention::Event::StrongClear {
+        owner: attention::WaitOwner::Pane,
         selector: attention::ClearSelector::All,
         class: attention::ClearClass::Boundary,
         reason,
@@ -241,7 +245,10 @@ fn the_look_that_spends_a_latch_is_the_runtimes_own_call() {
         claim_after_a_look(latched(), true, true),
         StatusClaim::Silent
     );
-    assert_eq!(tabs[0].fleet_claim_for(true), StatusClaim::Silent);
+    assert_eq!(
+        crate::test_support::with_attended(|registry| tabs[0].fleet_claim_for(registry, true)),
+        StatusClaim::Silent
+    );
 }
 
 /// PIN (v2 ④) — **a ref verb git refused is one card carrying git's own

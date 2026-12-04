@@ -64,9 +64,10 @@ fn the_attention_queue_serves_the_oldest_then_walks_on_and_wraps() {
 /// own functions — a real message naming a real pane's capability, looked up in the shipped
 /// Claude Code rows — and reads the answer the loop reads, `attention_ledger_deadline`.
 ///
-/// MUTATION: drop the `arm` arm in `deliver_attention` and the first assertion goes red; drop the
-/// `forget` arm and the second does; take the `due` loop out of `settle_attention` and the last
-/// pair does.
+/// MUTATION: drop the `arm` arm in `ChildAttention::take_event` (`bt-workbench`; since A4 the
+/// clock is the child's, beside its ledger, and the window's roads reach it through the registry)
+/// and the first assertion goes red; drop the `forget` arm and the second does; take the
+/// `expired_waits` loop out of `settle_attention` and the last pair does.
 #[test]
 fn a_waits_ten_minutes_are_armed_on_arrival_forgotten_on_its_clear_and_spent_when_they_run_out() {
     use attention::expiry::WAIT_TTL;
@@ -110,27 +111,33 @@ fn a_waits_ten_minutes_are_armed_on_arrival_forgotten_on_its_clear_and_spent_whe
         );
     };
     let settle = |tabs: &mut [TabState], places: &mut attention::Places, now: Instant| {
-        settle_attention(
-            tabs,
-            1,
-            on_a_screen(false),
-            BOTH_NOTIFICATION_ROWS_ON,
-            places,
-            now,
-            None,
-            &mut Vec::new(),
-        );
+        crate::test_support::with_attended(|registry| {
+            settle_attention(
+                tabs,
+                registry,
+                1,
+                on_a_screen(false),
+                BOTH_NOTIFICATION_ROWS_ON,
+                places,
+                now,
+                None,
+                &mut Vec::new(),
+            )
+        });
+    };
+    let deadline = |tabs: &[TabState]| {
+        crate::test_support::with_attended(|registry| attention_ledger_deadline(tabs, registry))
     };
 
     deliver(&mut tabs, &mut places, "PermissionRequest");
     assert_eq!(
-        attention_ledger_deadline(&tabs),
+        deadline(&tabs),
         Some(start + WAIT_TTL),
         "a wait that arrives starts its ten minutes"
     );
     deliver(&mut tabs, &mut places, "Stop");
     assert_eq!(
-        attention_ledger_deadline(&tabs),
+        deadline(&tabs),
         None,
         "the clear that ends it takes its clock with it"
     );
@@ -142,18 +149,18 @@ fn a_waits_ten_minutes_are_armed_on_arrival_forgotten_on_its_clear_and_spent_whe
         start + WAIT_TTL - Duration::from_secs(1),
     );
     assert_ne!(
-        tabs[0].sessions[&seat].session.attention.ledger.state(),
+        crate::test_support::attended_state(&tabs[0].sessions[&seat]),
         attention::State::Idle,
         "a second before the ten minutes are up, the pane is still asking"
     );
     settle(&mut tabs, &mut places, start + WAIT_TTL);
     assert_eq!(
-        attention_ledger_deadline(&tabs),
+        deadline(&tabs),
         None,
         "a clock that ran out is spent, not repeated"
     );
     assert_eq!(
-        tabs[0].sessions[&seat].session.attention.ledger.state(),
+        crate::test_support::attended_state(&tabs[0].sessions[&seat]),
         attention::State::Idle,
         "and the wait it stood for is over"
     );
@@ -185,9 +192,9 @@ fn a_window_of_two_asking_panes() -> (Vec<TabState>, attention::Places) {
     let mut places = attention::Places::default();
     one_turn(&mut tabs, 0, false, &mut places);
     for tab in &tabs {
-        for (seat, leaf) in tab.leaves() {
+        for (seat, pane) in &tab.sessions {
             assert_ne!(
-                leaf.attention.ledger.state(),
+                crate::test_support::attended_state(pane),
                 attention::State::Idle,
                 "the fixture's own precondition: {seat:?} holds a request"
             );
@@ -293,7 +300,7 @@ fn every_road_that_ends_a_pane_emits_leaf_gone_once() {
         "(iii) the tab in flight is not ending"
     );
     assert_ne!(
-        tabs[1].sessions[&moved].session.attention.ledger.state(),
+        crate::test_support::attended_state(&tabs[1].sessions[&moved]),
         attention::State::Idle,
         "(iii) and still holds its request"
     );
@@ -433,7 +440,7 @@ fn the_pane_is_painted(tabs: &mut [TabState], seat: SeatId) {
 
 /// The dot tab 0 wears while it is not the tab on screen.
 fn background_dot(tabs: &[TabState]) -> StatusClaim {
-    tabs[0].fleet_claim_for(false)
+    crate::test_support::with_attended(|registry| tabs[0].fleet_claim_for(registry, false))
 }
 
 /// RED (row 75) — **a resumed agent's pane wears no dot for what it draws, and wears one for a
