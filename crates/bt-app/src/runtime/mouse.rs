@@ -1,13 +1,11 @@
 //! `mouse` — moved out of `main.rs`'s `impl Runtime` blocks by
 //! `scripts/dev/bt-app-move-topic.py`. Bodies unchanged.
 
-use crate::PtyTarget;
 use crate::TerminalPane;
 use crate::runtime::files::{files_row_activation, press_files_node};
 use crate::runtime::panes::risen_frame;
 use crate::runtime::preview::crumb_segments;
 use crate::runtime::preview::{image_finger_pan, image_zoom_notch};
-use crate::runtime::terminal::write_pty_input;
 use crate::window_seam::prelude::*;
 use crate::{
     ApplicationChange, BrokerAim, DividerDrag, DividerGrip, Drag, DragBroker, DragCarry, DragGuard,
@@ -1575,11 +1573,13 @@ impl<B: Backend> Runtime<'_, B> {
         }
         self.pending_keyboard_at = Some(Instant::now());
         let active = self.window.active_tab;
-        let pty = self.window.tabs[active].sessions.get(&seat).map_or(
-            PtyTarget::Nowhere,
-            |TerminalPane { session: leaf, .. }| leaf.person_input_target(),
-        );
-        write_pty_input(pty, bytes, context)
+        // No pane, nowhere for the bytes to go: nothing is written, as before.
+        self.window.tabs[active]
+            .sessions
+            .get(&seat)
+            .map_or(Ok(()), |TerminalPane { session: leaf, .. }| {
+                leaf.write_person_input(bytes, context)
+            })
     }
 
     pub(crate) fn pointer_moved(&mut self, position: PhysicalPosition<f64>) -> Result<()> {
@@ -7085,12 +7085,9 @@ impl<B: Backend> Runtime<'_, B> {
         // has no business arriving, written as a `flatten` rather than an
         // `expect` because "nothing was typed into" is a real outcome and a
         // panic is not.
-        write_pty_input(
-            self.focused()
-                .map_or(PtyTarget::Nowhere, |leaf| leaf.person_input_target()),
-            bytes,
-            context,
-        )?;
+        if let Some(leaf) = self.focused() {
+            leaf.write_person_input(bytes, context)?;
+        }
         if view_changed {
             self.publish_frame(FrameTrigger {
                 occurred_at: self.pending_keyboard_at.unwrap_or_else(Instant::now),

@@ -3782,7 +3782,7 @@ impl<B: Backend> Runtime<'_, B> {
                 // pane's shell is owed in its place now, with the could-not-resume line — the
                 // effect its not-started child's commit left, taken once.
                 let not_started = committed
-                    .filter(|_| leaf.shell_life().pty().is_none())
+                    .filter(|_| !leaf.has_shell())
                     .and_then(|incarnation| registry.take_effect(identity, incarnation));
                 match not_started {
                     Some(bt_workbench::session::ChildEnd::HandBack {
@@ -3799,10 +3799,10 @@ impl<B: Backend> Runtime<'_, B> {
                 }
                 // A shell still being born is a shell this tab is about to have: the tab has not
                 // ended while one of its panes is in birth.
-                if leaf.shell_life().holds_its_tab() {
+                if leaf.life_holds_its_tab() {
                     any_live = true;
                 }
-                let seen = leaf.shell_life().exit_age();
+                let seen = leaf.shell_exit_age();
                 let probe = leaf.probe_exit()?;
                 if probe == crate::session_domain::ExitProbe::NoShell {
                     continue;
@@ -3841,10 +3841,8 @@ impl<B: Backend> Runtime<'_, B> {
                     }
                     crate::session_domain::ExitProbe::Exited { code } => {
                         let elapsed = seen.unwrap_or_else(|| {
-                            leaf.shell_life()
-                                .pty()
+                            leaf.shell_age_at(now)
                                 .expect("the probe found a pseudoconsole")
-                                .age_at(now)
                         });
                         // **The registry hears the exit of the child this pane shows** (the note's
                         // §2.3): its credentials are refused from here on, and what its end asks
@@ -3855,10 +3853,7 @@ impl<B: Backend> Runtime<'_, B> {
                             registry.child_exited(identity, incarnation, exit_cause(code));
                         }
                         let program = leaf.launch_facts().program.clone();
-                        let had_output = leaf
-                            .shell_life()
-                            .pty()
-                            .is_some_and(|pty| pty.output_bytes_received() != 0);
+                        let had_output = leaf.shell_had_output();
                         // **A shell the system ended is not an edit** (B-ENDSESSION ruling 2,
                         // from the first such exit rather than from the question; plan row 191):
                         // the system ends the panes' shells before it asks the window, so this
@@ -3866,11 +3861,7 @@ impl<B: Backend> Runtime<'_, B> {
                         // no pane closes, no tab goes into Recent, nothing is recorded, and the
                         // layout the question then writes is the one the reader left.
                         if ended_by_the_system(code) {
-                            if !leaf
-                                .shell_life()
-                                .pty()
-                                .is_some_and(PtySession::output_is_drained)
-                            {
+                            if !leaf.shell_output_is_drained() {
                                 leaf.shell_exit_draining(elapsed);
                                 any_live = true;
                                 continue;
@@ -3928,18 +3919,12 @@ impl<B: Backend> Runtime<'_, B> {
                         if let Some(birth_death) = birth_death_disposition(
                             elapsed,
                             had_output,
-                            leaf.shell_life()
-                                .pty()
-                                .is_some_and(PtySession::has_birth_fallback),
+                            leaf.shell_has_birth_fallback(),
                         ) {
                             // The reader closes the ring only after it has handed over the last
                             // byte. Wait for that fact and for this turn's drain before deciding
                             // that a birth death was silent or appending its face after output.
-                            if !leaf
-                                .shell_life()
-                                .pty()
-                                .is_some_and(PtySession::output_is_drained)
-                            {
+                            if !leaf.shell_output_is_drained() {
                                 leaf.shell_exit_draining(elapsed);
                                 any_live = true;
                                 continue;
@@ -3959,7 +3944,7 @@ impl<B: Backend> Runtime<'_, B> {
                             // **The last resort is a new child of this session** (the note's §2.4):
                             // reserved first, so it is told its own capability and never the dead
                             // child's. A session that may not have one now keeps its face.
-                            let wake = leaf.leaf_wake().as_ref().map(|wake| wake.output());
+                            let wake = leaf.wake_for_a_new_child();
                             let reserved =
                                 fallback.filter(|_| wake.is_some()).and_then(|fallback| {
                                     reserve_fallback(
@@ -5959,16 +5944,14 @@ mod birth_death_tests {
         // retired by it. Read through `bt_source`, as the reaper's other wiring pins are.
         let reap = test_support::squeezed_body("Runtime", "reap_exited_tabs");
         let decided = reap
-            .find(
-                "birth_death_disposition(elapsed,had_output,leaf.shell_life().pty().is_some_and(PtySession::has_birth_fallback),)",
-            )
+            .find("birth_death_disposition(elapsed,had_output,leaf.shell_has_birth_fallback(),)")
             .expect("the reaper asks the birth-death rule of every exited shell");
         let spared = reap
             .find("any_live=true;continue;}ifindex==active{active_exited_panes.push(*seat);")
             .expect("a birth death leaves the pane live and skips the retirement road");
         assert!(decided < spared, "{reap}");
         assert!(
-            reap.contains("ifleaf.shell_life().holds_its_tab(){any_live=true;}"),
+            reap.contains("ifleaf.life_holds_its_tab(){any_live=true;}"),
             "a pane whose fallback is being born, or which was kept, keeps its tab: {reap}"
         );
         assert!(!tab_has_ended(true, true) && tab_has_ended(true, false));

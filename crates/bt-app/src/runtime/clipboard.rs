@@ -5,7 +5,7 @@ use crate::PtyTarget;
 use crate::TermViewPorts;
 use crate::clipboard_lane::{
     Answered, Ask, ClipboardId, ClipboardRequest, ClipboardTerminal, Declined, Held, OwedCopy,
-    OwedPaste, PASTES_OWED, PasteHold, PasteInto, Reply,
+    OwedPaste, PASTES_OWED, PasteInto, Reply,
 };
 use crate::lane::{self, Terminal};
 use crate::runtime::keyboard::ime_owner;
@@ -528,7 +528,7 @@ impl<B: Backend> Runtime<'_, B> {
     /// **The clipboard is asked on its own lane** (`clipboard_lane`), and its
     /// answer lands on a later turn, where the gesture was made: the pane is named
     /// now, by tab, seat and incarnation (review X-1), and the person's input to
-    /// it waits behind the paste until the answer is spent ([`PasteHold`]).
+    /// it waits behind the paste until the answer is spent ([`crate::clipboard_lane::PasteHold`]).
     pub(in crate::runtime) fn paste_from_clipboard_into(&mut self, seat: SeatId) -> Result<()> {
         if self.a_surface_above_the_clipboard_rung_holds_the_keyboard() {
             return Ok(());
@@ -552,7 +552,7 @@ impl<B: Backend> Runtime<'_, B> {
     /// What the window owes is settled first ([`Self::settle_clipboard`]). A paste still owed is
     /// never replaced by a later one: this one queues behind it — both read the clipboard, in
     /// order — and a terminal's pane holds this paste's place behind whatever it already holds
-    /// ([`PasteHold`]), so `Ctrl+V`, `k`, `Ctrl+V` reaches the shell as the first paste, `k`, the
+    /// ([`crate::clipboard_lane::PasteHold`]), so `Ctrl+V`, `k`, `Ctrl+V` reaches the shell as the first paste, `k`, the
     /// second. A window owes at most [`PASTES_OWED`]; a paste past that desk, or one the lane
     /// refuses at its door, is said once in the log and, for a terminal, once on screen.
     ///
@@ -710,7 +710,7 @@ impl<B: Backend> Runtime<'_, B> {
             .flat_map(|tab| {
                 tab.sessions
                     .iter()
-                    .filter(|(_, TerminalPane { session: leaf, .. })| leaf.paste_hold().is_some())
+                    .filter(|(_, TerminalPane { session: leaf, .. })| leaf.holds_a_paste())
                     .map(move |(seat, pane)| PasteTarget {
                         tab: tab.id,
                         seat: *seat,
@@ -736,9 +736,7 @@ impl<B: Backend> Runtime<'_, B> {
         let mut held = Vec::new();
         for tab in &self.window.tabs {
             for TerminalPane { session: leaf, .. } in tab.sessions.values() {
-                if let Some(hold) = &leaf.paste_hold() {
-                    held.extend(hold.pastes());
-                }
+                held.extend(leaf.paste_places_held());
             }
         }
         held
@@ -767,8 +765,7 @@ impl<B: Backend> Runtime<'_, B> {
         let over = match into {
             PasteInto::Terminal(target) => self
                 .paste_leaf_mut(target)
-                .and_then(|leaf| leaf.paste_hold().as_ref())
-                .is_some_and(PasteHold::over_the_cap),
+                .is_some_and(|leaf| leaf.paste_hold_over_the_cap()),
             PasteInto::Field(_) | PasteInto::Preview(_) => false,
         };
         over.then_some(Withdrawn::HeldOverTheCap)
@@ -795,11 +792,8 @@ impl<B: Backend> Runtime<'_, B> {
             };
             match front {
                 Held::Typed(bytes) => {
-                    let written = offer_pty_input(
-                        leaf.input_target(),
-                        &bytes,
-                        "release the input held behind a paste to PTY",
-                    );
+                    let written =
+                        leaf.offer_input(&bytes, "release the input held behind a paste to PTY");
                     leaf.restore_paste_hold(hold);
                     written?;
                 }
@@ -1171,9 +1165,7 @@ impl<B: Backend> Runtime<'_, B> {
         // **Behind a paste this pane is still owed**, as every input of the person's is: the
         // paste the clipboard lane answers takes the hold off before it writes, so only what was
         // offered after it — a drop, a picture's path — waits here (`clipboard_lane`).
-        let landed = session.paste(projection, body, |target, bytes| {
-            offer_pty_input(target, bytes, context)
-        })?;
+        let landed = session.paste(projection, body, context)?;
         // A paste is one gesture landing in one named pane, so it answers whatever that pane was
         // asking — and it is the pane the clipboard went into, not the one holding the keyboard
         // (`attention` plan §10.3.2 row 3).

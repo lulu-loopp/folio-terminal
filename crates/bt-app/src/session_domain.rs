@@ -7,7 +7,9 @@
 //! The fields are private to this module, so the compiler holds the rule the ownership census
 //! measures (`bt-source`'s `the_session_facade_is_the_only_writer_of_its_mechanics`): no caller
 //! outside writes, or lends mutably, any of them. Reads go through named accessors, and every
-//! write is a named operation here. The façade runs on the window thread, where its callers
+//! write is a named operation here. A part that writes through a shared reference — the
+//! pseudoconsole, a birth's typed bytes, the paste hold, an input target, the wake — is not lent
+//! even for reading: the product asks an observation of it or an operation on it. The façade runs on the window thread, where its callers
 //! are (the window-thread adapter is the window's roads calling it); it has no admission queue
 //! for typed input (C2's, with `pane_send` in 0.5.1), it holds no view binding (the seat, the
 //! tab and the window stay [`TabState::sessions`]'s and [`TerminalPane::view`]'s), and it adds
@@ -229,18 +231,18 @@ impl ShellSession {
     /// **A paste into this pane** ([`runtime::paste_body`]): spelled for the shell's
     /// paste mode, the view's selection settled, and the bytes offered behind the paste this
     /// pane is still owed, or where [`Self::input_target`] says.
-    pub(crate) fn paste<T>(
+    pub(crate) fn paste(
         &mut self,
         projection: &mut ViewportProjection,
         body: PasteBody<'_>,
-        write: impl FnOnce(PtyTarget<'_>, &[u8]) -> Result<T>,
-    ) -> Result<T> {
+        what: &'static str,
+    ) -> Result<PtyInput> {
         let target = match &self.paste_hold {
             Some(hold) => PtyTarget::BehindAPaste(hold),
             None => PtyTarget::of(self.life.pty(), self.life.birth()),
         };
         runtime::paste_body(&mut self.session, projection, body, |bytes| {
-            write(target, bytes)
+            runtime::offer_pty_input(target, bytes, what)
         })
     }
 }
@@ -254,7 +256,10 @@ impl ShellSession {
         &self.session
     }
 
-    /// The shell's life — its phase and, inside it, the pseudoconsole — for reading.
+    /// The shell's life — its phase and, inside it, the pseudoconsole — for a test to read. Not
+    /// lent to the product: `PtySession` writes, resizes and drains through `&self`, so a shared
+    /// reference to it is a write; the product asks [`Self::has_shell`] and its neighbours.
+    #[cfg(test)]
     pub(crate) fn shell_life(&self) -> &ShellLife {
         &self.life
     }
@@ -296,7 +301,9 @@ impl ShellSession {
         &self.turn_account
     }
 
-    /// The window this shell nudges when it has spoken.
+    /// The window this shell nudges when it has spoken, for a test to read (the product rebinds
+    /// it through [`Self::rebind_wake`]: `LeafWake::rebind` writes through `&self`).
+    #[cfg(test)]
     pub(crate) fn leaf_wake(&self) -> &Option<Arc<LeafWake>> {
         &self.wake
     }
@@ -314,11 +321,6 @@ impl ShellSession {
     /// The multi-line paste waiting for the card's answer, if this pane is the one asked about.
     pub(crate) fn pending_paste(&self) -> &Option<PendingPaste> {
         &self.pending_paste
-    }
-
-    /// The person's input held behind a paste this pane is owed.
-    pub(crate) fn paste_hold(&self) -> &Option<clipboard_lane::PasteHold> {
-        &self.paste_hold
     }
 
     /// The cadence of this shell's foreground-program reads.
@@ -632,16 +634,18 @@ impl ShellSession {
 }
 
 impl ShellSession {
-    /// Where bytes offered to this pane go — see [`PtyTarget`].
-    pub(crate) fn input_target(&self) -> PtyTarget<'_> {
+    /// Where bytes offered to this pane go — see [`PtyTarget`]. The façade's own: a target writes
+    /// through `&self`, so it is spent here ([`Self::offer_input`]) and never handed out.
+    fn input_target(&self) -> PtyTarget<'_> {
         PtyTarget::of(self.life.pty(), self.life.birth())
     }
 
     /// **Where the person's input to this pane goes** — keys, input-method commits, mouse
     /// reports, a pasted or dropped path: behind the paste this pane is owed while one is
     /// ([`Self::paste_hold`]), else where [`Self::input_target`] says. A program's own replies
-    /// and the window's repairs are not the person's, and never wait behind a paste.
-    pub(crate) fn person_input_target(&self) -> PtyTarget<'_> {
+    /// and the window's repairs are not the person's, and never wait behind a paste. Spent here
+    /// ([`Self::write_person_input`]) and never handed out.
+    fn person_input_target(&self) -> PtyTarget<'_> {
         match &self.paste_hold {
             Some(hold) => PtyTarget::BehindAPaste(hold),
             None => self.input_target(),
@@ -1972,6 +1976,186 @@ impl ShellSession {
 /// **A test's hold on the session's facts** (A15): fixtures set a state up and tests reach into
 /// the terminal model the way a scripted child would. Test builds only, so no road of the product
 /// can write past the façade with them.
+/// **A pane's birth, read and never written** (A15 fix round): its seed, its probe input and what
+/// it waits for. `PaneBirth` holds typed bytes through `&self`, so it is not lent; this is.
+#[derive(Clone, Copy)]
+pub(crate) struct BirthReading<'a> {
+    birth: &'a PaneBirth,
+}
+
+impl<'a> BirthReading<'a> {
+    /// The seed the pane is born from.
+    pub(crate) fn birth_seed(self) -> &'a LeafSeed {
+        &self.birth.seed
+    }
+
+    /// The bytes a `BT_PROBE_INPUT` pane is given, if it is one.
+    pub(crate) fn birth_probe_input(self) -> &'a Option<Vec<u8>> {
+        &self.birth.probe_input
+    }
+
+    /// What the birth waits for.
+    pub(crate) fn birth_wait(self) -> &'a BirthWait {
+        &self.birth.waiting
+    }
+}
+
+/// **The façade's interior-mutable parts, spent only here** (A15 fix round). `PtySession` writes,
+/// resizes, clears and drains through `&self`; `PaneBirth` and `PasteHold` hold bytes through
+/// `&self`; `LeafWake` rebinds through `&self`. So none of them is lent, not even shared: the
+/// product reads them through the observations below and acts on them through the operations
+/// below, each the façade's, in the order and with the admission the runtime's own calls had.
+impl ShellSession {
+    /// Whether a shell is running behind this pane (its pseudoconsole is open).
+    pub(crate) fn has_shell(&self) -> bool {
+        self.life.pty().is_some()
+    }
+
+    /// **This pane's birth, for reading** ([`BirthReading`]), while it is in one.
+    pub(crate) fn birth_reading(&self) -> Option<BirthReading<'_>> {
+        self.life.birth().map(|birth| BirthReading { birth })
+    }
+
+    /// **What was typed into this pane's birth, handed to `born`** — the pane or successor made
+    /// again from it — ahead of anything typed after ([`runtime::deliver_held_input`]).
+    pub(crate) fn hand_birth_input_to(
+        &self,
+        born: &ShellSession,
+        note: impl FnMut(&str),
+    ) -> Result<()> {
+        match self.life.birth() {
+            Some(birth) => runtime::deliver_held_input(birth, born.input_target(), note),
+            None => Ok(()),
+        }
+    }
+
+    /// Whether this pane is in birth: its shell is being decided or started.
+    pub(crate) fn in_birth(&self) -> bool {
+        self.life.birth().is_some()
+    }
+
+    /// Which pseudoconsole the running shell is on ([`PtySession::conpty_kind`]); a pane with no
+    /// shell is on none.
+    pub(crate) fn shell_conpty_kind(&self) -> bt_pty::ConPtyKind {
+        self.life
+            .pty()
+            .map_or(bt_pty::ConPtyKind::NotConPty, PtySession::conpty_kind)
+    }
+
+    /// Where the running shell's pseudoconsole came from ([`PtySession::conpty_source`]), said.
+    pub(crate) fn shell_conpty_source(&self) -> Option<String> {
+        self.life.pty().map(|pty| pty.conpty_source().to_string())
+    }
+
+    /// Whether a silent birth death's last-resort shell has answered: its landing is due.
+    pub(crate) fn birth_death_fallback_answered(&self) -> bool {
+        self.life
+            .falling_back()
+            .is_some_and(|pending| pending.landing.shell.answered())
+    }
+
+    /// The running shell's age at `now` ([`PtySession::age_at`]), if a shell is running.
+    pub(crate) fn shell_age_at(&self, now: Instant) -> Option<Duration> {
+        self.life.pty().map(|pty| pty.age_at(now))
+    }
+
+    /// Whether the running shell has said anything at all.
+    pub(crate) fn shell_had_output(&self) -> bool {
+        self.life
+            .pty()
+            .is_some_and(|pty| pty.output_bytes_received() != 0)
+    }
+
+    /// Whether everything the running shell said has been read ([`PtySession::output_is_drained`]).
+    pub(crate) fn shell_output_is_drained(&self) -> bool {
+        self.life.pty().is_some_and(PtySession::output_is_drained)
+    }
+
+    /// Whether the pane's life keeps its tab open ([`ShellLife::holds_its_tab`]).
+    pub(crate) fn life_holds_its_tab(&self) -> bool {
+        self.life.holds_its_tab()
+    }
+
+    /// How long ago the shell's exit was first seen, if it has been.
+    pub(crate) fn shell_exit_age(&self) -> Option<Duration> {
+        self.life.exit_age()
+    }
+
+    /// Whether the running shell carries `bt-pty`'s birth fallback
+    /// ([`PtySession::has_birth_fallback`]).
+    pub(crate) fn shell_has_birth_fallback(&self) -> bool {
+        self.life.pty().is_some_and(PtySession::has_birth_fallback)
+    }
+
+    /// **Bytes offered to this pane's shell, or to the shell being born** ([`runtime::offer_pty_input`]):
+    /// a program's reply, the window's repair, what was held behind a paste. Never behind a paste.
+    pub(crate) fn offer_input(&self, bytes: &[u8], what: &'static str) -> Result<PtyInput> {
+        runtime::offer_pty_input(self.input_target(), bytes, what)
+    }
+
+    /// [`Self::offer_input`] with the answer let go ([`runtime::write_pty_input`]).
+    pub(crate) fn write_input(&self, bytes: &[u8], what: &'static str) -> Result<()> {
+        runtime::write_pty_input(self.input_target(), bytes, what)
+    }
+
+    /// **The person's own input** — a key, an input-method commit, a mouse report: behind the
+    /// paste this pane is owed while one is, else to the shell or the shell being born.
+    pub(crate) fn write_person_input(&self, bytes: &[u8], what: &'static str) -> Result<()> {
+        runtime::write_pty_input(self.person_input_target(), bytes, what)
+    }
+
+    /// **What was typed while the shell was being born, handed to it now**
+    /// ([`runtime::deliver_held_input`]): `birth` is the birth this pane's landing took.
+    pub(crate) fn deliver_birth_input(
+        &self,
+        birth: &PaneBirth,
+        note: impl FnMut(&str),
+    ) -> Result<()> {
+        runtime::deliver_held_input(birth, self.input_target(), note)
+    }
+
+    /// **The shell's own screen buffer cleared, keeping the cursor's row**
+    /// ([`PtySession::clear_host_buffer`]): `None` when there is no shell to ask.
+    pub(crate) fn clear_shell_host_buffer(&self) -> Option<Result<bool, bt_pty::PtyError>> {
+        self.life.pty().map(|pty| pty.clear_host_buffer(true))
+    }
+
+    /// Whether the person's input waits behind a paste this pane is owed.
+    pub(crate) fn holds_a_paste(&self) -> bool {
+        self.paste_hold.is_some()
+    }
+
+    /// The pastes whose places this pane's hold keeps ([`clipboard_lane::PasteHold::pastes`]).
+    pub(crate) fn paste_places_held(&self) -> Vec<clipboard_lane::ClipboardId> {
+        self.paste_hold
+            .as_ref()
+            .map_or_else(Vec::new, clipboard_lane::PasteHold::pastes)
+    }
+
+    /// Whether the hold has grown past its cap ([`clipboard_lane::PasteHold::over_the_cap`]).
+    pub(crate) fn paste_hold_over_the_cap(&self) -> bool {
+        self.paste_hold
+            .as_ref()
+            .is_some_and(clipboard_lane::PasteHold::over_the_cap)
+    }
+
+    /// The reader thread's wake for a new child of this pane, if the pane has a wake.
+    pub(crate) fn wake_for_a_new_child(&self) -> Option<bt_pty::OutputWake> {
+        self.wake.as_ref().map(LeafWake::output)
+    }
+
+    /// **This shell now nudges the window `signal` raises** — the one rebinding a move makes.
+    pub(crate) fn rebind_wake(&self, signal: &PtyWakeSignal) {
+        if let Some(wake) = &self.wake {
+            wake.rebind(signal);
+            debug_assert!(
+                Arc::ptr_eq(&wake.bit(), &signal.raised),
+                "F1b: a moved shell must nudge the window it is now in"
+            );
+        }
+    }
+}
+
 #[cfg(test)]
 impl ShellSession {
     /// [`Self::take_resize_reanchor_input`], read against the prompt state a test names rather

@@ -76,10 +76,7 @@ impl<B: Backend> Runtime<'_, B> {
                 .sessions
                 .iter()
                 .filter_map(|(seat, TerminalPane { session: leaf, .. })| {
-                    leaf.shell_life()
-                        .falling_back()
-                        .is_some_and(|pending| pending.landing.shell.answered())
-                        .then_some(*seat)
+                    leaf.birth_death_fallback_answered().then_some(*seat)
                 })
                 .collect();
             for seat in birth_death_due {
@@ -277,11 +274,11 @@ impl<B: Backend> Runtime<'_, B> {
         let Some(birth) = leaf.birth_at(at) else {
             return Ok(());
         };
-        let held_seed = birth.seed.clone();
-        let probe_input = birth.probe_input.clone();
+        let held_seed = birth.birth_seed().clone();
+        let probe_input = birth.birth_probe_input().clone();
         // **What the child is reserved as when the pane is made again**: what the birth was begun
         // for — a hand-back whose shell waited for its rows is a hand-back still (decided by A3c).
-        let purpose = match &birth.waiting {
+        let purpose = match birth.birth_wait() {
             BirthWait::Programs { purpose, .. } | BirthWait::Locale { purpose } => *purpose,
             BirthWait::Shell(_) => return Ok(()),
         };
@@ -345,12 +342,12 @@ impl<B: Backend> Runtime<'_, B> {
         // What was typed meanwhile moves to the new pane — into its own birth's queue while its
         // shell is being made, or to its shell or nowhere when it has none to wait for — ahead of
         // anything typed after; the old queue goes only once that was taken.
-        if let Some(birth) = self.window.tabs[tab_index]
+        if let Some(source) = self.window.tabs[tab_index]
             .sessions
             .get(&seat)
-            .and_then(|leaf| leaf.birth_at(at))
+            .and_then(|leaf| leaf.session_at(at))
         {
-            deliver_held_input(birth, born.session.input_target(), diagnostics::note)?;
+            source.hand_birth_input_to(&born.session, diagnostics::note)?;
         }
         match at {
             BirthAt::Pane => {
@@ -369,7 +366,7 @@ impl<B: Backend> Runtime<'_, B> {
             // A successor made again stays beside the shell it replaces until its own shell
             // lands; one with no shell to wait for takes the pane's place now, as
             // `restart_shell` does with one.
-            BirthAt::Successor if born.session.shell_life().birth().is_some() => {
+            BirthAt::Successor if born.session.in_birth() => {
                 if let Some(leaf) = self.window.tabs[tab_index].sessions.get_mut(&seat) {
                     leaf.await_successor(Box::new(born));
                 }
@@ -2375,10 +2372,10 @@ impl<B: Backend> Runtime<'_, B> {
         let host = if alternate {
             bt_term::HostScreen::Cleared
         } else {
-            match leaf.shell_life().pty() {
+            match leaf.clear_shell_host_buffer() {
                 // No child, so no second buffer to disagree with this one.
                 None => bt_term::HostScreen::Cleared,
-                Some(pty) => host_screen_after(pty.clear_host_buffer(true)),
+                Some(answer) => host_screen_after(answer),
             }
         };
         leaf.model_clear_screen_keeping_cursor_row(host)
@@ -6975,7 +6972,7 @@ pub(crate) fn land_shell_birth(
     let seed = held.seed.clone();
     finish_leaf_birth(leaf, pty, &decision, &seed, None, false)?;
     leaf.session.apply_owed_resize(born_grid, owed_physical)?;
-    deliver_held_input(&held, leaf.session.input_target(), note)?;
+    leaf.session.deliver_birth_input(&held, note)?;
     Ok(BirthLanded { refusal, replay })
 }
 
@@ -7509,12 +7506,12 @@ pub(crate) fn popup_owner(popup: Popup, tabs: TabSurface) -> PopupOwner {
 /// locale-waiting birth once `locale_settled` (a reading has finished), a shell birth whose shell
 /// has answered.
 fn birth_due(
-    birth: &PaneBirth,
+    birth: crate::BirthReading<'_>,
     rows_decide: &dyn Fn(&LeafSeed) -> bool,
     locale_settled: bool,
 ) -> Option<BirthDue> {
-    match &birth.waiting {
-        BirthWait::Programs { .. } => rows_decide(&birth.seed).then_some(BirthDue::Rows),
+    match birth.birth_wait() {
+        BirthWait::Programs { .. } => rows_decide(birth.birth_seed()).then_some(BirthDue::Rows),
         BirthWait::Locale { .. } => locale_settled.then_some(BirthDue::Rows),
         BirthWait::Shell(landing) => landing.shell.answered().then_some(BirthDue::Shell),
     }

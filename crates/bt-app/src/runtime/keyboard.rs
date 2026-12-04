@@ -1,7 +1,6 @@
 //! `keyboard` — moved out of `main.rs`'s `impl Runtime` blocks by
 //! `scripts/dev/bt-app-move-topic.py`. Bodies unchanged.
 
-use crate::PtyTarget;
 use crate::TextStep;
 use crate::ime_outbound::{
     DrawFacts, area_line, cancel_line, caret_line, changed, draw_line, draw_reason, enabled,
@@ -9,7 +8,6 @@ use crate::ime_outbound::{
 };
 use crate::input::Keystroke;
 use crate::runtime::floats::file_menu_powers;
-use crate::runtime::terminal::write_pty_input;
 use crate::window_seam::prelude::*;
 use crate::{
     Composing, ComposingAfter, ComposingEvent, CompositionOrigin, CompositionRuling,
@@ -2117,10 +2115,7 @@ impl<B: Backend> Runtime<'_, B> {
                 leaf.terminal_model().terminal_modes().keyboard,
                 // Which pseudoconsole the pane runs on, fixed when it was spawned: records go
                 // only to the ConPTY Folio ships. A pane with no ConPTY behind it writes none.
-                leaf.shell_life().pty().map_or(
-                    bt_pty::ConPtyKind::NotConPty,
-                    bt_pty::PtySession::conpty_kind,
-                ),
+                leaf.shell_conpty_kind(),
             )
         }) else {
             return Ok(());
@@ -2553,12 +2548,13 @@ impl<B: Backend> Runtime<'_, B> {
                 self.note_user_typing(self.focused_leaf);
                 // IMM32 also emits this commit when focus/layout changes mid-composition. M0-beta
                 // deliberately accepts it exactly like Windows Terminal: every commit reaches PTY.
-                write_pty_input(
-                    self.focused()
-                        .map_or(PtyTarget::Nowhere, |leaf| leaf.person_input_target()),
-                    &ime_commit_bytes(text),
-                    "write IME UTF-8 commit to PTY",
-                )?;
+                // No pane, nowhere for the bytes to go: nothing is written, as before.
+                self.focused().map_or(Ok(()), |leaf| {
+                    leaf.write_person_input(
+                        &ime_commit_bytes(text),
+                        "write IME UTF-8 commit to PTY",
+                    )
+                })?;
                 self.publish_frame(FrameTrigger {
                     occurred_at: Instant::now(),
                     source: FrameSource::Keyboard,

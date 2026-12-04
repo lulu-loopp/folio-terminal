@@ -1042,11 +1042,23 @@ does not prove an old path is gone, so the A3b brief lists the deleted items.
     edge they take is a façade method, and the façade reaches the platform only
     through the doors that existed (`PtyResize`, row 19's rings,
     `PtySession::try_wait`, `retire_session`). No door was added.
-61. Decided by A15: a read is lent, a write is named. The façade lends its parts
-    read-only (`terminal_model()`, `shell_life()`, `launch_facts()`, the grids, the wake); a
-    `&mut` to a part is lent only to tests (`*_for_test`), and a helper that needs
-    the terminal mutably (`commit_leaf_resize`, `paste_body`,
-    `dispatch_pending_math_tasks`) is called by the façade with its own field.
+61. Decided by A15: a read is lent, a write is named. The façade lends for reading
+    only the parts that cannot write through a shared reference (`terminal_model()`,
+    `launch_facts()`, the grids, the attention account); a `&mut` to a part is lent
+    only to tests (`*_for_test`), and a helper that needs the terminal mutably
+    (`commit_leaf_resize`, `paste_body`, `dispatch_pending_math_tasks`) is called by
+    the façade with its own field. **Fix round (Codex review 2026-12-04):** the
+    shell's life, the pseudoconsole, a birth's typed bytes, the paste hold, an input
+    target and the wake all write through `&self` (`PtySession::resize`,
+    `read_output_slice`, `PaneBirth::hold`, `PasteHold::hold`, `LeafWake::rebind`), so
+    none is lent, not even shared: the product reads them through observations
+    (`has_shell`, `in_birth`, `birth_reading`, `holds_a_paste`, …) and acts through
+    named operations (`offer_input`, `write_person_input`, `deliver_birth_input`,
+    `clear_shell_host_buffer`, `rebind_wake`, …), in the order and with the admission
+    the runtime's own calls had. A part moved off the pane (`take_shell_birth`,
+    `take_paste_hold`) is the taker's until it is given back. `bt-source` holds both:
+    no product façade method returns such a part by reference, and every `&self`
+    write of one is reached only from the façade.
 
 ## 8. Architecture impact
 

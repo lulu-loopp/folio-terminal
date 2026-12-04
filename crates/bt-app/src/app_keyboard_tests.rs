@@ -1088,7 +1088,7 @@ fn a_commit_with_no_composition_in_front_of_it_still_reaches_the_child() {
         .find("Ime::Commit(text) => {")
         .expect("the composition door has a commit arm");
     let write = door[commit..]
-        .find("write_pty_input(")
+        .find("write_person_input(")
         .expect("and that arm ends in the write into the child");
     let statements = door[commit..commit + write]
         .lines()

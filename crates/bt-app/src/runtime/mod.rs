@@ -44,9 +44,10 @@ pub(crate) use diagnostics::{read_high_contrast, theme_in_force};
 pub(crate) use clipboard::{PasteRefusal, PromiseWhy, RefusedKind};
 // The session façade's helpers (A15, `session_domain`): each is handed the façade's own fields by
 // the façade, and by no one else.
-pub(crate) use clipboard::{clear_copied_selection, paste_body, paste_card_step};
+pub(crate) use clipboard::{clear_copied_selection, offer_pty_input, paste_body, paste_card_step};
 pub(crate) use dpi::take_psreadline_resize_reanchor_input;
 pub(crate) use frame::dispatch_pending_math_tasks;
+pub(crate) use panes::deliver_held_input;
 pub(crate) use terminal::{
     output_revision, synchronized_update_committed, terminal_palette_in_force, write_pty_input,
 };
@@ -66,7 +67,7 @@ pub(crate) use attention::{
 };
 #[cfg(test)]
 pub(crate) use clipboard::{
-    clipboard_focus_of, glass_allows_a_text_write, input_line_needs_a_space_first, offer_pty_input,
+    clipboard_focus_of, glass_allows_a_text_write, input_line_needs_a_space_first,
     paste_answer_text, paste_offer_is_kept, paste_target_is_live, paste_text, pending_paste_in,
     prepare_clipboard_paste, prepare_dropped_paste, selection_to_copy, stage_paste,
     take_pending_paste, text_field_holding,
@@ -129,8 +130,8 @@ pub(crate) use palette::recall_flash;
 #[cfg(test)]
 pub(crate) use panes::{
     aim_card_window, animated_pane_viewports, births_due, card_picture_in, clamp_into_body,
-    column_notch, deliver_held_input, end_leaves_of, frame_row_of_anchor, gate_title_over,
-    host_screen_after, land_shell_birth, land_successor, landed_source, leaf_resize_plan,
+    column_notch, end_leaves_of, frame_row_of_anchor, gate_title_over, host_screen_after,
+    land_shell_birth, land_successor, landed_source, leaf_resize_plan,
     pages_that_move_with_their_panes, pane_fade_veil_layers, panel_opacity, popup_owner,
     rail_change_strands_its_popups, rail_is_searching, rail_overlay_layer, rail_zone_wants_open,
     restated_scroll, row_arrival_seat, size_authority_for_rectangle, tear_pane_into_tab,

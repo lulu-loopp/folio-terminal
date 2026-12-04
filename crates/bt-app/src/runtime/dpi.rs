@@ -6,7 +6,6 @@ use crate::TerminalPane;
 use crate::pane_cell_metrics;
 use crate::runtime::floats::files_float_content_height;
 use crate::runtime::terminal::apply_leaf_metrics;
-use crate::runtime::terminal::write_pty_input;
 use crate::window_seam::prelude::*;
 use crate::{
     ResizeReanchor, Runtime, TabState, TextScale, card_trace, dpi_snapshot, earliest_deadline,
@@ -105,9 +104,7 @@ impl<B: Backend> Runtime<'_, B> {
         let trace = self.shell().terminal_model().resize_trace();
         let conpty_source = self
             .shell()
-            .shell_life()
-            .pty()
-            .map(|pty| pty.conpty_source().to_string())
+            .shell_conpty_source()
             .unwrap_or_else(|| "direct-input".to_string());
         for event in &trace[self.window.resize_trace_logged_events.min(trace.len())..] {
             crate::diagnostics::stderr_line(format!(
@@ -136,8 +133,7 @@ impl<B: Backend> Runtime<'_, B> {
                 // child byte it caused have been quiet. A new geometry event re-opens the transaction,
                 // so a divider storm cannot install an intermediate commit's still-moving cursor.
                 if let Some(reanchor_input) = leaf.take_resize_reanchor_input() {
-                    write_pty_input(
-                        leaf.input_target(),
+                    leaf.write_input(
                         reanchor_input,
                         "request PSReadLine anchor repair after resize quiescence",
                     )?;

@@ -300,7 +300,7 @@ use bt_persist::{
     SessionSidebarModeV1, SessionTabLayoutV1, SessionThemeV1, SessionV1, SessionWindowV1, TabV1,
     TermLeafV1, ThemeModeV1, WindowBoundsV1,
 };
-use session_domain::ShellSession;
+use session_domain::{BirthReading, ShellSession};
 use text_scale::{TextScale, TextStep};
 use wake_owner::WakeOwner;
 use window_seam::prelude::*;
@@ -14297,7 +14297,7 @@ mod tab_identity_tests {
                 "and a handoff the engine refuses keeps the tab where it is",
             ),
             (
-                "wake.rebind(",
+                ".rebind_wake(&target.pty_wake)",
                 "a moved shell nudges the window it is now in, or its output is \
                  never read again",
             ),
@@ -31906,11 +31906,9 @@ impl StartupShells {
 /// `"direct-input"` for a leaf with no shell at all (`BT_PROBE_INPUT`).
 fn conpty_source_of(leaf: Option<&ShellSession>) -> Option<String> {
     match leaf {
-        Some(leaf) if leaf.shell_life().birth().is_some() => None,
+        Some(leaf) if leaf.in_birth() => None,
         Some(leaf) => Some(
-            leaf.shell_life()
-                .pty()
-                .map(|pty| pty.conpty_source().to_string())
+            leaf.shell_conpty_source()
                 .unwrap_or_else(|| "direct-input".to_string()),
         ),
         None => Some("none".to_string()),
@@ -32563,12 +32561,9 @@ mod shell_birth_tests {
             .expect("the pane draws while its folder is asked about");
         assert!(frame_matches_grid(&frame, leaf.session.proposed_grid()));
         assert_eq!(
-            offer_pty_input(
-                leaf.session.input_target(),
-                "echo 共享\r".as_bytes(),
-                "typed"
-            )
-            .expect("held"),
+            leaf.session
+                .offer_input("echo 共享\r".as_bytes(), "typed")
+                .expect("held"),
             PtyInput::HeldForBirth
         );
 
@@ -32661,7 +32656,8 @@ mod shell_birth_tests {
         );
         for line in ["echo 第一-first\r", "echo 第二-second\r"] {
             assert_eq!(
-                offer_pty_input(leaf.session.input_target(), line.as_bytes(), "typed")
+                leaf.session
+                    .offer_input(line.as_bytes(), "typed")
                     .expect("held"),
                 PtyInput::HeldForBirth
             );
@@ -32711,12 +32707,9 @@ mod shell_birth_tests {
         )
         .expect("a birth worker");
         leaf.session.await_shell(shell, decision, &seed);
-        offer_pty_input(
-            leaf.session.input_target(),
-            "dir 目录\r".as_bytes(),
-            "typed",
-        )
-        .expect("held");
+        leaf.session
+            .offer_input("dir 目录\r".as_bytes(), "typed")
+            .expect("held");
         open.send(()).expect("the worker waits at the gate");
         woken(&heard);
         let mut notes = Vec::new();
@@ -33072,7 +33065,8 @@ mod shell_birth_tests {
         );
         for line in ["echo 区域-region\r", "ls 目录\r"] {
             assert_eq!(
-                offer_pty_input(leaf.session.input_target(), line.as_bytes(), "typed")
+                leaf.session
+                    .offer_input(line.as_bytes(), "typed")
                     .expect("held"),
                 PtyInput::HeldForBirth
             );
@@ -34025,13 +34019,18 @@ impl TerminalPane {
     }
 
     /// The birth at `at`, if there is one.
-    fn birth_at(&self, at: BirthAt) -> Option<&PaneBirth> {
+    fn birth_at(&self, at: BirthAt) -> Option<BirthReading<'_>> {
+        self.session_at(at).and_then(ShellSession::birth_reading)
+    }
+
+    /// The session at `at`: the pane's own, or its *Restart shell* successor's.
+    fn session_at(&self, at: BirthAt) -> Option<&ShellSession> {
         match at {
-            BirthAt::Pane => self.session.shell_life().birth(),
+            BirthAt::Pane => Some(&self.session),
             BirthAt::Successor => self
                 .successor
                 .as_deref()
-                .and_then(|successor: &TerminalPane| successor.session.shell_life().birth()),
+                .map(|successor: &TerminalPane| &successor.session),
         }
     }
 
@@ -47310,19 +47309,9 @@ impl<B: Backend> FolioApp<B> {
             // [`LeafWake`] for what a shell nudging the bit of a window that has
             // closed costs, which is silence rather than a wrong picture.
             // A *Restart shell* successor being born beside it moves with it, and is woken there.
-            let successor_wake = leaf
-                .successor
-                .as_deref()
-                .and_then(|successor: &TerminalPane| successor.session.leaf_wake().as_ref());
-            for wake in [leaf.session.leaf_wake().as_ref(), successor_wake]
-                .into_iter()
-                .flatten()
-            {
-                wake.rebind(&target.pty_wake);
-                debug_assert!(
-                    Arc::ptr_eq(&wake.bit(), &target.pty_wake.raised),
-                    "F1b: a moved shell must nudge the window it is now in"
-                );
+            leaf.session.rebind_wake(&target.pty_wake);
+            if let Some(successor) = leaf.successor.as_deref() {
+                successor.session.rebind_wake(&target.pty_wake);
             }
             // A place in a queue this pane has left — see this function's own doc, and
             // `AttentionLedger::surrender_place` for why the serial cannot travel. The credentials
@@ -62419,7 +62408,7 @@ mod palette_wiring_tests {
     fn the_clear_screen_row_asks_the_host_first_and_spends_its_answer() {
         let run = method_body("Runtime", "clear_pane_screen");
         let asked = run
-            .find("host_screen_after(pty.clear_host_buffer(true))")
+            .find("Some(answer) => host_screen_after(answer),")
             .expect("the row asks the pseudoconsole through the one mapping there is");
         let cleared = run
             .find(".model_clear_screen_keeping_cursor_row(host)")
@@ -62723,7 +62712,7 @@ mod palette_wiring_tests {
 
         // And the composition ladder, which is a second function and the same
         // rule: the palette's arm returns, so no pre-edit and no commit reaches
-        // the `write_pty_input` at the bottom of `ime_input`.
+        // the `write_person_input` at the bottom of `ime_input`.
         let ime = method_body("Runtime", "route_ime_input");
         let palette = ime
             .find("ImeOwner::Palette => {")
@@ -62732,7 +62721,7 @@ mod palette_wiring_tests {
             .find("ImeOwner::Shell => {}")
             .expect("and a shell arm below it");
         let write = ime
-            .find("write_pty_input(")
+            .find("write_person_input(")
             .expect("and the write that arm falls through to");
         assert!(
             palette < shell && shell < write,
@@ -64990,7 +64979,7 @@ mod clipboard_path_tests {
         assert!(k144.contains("set_files_keyboard(None"));
         assert!(k144.contains("self.seats.set_focus(seat)"));
         assert!(k144.contains("crate::PasteBody::Text(&text),"));
-        assert!(k144.contains("session.paste("));
+        assert!(k144.contains(".paste("));
         assert!(!k144.contains("to_string_lossy"));
     }
 
@@ -65806,8 +65795,9 @@ mod clipboard_path_tests {
         let send = method_body("Runtime", "send_paste");
         let paste = method_body("ShellSession", "paste");
         assert!(
-            send.contains("offer_pty_input(target, bytes, context)")
+            send.contains("session.paste(projection, body, context)?")
                 && paste.contains("None => PtyTarget::of(self.life.pty(), self.life.birth()),")
+                && paste.contains("runtime::offer_pty_input(target, bytes, what)")
                 && send.contains("Ok(landed.queued())"),
             "the paste reports the wrapper's success rather than what the ring \
              did with the bytes:\n{send}"
@@ -65822,7 +65812,7 @@ mod clipboard_path_tests {
         // The three callers that must not change: a keystroke, the row menu and
         // the clipboard all go on through the swallowing door.
         assert!(
-            method_body("Runtime", "insert_path_into_terminal").contains("write_pty_input("),
+            method_body("Runtime", "insert_path_into_terminal").contains(".map(drop)?;"),
             "K144 has been moved onto the answering door, which is a behaviour \
              change nobody asked for"
         );

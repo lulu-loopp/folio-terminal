@@ -729,7 +729,7 @@ impl<B: Backend> Runtime<'_, B> {
         // the old shell goes on being the one typed into until the new one lands
         // (`Runtime::land_births`), and a birth that fails leaves it as it was. A replacement
         // with no shell to wait for replaces it now.
-        if spawned.session.shell_life().birth().is_some() {
+        if spawned.session.in_birth() {
             if let Some(leaf) = self.sessions.get_mut(&seat) {
                 leaf.await_successor(Box::new(spawned));
             }
@@ -882,7 +882,7 @@ impl<B: Backend> Runtime<'_, B> {
             return Ok(());
         };
         self.mark_session_dirty(Instant::now());
-        if spawned.session.shell_life().birth().is_some() {
+        if spawned.session.in_birth() {
             if let Some(leaf) = self.window.tabs[tab_index].sessions.get_mut(&seat) {
                 leaf.await_successor(Box::new(spawned));
             }
@@ -992,13 +992,14 @@ impl<B: Backend> Runtime<'_, B> {
         } = self.window.tabs[active].shell_pane_mut();
         // The person's own gesture, so it waits behind a paste the shell is still owed, in order
         // (`clipboard_lane`), as a keystroke does.
-        session.paste(
-            projection,
-            crate::PasteBody::Text(&text),
-            |target, bytes| {
-                write_pty_input(target, bytes, "write an inserted files row path to PTY")
-            },
-        )?;
+        // The answer is let go, as `write_pty_input` lets it go: a refusal is said by the door.
+        session
+            .paste(
+                projection,
+                crate::PasteBody::Text(&text),
+                "write an inserted files row path to PTY",
+            )
+            .map(drop)?;
         // One user gesture, landing in one named seat — so it answers what that seat was asking
         // (`attention` plan §10.3.2 row 4). The seat is the shell the path went into, which is the
         // tab's own focused leaf and the one `shell_mut` just wrote through.
