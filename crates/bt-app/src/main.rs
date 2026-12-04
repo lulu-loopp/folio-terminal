@@ -217,6 +217,7 @@ mod termscroll;
 mod text_field;
 mod text_scale;
 mod toast;
+mod tool_credential;
 mod tooltip;
 mod trace;
 mod trace_sink;
@@ -1388,15 +1389,6 @@ impl PaneChild {
             Self::Reserved(token) => Some(token.incarnation()),
             Self::Committed(incarnation) => Some(*incarnation),
         }
-    }
-}
-
-/// **Fresh credentials for one child**: 128 unguessable bits for its attention capability, and no
-/// tool credential until one has a reader (T2; the note's §7 item 26).
-fn fresh_child_credentials() -> bt_workbench::session::FreshCredentials {
-    bt_workbench::session::FreshCredentials {
-        attention: bt_platform::attention_pipe::unguessable_bits(),
-        tool: None,
     }
 }
 
@@ -33260,11 +33252,16 @@ fn reminted_line(from: SessionId, to: SessionId) -> String {
 /// integration says, per command (C1; the note's §2.6). A Folio started from a Folio pane's
 /// command inherits that command's number, and a child of it that inherited the number in turn
 /// would have its hooks placed in a command of a shell that is not its own.
+///
+/// **And the two tool variables** (T2; MCN §3, "the reserved names"): `FOLIO_TOOL_CAP` and
+/// `FOLIO_TOOL_PIPE`, said for a tool-enabled child (`told_tool`, minted with the reservation) and
+/// taken off otherwise, whatever the attention endpoint is.
 fn child_pane_environment(
     endpoint: Option<&'static str>,
     pane: LeafId,
     registry: &SessionRegistry,
     token: &Reservation,
+    told_tool: Option<&tool_credential::ToldTool>,
 ) -> bt_pty::PaneVariables {
     let told = registry
         .attention_of(token)
@@ -33294,6 +33291,7 @@ fn child_pane_environment(
             .map(|(_, value)| value.clone());
         (std::ffi::OsString::from(name), value)
     })
+    .chain(tool_credential::tool_variables(told_tool))
     .collect()
 }
 
@@ -33537,10 +33535,12 @@ fn create_leaf_session(
             }
             _ => None,
         };
+        let credentials =
+            tool_credential::mint_child_credentials(tool_credential::tool_endpoint_name());
         let token = match registry.reserve_child(
             identity,
             purpose,
-            fresh_child_credentials(),
+            credentials.fresh,
             agent_resume::child_program(Path::new(&program)),
             resume,
         ) {
@@ -33563,8 +33563,13 @@ fn create_leaf_session(
         // The endpoint may be absent — a machine where it would not open — and then the three are
         // taken off instead (`attention_wire::pane_environment`). The Profiles page lists the same
         // three (`shell_integration::declared_environment`).
-        let pane_variables =
-            child_pane_environment(attention_wire::endpoint_name(), pane, registry, &token);
+        let pane_variables = child_pane_environment(
+            attention_wire::endpoint_name(),
+            pane,
+            registry,
+            &token,
+            credentials.told_tool.as_ref(),
+        );
         child = PaneChild::Reserved(token);
         resolved_program = Some(PathBuf::from(&program));
         resolved_shell = program_kind;

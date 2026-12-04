@@ -154,18 +154,27 @@ pub(crate) fn reserve_fallback(
     session: bt_workbench::session::SessionId,
     pane: crate::LeafId,
 ) -> Option<(bt_workbench::session::Reservation, bt_pty::PaneVariables)> {
+    let credentials = crate::tool_credential::mint_child_credentials(
+        crate::tool_credential::tool_endpoint_name(),
+    );
     let token = registry
         .reserve_child(
             session,
             bt_workbench::session::ChildPurpose::Fallback,
-            crate::fresh_child_credentials(),
+            credentials.fresh,
             // The last resort is a shell, and no resume: whatever the child that died at birth was
             // about an agent ended with it.
             bt_workbench::session::ChildProgram::Shell,
             None,
         )
         .ok()?;
-    let environment = crate::child_pane_environment(endpoint, pane, registry, &token);
+    let environment = crate::child_pane_environment(
+        endpoint,
+        pane,
+        registry,
+        &token,
+        credentials.told_tool.as_ref(),
+    );
     Some((token, environment))
 }
 

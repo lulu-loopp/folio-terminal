@@ -3179,7 +3179,7 @@ pub(crate) fn admit_fixture_resuming(
         .reserve_child(
             session,
             bt_workbench::session::ChildPurpose::Spawn,
-            crate::fresh_child_credentials(),
+            crate::tool_credential::mint_child_credentials(None).fresh,
             pane.session.launch_facts().program.as_deref().map_or(
                 bt_workbench::session::ChildProgram::Shell,
                 crate::agent_resume::child_program,
@@ -3209,7 +3209,7 @@ pub(crate) fn reserved_registry(pane: &mut TerminalPane) -> crate::SessionRegist
             .reserve_child(
                 pane.identity,
                 bt_workbench::session::ChildPurpose::Spawn,
-                crate::fresh_child_credentials(),
+                crate::tool_credential::mint_child_credentials(None).fresh,
                 bt_workbench::session::ChildProgram::Shell,
                 None,
             )

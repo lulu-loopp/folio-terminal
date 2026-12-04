@@ -244,7 +244,7 @@ fn a_restarted_shell_answers_nothing_to_its_predecessors_capability() {
             .reserve_child(
                 pane.identity,
                 purpose,
-                fresh_child_credentials(),
+                crate::tool_credential::mint_child_credentials(None).fresh,
                 bt_workbench::session::ChildProgram::Shell,
                 None,
             )
@@ -327,7 +327,7 @@ fn a_pane_closed_before_its_shell_lands_installs_nothing() {
         .reserve_child(
             session,
             ChildPurpose::Spawn,
-            fresh_child_credentials(),
+            crate::tool_credential::mint_child_credentials(None).fresh,
             bt_workbench::session::ChildProgram::Shell,
             None,
         )

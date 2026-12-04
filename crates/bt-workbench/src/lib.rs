@@ -3,7 +3,10 @@
 //! session registry beside it** ([`session`]: which session a pane is, which child of it is
 //! running, and the credentials each child was given; C1, `docs/plans/design/session-identity-2026-12-03.md`),
 //! **and the grant door's asks and answers** ([`grant`]: the card's frozen question, its queue and
-//! its one-use answers; V6a and C5, `docs/plans/design/folio-mcp-and-connectors-2026-11-30.md` §5).
+//! its one-use answers; V6a and C5, `docs/plans/design/folio-mcp-and-connectors-2026-11-30.md` §5),
+//! **and the tool face** ([`tool_face`]: the verbs an agent calls, who is calling, the one
+//! effect-admission point, the untrusted-result envelope and the action log's line; T1, T2, C6,
+//! the same note §2–§4).
 //!
 //! This is where a caller stops (`docs/ARCHITECTURE.md` §1). Everything here is a pure function of
 //! what is handed in; nothing reads a window, a clock, a file or the environment.
@@ -41,3 +44,4 @@
 pub mod attention;
 pub mod grant;
 pub mod session;
+pub mod tool_face;

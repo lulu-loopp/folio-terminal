@@ -9,11 +9,18 @@ fn registry() -> Registry<Line> {
     Registry::new(Boot::from_bits(0xb007))
 }
 
+/// A verifier told apart by `n` (the adapter's digest stands in for it here).
+fn verifier(n: u128) -> ToolVerifier {
+    let mut digest = [0; 32];
+    digest[..16].copy_from_slice(&n.to_le_bytes());
+    ToolVerifier::from_digest(digest)
+}
+
 /// Fresh bits for the `n`th child of a test: attention and tool drawn from disjoint ranges.
 fn fresh(n: u128) -> FreshCredentials {
     FreshCredentials {
         attention: 0xa000 + n,
-        tool: Some(0x7000 + n),
+        tool: Some(verifier(0x7000 + n)),
     }
 }
 
@@ -21,8 +28,8 @@ fn attention(n: u128) -> AttentionCap {
     AttentionCap(0xa000 + n)
 }
 
-fn tool(n: u128) -> ToolCap {
-    ToolCap(0x7000 + n)
+fn tool(n: u128) -> ToolVerifier {
+    verifier(0x7000 + n)
 }
 
 /// A session with its first child committed and running.
@@ -583,9 +590,9 @@ fn a_session_at_the_last_number_refuses_a_child() {
     assert!(registry.by_attention(attention(101)).is_some());
 }
 
-/// **Case 14** — credential types: an attention capability presented to the tool lookup, and a
-/// tool credential presented to the attention lookup, resolve to nothing, even when the bits are
-/// the same.
+/// **Case 14** — credential types: the tool lookup takes only a verifier, so an attention
+/// capability's bits digested as a tool credential resolve to nothing, and a tool credential's bits
+/// presented to the attention lookup resolve to nothing, even when the bits are the same.
 #[test]
 fn an_attention_capability_is_no_tool_credential_and_the_reverse() {
     let mut registry = registry();
@@ -596,7 +603,7 @@ fn an_attention_capability_is_no_tool_credential_and_the_reverse() {
             ChildPurpose::Spawn,
             FreshCredentials {
                 attention: 0x51,
-                tool: Some(0x52),
+                tool: Some(verifier(0x52)),
             },
             ChildProgram::Shell,
             None,
@@ -606,9 +613,9 @@ fn an_attention_capability_is_no_tool_credential_and_the_reverse() {
         .commit_child(token, ChildLanding::Running)
         .expect("committed");
     assert!(registry.by_attention(AttentionCap(0x51)).is_some());
-    assert!(registry.by_tool(ToolCap(0x52)).is_some());
+    assert!(registry.by_tool(verifier(0x52)).is_some());
     assert_eq!(
-        registry.by_tool(ToolCap(0x51)),
+        registry.by_tool(verifier(0x51)),
         None,
         "the attention bits as a tool credential"
     );
@@ -634,7 +641,7 @@ fn an_attention_capability_is_no_tool_credential_and_the_reverse() {
     registry
         .commit_child(token, ChildLanding::Running)
         .expect("committed");
-    assert_eq!(registry.by_tool(ToolCap(0x61)), None);
+    assert_eq!(registry.by_tool(verifier(0x61)), None);
 }
 
 /// **Case 11, the registry's half** — same-boot restore: an id never issued in this boot is kept;
