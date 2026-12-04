@@ -1,7 +1,6 @@
 //! `math` — moved out of `main.rs`'s `impl Runtime` blocks by
 //! `scripts/dev/bt-app-move-topic.py`. Bodies unchanged.
 
-use crate::TermViewPorts;
 use crate::TerminalPane;
 use crate::input::Keystroke;
 use crate::runtime::frame::dispatch_tab_decoration_tasks;
@@ -12,18 +11,16 @@ use crate::{
     FOOT_REVEAL_FEEDBACK, Layered, MathHoverExit, MathWorkerRequest, MathWorkerResult, ModalBand,
     Motion, OverlayStack, PasteTarget, Popup, PreviewDocument, PreviewMathArtifact,
     PreviewMathCache, PreviewMathKey, PreviewMathPicture, PreviewSurface, PreviewTextCommand,
-    Runtime, Settled, ShellAddress, TabId, TabState, cardhint, entry_doors, first_run,
-    foreground_program, formula_tools, hang_watch, i18n, marks, math_em_milli, nonzero_u32,
-    preview, preview_select, preview_trace, profiles, quit, restore, search, seats, settings,
-    tooltip, window_layout_key,
+    Runtime, Settled, ShellAddress, ShellSession, TabId, TabState, cardhint, entry_doors,
+    first_run, foreground_program, formula_tools, hang_watch, i18n, marks, math_em_milli,
+    nonzero_u32, preview, preview_select, preview_trace, profiles, quit, restore, search, seats,
+    settings, tooltip, window_layout_key,
 };
 use anyhow::Result;
 use bt_layout::SeatId;
 use bt_math::MathMode;
 use bt_render::{FrameSource, FrameTrigger, MathHit, MathHitTarget, Travel};
-use bt_term::{
-    DualPlaneSession, SessionDecorationTask, SessionMathTask, normalized_local_image_path_key,
-};
+use bt_term::{SessionDecorationTask, SessionMathTask, normalized_local_image_path_key};
 use bt_viewport::{MathBlockAnchor, ViewportFrame};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -117,18 +114,18 @@ impl<B: Backend> Runtime<'_, B> {
         let TerminalPane { session: leaf, .. } = self.sessions.get(&seat)?;
         match line {
             bt_viewport::SearchLine::History(id) => {
-                let frozen = leaf.session.transcript().frozen();
+                let frozen = leaf.terminal().transcript().frozen();
                 let at = frozen.binary_search_by_key(&id, |line| line.id).ok()?;
                 Some(frozen[at].text.clone())
             }
             bt_viewport::SearchLine::Staging(id) => leaf
-                .session
+                .terminal()
                 .transcript()
                 .staged_rows()
                 .find(|staged| staged.id == id)
                 .map(|staged| search::staged_line(&staged.row.cells).text),
             bt_viewport::SearchLine::Live { row } => leaf
-                .session
+                .terminal()
                 .live_rows()
                 .get(row as usize)
                 .map(|captured| search::live_row(row, &captured.cells).text),
@@ -724,7 +721,7 @@ impl<B: Backend> Runtime<'_, B> {
         }
         for tab in &mut self.window.tabs {
             for (_, leaf) in tab.leaves_mut() {
-                leaf.session.set_display_math_bands(enabled);
+                leaf.set_display_math_bands(enabled);
             }
         }
         self.publish_frame(FrameTrigger {
@@ -751,7 +748,7 @@ impl<B: Backend> Runtime<'_, B> {
         }
         for tab in &mut self.window.tabs {
             for (_, leaf) in tab.leaves_mut() {
-                leaf.session.set_inline_math_bands(enabled);
+                leaf.set_inline_math_bands(enabled);
             }
         }
         self.publish_frame(FrameTrigger {
@@ -1006,7 +1003,7 @@ impl<B: Backend> Runtime<'_, B> {
             let shown = pane.child_key();
             let session = &mut pane.session;
             let Some((answer_changed, follow_up)) =
-                foreground_program::apply_answer(session, shown, answer.child, answer.program)
+                session.apply_foreground_answer(shown, answer.child, answer.program)
             else {
                 continue;
             };
@@ -1339,6 +1336,7 @@ impl<B: Backend> Runtime<'_, B> {
                             return false;
                         };
                         let was_a_file = session
+                            .terminal()
                             .path_verdict(&path)
                             .is_some_and(|known| known.exists && !known.directory);
                         let drew = session.complete_path_verification(path, verdict);
@@ -1426,7 +1424,7 @@ impl<B: Backend> Runtime<'_, B> {
         let active = self.window.active_tab;
         let mut settled = false;
         for (_, leaf) in self.window.tabs[active].leaves_mut() {
-            settled |= bt_compose::advance_live_stability(&mut leaf.session, now);
+            settled |= leaf.advance_live_stability(now);
         }
         if !settled {
             return Ok(());
@@ -1477,8 +1475,7 @@ impl<B: Backend> Runtime<'_, B> {
         if let Some(TerminalPane { session: leaf, .. }) =
             self.window.tabs[index].sessions.get_mut(&target.seat)
         {
-            leaf.session
-                .port_math_toggle_presentation(Some(presentation));
+            leaf.port_math_toggle_presentation(Some(presentation));
         }
     }
 
@@ -2117,7 +2114,7 @@ impl<B: Backend> Runtime<'_, B> {
         let mut changed = false;
         for (seat, leaf) in self.window.tabs[active].leaves_mut() {
             let wanted = anchor.as_ref().filter(|_| hovered == Some(*seat));
-            changed |= leaf.session.port_math_hover(wanted);
+            changed |= leaf.port_math_hover(wanted);
         }
         changed
     }
@@ -2286,7 +2283,7 @@ impl<B: Backend> Runtime<'_, B> {
         let index = self.live_paste_target(target)?;
         let leaf = self.window.tabs[index].sessions.get(&target.seat)?;
         leaf.session
-            .session
+            .terminal()
             .math_toggle_faces(&leaf.view.projection, anchor)
     }
 
@@ -2307,7 +2304,7 @@ impl<B: Backend> Runtime<'_, B> {
         let index = self.live_paste_target(target)?;
         let leaf = self.window.tabs[index].sessions.get(&target.seat)?;
         leaf.session
-            .session
+            .terminal()
             .math_toggle_heights(&leaf.view.projection, anchor)
     }
 
@@ -2400,7 +2397,7 @@ impl<B: Backend> Runtime<'_, B> {
             else {
                 return Ok(());
             };
-            if !leaf.session.port_toggle_math_source(anchor) {
+            if !leaf.port_toggle_math_source(anchor) {
                 return Ok(());
             }
         }
@@ -2435,7 +2432,7 @@ impl<B: Backend> Runtime<'_, B> {
         else {
             return Ok(());
         };
-        if leaf.session.port_toggle_math_source(anchor) {
+        if leaf.port_toggle_math_source(anchor) {
             self.clear_selection();
             self.publish_interaction_frame()?;
         }
@@ -2476,10 +2473,10 @@ impl<B: Backend> Runtime<'_, B> {
         // ninety milliseconds has frames in it; what decides whether this one is worth a picture is
         // whether the band would actually stand anywhere new — `Ease::retarget`'s own rule, asked
         // of the session rather than of the clock.
-        if leaf.session.math_toggle_presentation() == presentation.as_ref() {
+        if leaf.terminal().math_toggle_presentation() == presentation.as_ref() {
             return Ok(());
         }
-        leaf.session.port_math_toggle_presentation(presentation);
+        leaf.port_math_toggle_presentation(presentation);
         self.repaint_pane_change(seat)?;
         // The other face is an overlay layer. `redraw` rebuilds it only after it
         // has projected this presentation, from the same frame it then presents.
@@ -2515,7 +2512,7 @@ impl<B: Backend> Runtime<'_, B> {
             if let Some(TerminalPane { session: leaf, .. }) =
                 self.window.tabs[index].sessions.get_mut(&seat)
             {
-                leaf.session.port_math_toggle_presentation(None);
+                leaf.port_math_toggle_presentation(None);
             }
             return Ok(());
         }
@@ -2523,9 +2520,9 @@ impl<B: Backend> Runtime<'_, B> {
         if let Some(TerminalPane { session: leaf, .. }) =
             self.window.tabs[index].sessions.get_mut(&seat)
         {
-            leaf.session.port_math_toggle_presentation(None);
+            leaf.port_math_toggle_presentation(None);
             if switched {
-                leaf.session.port_toggle_math_source(flight.anchor());
+                leaf.port_toggle_math_source(flight.anchor());
             }
         }
         if switched {
@@ -2757,7 +2754,7 @@ impl<B: Backend> Runtime<'_, B> {
         for tab in self.window.tabs.iter_mut() {
             for (_, leaf) in tab.panes_mut() {
                 leaf.session.propose_layout(window_layout_key(
-                    nonzero_u32(leaf.session.grid.columns.get()),
+                    nonzero_u32(leaf.session.grid().columns.get()),
                     dpi_milli,
                     // **The size is each pane's own too** (ticket 37): the face this leaf was
                     // last applied at, so a pane at 150 % keys its bands at its own em.
@@ -3086,11 +3083,11 @@ fn leaf_session_mut(
     tabs: &mut [TabState],
     index: usize,
     seat: SeatId,
-) -> Option<&mut DualPlaneSession> {
+) -> Option<&mut ShellSession> {
     tabs[index]
         .sessions
         .get_mut(&seat)
-        .map(|leaf| &mut leaf.session.session)
+        .map(|leaf| &mut leaf.session)
 }
 
 /// **Take one window's answers out of the batch, and leave every other window's

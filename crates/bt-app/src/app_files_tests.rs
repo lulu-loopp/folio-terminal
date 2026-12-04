@@ -1676,12 +1676,12 @@ fn a_reopened_recent_row_stands_in_its_folder(profile_id: &str) {
         "{profile_id}: the program is started in the entry's folder"
     );
     assert_eq!(
-        leaf.launch.spawn_place.as_deref(),
+        leaf.launch().spawn_place.as_deref(),
         Some(folder.as_path()),
         "{profile_id}: the pane records the folder it was started in"
     );
     assert_eq!(
-        leaf.session.working_directory(),
+        leaf.terminal().working_directory(),
         None,
         "{profile_id}: nothing in the pane reported a folder"
     );
@@ -1774,7 +1774,7 @@ fn the_files_card_opens_on_the_process_folder_or_says_the_folder_is_unknown() {
         answer: Ok(moved.clone()),
         asked: std::cell::Cell::new(0),
     };
-    let card = card_of(&silent.session.session, &door, &account);
+    let card = card_of(silent.session.terminal(), &door, &account);
     assert_eq!(card, FilesRoot::known(moved.display().to_string()));
     assert_eq!(door.asked.get(), 1, "the process is asked once");
     let state = seats::FilesLeafState {
@@ -1792,7 +1792,7 @@ fn the_files_card_opens_on_the_process_folder_or_says_the_folder_is_unknown() {
         answer: Err(bt_platform::process_folder::FolderRefusal::NoAccess),
         asked: std::cell::Cell::new(0),
     };
-    let card = card_of(&silent.session.session, &door, &account);
+    let card = card_of(silent.session.terminal(), &door, &account);
     assert_eq!(
         card,
         FilesRoot {
@@ -1827,7 +1827,7 @@ fn the_files_card_opens_on_the_process_folder_or_says_the_folder_is_unknown() {
         asked: std::cell::Cell::new(0),
     };
     assert_eq!(
-        card_of(&reported.session.session, &door, &account),
+        card_of(reported.session.terminal(), &door, &account),
         FilesRoot::known(host_path(r"D:\reported").display().to_string())
     );
     assert_eq!(door.asked.get(), 0, "a shell that reported is never read");

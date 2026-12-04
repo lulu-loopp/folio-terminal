@@ -2,7 +2,6 @@
 //! `scripts/dev/bt-app-move-topic.py`. Bodies unchanged.
 
 use crate::PtyTarget;
-use crate::TermViewPorts;
 use crate::TerminalPane;
 use crate::runtime::files::{files_row_activation, press_files_node};
 use crate::runtime::panes::risen_frame;
@@ -214,7 +213,7 @@ impl<B: Backend> Runtime<'_, B> {
                     tab.sessions
                         .get(&seat)
                         .map(|TerminalPane { session: leaf, .. }| {
-                            profiles::identity_mark(&leaf.launch.profile)
+                            profiles::identity_mark(&leaf.launch().profile)
                         }),
                     palette,
                 );
@@ -5266,7 +5265,7 @@ impl<B: Backend> Runtime<'_, B> {
                     }
                 },
                 (MouseButton::Left, MathHitTarget::Block) => {
-                    if self.shell().session.view_selection().is_some() {
+                    if self.shell().terminal().view_selection().is_some() {
                         self.clear_selection();
                         self.publish_interaction_frame()?;
                     }
@@ -5316,7 +5315,7 @@ impl<B: Backend> Runtime<'_, B> {
             && let Some(modes) = self
                 .sessions
                 .get(&hit_seat)
-                .map(|TerminalPane { session: leaf, .. }| leaf.session.terminal_modes())
+                .map(|TerminalPane { session: leaf, .. }| leaf.terminal().terminal_modes())
             && right_press_raises_terminal_menu(modes, self.window.modifiers)
         {
             return self.open_term_menu_at(hit_seat, position);
@@ -5327,7 +5326,7 @@ impl<B: Backend> Runtime<'_, B> {
         // Mouse-protocol forwarding is a shell's mode, so a tab with no shell
         // forwards nothing (§7.1.6h) — the same `return` a pane with no
         // forwardable hit already takes one line down.
-        let Some(modes) = self.focused().map(|leaf| leaf.session.terminal_modes()) else {
+        let Some(modes) = self.focused().map(|leaf| leaf.terminal().terminal_modes()) else {
             return Ok(());
         };
         let Some(forwarded_hit) = self.forwarded_mouse_hit() else {
@@ -6098,7 +6097,7 @@ impl<B: Backend> Runtime<'_, B> {
         };
         let (cell_subpixels, target_rows) = (
             target_leaf.view.projection.cell_height_subpixels().get() as f64,
-            target_leaf.session.grid.rows.get() as f64,
+            target_leaf.session.grid().rows.get() as f64,
         );
         // Scrolling moves the content the flyout was anchored to; the transient peek dissolves.
         self.dismiss_peek()?;
@@ -6193,8 +6192,7 @@ impl<B: Backend> Runtime<'_, B> {
                 .sessions
                 .get_mut(&target_seat)
                 .is_some_and(|TerminalPane { session: leaf, .. }| {
-                    leaf.session
-                        .port_scroll_math_block(&math_hit.anchor, horizontal, vertical)
+                    leaf.port_scroll_math_block(&math_hit.anchor, horizontal, vertical)
                 })
             {
                 self.window.local_wheel_subpixel_remainder = tentative;
@@ -6893,7 +6891,7 @@ impl<B: Backend> Runtime<'_, B> {
             return;
         };
         if let Some(TerminalPane { session: leaf, .. }) = self.sessions.get_mut(&seat) {
-            leaf.session.ask_about_link_target(path);
+            leaf.ask_about_link_target(path);
         }
     }
 

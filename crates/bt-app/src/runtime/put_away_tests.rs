@@ -972,8 +972,7 @@ fn a_put_away_window_publishes_nothing_and_its_first_frame_back_is_built_then() 
         runtime.window.pty_coalesce.until = Some(now + crate::coalesce::COALESCE_WINDOW);
         runtime
             .shell_mut()
-            .session
-            .feed(b"printed-while-away")
+            .feed_locally(b"printed-while-away")
             .expect("the shell's bytes are fed");
         runtime
             .publish_pty_drain_frame(now, false)
@@ -1044,12 +1043,11 @@ impl PutAwayRun {
             .expect("the fixture's seat holds a shell")
             .session;
         // A second command in the same shell (part 87c's TA3) finds it landed already.
-        if !shell.life.shell_is_live() {
+        if !shell.life().shell_is_live() {
             crate::test_support::land_a_live_shell(shell);
         }
         shell
-            .session
-            .feed(b"\x1b]133;A\x07PS> \x1b]133;B\x07cargo build\r\n\x1b]133;C\x07")
+            .feed_locally(b"\x1b]133;A\x07PS> \x1b]133;B\x07cargo build\r\n\x1b]133;C\x07")
             .expect("the bytes parse");
         // **The bytes fed stand for a drain's** (0.4.11 plan row 15, part (b)): the drain that
         // takes a pane's bytes tells the put-away activity a pane wrote (`Runtime::drain_pty`),
@@ -1068,8 +1066,7 @@ impl PutAwayRun {
             .get_mut(&seat)
             .expect("the fixture's seat holds a shell")
             .session
-            .session
-            .feed(b"\x1b]133;D;0\x07\x1b]133;A\x07PS> \x1b]133;B\x07")
+            .feed_locally(b"\x1b]133;D;0\x07\x1b]133;A\x07PS> \x1b]133;B\x07")
             .expect("the bytes parse");
     }
 
@@ -1256,7 +1253,7 @@ fn a_put_away_windows_active_tab_is_read_as_one_nobody_looks_at() {
         .sessions
         .get_mut(&seat)
         .expect("the pane");
-    pane.session.output_revision = pane.session.output_revision.wrapping_add(1);
+    *pane.session.output_revision_for_test() = pane.session.output_revision().wrapping_add(1);
     run.turn_the_tray().expect("the icon is put up");
     assert_eq!(
         pictures_of(&run.application.event_loop.ledger.take())

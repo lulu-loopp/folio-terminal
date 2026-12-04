@@ -68,7 +68,7 @@ fn a_resize_is_open(folio: &mut HeadlessFolio) -> bool {
         .runtime()
         .sessions
         .values()
-        .any(|leaf| leaf.session.session.resize_transaction_open())
+        .any(|leaf| leaf.session.terminal().resize_transaction_open())
 }
 
 /// **One turn of the window at `now`**, as the loop takes it (its own clocks, then the loop's
@@ -239,8 +239,7 @@ fn output_held_until(folio: &mut HeadlessFolio, bytes: &[u8], until: Instant) {
         .next()
         .expect("the tab's one shell")
         .session
-        .session
-        .feed(bytes)
+        .feed_locally(bytes)
         .expect("the fixture's bytes parse");
     folio.window.pty_coalesce.first_unpublished = Some(until);
     folio.window.pty_coalesce.until = Some(until);

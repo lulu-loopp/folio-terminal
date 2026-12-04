@@ -508,7 +508,7 @@ fn a_run_with_a_command(tag: &str) -> crate::headless::HeadlessApplication {
 
 /// The shell fed `bytes`, as the drain feeds it.
 fn fed(shell: &mut ShellSession, bytes: &[u8]) {
-    shell.session.feed(bytes).expect("the bytes parse");
+    shell.feed_locally(bytes).expect("the bytes parse");
 }
 
 /// An agent typed into the shell, its turn begun (`Some(true)`) or ended (`Some(false)`) as its
@@ -524,10 +524,11 @@ fn an_agent_typed(shell: &mut ShellSession, turn: Option<bool>) {
         ],
     };
     for (seq, step) in (1_u64..).zip(steps) {
-        shell.turn_account.hear_turn_step(
+        let marks = shell.terminal().command_marks().to_vec();
+        shell.turn_account_for_test().hear_turn_step(
             *step,
             attention_map::CLAUDE_CODE,
-            agent_resume::Child::Shell(shell.session.command_marks()),
+            agent_resume::Child::Shell(&marks),
             seq,
         );
     }
@@ -720,10 +721,10 @@ fn a_full_screen_command_is_running_work() {
 #[test]
 fn a_pane_whose_shell_has_ended_runs_nothing() {
     let kept = |shell: &mut ShellSession| {
-        let _ = shell.life.release_dead_shell();
-        shell.life.keep_birth_death();
+        let _ = shell.life_for_test().release_dead_shell();
+        shell.life_for_test().keep_birth_death();
         assert!(
-            matches!(shell.life.phase, crate::Phase::Kept),
+            matches!(shell.life().phase, crate::Phase::Kept),
             "the fixture's own precondition: the pane is kept with its face"
         );
     };
@@ -734,7 +735,7 @@ fn a_pane_whose_shell_has_ended_runs_nothing() {
     let mut exited_command = a_run_whose_shell("87e-ended-exited", |shell| {
         fed(shell, A_COMMAND_STARTS);
         assert!(
-            shell.life.exited(std::time::Duration::from_secs(60)),
+            shell.exited(std::time::Duration::from_secs(60)),
             "the fixture's own precondition: the shell exits"
         );
     });
@@ -751,7 +752,7 @@ fn a_pane_whose_shell_has_ended_runs_nothing() {
             application.runtime().window.tabs[0]
                 .sessions
                 .values()
-                .all(|TerminalPane { session: leaf, .. }| leaf.session.status().working),
+                .all(|TerminalPane { session: leaf, .. }| leaf.terminal().status().working),
             "{case}: the fixture's own precondition: the C stands"
         );
         assert_eq!(

@@ -415,7 +415,7 @@ fn a_wheel_reads_the_hovered_panes_own_shell_and_not_the_keyboards() {
         .get_mut(&hovered)
         .expect("the hovered seat holds a session")
         .session
-        .grid
+        .grid_for_test()
         .rows = std::num::NonZeroU16::new(17).expect("a nonzero row count");
 
     let modes = tab.leaf_terminal_modes(hovered);
@@ -443,7 +443,7 @@ fn a_wheel_reads_the_hovered_panes_own_shell_and_not_the_keyboards() {
     assert!(!tab.leaf_application_cursor_mode(keyboard));
     assert_eq!(tab.leaf_wheel_rows(keyboard), 4.0);
     assert_eq!(
-        tab.shell().session.terminal_modes(),
+        tab.shell().terminal().terminal_modes(),
         keyboard_modes,
         "and the deref really does answer with the keyboard's pane — which is \
              the whole reason the readers above must not use it"
@@ -485,8 +485,7 @@ fn the_breath_stands_down_on_the_alternate_screen() {
             .get_mut(&seat)
             .expect("the tab's one shell")
             .session
-            .session
-            .feed(bytes)
+            .feed_locally(bytes)
             .expect("the fixture's bytes parse");
     };
 
@@ -556,7 +555,11 @@ fn the_breath_stands_down_on_the_alternate_screen() {
     );
     feed(&mut tab, b"\x1b]9;4;0\x07\x07");
     assert!(
-        tab.sessions[&seat].session.session.status().bell_latched(),
+        tab.sessions[&seat]
+            .session
+            .terminal()
+            .status()
+            .bell_latched(),
         "and a bell rung from the alternate screen is still a bell"
     );
 
@@ -593,14 +596,13 @@ fn a_command_on_the_primary_screen_breathes_from_c_to_d() {
         .get_mut(&seat)
         .expect("the tab's one shell")
         .session
-        .session
-        .feed(b"\x1b]133;A\x07PS> \x1b]133;B\x07cargo build\x1b]133;C\x07")
+        .feed_locally(b"\x1b]133;A\x07PS> \x1b]133;B\x07cargo build\x1b]133;C\x07")
         .expect("the fixture's bytes parse");
     assert!(tab.fleet_working());
     assert!(
         !tab.sessions[&seat]
             .session
-            .session
+            .terminal()
             .status()
             .alternate_screen
     );
@@ -611,8 +613,7 @@ fn a_command_on_the_primary_screen_breathes_from_c_to_d() {
             .get_mut(&seat)
             .expect("the tab's one shell")
             .session
-            .session
-            .feed(b"   Compiling bt-app v0.0.0\r\n")
+            .feed_locally(b"   Compiling bt-app v0.0.0\r\n")
             .expect("the fixture's bytes parse");
         assert!(tab.fleet_working(), "still between C and D");
         assert!(crate::test_support::with_attended(
@@ -635,8 +636,7 @@ fn a_command_on_the_primary_screen_breathes_from_c_to_d() {
         .get_mut(&seat)
         .expect("the tab's one shell")
         .session
-        .session
-        .feed(b"\x1b]133;D;0\x07")
+        .feed_locally(b"\x1b]133;D;0\x07")
         .expect("the fixture's bytes parse");
     assert!(!tab.fleet_working(), "D ends it, as it always did");
     assert_eq!(
@@ -860,7 +860,7 @@ fn a_bell_takes_no_place_wherever_it_rings() {
             assert_eq!(
                 tabs[0].sessions[&seat]
                     .session
-                    .session
+                    .terminal()
                     .status()
                     .bell_latched(),
                 !watched,
@@ -4231,7 +4231,7 @@ fn a_pane_carries_its_profile_by_id_so_a_table_move_cannot_move_it() {
             .get_mut(&seat)
             .expect("the fixture files a session under every terminal")
             .session
-            .launch
+            .launch_for_test()
             .profile = id.to_owned();
     }
 
@@ -4277,7 +4277,7 @@ fn a_pane_carries_its_profile_by_id_so_a_table_move_cannot_move_it() {
         .get_mut(&left)
         .expect("the left pane")
         .session
-        .launch
+        .launch_for_test()
         .profile = "a-row-nobody-has".to_owned();
     assert!(!profiles::has_id("a-row-nobody-has"));
     assert_eq!(

@@ -73,10 +73,9 @@ fn run(
     }
 }
 
-/// Ask the worker about `leaf`'s shell when its cadence says so: at once after an OSC 133 command
-/// start, and every [`OBSERVATION_INTERVAL`] while the pane's last capture held a frame candidate.
-/// A pane without a shell process (or a worker that has gone) books no request, so the cadence is
-/// not left waiting for an answer that cannot come.
+/// Ask the worker about `leaf`'s shell when its cadence says so
+/// ([`ShellSession::foreground_request_due`]). A pane without a shell process (or a worker that has
+/// gone) books no request, so the cadence is not left waiting for an answer that cannot come.
 pub(crate) fn request(
     leaf: &mut ShellSession,
     child: ChildKey,
@@ -84,12 +83,7 @@ pub(crate) fn request(
     requests: &mpsc::Sender<Request>,
     now: Instant,
 ) {
-    let command_started = leaf.session.take_foreground_program_probe_request();
-    let candidate = leaf.session.foreground_program_probe_is_armed();
-    if !leaf
-        .foreground_program_cadence
-        .should_request(now, command_started, candidate)
-    {
+    if !leaf.foreground_request_due(now) {
         return;
     }
     dispatch(leaf, child, address, requests);
@@ -103,22 +97,17 @@ pub(crate) fn dispatch(
     address: ShellAddress,
     requests: &mpsc::Sender<Request>,
 ) {
-    let sent = leaf
-        .life
-        .pty()
-        .and_then(bt_pty::PtySession::shell_process_id)
-        .is_some_and(|shell| {
-            requests
-                .send(Request {
-                    address,
-                    child,
-                    shell,
-                })
-                .is_ok()
-        });
+    let sent = leaf.shell_process_id().is_some_and(|shell| {
+        requests
+            .send(Request {
+                address,
+                child,
+                shell,
+            })
+            .is_ok()
+    });
     if !sent {
-        // Nothing can arrive for this request, so the cadence is not left permanently in flight.
-        let _ = leaf.foreground_program_cadence.answered();
+        leaf.foreground_request_lost();
     }
 }
 
@@ -126,35 +115,8 @@ pub(crate) fn dispatch(
 /// loop books: no turn spends the cadence (T-WINDOW-THREAD-UNDER-LOAD round 3); a test reads it.
 #[cfg(test)]
 pub(crate) fn deadline(leaf: &ShellSession) -> Option<Instant> {
-    leaf.foreground_program_cadence
-        .deadline(leaf.session.foreground_program_probe_is_armed())
-}
-
-/// Land one answer only in the shell that asked: `shown` is the child the pane shows now, `asked`
-/// the one the request named. `None` is a stale answer; `Some` says whether the compact
-/// session-owned fact changed and whether one command-start request was coalesced behind this
-/// answer.
-pub(crate) fn apply_answer(
-    session: &mut ShellSession,
-    shown: ChildKey,
-    asked: ChildKey,
-    program: bt_platform::foreground_program::ForegroundProgram,
-) -> Option<(bool, bool)> {
-    if shown != asked {
-        return None;
-    }
-    let follow_up = session.foreground_program_cadence.answered();
-    let program = match program {
-        bt_platform::foreground_program::ForegroundProgram::Known(image) => {
-            bt_detect::ForegroundProgram::known(image)
-        }
-        bt_platform::foreground_program::ForegroundProgram::Unknown => {
-            bt_detect::ForegroundProgram::Unknown
-        }
-    };
-    let changed = session.session.foreground_program() != &program;
-    session.session.apply_foreground_program(program);
-    Some((changed, follow_up))
+    leaf.foreground_program_cadence()
+        .deadline(leaf.terminal().foreground_program_probe_is_armed())
 }
 
 /// Per-session cadence and coalescing. The clock is supplied by the app, so tests move it without

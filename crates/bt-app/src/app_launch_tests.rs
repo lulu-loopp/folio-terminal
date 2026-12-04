@@ -341,13 +341,13 @@ fn a_pane_born_in_a_named_folder_starts_its_next_shells_there_whatever_the_profi
     let born_in = PathBuf::from(r"D:\项目\clicked");
     let named = {
         let mut leaf = leaf_saying("no report from this shell");
-        leaf.session.launch.spawn_place = Some(born_in.clone());
-        leaf.session.launch.born_named = true;
+        leaf.session.launch_for_test().spawn_place = Some(born_in.clone());
+        leaf.session.launch_for_test().born_named = true;
         leaf
     };
     let carried = {
         let mut leaf = leaf_saying("no report from this shell either");
-        leaf.session.launch.spawn_place = Some(born_in.clone());
+        leaf.session.launch_for_test().spawn_place = Some(born_in.clone());
         leaf
     };
     let fixed = profiles::StartAt::Fixed(PathBuf::from(r"E:\固定"));
@@ -366,7 +366,7 @@ fn a_pane_born_in_a_named_folder_starts_its_next_shells_there_whatever_the_profi
             &profiles::StartingDir::AccountHome,
             profiles::PathNamespace::Windows,
             restart_seed(
-                &leaf.session.launch.profile,
+                &leaf.session.launch().profile,
                 leaf.session.seed_place_for_a_new_shell(),
             )
             .cwd,
@@ -396,8 +396,8 @@ fn a_pane_born_in_a_named_folder_starts_its_next_shells_there_whatever_the_profi
             "\u{1b}]7;file://localhost{}\u{7}",
             host_uri_path(r"D:\Developer\elsewhere")
         ));
-        leaf.session.launch.spawn_place = Some(PathBuf::from(r"D:\项目\clicked"));
-        leaf.session.launch.born_named = true;
+        leaf.session.launch_for_test().spawn_place = Some(PathBuf::from(r"D:\项目\clicked"));
+        leaf.session.launch_for_test().born_named = true;
         leaf
     };
     assert_eq!(
@@ -415,12 +415,12 @@ fn a_pane_that_never_reported_a_folder_is_started_again_where_it_was_born() {
 
     let silent = {
         let mut leaf = leaf_saying("no report from this shell");
-        leaf.session.launch.spawn_place = Some(born_in.clone());
+        leaf.session.launch_for_test().spawn_place = Some(born_in.clone());
         leaf
     };
     assert_eq!(
         restart_seed(
-            &silent.session.launch.profile,
+            &silent.session.launch().profile,
             silent.session.seed_place_for_a_new_shell()
         )
         .cwd,
@@ -433,7 +433,7 @@ fn a_pane_that_never_reported_a_folder_is_started_again_where_it_was_born() {
             "\u{1b}]7;file://localhost{}\u{7}",
             host_uri_path(r"D:\Developer\lunar-workshop")
         ));
-        leaf.session.launch.spawn_place = Some(born_in.clone());
+        leaf.session.launch_for_test().spawn_place = Some(born_in.clone());
         leaf
     };
     assert_eq!(
@@ -446,7 +446,7 @@ fn a_pane_that_never_reported_a_folder_is_started_again_where_it_was_born() {
     // place equal to the home mark as the shell's home (round 2), pinned in `profiles::tests`.
     let at_home = {
         let mut leaf = leaf_saying("no report from this shell either");
-        leaf.session.launch.spawn_place = Some(PathBuf::from("~"));
+        leaf.session.launch_for_test().spawn_place = Some(PathBuf::from("~"));
         leaf
     };
     assert_eq!(

@@ -97,15 +97,15 @@ impl<B: Backend> Runtime<'_, B> {
         if !self.app.trace_resize || self.focused().is_none() {
             return;
         }
-        let transaction = self.shell().session.resize_trace_transaction();
+        let transaction = self.shell().terminal().resize_trace_transaction();
         if transaction != self.window.resize_trace_logged_transaction {
             self.window.resize_trace_logged_transaction = transaction;
             self.window.resize_trace_logged_events = 0;
         }
-        let trace = self.shell().session.resize_trace();
+        let trace = self.shell().terminal().resize_trace();
         let conpty_source = self
             .shell()
-            .life
+            .life()
             .pty()
             .map(|pty| pty.conpty_source().to_string())
             .unwrap_or_else(|| "direct-input".to_string());
@@ -126,7 +126,6 @@ impl<B: Backend> Runtime<'_, B> {
             // shell at a time.
             for (_, leaf) in tab.leaves_mut() {
                 if !leaf
-                    .session
                     .finish_resize_if_quiescent(now)
                     .context("finish ConPTY resize transaction")?
                 {
@@ -136,15 +135,7 @@ impl<B: Backend> Runtime<'_, B> {
                 // `CSI 6 n`. Pay the coalesced repair only after the final resize request *and* every
                 // child byte it caused have been quiet. A new geometry event re-opens the transaction,
                 // so a divider storm cannot install an intermediate commit's still-moving cursor.
-                let prompt_the_shell_opened = leaf.session.shell_prompt_opened_in_order();
-                let integration = leaf.launch.integration;
-                if let Some(reanchor_input) = take_psreadline_resize_reanchor_input(
-                    ResizeReanchor {
-                        pending: &mut leaf.pending_psreadline_resize_reanchor,
-                        integration,
-                    },
-                    prompt_the_shell_opened,
-                ) {
+                if let Some(reanchor_input) = leaf.take_resize_reanchor_input() {
                     write_pty_input(
                         leaf.input_target(),
                         reanchor_input,
@@ -233,7 +224,7 @@ impl<B: Backend> Runtime<'_, B> {
                 // it is the `grid_before` of the `card pane resized` line below, and this is the
                 // only place it can be read, because the release is what moves it
                 // (`BT_CARD_TRACE`).
-                let grid_before = leaf.grid;
+                let grid_before = leaf.grid();
                 let (commit, leaf_wake) = leaf.release_due_size(now, hand_on_the_geometry)?;
                 wake_deadline = earliest_deadline([wake_deadline, leaf_wake]);
                 let Some(commit) = commit else {
@@ -255,8 +246,8 @@ impl<B: Backend> Runtime<'_, B> {
                     u32::from(grid_before.rows.get()),
                 );
                 let after = (
-                    u32::from(leaf.grid.columns.get()),
-                    u32::from(leaf.grid.rows.get()),
+                    u32::from(leaf.grid().columns.get()),
+                    u32::from(leaf.grid().rows.get()),
                 );
                 let stage = if index == active { "shown" } else { "behind" };
                 card_trace::line(|| {
@@ -273,8 +264,8 @@ impl<B: Backend> Runtime<'_, B> {
                     crate::diagnostics::stderr_line(format!(
                         "BT_RESIZE_TRACE conpty tab={index} seat={} cols={} rows={}",
                         seat.0,
-                        leaf.conpty_grid.columns.get(),
-                        leaf.conpty_grid.rows.get()
+                        leaf.conpty_grid().columns.get(),
+                        leaf.conpty_grid().rows.get()
                     ));
                 }
                 committed_any = true;

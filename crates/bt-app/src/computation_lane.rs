@@ -2638,11 +2638,13 @@ mod tests {
         let handed: Vec<bool> = tabs[0]
             .leaves_mut()
             .map(|(_, pane)| {
-                let (columns, rows) = pane.session.terminal().dimensions();
-                pane.session
+                let (columns, rows) = pane.terminal().terminal().dimensions();
+                pane.terminal_for_test()
                     .resize(columns, rows.saturating_add(1))
                     .unwrap();
-                pane.session.take_decoration_worker_task().is_some()
+                pane.terminal_for_test()
+                    .take_decoration_worker_task()
+                    .is_some()
             })
             .collect();
         assert_eq!(

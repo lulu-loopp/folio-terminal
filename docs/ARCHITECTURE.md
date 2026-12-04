@@ -920,6 +920,27 @@ is.
 names a backend holder for the native backend but the places the native list names, no shape the
 guard does not read is written, and every door of the seam is implemented in the seam.
 
+### 4.6 The session façade (0.5, A15)
+
+A terminal pane's session mechanics — its shell's life and pseudoconsole, its `DualPlaneSession`,
+its launch facts, its resize set, its wake, its agent's turn account, the foreground program's
+cadence — are one value, `ShellSession`, declared in `bt-app`'s `session_domain` module with every
+field private there. So the façade's methods are the only writers: the births (`await_shell`,
+`finish_birth`, `place`), the life's doors (the exit probe, the drain, the owed resize, retirement
+through `bt_pty::retire_session`), the sizing door's stages and release, the view-state ports, the
+paste and the foreground answer, which lands only in the incarnation that asked. The roads that
+decide *when* — the reaper, the landings, the close roads, the frame's decoration pass — stay the
+window's and call these; they are the window-thread adapter. The façade holds no view binding: a
+pane is `{identity, child, session, view, successor}` (`TerminalPane`), and a move rebinds the view
+side only. **Bounded in 0.5.0 (Q37):** no input queue — bytes are offered as before
+(`offer_pty_input`, row 19), and C2's admission queue lands with `pane_send` in 0.5.1 — and no
+windowless host (0.6).
+
+**Guarded** by `bt-source`'s census: `the_session_facade_is_the_only_writer_of_its_mechanics` (every
+write and lend of a `ShellSession` or `LaunchFacts` fact is a façade method in `session_domain`, and
+the foreground reading is written by the façade alone) and
+`the_session_facade_holds_no_view_binding`.
+
 ## 5. Execution lanes
 
 ### 5.1 The seven lanes
@@ -1004,7 +1025,8 @@ the road B2 built for an unknown program row, with a second trigger:
 (its pseudoconsole and process being made). Its tab reads the profile's name, what
 is typed into it is held (`PaneBirth::hold`), and at the head of every drain
 `Runtime::land_births` finishes the pane from the answer
-(`finish_leaf_birth`, the same half a pane with no shell to wait for runs at
+(`finish_leaf_birth`, which hands the session façade's `ShellSession::finish_birth` the
+answer and gives the view its projection — the same half a pane with no shell to wait for runs at
 creation), tells it a resize it missed, writes the held bytes first, and feeds the
 startup trace. A birth that fails lands as an error toast over a pane with no
 shell; an answer whose pane has gone (`ShellBirth` dropped) is retired off the
@@ -1630,7 +1652,7 @@ A2e puts one `expect` on each; revision (k) allocates the rest.
 | 8 | done | `bt-platform::macos_watch::DirWatch::start_scoped` and, on Windows, `windows_impl::DirWatch::start_scoped` wait on `listening.recv()` with no deadline and join the watcher on their refusal arm; each `Drop` did `SetEvent` then an unbounded `join()` until T-DROP-DOORS; the watch is now retired through `DirWatch::retire_within` (a `WorkerCtx` door, its join bounded by `DIR_WATCH_RETIRE_BUDGET`, 2 s) and its `Drop` waits for nothing | the watch subscriptions, which since T-DIRWATCH-LIFECYCLE start, change and drop on the `watch-steward` worker (`watch_steward::WatchSteward::serve`): the window thread's ears — `files_watch`, `git_watch`, `preview_watch`, `programs_ear`, `DirNews` for the scheme watch, and the storage folder's named shallow `StorageWatch` ear — only send their wanted sets (`EarHandle::want`, a lock and a notify) and drain the worker's reports (`EarHandle::take_reports`, one lock) | **done** — *every directory watch starts, changes and ends on the watch steward, and the window thread holds none* (`DESIGN.md`, 2026-10-11); since T-DIR-WATCH-ONE-THREAD every watch is a member of one `DirWatchSet` on one `bt-dir-watch` thread, and the set's own waits — `DirWatchSet::enlist` for a member's first word, `DirWatchSet::retire_within` for its thread, and on macOS `DirWatchSet::open` for the new thread's first word (and its join on a refused start) and `resolve` for the root's canonical path and metadata — take a `WorkerCtx` and are worker door bodies of `# effects`, and each `Drop` stays a row of the closed `Drop` inventory, now reached on the steward's thread alone; T-DROP-DOORS (D-40's remainder): the steward retires every watch it lets go of through that door — a departure, a watch that ended, a replaced member — and a watcher past the bound is let go with its handles and said once |
 | 9 | open | surface acquire, queue submit, swapchain present, surface configure, DirectComposition size and commit | `Runtime::present_seats_and_commit` | **0.5** — presentation lane; the present mode itself comes from `get_default_config` and has no owner |
 | 10 | open | device recovery's `pollster::block_on(rebuild_after_device_loss)` plus deliberate 150 ms and 450 ms sleeps across three attempts | `FolioApp::recovered_from_a_lost_device` | **0.5** — an explicit asynchronous state machine |
-| 12 | open | the synchronous `ResizePseudoConsole` round trip | `Runtime::flush_pending_pty_resize`, and `apply_owed_shell_resize` when a shell born after the size moved lands | **0.5→0.6** — session lane; moving it must preserve the ordering this function represents |
+| 12 | open | the synchronous `ResizePseudoConsole` round trip | `Runtime::flush_pending_pty_resize`, and `ShellSession::apply_owed_resize` when a shell born after the size moved lands | **0.5→0.6** — session lane; moving it must preserve the ordering this function represents |
 | 13 | done | `sample_window_place` — 4 to 8 syscalls, at three call sites for one instant | `drain_pty`, `advance_strip_animation`, `FolioApp::user_event` | **done** — *where the window is gets asked once per turn, at the turn's head; the drain and the strip tick read that answer* (`DESIGN.md`, 2026-09-24); one writer, `Runtime::observe_window_place`, also called at a window's birth and by an attention delivery between turns; each probe has its own station |
 | 14 | done | `Window::set_title` at five call sites with no throttle | `drain_pty`, `activate_tab`, `dress_new_window`, `finish_synchronized_update_if_due`, `finish_rename` | **done** — *the window's title is one wanted value, written to the system only when it changes and at most once a frame* (`DESIGN.md`, 2026-09-24); the one remaining call is `Runtime::flush_title`, on this thread by §5.2 |
 | 15 | ruled to stay | `bt_pty::wait_for_retirements` — a bounded `Condvar::wait_timeout` on the way out | `FolioApp::settle_quit`, `QuitStep::Retire` | **ruled to stay** (`T-QUIT-HAS-A-DEADLINE`, `T-QUIT-TIMEOUT-PROCEEDS`) |
@@ -1638,7 +1660,7 @@ A2e puts one `expect` on each; revision (k) allocates the rest.
 | 16b | pending | `SessionWriter::close` — a bounded poll for the storage worker's end, which its executor tells the lane's ledger as its last act (T-STORAGE-WORKER-ON-THE-SEAM) | `SessionStore::close` ← `App::finish`, on the way out | **pending** — found beside row 16 by the thread-door note's revision (c)3 (`docs/plans/design/thread-door-2026-09-26.md`), recorded and not ruled (`DESIGN.md`, 2026-09-26, *every thread that runs Folio's code has a role, the window thread has a phase, and each owner-thread wait is a door the registry lists*); bounded by the writer's own budget, past which the writer is left to process exit; its door is `SessionWriterRetire` |
 | 17 | ruled to stay | `trace_sink::flush` — `recv_timeout(FLUSH_TIMEOUT)` | the way out of `fn main` | **ruled to stay** (`T-TRACE-OFF-THREAD`) |
 | 18 | ruled to stay | `launch_wire::hand_over`, bounded by `HANDOVER_BUDGET` | `fn main`, before the loop exists | **ruled to stay** — there is no loop yet to be blocked |
-| 19 | ruled to stay | `OutputRing::try_pop`, `InputRing::try_push` — both bounded to one lock, never split, never partly taken | `drain_leaf_pty`, `offer_pty_input` | **ruled to stay** — this is the design |
+| 19 | ruled to stay | `OutputRing::try_pop`, `InputRing::try_push` — both bounded to one lock, never split, never partly taken | `ShellSession::drain_pty`, `offer_pty_input` | **ruled to stay** — this is the design |
 | 20 | open | `fs::rename` (a preview file's or a files row's rename) | `rename_preview_file`, `rename_files_row` (reached also from the open editor at a close, the quit's `Save` and its photograph commit) | **0.4.4** — storage lane, with document-revision preconditions and receipts rather than a generic "background job finished" toast; the four hand-editable documents' writes and re-reads left this row for the storage worker's request protocol (T-STORAGE-WORKER-REQUEST, `DESIGN.md`, 2026-10-11), and every interactive preview save left it for the same protocol (S-6a, T-PREVIEW-ON-THE-STORAGE-LANE, `DESIGN.md`, 2026-10-13); the quit's and the stop's preview saves left it for the same protocol (S-6c, T-QUIT-AND-STOP-SAVES, `DESIGN.md`, 2026-10-18), the stop's copies of what did not land for row 20b; the renames are owed a ticket of their own (named in S-6c's report; T-RENAMES-ON-THE-STORAGE-LANE); the diagnostics append left this row for `diagnostics.log`'s own writer thread, `bt-diagnostics`, and row 30's settle on the way out (T-DIAGNOSTICS-NOTE-OFF-THE-WINDOW-THREAD, `DESIGN.md`, 2026-10-24) |
 | 20b | ruled to stay | the recovery copies a stop that cannot ask makes after the storage worker's end: each buffer whose save did not land — refused, met another writer's bytes, or unanswered when the worker ended or was let go at its bound — and each body a save sent that did not land (R1), copied create-new into the data directory's `recovered` folder (`preview::keep_in_recovered`), never over the file | `App::finish` → `App::keep_what_the_stop_did_not_save` → `preview::StopKeeps::keep` → `PreviewPool::kept_after_the_stop`, after `SessionStore::close` (row 16b), on the stop's two roads (`FolioApp::fail`, `exiting`) | **ruled to stay** (`DESIGN.md`, 2026-10-18, S-6c's brief): the process is leaving and no turn follows; the storage worker that could take the copies has ended (or was let go at row 16b's bound), so there is nobody to hand them to; bounded by one durable create-new write per buffer that did not land, with no clock of its own (the disk's own time); every write to the person's file has left this thread — the stop hands each dirty body to the worker as a press does, and the worker serves it inside row 16b's bound |
 | 20c | ruled to stay | the recovery copies the system's end of the session makes once its document's wait is over: each dirty preview buffer whose save did not land — refused, met another writer's bytes, or unanswered when the wait ran out — and each body a save sent that did not land (R1), copied create-new into the data directory's `recovered` folder (`preview::keep_in_recovered`), never over the file; and each hand-editable document still owed (`keep_owed_documents_over`, its loss said in `diagnostics.log` only) | `FolioApp::settle_session_end` → `FolioApp::keep_what_the_systems_end_did_not_save` → `Runtime::keep_what_the_systems_end_did_not_save` → `PreviewPool::kept_after_the_stop`, after `SessionStore::save_for_the_systems_end` (row 16), on the first `WM_QUERYENDSESSION` of a span | **ruled to stay** (`DESIGN.md`, 2026-10-21, T-ENDSESSION-SAVES, coordinator's ruling): the system may end the process the moment this turn returns, and the one budget is spent; the storage worker is alive but may be what is stalled, so nothing handed to it now can be counted on; bounded by one durable create-new write per buffer (and per owed document) that did not land, with no clock of its own (the disk's own time); every write to the person's file has left this thread — the road hands each dirty body to the worker as a press does, ahead of the session document whose wait drains them; nothing is taken from any window, so a session taken back finds every buffer as it stands, dirty where its save did not land |
@@ -1665,7 +1687,7 @@ A2e puts one `expect` on each; revision (k) allocates the rest.
 | `CompositorBirth` | 9 | `CompositorBirth` | Running | `bt_platform::Compositor::new`, `bt_platform::spare_parent` | `Runtime::create`, `Runtime::open_window`, `Runtime::make_spare_web_controller` | the tree and its commit |
 | `CompositorWindowSize` | 9 | `CompositorWindowSize` | Running, Exiting | `bt_platform::Compositor::set_window_size` | `Runtime::resize` | the ground and its commit |
 | `SurfaceBirth` | 9 | `SurfaceConfigure` | Running | `WindowRenderer::new` | `Runtime::open_window` | the surface and its configure |
-| `PtyResize` | 12 | `PtyResize` | Running, Exiting | `pty_door::resize` (`PtySession::resize`) | `commit_leaf_resize`, `apply_owed_shell_resize` | one call per leaf |
+| `PtyResize` | 12 | `PtyResize` | Running, Exiting | `pty_door::resize` (`PtySession::resize`) | `commit_leaf_resize`, `ShellSession::apply_owed_resize` | one call per leaf |
 | `PlaceHidden` | 13 | `PlaceHidden` | Running, Exiting | `window_is_hidden` | `sample_window_place` | one call |
 | `PlaceExposure` | 13 | `PlaceExposure` | Running, Exiting | `window_is_exposed` | `sample_window_place` | one call |
 | `TitleFlush` | 14 | `WindowTitle` | Running, Exiting | `owner_door::set_title` | `Runtime::flush_title` | one call |
@@ -2229,7 +2251,7 @@ A new size reaches a pane's grid at once and its shell at the quiet boundary.
 | commit | `bt-app` | `commit_leaf_resize` → `pty_size` → `pty_door::resize`, then `bt_term::DualPlaneSession::mark_pty_resize_requested_at` (or, with nothing to tell, `bt_term::DualPlaneSession::mark_resize_settled_unchanged_at`); `replace_psreadline_resize_reanchor_debt` | `bt_pty::PtySize` | window thread, admitted as the PtyResize door (§5.3 row 12) |
 | pseudoconsole | `bt-pty` | `PtySession::resize` | `PtySize` | window thread, synchronous: the ResizePseudoConsole round trip into conhost |
 | close | `bt-app` | `Runtime::finish_resize_if_quiescent` → `bt_term::DualPlaneSession::finish_resize_if_quiescent`; an owed PSReadLine repair through `runtime::dpi::take_psreadline_resize_reanchor_input` → `runtime::terminal::write_pty_input` | the repair's bytes | window thread, a later turn (it runs before the release in `Runtime::turn`) |
-| a birth's missed size | `bt-app` | `Runtime::land_births` → `Runtime::land_own_shell` (or, for a restart's successor, `Runtime::land_restart` → `runtime::panes::land_successor`) → `runtime::panes::land_shell_birth` → `runtime::panes::apply_owed_shell_resize` → `pty_door::resize`; a silent birth death's last-resort shell through `Runtime::land_birth_death_fallback` → `runtime::tabs::land_birth_death_fallback` → `runtime::tabs::land_birth_death_fallback_shell` → `runtime::panes::apply_owed_shell_resize` | `bt_pty::PtySize` | window thread, when the `bt-pty-birth` worker's shell lands |
+| a birth's missed size | `bt-app` | `Runtime::land_births` → `Runtime::land_own_shell` (or, for a restart's successor, `Runtime::land_restart` → `runtime::panes::land_successor`) → `runtime::panes::land_shell_birth` → `ShellSession::apply_owed_resize` → `pty_door::resize`; a silent birth death's last-resort shell through `Runtime::land_birth_death_fallback` → `runtime::tabs::land_birth_death_fallback` → `runtime::tabs::land_birth_death_fallback_shell` → `ShellSession::apply_owed_resize` | `bt_pty::PtySize` | window thread, when the `bt-pty-birth` worker's shell lands |
 
 The free functions and the two methods that sequence it, in call order:
 `resize_worth_solving`, `size_authority_for_rectangle`, `solve_seats`,
@@ -2239,11 +2261,13 @@ The free functions and the two methods that sequence it, in call order:
 `pty_resize_wake_deadline`, `commit_leaf_resize`, `pty_size`,
 `replace_psreadline_resize_reanchor_debt`,
 `take_psreadline_resize_reanchor_input`, and at a birth's landing `land_shell_birth`,
-`land_birth_death_fallback_shell` and `apply_owed_shell_resize`. All are in `main.rs`
+`land_birth_death_fallback_shell` and `ShellSession::apply_owed_resize`. All are in `main.rs`
 except `resize_worth_solving` and `take_psreadline_resize_reanchor_input`, which K2
 batch 3 (T-SPLIT-2B) moved into `runtime/dpi.rs` beside their callers, and the three landing
-functions, which K2 batch 25 moved beside theirs: `land_shell_birth` and `apply_owed_shell_resize`
-into `runtime/panes.rs`, `land_birth_death_fallback_shell` into `runtime/tabs.rs`. The `Runtime` methods around them (`resize`,
+functions, which K2 batch 25 moved beside theirs: `land_shell_birth` into `runtime/panes.rs`,
+`land_birth_death_fallback_shell` into `runtime/tabs.rs`; the session's own methods
+(`ShellSession::release_due_size`, `ShellSession::apply_owed_resize`, the stages) are the session
+façade's, in `session_domain.rs` since A15. The `Runtime` methods around them (`resize`,
 `resolve_seat_layout`, `resize_leaves_to_layout`, `flush_pending_pty_resize`,
 `finish_resize_if_quiescent`) are in `runtime/dpi.rs`, `runtime/panes.rs` and
 `runtime/diagnostics.rs`.

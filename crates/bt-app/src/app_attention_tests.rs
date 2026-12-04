@@ -176,7 +176,6 @@ fn a_window_of_two_asking_panes() -> (Vec<TabState>, attention::Places) {
         .get_mut(&in_birth)
         .expect("the fixture's seat holds a pane")
         .session
-        .life
         .begin_birth(PaneBirth {
             seed: LeafSeed::default(),
             probe_input: None,
@@ -416,7 +415,7 @@ fn every_road_that_ends_a_pane_emits_leaf_gone_once() {
         .get_mut(&seat)
         .expect("the placeholder's pane")
         .session
-        .life
+        .life_for_test()
         .land(Some(shell));
     request_attention(&mut placeholder, seat, "yes");
     let mut tabs = vec![placeholder];
@@ -430,7 +429,7 @@ fn every_road_that_ends_a_pane_emits_leaf_gone_once() {
         "the placeholder's pane ends once"
     );
     assert!(
-        tabs[0].sessions[&seat].session.life.pty().is_none(),
+        tabs[0].sessions[&seat].session.life().pty().is_none(),
         "and its shell is retired"
     );
     drop(tabs);
@@ -454,7 +453,7 @@ fn an_agent_pane(program: &str) -> (Vec<TabState>, SeatId, String) {
         .get_mut(&seat)
         .expect("the fixture's seat holds a shell");
     // The program first: the registry samples it when the child is reserved.
-    pane.session.launch.program = Some(PathBuf::from(program));
+    pane.session.launch_for_test().program = Some(PathBuf::from(program));
     let capability = crate::test_support::attended(pane);
     (tabs, seat, capability)
 }
@@ -508,8 +507,8 @@ fn the_agent_draws(tabs: &mut [TabState], seat: SeatId, chunks: u64) {
         .expect("the fixture's pane")
         .session;
     for _ in 0..chunks {
-        leaf.output_revision =
-            runtime::terminal::output_revision(leaf.output_revision, true, false);
+        *leaf.output_revision_for_test() =
+            runtime::terminal::output_revision(leaf.output_revision(), true, false);
     }
 }
 
@@ -547,7 +546,7 @@ fn a_resumed_agents_pane_is_unread_by_its_turns_and_not_by_its_bytes() {
         .get_mut(&seat)
         .expect("the fixture's pane")
         .session;
-    leaf.turn_account = agent_turns::TurnAccount::born_beside(true);
+    *leaf.turn_account_for_test() = agent_turns::TurnAccount::born_beside(true);
     the_agent_draws(&mut tabs, seat, 40);
     assert_eq!(
         background_dot(&tabs),
@@ -677,8 +676,7 @@ fn an_agent_typed_into_a_shell_wears_its_dot_at_its_turns_ends() {
         .get_mut(&seat)
         .expect("the fixture's pane")
         .session
-        .session
-        .feed(b"\x1b]133;A\x07PS> \x1b]133;B\x07claude\r\n\x1b]133;C\x07")
+        .feed_locally(b"\x1b]133;A\x07PS> \x1b]133;B\x07claude\r\n\x1b]133;C\x07")
         .expect("the marks parse");
     let claude = attention_map::CLAUDE_CODE;
     hook(&mut tabs, &capability, claude, "UserPromptSubmit", 0);
@@ -692,12 +690,10 @@ fn an_agent_typed_into_a_shell_wears_its_dot_at_its_turns_ends() {
         .get_mut(&seat)
         .expect("the fixture's pane")
         .session;
-    leaf.session
-        .feed(b"\x1b]133;D;0\x07\x1b]133;A\x07PS> ")
+    leaf.feed_locally(b"\x1b]133;D;0\x07\x1b]133;A\x07PS> ")
         .expect("the marks parse");
-    leaf.turn_account
-        .settle_turn_command(leaf.session.command_marks());
-    assert_eq!(leaf.turn_account.agent_turn(), None, "the shell's again");
+    leaf.settle_turn_command();
+    assert_eq!(leaf.turn_account().agent_turn(), None, "the shell's again");
     the_agent_draws(&mut tabs, seat, 1);
     assert_eq!(
         background_dot(&tabs),
@@ -733,8 +729,7 @@ fn codex_and_copilot_panes_are_read_by_their_own_turn_rows() {
         .get_mut(&seat)
         .expect("the fixture's pane")
         .session
-        .session
-        .feed(b"\x1b]133;A\x07PS> \x1b]133;B\x07copilot\r\n\x1b]133;C\x07")
+        .feed_locally(b"\x1b]133;A\x07PS> \x1b]133;B\x07copilot\r\n\x1b]133;C\x07")
         .expect("the marks parse");
     let copilot = attention_map::COPILOT;
     hook(&mut tabs, &capability, copilot, "userPromptSubmitted", 0);

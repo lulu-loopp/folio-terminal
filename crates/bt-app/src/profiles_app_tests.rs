@@ -641,7 +641,7 @@ fn a_tabs_terminal_names_are_the_whole_folders_its_shells_reported() {
         panic!("a two-pane cross tab holds two terminal seats");
     };
     assert_eq!(
-        tab.sessions[&left].session.session.window_title(),
+        tab.sessions[&left].session.terminal().window_title(),
         Some(profile),
         "the fixture only proves anything if the integration's title really \
              arrived and really outranked the folder under the old order"
@@ -771,8 +771,7 @@ fn a_turn_ending_reaches_as_far_as_the_reader_is_away_and_the_row_shuts_the_lane
         .get_mut(&seat)
         .expect("the fixture's seat")
         .session
-        .attention
-        .bell_reported = false;
+        .set_bell_reported(false);
     assert_eq!(
         one_turn_reaching(&mut tabs, 0, false, true, true, &mut next).len(),
         1,
@@ -1254,12 +1253,10 @@ fn the_tab_and_the_head_over_its_own_pane_agree_about_what_the_shell_said() {
     let announcement = format!("\u{1b}]0;{}\u{7}", profiles::title(profile));
     let mut leaf = leaf_saying("");
     leaf.session
-        .session
-        .feed(announcement.as_bytes())
+        .feed_locally(announcement.as_bytes())
         .expect("the shell's own announcement");
     leaf.session
-        .session
-        .feed(osc7_st(r"D:\Demo").as_bytes())
+        .feed_locally(osc7_st(r"D:\Demo").as_bytes())
         .expect("and the folder it is standing in");
     let tab = tab_holding(leaf);
     let seat = tab.seats.identity();
@@ -1296,14 +1293,13 @@ fn a_tab_is_named_where_its_shell_was_put_down_until_that_shell_reports() {
     let announcement = format!("\u{1b}]0;{}\u{7}", profiles::title(profile));
     let mut leaf = leaf_saying("");
     leaf.session
-        .session
-        .feed(announcement.as_bytes())
+        .feed_locally(announcement.as_bytes())
         .expect("the shell's own announcement");
     // Both halves of one fact, exactly as the spawn writes them: the field
     // the vault reads and the rung the session's own ladder stands on.
-    leaf.session.launch.spawn_place = Some(started_in.clone());
+    leaf.session.launch_for_test().spawn_place = Some(started_in.clone());
     leaf.session
-        .session
+        .terminal_for_test()
         .set_spawn_directory(Some(started_in.clone()));
 
     let mut tab = tab_holding(leaf);
@@ -1320,8 +1316,7 @@ fn a_tab_is_named_where_its_shell_was_put_down_until_that_shell_reports() {
         .get_mut(&seat)
         .expect("the fixture's one shell")
         .session
-        .session
-        .feed(b"\x1b]7;file:///D:\\Demo\\notes\x1b\\")
+        .feed_locally(b"\x1b]7;file:///D:\\Demo\\notes\x1b\\")
         .expect("the shell says it moved");
     assert_eq!(tab.display_title(), "notes");
 }
@@ -1483,10 +1478,9 @@ fn a_title_that_only_repeats_the_program_it_was_started_from_is_not_a_name() {
     let program = PathBuf::from(r"C:\WINDOWS\System32\cmd.exe");
     let titled = |title: &str, program: Option<&Path>| {
         let mut leaf = leaf_saying("x");
-        leaf.session.launch.program = program.map(Path::to_path_buf);
+        leaf.session.launch_for_test().program = program.map(Path::to_path_buf);
         leaf.session
-            .session
-            .feed(format!("\x1b]0;{title}\x07").as_bytes())
+            .feed_locally(format!("\x1b]0;{title}\x07").as_bytes())
             .unwrap();
         leaf.session.announced_title().map(str::to_owned)
     };
@@ -1541,14 +1535,12 @@ fn a_title_that_only_repeats_the_program_it_was_started_from_is_not_a_name() {
     // The consequence, through the two stacks that read it: with the title
     // refused, the folder is what names both.
     let mut leaf = leaf_saying("x");
-    leaf.session.launch.program = Some(program.clone());
+    leaf.session.launch_for_test().program = Some(program.clone());
     leaf.session
-        .session
-        .feed(b"\x1b]0;C:\\WINDOWS\\System32\\cmd.exe\x07")
+        .feed_locally(b"\x1b]0;C:\\WINDOWS\\System32\\cmd.exe\x07")
         .unwrap();
     leaf.session
-        .session
-        .feed(osc7_st(r"D:\src").as_bytes())
+        .feed_locally(osc7_st(r"D:\src").as_bytes())
         .unwrap();
     assert_eq!(
         display_title(
@@ -2208,20 +2200,20 @@ fn a_shell_that_fell_back_records_its_birth_place_in_its_own_namespace() {
         (Some(PathBuf::from("~")), true),
         "no swap, nothing changes"
     );
-    let birth = free_fn_body("finish_leaf_birth");
+    let birth = method_body("ShellSession", "finish_birth");
     let swapped = birth
         .find("let profile = if let Some(fallback) = &shell_fallback {")
         .expect("the swap");
     let placed = birth
-        .find("place_leaf(leaf, decision, &profile, in_birth);")
+        .find("self.place(decision, &profile, in_birth);")
         .expect("the leaf is placed for the started profile");
     assert!(swapped < placed, "{birth}");
-    let place = free_fn_body("place_leaf");
+    let place = method_body("ShellSession", "place");
     let said = place
         .find("birth_place_of_the_started_shell(")
         .expect("the birth place is said for the started profile");
     let told = place
-        .find("leaf.session.set_spawn_at_shell_home(at_shell_home);")
+        .find("self.session.set_spawn_at_shell_home(at_shell_home);")
         .expect("and the session is told the mark that goes with it");
     assert!(said < told, "{place}");
 }
@@ -2247,12 +2239,12 @@ fn a_shell_that_fell_back_keeps_its_birth_place_and_drops_the_launchers_mark() {
         (Some(PathBuf::from("/Projects")), true),
         "no swap, nothing changes"
     );
-    let birth = free_fn_body("finish_leaf_birth");
+    let birth = method_body("ShellSession", "finish_birth");
     let swapped = birth
         .find("let profile = if let Some(fallback) = &shell_fallback {")
         .expect("the swap");
     let placed = birth
-        .find("place_leaf(leaf, decision, &profile, in_birth);")
+        .find("self.place(decision, &profile, in_birth);")
         .expect("the leaf is placed for the started profile");
     assert!(swapped < placed, "{birth}");
 }
@@ -2522,7 +2514,7 @@ fn a_tab_that_never_reported_a_folder_is_seeded_where_its_shell_was_put_down() {
     let started_in = PathBuf::from(r"C:\Users\dev");
     let tab = tab_holding({
         let mut leaf = leaf_saying("no report from this one");
-        leaf.session.launch.spawn_place = Some(started_in.clone());
+        leaf.session.launch_for_test().spawn_place = Some(started_in.clone());
         leaf
     });
     assert_eq!(
@@ -2552,7 +2544,7 @@ fn a_tab_that_never_reported_a_folder_is_seeded_where_its_shell_was_put_down() {
             "\u{1b}]7;file://localhost{}\u{7}",
             host_uri_path(r"D:\Developer\lunar-workshop")
         ));
-        leaf.session.launch.spawn_place = Some(started_in.clone());
+        leaf.session.launch_for_test().spawn_place = Some(started_in.clone());
         leaf
     });
     assert_eq!(
@@ -2746,7 +2738,7 @@ fn a_torn_out_pane_carries_its_own_shell_into_its_own_tab() {
         .get_mut(&SeatId(2))
         .expect("the right-hand pane")
         .session
-        .launch
+        .launch_for_test()
         .profile = gitbash.to_owned();
     assert_ne!(
         gitbash,

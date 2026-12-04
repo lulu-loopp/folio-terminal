@@ -446,7 +446,7 @@ fn a_resumed_agent_that_exits_before_a_hook_hands_back_its_shell_with_one_line()
         &bt_pty::SystemShellEnvironment,
     )
     .expect("a pane with no shell behind it is born");
-    let first = pane.session.session.terminal().visible_text()[0].clone();
+    let first = pane.session.terminal().terminal().visible_text()[0].clone();
     assert!(
         first.contains("[Folio]") && first.contains("Claude Code") && first.contains("0b9c7e1a"),
         "the shell's first line names the session that did not come back: {first:?}"
@@ -501,7 +501,7 @@ fn a_record_is_cleared_by_the_agents_own_exit_and_not_by_session_end() {
             .sessions
             .get_mut(&seat)
             .expect("the fixture's seat holds a shell");
-        pane.session.launch.program = Some(PathBuf::from(program));
+        pane.session.launch_for_test().program = Some(PathBuf::from(program));
         capabilities.push(crate::test_support::attended(pane));
     }
     let installed =
@@ -625,7 +625,7 @@ fn a_pane_of(
         .sessions
         .get_mut(&seat)
         .expect("the fixture's seat holds a shell");
-    pane.session.launch.program = Some(PathBuf::from(program));
+    pane.session.launch_for_test().program = Some(PathBuf::from(program));
     let capability = crate::test_support::attended_resuming(pane, resume);
     (tabs, seat, capability)
 }
@@ -896,8 +896,7 @@ fn shell_writes(tabs: &mut [TabState], seat: SeatId, bytes: &[u8]) -> bool {
         .get_mut(&seat)
         .expect("the pane")
         .session
-        .session
-        .feed(bytes)
+        .feed_locally(bytes)
         .expect("the marks parse");
     crate::test_support::tell_attended(tabs)
 }
@@ -1219,9 +1218,9 @@ fn a_notification_of_a_command_that_ended_in_the_same_drain_opens_nothing() {
     // the rows its terminal parsed.
     let drain = |tabs: &mut [TabState], seat: SeatId, bytes: &[u8]| {
         let leaf = &mut tabs[0].sessions.get_mut(&seat).expect("the pane").session;
-        leaf.session.feed(bytes).expect("the bytes parse");
+        leaf.feed_locally(bytes).expect("the bytes parse");
         let notifications: Vec<_> = leaf
-            .session
+            .terminal_for_test()
             .take_notifications()
             .into_iter()
             .map(|notification| (seat, notification))
@@ -1344,6 +1343,115 @@ fn after_an_agents_end_its_bound_connection_is_refused_and_the_shells_capability
         assert_eq!(
             (resolved.incarnation, resolved.phase),
             (incarnation, bt_workbench::session::ChildPhase::Current)
+        );
+    });
+}
+
+/// **Claude Code's `UserPromptSubmit` payload** for `session`: the hook that begins a turn.
+fn prompt_submit(session: &str) -> serde_json::Value {
+    serde_json::json!({
+        "session_id": session,
+        "transcript_path": format!(r"{FOLDER}\{session}.jsonl"),
+        "cwd": FOLDER,
+        "hook_event_name": "UserPromptSubmit",
+        "prompt": "go on",
+    })
+}
+
+/// The session façade of the one pane of `tabs` (A15).
+fn facade_of(tabs: &[TabState], seat: SeatId) -> &crate::ShellSession {
+    &tabs[0].sessions[&seat].session
+}
+
+/// RED (T-05-13, A15; Q37's fourth invariant through the session façade) — **an agent's exit
+/// ends its run's access while the shell lives on, as the façade reads it**: `claude` typed in a
+/// shell pane, its run opened and a turn under way, a connection bound to the run. The person's
+/// `/exit` and the command's end, each through the façade's own roads (its output, the reaper's
+/// `settle_turn_command`): the façade reads no agent turn any more, it still
+/// takes the shell's output and marks, and the registry refuses the ended run's connection while
+/// the shell's own child stands, the same current one.
+///
+/// MUTATION: plant P5 of T-05-13 (the façade's `settle_turn_command` keeps the typed agent's
+/// turns past its command's end), and the façade still reads the agent's turn after the exit:
+/// the fourth assertion goes red.
+#[test]
+fn an_agents_exit_ends_its_runs_access_and_the_facade_keeps_the_shell() {
+    let (mut tabs, seat, capability) = a_shell_pane();
+    let pane = &tabs[0].sessions[&seat];
+    let identity = pane.identity;
+    let crate::PaneChild::Committed(incarnation) = pane.child else {
+        unreachable!("an attended pane shows its child")
+    };
+    shell_writes(&mut tabs, seat, &typed_as_command("claude", 1));
+    assert!(claude_says_in(
+        &mut tabs,
+        &capability,
+        1,
+        "SessionStart",
+        &session_start(SESSION, "startup")
+    ));
+    claude_says_in(
+        &mut tabs,
+        &capability,
+        1,
+        "UserPromptSubmit",
+        &prompt_submit(SESSION),
+    );
+    let connection = crate::test_support::with_attended(|registry| {
+        registry
+            .connect(identity, incarnation)
+            .expect("a running child connects")
+    });
+    assert!(
+        facade_of(&tabs, seat)
+            .session_facts(false, true)
+            .turn
+            .is_some(),
+        "the fixture's own precondition: the typed agent's turn is under way"
+    );
+    assert!(claude_says_in(
+        &mut tabs,
+        &capability,
+        1,
+        "SessionEnd",
+        &session_end(SESSION, "prompt_input_exit")
+    ));
+    shell_writes(&mut tabs, seat, COMMAND_DONE);
+    tabs[0]
+        .sessions
+        .get_mut(&seat)
+        .expect("the pane")
+        .session
+        .settle_turn_command();
+    assert!(
+        facade_of(&tabs, seat)
+            .session_facts(false, true)
+            .turn
+            .is_none(),
+        "the agent's exit and its command's end leave the façade no agent turn"
+    );
+    let marks = facade_of(&tabs, seat).terminal().command_marks_revision();
+    shell_writes(&mut tabs, seat, &typed_as_command("dir", 2));
+    assert!(
+        facade_of(&tabs, seat).terminal().command_marks_revision() > marks,
+        "the shell lives on: the façade still takes its output and its marks"
+    );
+    crate::test_support::with_attended(|registry| {
+        assert_eq!(
+            registry.connection(connection),
+            bt_workbench::session::ConnectionStanding::Gone,
+            "the ended run's connection is refused"
+        );
+        let resolved = registry
+            .by_attention(
+                bt_workbench::session::AttentionCap::parse(&capability)
+                    .expect("the capability as the child was told it"),
+            )
+            .expect("the shell's capability still answers");
+        assert_eq!(
+            (resolved.incarnation, resolved.phase),
+            (incarnation, bt_workbench::session::ChildPhase::Current),
+            "the shell's child is the same current one"
         );
     });
 }
@@ -1572,7 +1680,7 @@ fn a_typed_agents_record_ends_with_the_command_it_was_typed_as() {
     assert!(
         tabs[0].sessions[&seat]
             .session
-            .session
+            .terminal()
             .command_marks()
             .is_empty(),
         "the ED 3 retired the running command's mark"
@@ -1621,7 +1729,7 @@ fn the_layout_writes_a_panes_record_and_the_shell_it_was() {
         .get_mut(&seat)
         .expect("the pane")
         .session
-        .launch
+        .launch_for_test()
         .profile = "claude".to_owned();
     let saved =
         crate::test_support::with_attended(|registry| tabs[0].term_leaf(registry, seat, false));
@@ -1890,7 +1998,7 @@ fn a_resumed_shell_panes_own_profile_is_the_shell_it_hands_back() {
     for (resume, own) in [(Some(&resume), "gitbash"), (None, "claude")] {
         let (mut tabs, seat, _) = a_claude_pane(resume);
         let pane = tabs[0].sessions.get_mut(&seat).expect("the pane");
-        pane.session.launch.profile = "claude".to_owned();
+        pane.session.launch_for_test().profile = "claude".to_owned();
         assert_eq!(
             crate::test_support::with_attended(|registry| pane.own_profile(registry).to_owned()),
             own,
@@ -2264,7 +2372,7 @@ fn a_resumed_shell_panes_clear_is_heard_through_the_attention_road() {
         .sessions
         .get_mut(&seat)
         .expect("the fixture's seat holds a shell");
-    pane.session.launch.program = Some(PathBuf::from("/bin/zsh"));
+    pane.session.launch_for_test().program = Some(PathBuf::from("/bin/zsh"));
     let SeedAgent::Resume(resume) = resume_seed("zsh", claude_record()).agent else {
         unreachable!("a resume seed carries its resume")
     };

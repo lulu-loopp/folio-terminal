@@ -1914,7 +1914,7 @@ impl<B: Backend> Runtime<'_, B> {
                 &event.logical_key,
                 self.window.modifiers,
                 self.focused()
-                    .is_some_and(|leaf| leaf.session.view_selection().is_some()),
+                    .is_some_and(|leaf| leaf.terminal().view_selection().is_some()),
             )
         {
             if !event.repeat {
@@ -1988,9 +1988,9 @@ impl<B: Backend> Runtime<'_, B> {
         // whole ladder is skipped and the keys fall through to whatever is below
         // — which is where a column's own keyboard already lives.
         if let Some(leaf) = self.focused()
-            && !leaf.session.terminal_modes().alternate_screen
+            && !leaf.terminal().terminal_modes().alternate_screen
         {
-            let page = leaf.grid.rows.get() as i32;
+            let page = leaf.grid().rows.get() as i32;
             match &event.logical_key {
                 Key::Named(NamedKey::PageUp) if self.window.modifiers == ModifiersState::SHIFT => {
                     return self.scroll_view(page);
@@ -2113,11 +2113,11 @@ impl<B: Backend> Runtime<'_, B> {
         // which ConPTY it runs on.
         let Some((application_cursor_mode, keyboard, conpty)) = self.focused().map(|leaf| {
             (
-                leaf.session.application_cursor_mode(),
-                leaf.session.terminal_modes().keyboard,
+                leaf.terminal().application_cursor_mode(),
+                leaf.terminal().terminal_modes().keyboard,
                 // Which pseudoconsole the pane runs on, fixed when it was spawned: records go
                 // only to the ConPTY Folio ships. A pane with no ConPTY behind it writes none.
-                leaf.life.pty().map_or(
+                leaf.life().pty().map_or(
                     bt_pty::ConPtyKind::NotConPty,
                     bt_pty::PtySession::conpty_kind,
                 ),

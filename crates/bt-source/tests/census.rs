@@ -73,6 +73,11 @@ const STRUCTS: [&str; 11] = [
     "PictureView",
 ];
 
+/// The module of the session façade (A15, T-05-SESSION-FACADE, 2026-12-04): `ShellSession` is
+/// declared there, so its fields are private to it and every write of the session's mechanics is
+/// one of its methods.
+const FACADE: &str = "crate::session_domain";
+
 /// The fields M1 moved from `ShellSession` into `TermView` (the ownership
 /// contract's §3.3).
 const TERM_VIEW_M1: [&str; 5] = [
@@ -94,14 +99,18 @@ const TERM_VIEW_M2_M4: [&str; 4] = [
 
 /// The fields M5 moved from `ShellSession` into `LaunchFacts` (the ownership
 /// contract's §3.3; ticket O-4a), with their one writer each.
+///
+/// Since A15 (T-05-SESSION-FACADE, 2026-12-04) the two writers are the session façade's own
+/// births, `ShellSession::finish_birth` and `ShellSession::place` (they were the free functions
+/// `finish_leaf_birth` and `place_leaf`).
 const LAUNCH_FACTS: [(&str, &str); 7] = [
-    ("profile", "finish_leaf_birth"),
-    ("paste_recipient", "finish_leaf_birth"),
-    ("integration", "finish_leaf_birth"),
-    ("program", "finish_leaf_birth"),
-    ("program_kind", "finish_leaf_birth"),
-    ("spawn_place", "place_leaf"),
-    ("born_named", "place_leaf"),
+    ("profile", "ShellSession::finish_birth"),
+    ("paste_recipient", "ShellSession::finish_birth"),
+    ("integration", "ShellSession::finish_birth"),
+    ("program", "ShellSession::finish_birth"),
+    ("program_kind", "ShellSession::finish_birth"),
+    ("spawn_place", "ShellSession::place"),
+    ("born_named", "ShellSession::place"),
 ];
 
 fn workspace_root() -> PathBuf {
@@ -1407,7 +1416,11 @@ fn the_attention_account_is_one_fact() {
         .filter(|row| row.fact == "ShellSession.attention")
         .map(|row| (row.column.name(), row.function.as_str()))
         .collect();
-    assert_eq!(writers, BTreeSet::from([("write", "settle_attention")]));
+    assert_eq!(
+        writers,
+        BTreeSet::from([("write", "ShellSession::set_bell_reported")]),
+        "the bell's edge is written by the session façade's one door, which `settle_attention` calls"
+    );
 }
 
 /// `ShellLife`'s transitions (O-4b): the only calls that may write `ShellSession.life`.
@@ -1459,16 +1472,12 @@ fn the_shell_life_is_one_fact_written_only_by_its_transitions() {
         "spawn_fallback",
         "birth",
     ];
-    const THROUGH_THE_LEND: [(&str, &str); 2] = [
-        ("Runtime::reap_exited_tabs", "call:take_birth_fallback"),
-        ("Runtime::reap_exited_tabs", "call:try_wait"),
-    ];
-    const LENDS: [(&str, &str); 5] = [
-        ("apply_owed_shell_resize", "call:pty_mut"),
+    const THROUGH_THE_LEND: [(&str, &str); 1] = [("ShellSession::probe_exit", "call:try_wait")];
+    const LENDS: [(&str, &str); 4] = [
+        ("ShellSession::apply_owed_resize", "call:pty_mut"),
         ("ShellSession::release_due_size", "call:pty_mut"),
-        ("Runtime::reap_exited_tabs", "call:pty_mut"),
-        ("Runtime::send_paste", "pattern"),
-        ("Runtime::insert_path_into_terminal", "pattern"),
+        ("ShellSession::probe_exit", "call:pty_mut"),
+        ("ShellSession::take_birth_fallback", "call:pty_mut"),
     ];
     let census = the_census();
     let facts: BTreeSet<&str> = census
@@ -1528,29 +1537,28 @@ fn the_shell_life_is_one_fact_written_only_by_its_transitions() {
         .collect();
     assert_eq!(
         writers,
-        BTreeSet::from([
-            ("crate", "TabState::retire_all_shells"),
-            ("crate", "await_shell"),
-            ("crate", "create_leaf_session"),
-            ("crate", "finish_leaf_birth"),
-            ("crate", "ShellSession::release_due_size"),
-            ("crate::runtime::clipboard", "Runtime::send_paste"),
-            ("crate::runtime::panes", "Runtime::land_own_shell"),
-            ("crate::runtime::panes", "Runtime::land_restart"),
-            ("crate::runtime::panes", "apply_owed_shell_resize"),
-            ("crate::runtime::panes", "end_leaves_of"),
-            ("crate::runtime::panes", "land_shell_birth"),
-            ("crate::runtime::tabs", "Runtime::reap_exited_tabs"),
-            ("crate::runtime::tabs", "keep_face"),
-            ("crate::runtime::tabs", "land_birth_death_fallback"),
-            ("crate::runtime::tabs", "land_birth_death_fallback_shell"),
-            (
-                "crate::runtime::terminal",
-                "Runtime::insert_path_into_terminal"
-            ),
-            ("crate::runtime::terminal", "take_the_seat"),
-        ]),
-        "the life's seventeen writers"
+        [
+            "ShellSession::apply_owed_resize",
+            "ShellSession::await_shell",
+            "ShellSession::begin_birth",
+            "ShellSession::exit_draining",
+            "ShellSession::exited",
+            "ShellSession::fall_back",
+            "ShellSession::finish_birth",
+            "ShellSession::keep_with_face",
+            "ShellSession::probe_exit",
+            "ShellSession::release_dead_shell",
+            "ShellSession::release_due_size",
+            "ShellSession::retire_shell",
+            "ShellSession::take_birth",
+            "ShellSession::take_birth_fallback",
+            "ShellSession::take_fallback",
+            "ShellSession::take_spawn_fallback",
+        ]
+        .into_iter()
+        .map(|function| (FACADE, function))
+        .collect::<BTreeSet<(&str, &str)>>(),
+        "the life's sixteen writers, every one the session façade's"
     );
     let moves: BTreeSet<&str> = census
         .rows()
@@ -1591,7 +1599,10 @@ fn the_shell_life_is_one_fact_written_only_by_its_transitions() {
 /// and its row is named.
 #[test]
 fn the_drain_reads_no_view_field() {
-    const DRAIN: [&str; 2] = ["drain_leaf_pty", "ShellSession::report_keyboard_focus"];
+    const DRAIN: [&str; 2] = [
+        "ShellSession::drain_pty",
+        "ShellSession::report_keyboard_focus",
+    ];
     let census = the_census();
     let name = |function: &str| function.split(' ').next().unwrap_or_default().to_owned();
     let is_drain = |function: &str| DRAIN.contains(&name(function).as_str());
@@ -1631,27 +1642,52 @@ fn the_drain_reads_no_view_field() {
 /// asserted present, so a renamed road cannot pass by matching nothing. The behaviour half — the
 /// view's ending observed from a running pane — is O-6's.
 ///
+/// Since A15 (T-05-SESSION-FACADE, 2026-12-04) the three roads end the shell through the session
+/// façade's retirement door, `ShellSession::retire_shell`, and `end_leaves_of` gives the pane's
+/// place up through `ShellSession::note_attention_ended`: the roads hold no field of the record,
+/// so the doors are found by their rows and the roads by the call graph (each calls the door),
+/// and none of the five touches the view.
+///
 /// MUTATION (observed red): have `end_leaves_of` walk `tab.panes_mut()` and read
 /// `pane.view.card_skip` beside the retire, and its row is named.
 #[test]
 fn a_session_ends_without_reading_its_view() {
-    const ENDINGS: [&str; 3] = [
+    const ROADS: [&str; 3] = [
         "end_leaves_of",
         "TabState::retire_all_shells",
         "take_the_seat",
+    ];
+    const DOORS: [&str; 2] = [
+        "ShellSession::retire_shell",
+        "ShellSession::note_attention_ended",
     ];
     let census = the_census();
     let name = |function: &str| function.split(' ').next().unwrap_or_default().to_owned();
     let is_view = |fact: &str| fact.starts_with("TermView.") || fact == "TerminalPane.view";
     let all = || census.rows().iter().chain(census.reads());
-    for ending in ENDINGS {
+    for door in DOORS {
         assert!(
-            all().any(|row| name(&row.function) == ending && row.fact.starts_with("ShellSession.")),
-            "`{ending}` is found by its name"
+            all().any(|row| name(&row.function) == door && row.fact.starts_with("ShellSession.")),
+            "`{door}` is found by its name"
         );
     }
+    let mut roads: Vec<String> = [
+        "TabState::retire_all_shells",
+        "runtime::panes::end_leaves_of",
+        "runtime::terminal::take_the_seat",
+    ]
+    .iter()
+    .map(|path| app(path))
+    .collect();
+    roads.sort();
+    assert_eq!(
+        bt_app_callers().of(&app("session_domain::ShellSession::retire_shell")),
+        roads,
+        "the roads that end a shell retire it through the façade's door"
+    );
+    let endings: Vec<&str> = ROADS.iter().chain(DOORS.iter()).copied().collect();
     let touched: Vec<String> = all()
-        .filter(|row| ENDINGS.contains(&name(&row.function).as_str()) && is_view(&row.fact))
+        .filter(|row| endings.contains(&name(&row.function).as_str()) && is_view(&row.fact))
         .map(|row| format!("{} {} {}", row.function, row.fact, row.column.name()))
         .collect();
     assert!(
@@ -1782,83 +1818,84 @@ fn the_session_record_is_shell_session() {
         out.sort();
         out
     };
-    let table: [(&str, Vec<(&'static str, String)>); 15] = [
-        ("attention_ended", expected(&[("write", "end_leaves_of")])),
+    let facade = |pairs: &[(&'static str, &str)]| -> Vec<(&'static str, String)> {
+        let named: Vec<(&'static str, String)> = pairs
+            .iter()
+            .map(|(column, method)| (*column, format!("ShellSession::{method}")))
+            .collect();
+        let named: Vec<(&'static str, &str)> = named
+            .iter()
+            .map(|(column, function)| (*column, function.as_str()))
+            .collect();
+        expected(&named)
+    };
+    let table: [(&str, Vec<(&'static str, String)>); 17] = [
         (
-            "conpty_grid",
-            expected(&[("write", "ShellSession::release_due_size")]),
+            "attention_ended",
+            facade(&[("write", "note_attention_ended")]),
         ),
+        ("conpty_grid", facade(&[("write", "release_due_size")])),
         (
             "foreground_program_cadence",
-            expected(&[
-                ("write", "apply_answer"),
-                ("write", "dispatch"),
-                ("write", "request"),
+            facade(&[
+                ("write", "apply_foreground_answer"),
+                ("write", "foreground_request_due"),
+                ("write", "foreground_request_lost"),
             ]),
         ),
         (
             "grid",
-            expected(&[
-                ("write", "ShellSession::propose_size"),
-                ("write", "ShellSession::release_due_size"),
-            ]),
+            facade(&[("write", "propose_size"), ("write", "release_due_size")]),
         ),
-        (
-            "has_rail",
-            expected(&[("write", "ShellSession::hear_first_mark")]),
-        ),
-        (
-            "last_finished_command",
-            expected(&[("write", "drain_leaf_pty")]),
-        ),
-        (
-            "last_seen_revision",
-            expected(&[("write", "ShellSession::mark_seen")]),
-        ),
-        ("output_revision", expected(&[("write", "drain_leaf_pty")])),
+        ("has_rail", facade(&[("write", "hear_first_mark")])),
+        ("last_finished_command", facade(&[("write", "drain_pty")])),
+        ("last_seen_revision", facade(&[("write", "mark_seen")])),
+        ("marks_told", facade(&[("write", "marks_moved")])),
+        ("output_revision", facade(&[("write", "drain_pty")])),
         (
             "paste_hold",
-            expected(&[
-                ("access", "Runtime::insert_path_into_terminal"),
-                ("access", "Runtime::send_paste"),
-                ("write", "Runtime::advance_the_hold"),
-                ("write", "Runtime::answer_paste_card"),
-                ("write", "Runtime::ask_for_a_paste"),
+            facade(&[
+                ("write", "hold_paste"),
+                ("write", "restore_paste_hold"),
+                ("write", "take_paste_hold"),
             ]),
         ),
         (
             "pending_paste",
-            expected(&[
-                ("access", "Runtime::press_paste_card_key"),
-                ("write", "stage_paste"),
+            facade(&[
+                ("access", "step_pending_paste"),
+                ("write", "stage_pending_paste"),
                 ("write", "take_pending_paste"),
             ]),
         ),
         (
             "pending_psreadline_resize_reanchor",
-            expected(&[
-                ("access", "Runtime::finish_resize_if_quiescent"),
-                ("access", "ShellSession::release_due_size"),
+            facade(&[
+                ("access", "release_due_size"),
+                ("access", "take_resize_reanchor_input"),
             ]),
         ),
         (
             "pending_pty_resize",
-            expected(&[
-                ("access", "ShellSession::propose_size"),
-                ("access", "ShellSession::release_due_size"),
-            ]),
+            facade(&[("access", "propose_size"), ("access", "release_due_size")]),
         ),
         (
             "pending_typing",
-            expected(&[
-                ("write", "ShellSession::queue_typing"),
-                ("write", "ShellSession::take_typing"),
-            ]),
+            facade(&[("write", "queue_typing"), ("write", "take_typing")]),
         ),
         ("process_folder", expected(&[])),
         (
+            "turn_account",
+            facade(&[
+                ("write", "bear_turns"),
+                ("write", "finish_birth"),
+                ("write", "hear_turn_step"),
+                ("write", "settle_turn_command"),
+            ]),
+        ),
+        (
             "wake",
-            expected(&[("write", "finish_leaf_birth"), ("write", "keep_face")]),
+            facade(&[("write", "finish_birth"), ("write", "keep_with_face")]),
         ),
     ];
     for (field, rows) in table {
@@ -1878,60 +1915,60 @@ fn the_session_record_is_shell_session() {
         ]),
         "`TerminalPane.successor`'s writes and lends"
     );
-    // The hub's writes and lends: the 47 functions it had at O-4b's head (49 rows; two write
-    // and lend it both).
+    // The hub's writes and lends: since A15 every one is a method of the session façade, by name.
     assert_eq!(
         non_read_rows(census, "ShellSession.session"),
-        expected(&[
-            ("access", "Runtime::advance_live_math_if_due"),
-            ("access", "Runtime::apply_clipboard_write_effect"),
-            ("access", "Runtime::insert_path_into_terminal"),
-            ("access", "Runtime::publish_frame_inner"),
-            ("access", "Runtime::redraw"),
-            ("access", "Runtime::send_paste"),
-            ("access", "dispatch_tab_decoration_tasks"),
-            ("access", "finish_leaf_birth"),
-            ("access", "leaf_session_mut"),
-            ("access", "ShellSession::release_due_size"),
-            ("write", "Runtime::apply_block_max_height"),
-            ("write", "Runtime::apply_display_formulas"),
-            ("write", "Runtime::apply_inline_formulas"),
-            ("write", "Runtime::apply_repair_row_breaks"),
-            ("write", "Runtime::apply_scrollback_lines"),
-            ("write", "Runtime::apply_tables"),
-            ("write", "Runtime::ask_the_worker_about_a_link_target"),
-            ("write", "Runtime::clear_pane_screen"),
-            ("write", "Runtime::clear_pane_scrollback"),
-            ("write", "Runtime::drain_pty"),
-            ("write", "Runtime::finish_resize_if_quiescent"),
-            ("write", "Runtime::finish_synchronized_update_if_due"),
-            ("write", "Runtime::mouse_wheel"),
-            ("write", "Runtime::note_user_typing"),
-            ("write", "Runtime::present_math_toggle"),
-            ("write", "Runtime::press_math_toggle"),
-            ("write", "Runtime::publish_frame_inner"),
-            ("write", "Runtime::re_ask_the_worker_about_a_link_target"),
-            ("write", "Runtime::reset_terminal_modes"),
-            ("write", "Runtime::return_to_live_for_input"),
-            ("write", "Runtime::sample_math_toggle"),
-            ("write", "Runtime::set_hovered_math"),
-            ("write", "Runtime::settle_math_toggle"),
-            ("write", "Runtime::switch_math_source_now"),
-            ("write", "ShellSession::propose_cell"),
-            ("write", "ShellSession::propose_layout"),
-            ("write", "ShellSession::propose_size"),
-            ("write", "ShellSession::report_keyboard_focus"),
-            ("write", "TabState::clear_leaf_selection"),
-            ("write", "TabState::set_leaf_selection"),
-            ("write", "apply_answer"),
-            ("write", "drain_leaf_pty"),
-            ("write", "finish_leaf_birth"),
-            ("write", "forget_work_in_flight_for_seat"),
-            ("write", "keep_face"),
-            ("write", "mark_leaf_seen"),
-            ("write", "place_leaf"),
-            ("write", "request"),
-            ("write", "settle_attention"),
+        facade(&[
+            ("access", "acknowledge"),
+            ("access", "advance_live_stability"),
+            ("access", "clear_copied_selection"),
+            ("access", "finish_birth"),
+            ("access", "hand_out_decoration_work"),
+            ("access", "paste"),
+            ("access", "project"),
+            ("access", "release_due_size"),
+            ("access", "schedule"),
+            ("write", "apply_foreground_answer"),
+            ("write", "ask_about_link_target"),
+            ("write", "begin_feed_turn"),
+            ("write", "clear_attention"),
+            ("write", "clear_screen_keeping_cursor_row"),
+            ("write", "complete_inline_image_result"),
+            ("write", "complete_inline_image_scale"),
+            ("write", "complete_live_worker_result"),
+            ("write", "complete_path_verification"),
+            ("write", "complete_worker_result"),
+            ("write", "drain_pty"),
+            ("write", "end_feed_turn"),
+            ("write", "feed_locally"),
+            ("write", "finish_birth"),
+            ("write", "finish_resize_if_quiescent"),
+            ("write", "finish_synchronized_update"),
+            ("write", "forget_work_in_flight"),
+            ("write", "hold_decoration_task_until_new_input"),
+            ("write", "keep_with_face"),
+            ("write", "note_user_input"),
+            ("write", "place"),
+            ("write", "port_clear_selection"),
+            ("write", "port_math_hover"),
+            ("write", "port_math_toggle_presentation"),
+            ("write", "port_release_presentation_hold"),
+            ("write", "port_scroll_math_block"),
+            ("write", "port_set_selection"),
+            ("write", "port_toggle_math_source"),
+            ("write", "propose_cell"),
+            ("write", "propose_layout"),
+            ("write", "propose_size"),
+            ("write", "re_ask_about_link_target"),
+            ("write", "report_keyboard_focus"),
+            ("write", "foreground_request_due"),
+            ("write", "reset_program_modes"),
+            ("write", "set_display_math_bands"),
+            ("write", "set_frozen_quota"),
+            ("write", "set_inline_math_bands"),
+            ("write", "set_math_layout_options"),
+            ("write", "set_table_bands"),
+            ("write", "trace_decorations"),
         ]),
         "`ShellSession.session`'s writes and lends"
     );
@@ -1955,7 +1992,7 @@ fn the_seen_revision_has_one_door() {
         "one door"
     );
     let callers = bt_app_callers();
-    let door = app("ShellSession::mark_seen");
+    let door = app("session_domain::ShellSession::mark_seen");
     let mut reporters: Vec<&str> = callers
         .by_callee
         .get(&door)
@@ -2207,7 +2244,7 @@ fn every_sizing_write_is_a_size_proposal() {
         unfollowed.is_empty(),
         "a call the graph cannot follow may reach a sizing setter: {unfollowed:?}"
     );
-    let cell = app("ShellSession::propose_cell");
+    let cell = app("session_domain::ShellSession::propose_cell");
     let birth = app("bare_leaf");
     for (setter, expected) in [
         ("set_cell_height_subpixels", vec![cell.clone()]),
@@ -2222,11 +2259,17 @@ fn every_sizing_write_is_a_size_proposal() {
         ("set_font_size_subpixels", vec![cell.clone(), birth.clone()]),
         (
             "set_layout_key",
-            vec![app("ShellSession::propose_layout"), birth.clone()],
+            vec![
+                app("session_domain::ShellSession::propose_layout"),
+                birth.clone(),
+            ],
         ),
         (
             "resize_at",
-            vec![app("ShellSession::propose_size"), app("commit_leaf_resize")],
+            vec![
+                app("session_domain::ShellSession::propose_size"),
+                app("commit_leaf_resize"),
+            ],
         ),
         ("resize", vec![]),
     ] {
@@ -2280,25 +2323,21 @@ fn the_resize_grids_are_written_by_the_session_alone() {
     for (fact, expected) in [
         (
             "ShellSession.grid",
-            rows(&[("write", "crate", propose), ("write", "crate", release)]),
+            rows(&[("write", FACADE, propose), ("write", FACADE, release)]),
         ),
         (
             "ShellSession.conpty_grid",
-            rows(&[("write", "crate", release)]),
+            rows(&[("write", FACADE, release)]),
         ),
         (
             "ShellSession.pending_pty_resize",
-            rows(&[("access", "crate", propose), ("access", "crate", release)]),
+            rows(&[("access", FACADE, propose), ("access", FACADE, release)]),
         ),
         (
             "ShellSession.pending_psreadline_resize_reanchor",
             rows(&[
-                ("access", "crate", release),
-                (
-                    "access",
-                    "crate::runtime::dpi",
-                    "Runtime::finish_resize_if_quiescent",
-                ),
+                ("access", FACADE, release),
+                ("access", FACADE, "ShellSession::take_resize_reanchor_input"),
             ]),
         ),
     ] {
@@ -2308,7 +2347,7 @@ fn the_resize_grids_are_written_by_the_session_alone() {
         .into_iter()
         .flat_map(|fact| non_read(fact).into_iter().map(move |row| (fact, row)))
         .filter(|(_, (_, module, function))| {
-            module != "crate" || !function.starts_with("ShellSession::")
+            module != FACADE || !function.starts_with("ShellSession::")
         })
         .map(|(fact, (column, module, function))| format!("{fact} {column} {module}::{function}"))
         .collect();
@@ -2364,22 +2403,28 @@ fn each_view_state_port_is_the_only_road_to_its_setter() {
             "`{setter}` is reached only through its port"
         );
     }
-    let port_callers: [(&str, &[&str]); 7] = [
-        ("port_set_selection", &["TabState::set_leaf_selection"]),
+    // Since A15 each port is the session façade's: its one caller in `bt-app` is the façade's
+    // method of the same name (and, for the selection's clearing, the two clipboard helpers the
+    // façade lends its terminal to), and the façade's method has the callers the port had.
+    let facade_port = |name: &str| app(&format!("session_domain::ShellSession::{name}"));
+    let port_callers: [(&str, &[&str], &[&str]); 7] = [
+        ("port_set_selection", &[], &["TabState::set_leaf_selection"]),
         (
             "port_clear_selection",
             &[
-                "TabState::clear_leaf_selection",
                 "runtime::clipboard::clear_copied_selection",
                 "runtime::clipboard::paste_spelled",
             ],
+            &["TabState::clear_leaf_selection"],
         ),
         (
             "port_math_hover",
+            &[],
             &["runtime::math::Runtime::set_hovered_math"],
         ),
         (
             "port_math_toggle_presentation",
+            &[],
             &[
                 "runtime::math::Runtime::present_math_toggle",
                 "runtime::math::Runtime::sample_math_toggle",
@@ -2388,6 +2433,7 @@ fn each_view_state_port_is_the_only_road_to_its_setter() {
         ),
         (
             "port_toggle_math_source",
+            &[],
             &[
                 "runtime::math::Runtime::press_math_toggle",
                 "runtime::math::Runtime::settle_math_toggle",
@@ -2396,21 +2442,32 @@ fn each_view_state_port_is_the_only_road_to_its_setter() {
         ),
         (
             "port_scroll_math_block",
+            &[],
             &["runtime::mouse::Runtime::mouse_wheel"],
         ),
         (
             "port_release_presentation_hold",
+            &[],
             &[
                 "runtime::frame::Runtime::publish_frame_inner",
                 "runtime::terminal::Runtime::return_to_live_for_input",
             ],
         ),
     ];
-    for (name, expected) in port_callers {
+    for (name, helpers, roads) in port_callers {
         every.push(port(name));
-        let mut expected: Vec<String> = expected.iter().map(|path| app(path)).collect();
+        every.push(facade_port(name));
+        let mut expected: Vec<String> = helpers.iter().map(|path| app(path)).collect();
+        expected.push(facade_port(name));
         expected.sort();
         assert_eq!(callers.of(&port(name)), expected, "`{name}`'s callers");
+        let mut expected: Vec<String> = roads.iter().map(|path| app(path)).collect();
+        expected.sort();
+        assert_eq!(
+            callers.of(&facade_port(name)),
+            expected,
+            "the façade's `{name}`'s callers"
+        );
     }
     let every: Vec<&str> = every.iter().map(String::as_str).collect();
     let unfollowed = callers.unfollowed_into(&every);
@@ -2436,11 +2493,11 @@ fn each_view_state_port_is_the_only_road_to_its_setter() {
 fn the_keyboard_focus_is_one_report() {
     let callers = bt_app_callers();
     let setter = term("set_keyboard_focus");
-    let door = app("ShellSession::report_keyboard_focus");
+    let door = app("session_domain::ShellSession::report_keyboard_focus");
     assert_eq!(callers.of(&setter), std::slice::from_ref(&door), "one door");
     assert_eq!(
         callers.of(&door),
-        [app("runtime::terminal::drain_leaf_pty")],
+        [app("session_domain::ShellSession::drain_pty")],
         "one reporter"
     );
     let unfollowed = callers.unfollowed_into(&[setter.as_str(), door.as_str()]);
@@ -2538,62 +2595,99 @@ impl Callers {
 fn each_life_transition_has_its_callers() {
     let callers = bt_app_callers();
     let reaper = "runtime::tabs::Runtime::reap_exited_tabs";
-    let table: [(String, &[&str]); 17] = [
-        (life("shellless"), &["bare_leaf"]),
+    let door = |name: &str| format!("session_domain::ShellSession::{name}");
+    let doors: Vec<(&str, String)> = [
+        ("shellless", "born"),
+        ("take_birth", "take_birth"),
+        ("record_spawn_fallback", "finish_birth"),
+        ("take_spawn_fallback", "take_spawn_fallback"),
+        ("land", "finish_birth"),
+        ("owe_landing_size", "release_due_size"),
+        ("exit_draining", "exit_draining"),
+        ("exited", "exited"),
+        ("release_dead_shell", "release_dead_shell"),
+        ("fall_back", "fall_back"),
+        ("take_fallback", "take_fallback"),
+        ("keep_birth_death", "keep_with_face"),
+        ("retire", "retire_shell"),
+    ]
+    .into_iter()
+    .map(|(transition, method)| (transition, door(method)))
+    .collect();
+    // Each transition is taken by the session façade's own door (A15), and `begin_birth` by the
+    // two façade births that begin one; each door has the roads that take the edge.
+    let mut table: Vec<(String, Vec<String>)> = doors
+        .iter()
+        .map(|(transition, method)| (life(transition), vec![method.clone()]))
+        .collect();
+    table.push((
+        life("begin_birth"),
+        vec![door("await_shell"), door("begin_birth")],
+    ));
+    let roads: [(&str, &[&str]); 13] = [
+        ("born", &["bare_leaf"]),
         (
-            life("begin_birth"),
-            &[
-                "await_shell",
-                "create_leaf_session",
-                "runtime::panes::land_shell_birth",
-            ],
+            "begin_birth",
+            &["create_leaf_session", "runtime::panes::land_shell_birth"],
         ),
-        (life("take_birth"), &["runtime::panes::land_shell_birth"]),
-        (life("record_spawn_fallback"), &["finish_leaf_birth"]),
+        ("await_shell", &["create_leaf_session"]),
+        ("take_birth", &["runtime::panes::land_shell_birth"]),
+        ("finish_birth", &["finish_leaf_birth"]),
         (
-            life("take_spawn_fallback"),
+            "take_spawn_fallback",
             &[
                 "runtime::tabs::land_birth_death_fallback_shell",
                 "runtime::panes::Runtime::land_own_shell",
                 "runtime::panes::Runtime::land_restart",
             ],
         ),
-        (life("land"), &["finish_leaf_birth"]),
+        ("exit_draining", &[reaper]),
+        ("exited", &[reaper]),
+        ("release_dead_shell", &[reaper]),
         (
-            life("owe_landing_size"),
-            &["ShellSession::release_due_size"],
-        ),
-        (life("exit_draining"), &[reaper]),
-        (life("exited"), &[reaper]),
-        (life("release_dead_shell"), &[reaper]),
-        (
-            life("fall_back"),
+            "fall_back",
             &[reaper, "runtime::tabs::land_birth_death_fallback"],
         ),
         (
-            life("take_fallback"),
+            "take_fallback",
             &["runtime::tabs::land_birth_death_fallback"],
         ),
-        (life("keep_birth_death"), &["runtime::tabs::keep_face"]),
+        ("keep_with_face", &["runtime::tabs::keep_face"]),
         (
-            life("retire"),
+            "retire_shell",
             &[
                 "TabState::retire_all_shells",
                 "runtime::panes::end_leaves_of",
                 "runtime::terminal::take_the_seat",
             ],
         ),
+    ];
+    for (method, expected) in roads {
+        table.push((
+            app(&door(method)),
+            expected.iter().map(|path| (*path).to_owned()).collect(),
+        ));
+    }
+    for (callee, expected) in [
         (
             pane("await_successor"),
-            &[
+            vec![
                 "runtime::panes::Runtime::land_pane_birth",
                 "runtime::terminal::Runtime::hand_back_shell",
                 "runtime::terminal::Runtime::restart_shell",
             ],
         ),
-        (pane("successor_mut"), &["runtime::panes::land_successor"]),
-        (pane("take_successor"), &["runtime::panes::land_successor"]),
-    ];
+        (
+            pane("successor_mut"),
+            vec!["runtime::panes::land_successor"],
+        ),
+        (
+            pane("take_successor"),
+            vec!["runtime::panes::land_successor"],
+        ),
+    ] {
+        table.push((callee, expected.into_iter().map(str::to_owned).collect()));
+    }
     let mut every: Vec<String> = Vec::new();
     for (callee, expected) in table {
         let mut expected: Vec<String> = expected.iter().map(|path| app(path)).collect();
@@ -2716,6 +2810,126 @@ fn a_restart_asks_only_whether_one_is_in_flight() {
         of_life,
         [life("birth")],
         "a successor made again is asked only whether it waits"
+    );
+}
+
+// ── the session façade (A15) ─────────────────────────────────────────────
+
+/// RED (A15, T-05-SESSION-FACADE; the plan's §C.13 test and its Codex question "is any
+/// `ShellSession` field still written outside the façade?") — **the session façade's API is the
+/// only writer of its mechanics.** `ShellSession` is declared in `session_domain`, its fields
+/// private there, so every proven write and lend of a `ShellSession` fact — and of the launch
+/// facts nested in it, `LaunchFacts` — is a row of one of its methods in that module; the rest of
+/// `bt-app` reaches the session only by lending the whole façade (`TerminalPane.session`, every
+/// row an access, none a write: no road puts a new record in a pane's place). The compiler holds
+/// the privacy; this holds the module, so a field made visible again and written from a road, or
+/// a second module declaring a writer, is named here. And the foreground reading the façade lands
+/// in its terminal — `DualPlaneSession::apply_foreground_program` and the probe request it spends,
+/// `take_foreground_program_probe_request` — is reached in `bt-app` only by the façade's own
+/// methods, so a road handed the terminal cannot write the reading past the façade's incarnation
+/// check.
+///
+/// MUTATION: plant P1 of T-05-13 (make `wake` visible and clear it in `runtime::tabs::keep_face`),
+/// and its row is named; plant P4 (a façade method that lends the terminal, and
+/// `Runtime::apply_foreground_program_results` writing the reading through it), and the reading's
+/// caller is named.
+#[test]
+fn the_session_facade_is_the_only_writer_of_its_mechanics() {
+    let census = the_census();
+    let strangers: Vec<String> = census
+        .rows()
+        .iter()
+        .filter(|row| row.fact.starts_with("ShellSession.") || row.fact.starts_with("LaunchFacts."))
+        .filter(|row| row.module != FACADE || !row.function.starts_with("ShellSession::"))
+        .map(|row| {
+            format!(
+                "{} {} {}::{}",
+                row.fact,
+                row.column.name(),
+                row.module,
+                row.function
+            )
+        })
+        .collect();
+    assert!(
+        strangers.is_empty(),
+        "the session's mechanics written or lent outside the façade: {strangers:?}"
+    );
+    let replaced: Vec<String> = census
+        .rows()
+        .iter()
+        .filter(|row| row.fact == "TerminalPane.session" && row.column.name() != "access")
+        .map(|row| format!("{} {}::{}", row.column.name(), row.module, row.function))
+        .collect();
+    assert!(
+        replaced.is_empty(),
+        "a pane's session record written whole rather than lent: {replaced:?}"
+    );
+    assert!(
+        census
+            .rows()
+            .iter()
+            .any(|row| row.fact == "ShellSession.session" && row.module == FACADE),
+        "the façade's own rows are found"
+    );
+    let callers = bt_app_callers();
+    let pinned = [
+        term("apply_foreground_program"),
+        term("take_foreground_program_probe_request"),
+    ];
+    for (reading, door) in pinned.iter().zip([
+        "session_domain::ShellSession::apply_foreground_answer",
+        "session_domain::ShellSession::foreground_request_due",
+    ]) {
+        assert_eq!(
+            callers.of(reading),
+            [app(door)],
+            "`{reading}` is written by the façade alone"
+        );
+    }
+    let pinned: Vec<&str> = pinned.iter().map(String::as_str).collect();
+    let unfollowed = callers.unfollowed_into(&pinned);
+    assert!(
+        unfollowed.is_empty(),
+        "a call the graph cannot follow may write the foreground reading: {unfollowed:?}"
+    );
+}
+
+/// RED (A15; Q37 — "a move changes the view binding, not the session") — **the session façade
+/// holds no view binding.** The view side binds a seat to a session (the session-identity note's
+/// §1, `view`), so no fact of `ShellSession` is a view, a seat, a tab, a window or a projection of
+/// one: a pane's view (`TerminalPane.view`), its place in a tab and its window stay outside the
+/// façade, and a move rebinds them without touching it.
+///
+/// MUTATION: plant P3 of T-05-13 (give `ShellSession` a `seat: SeatId`, set where the pane is
+/// built), and the fact is named.
+#[test]
+fn the_session_facade_holds_no_view_binding() {
+    const VIEW_TYPES: [&str; 7] = [
+        "TermView",
+        "SeatId",
+        "TabId",
+        "WindowId",
+        "ViewportProjection",
+        "LeafView",
+        "TabState",
+    ];
+    let census = the_census();
+    let facade: Vec<(&str, &str)> = census
+        .facts()
+        .iter()
+        .filter(|fact| fact.fact.starts_with("ShellSession."))
+        .map(|fact| (fact.fact.as_str(), fact.declared.as_str()))
+        .collect();
+    assert!(!facade.is_empty(), "the façade's facts are found");
+    let bound: Vec<String> = facade
+        .iter()
+        .filter(|(_, declared)| VIEW_TYPES.iter().any(|view| declared.contains(view)))
+        .map(|(fact, declared)| format!("{fact}: {declared}"))
+        .collect();
+    assert!(
+        bound.is_empty(),
+        "the session façade holds a view binding: {bound:?}"
     );
 }
 

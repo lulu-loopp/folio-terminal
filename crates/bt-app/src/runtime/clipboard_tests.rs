@@ -133,7 +133,7 @@ fn the_edit_menus_clipboard_verbs_land_where_the_keystrokes_do() {
         let leaf = runtime.focused_pane_mut().expect("the shell");
         let frame = leaf
             .session
-            .session
+            .terminal()
             .viewport_frame(&mut leaf.view.projection)
             .expect("a frame");
         let selection = bt_viewport::ViewSelection {
@@ -144,7 +144,7 @@ fn the_edit_menus_clipboard_verbs_land_where_the_keystrokes_do() {
             end: frame.anchor_at(0, 6, bt_doc::Bias::After).unwrap().unwrap(),
         };
         leaf.session
-            .session
+            .terminal_for_test()
             .set_view_selection(Some(selection.clone()));
         leaf.view.projection.set_selection(Some(selection));
     };
@@ -329,7 +329,7 @@ fn paste_into(field: crate::TextFieldSeat, road: PasteRoad) -> (String, bool) {
     };
     let shell_untouched = runtime
         .focused_mut()
-        .is_none_or(|shell| shell.pending_paste.is_none() && shell.pending_typing.is_none());
+        .is_none_or(|shell| shell.pending_paste().is_none() && shell.pending_typing().is_none());
     (text, shell_untouched)
 }
 
@@ -383,8 +383,8 @@ fn what_the_shell_was_handed(folio: &mut HeadlessFolio) -> (bool, Option<(String
     let card = runtime.paste_card_seat().is_some();
     let shell = runtime.focused_mut().expect("the shell");
     (
-        shell.pending_paste.is_some(),
-        shell.pending_typing.clone(),
+        shell.pending_paste().is_some(),
+        shell.pending_typing().clone(),
         card,
     )
 }
@@ -502,7 +502,7 @@ fn recording_lane(folio: &mut HeadlessFolio, executor: &crate::lane::Executor) -
 /// its birth's queue — which is what the test reads back as what the shell was sent.
 fn a_shell_being_born() -> crate::TerminalPane {
     let mut leaf = leaf_saying("SHELL 外壳");
-    leaf.session.life.begin_birth(crate::PaneBirth {
+    leaf.session.begin_birth(crate::PaneBirth {
         seed: crate::LeafSeed {
             profile: crate::profiles::DEFAULT_IDENTITY.to_owned(),
             ..crate::LeafSeed::default()
@@ -535,7 +535,7 @@ fn sent_to_the_shell(folio: &mut HeadlessFolio, tab: usize) -> String {
         .expect("the shell");
     let typed = leaf
         .session
-        .life
+        .life()
         .birth()
         .expect("in birth")
         .typed
@@ -1120,7 +1120,7 @@ fn the_copy_writes_refusal_is_said_once() {
         let leaf = runtime.focused_pane_mut().expect("the shell");
         let frame = leaf
             .session
-            .session
+            .terminal()
             .viewport_frame(&mut leaf.view.projection)
             .expect("a frame");
         let selection = bt_viewport::ViewSelection {
@@ -1131,7 +1131,7 @@ fn the_copy_writes_refusal_is_said_once() {
             end: frame.anchor_at(0, 6, bt_doc::Bias::After).unwrap().unwrap(),
         };
         leaf.session
-            .session
+            .terminal_for_test()
             .set_view_selection(Some(selection.clone()));
         leaf.view.projection.set_selection(Some(selection));
     }
@@ -1152,7 +1152,7 @@ fn the_copy_writes_refusal_is_said_once() {
         folio
             .runtime()
             .focused_mut()
-            .is_some_and(|leaf| leaf.session.view_selection().is_some()),
+            .is_some_and(|leaf| leaf.terminal().view_selection().is_some()),
         "the selection stands to be copied again"
     );
 }
@@ -1163,7 +1163,7 @@ fn select_the_first_six(folio: &mut HeadlessFolio) {
     let leaf = runtime.focused_pane_mut().expect("the shell");
     let frame = leaf
         .session
-        .session
+        .terminal()
         .viewport_frame(&mut leaf.view.projection)
         .expect("a frame");
     let selection = bt_viewport::ViewSelection {
@@ -1174,7 +1174,7 @@ fn select_the_first_six(folio: &mut HeadlessFolio) {
         end: frame.anchor_at(0, 6, bt_doc::Bias::After).unwrap().unwrap(),
     };
     leaf.session
-        .session
+        .terminal_for_test()
         .set_view_selection(Some(selection.clone()));
     leaf.view.projection.set_selection(Some(selection));
 }
@@ -1413,7 +1413,7 @@ fn sent_to_the_shell_of(application: &mut HeadlessApplication, id: WindowId) -> 
         .expect("the shell");
     let typed = leaf
         .session
-        .life
+        .life()
         .birth()
         .expect("in birth")
         .typed
@@ -1996,8 +1996,8 @@ fn a_promise_on_the_clipboard_is_written_and_pasted_as_a_copied_file_is() {
             .next()
             .expect("the shell");
         (
-            pane.session.launch.paste_recipient.clone(),
-            crate::runtime::input_line_needs_a_space_first(&pane.session.session),
+            pane.session.launch().paste_recipient.clone(),
+            crate::runtime::input_line_needs_a_space_first(pane.session.terminal()),
         )
     };
     let as_a_copied_file = crate::runtime::prepare_clipboard_paste(

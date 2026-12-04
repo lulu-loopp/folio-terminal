@@ -17,7 +17,7 @@ use crate::{
     present_gate, preview, seats, settings, settling, taskbar_lane, termscroll, toast, update,
     webhost,
 };
-use crate::{ShellSession, TermView, TermViewPorts};
+use crate::{ShellSession, TermView};
 use anyhow::Context;
 use anyhow::Result;
 use bt_layout::SeatId;
@@ -264,9 +264,9 @@ impl<B: Backend> Runtime<'_, B> {
             // Real-machine decoration-state trace (`BT_DECOR_TRACE=<path>`). Runs on every frame trigger
             // — including held/skipped frames — so a persistent stuck-source block is captured even when
             // the presented frame does not change. Zero cost when the variable is unset.
-            self.shell_mut().session.trace_decorations();
+            self.shell_mut().trace_decorations();
             if matches!(trigger.source, FrameSource::Keyboard) {
-                self.shell_mut().session.port_release_presentation_hold();
+                self.shell_mut().port_release_presentation_hold();
             }
             // **The search re-asks itself here, before anything is projected** — so
             // a line that has just frozen, or a character the shell has just echoed,
@@ -322,11 +322,10 @@ impl<B: Backend> Runtime<'_, B> {
                 // questions in the same step, because the projection is what walks
                 // every line and the session is what owns a worker. It schedules
                 // nothing: the hold below decides first.
-                let projected = bt_compose::project(bt_compose::Pane {
-                    session: &mut leaf.session.session,
-                    view: &mut leaf.view.projection,
-                })
-                .context("project terminal grid into viewport frame")?;
+                let projected = leaf
+                    .session
+                    .project(&mut leaf.view.projection)
+                    .context("project terminal grid into viewport frame")?;
                 let project_us =
                     projection_started_at.map(|started_at| started_at.elapsed().as_micros());
                 // **Written after the frame, not before it.** The three scroll numbers
@@ -358,7 +357,7 @@ impl<B: Backend> Runtime<'_, B> {
                         // The rows the vendored grid holds as its own history: 0 outside a
                         // resize transaction, since the transcript is history's one owner
                         // (0.4.10 plan row 107 — a release build once kept every row here).
-                        leaf.session.session.terminal().alacritty_history_size(),
+                        leaf.session.terminal().terminal().alacritty_history_size(),
                     ));
                 }
                 projected
@@ -390,7 +389,7 @@ impl<B: Backend> Runtime<'_, B> {
                 return Ok(false);
             }
             if hang_watch::during(hang_watch::Station::DetectionPass, || {
-                bt_compose::schedule(&mut self.shell_mut().session, &terminal_frame)
+                self.shell_mut().schedule(&terminal_frame)
             }) != 0
                 || asked_about_paths
             {
@@ -413,7 +412,10 @@ impl<B: Backend> Runtime<'_, B> {
             // Kept on the leaf rather than on the window, because "this frame" is one pane's frame.
             let scan = FrameImageReferences {
                 columns: terminal_frame.columns.get(),
-                references: self.shell().session.frame_image_references(&terminal_frame),
+                references: self
+                    .shell()
+                    .terminal()
+                    .frame_image_references(&terminal_frame),
             };
             self.shell_pane_mut().view.frame_image_references = scan;
             // The pointer's marks, but only if the pointer is standing in *this* pane. The link's
@@ -530,11 +532,8 @@ impl<B: Backend> Runtime<'_, B> {
             // **The acknowledgment, at the publish boundary**: below the held and the
             // unchanged returns, immediately before the frame enters the slot, and never
             // again for it — a present that fails files the same frame back without one.
-            bt_compose::acknowledge(
-                &mut self.shell_mut().session,
-                &composed.frame,
-                trigger.occurred_at,
-            );
+            self.shell_mut()
+                .acknowledge(&composed.frame, trigger.occurred_at);
             self.flush_resize_trace();
             // **The one line a picture becomes newer than the glass.** Everything
             // above this can hold, skip or decide the frame says nothing new; only
@@ -655,7 +654,7 @@ impl<B: Backend> Runtime<'_, B> {
         // (§7.1.6h).
         let sync_open = self
             .focused()
-            .is_some_and(|leaf| leaf.session.synchronized_update_deadline().is_some());
+            .is_some_and(|leaf| leaf.terminal().synchronized_update_deadline().is_some());
         if published || !sync_open {
             self.pending_keyboard_at = None;
         } else if self.app.trace_perf {
@@ -1339,17 +1338,16 @@ impl<B: Backend> Runtime<'_, B> {
                     frame: mut projected,
                     path_work_filed,
                     ..
-                } = bt_compose::project(bt_compose::Pane {
-                    session: &mut leaf.session.session,
-                    view: &mut leaf.view.projection,
-                })
-                .context("project an unfocused pane's grid into a viewport frame")?;
+                } = leaf
+                    .session
+                    .project(&mut leaf.view.projection)
+                    .context("project an unfocused pane's grid into a viewport frame")?;
                 // A pane nobody has the keyboard in still draws paths, and still owes them an answer.
                 owes_the_engine |= path_work_filed;
                 // No hold is read here: a pane the user is not typing in holds nothing, and
                 // the hold is the focused leaf's, decided in `publish_frame_inner`.
                 owes_the_engine |= hang_watch::during(hang_watch::Station::DetectionPass, || {
-                    bt_compose::schedule(&mut leaf.session.session, &projected)
+                    leaf.session.schedule(&projected)
                 }) != 0;
                 if hover_pane == Some(pane.seat) {
                     apply_hover_marks(
@@ -2274,7 +2272,7 @@ impl<B: Backend> Runtime<'_, B> {
             .tabs
             .iter()
             .flat_map(|tab| tab.leaves())
-            .filter_map(|(_, leaf)| leaf.session.resize_finish_deadline())
+            .filter_map(|(_, leaf)| leaf.terminal().resize_finish_deadline())
             .min();
         // Every leaf, for the reason the line above gives about resizes: a DEC
         // 2026 block is a property of one screen, and
@@ -2289,7 +2287,7 @@ impl<B: Backend> Runtime<'_, B> {
             .tabs
             .iter()
             .flat_map(|tab| tab.leaves())
-            .filter_map(|(_, leaf)| bt_compose::deadlines(&leaf.session).synchronized_update)
+            .filter_map(|(_, leaf)| bt_compose::deadlines(leaf.terminal()).synchronized_update)
             .min();
         // Every leaf of the tab on screen, for the reason the line above gives:
         // a stability window is a property of one pane's rows, and the pane that
@@ -2874,7 +2872,7 @@ impl<B: Backend> Runtime<'_, B> {
             .iter()
             .filter(|(seat, leaf)| {
                 leaf.view.projection.scroll_extent_subpixels() > 0
-                    && !leaf.session.session.terminal_modes().alternate_screen
+                    && !leaf.session.terminal().terminal_modes().alternate_screen
                     && !leaf.view.projection.is_scrolled()
                     && self.terminal_thumb_hover != Some(**seat)
                     && self
@@ -2893,7 +2891,7 @@ impl<B: Backend> Runtime<'_, B> {
                     .iter()
                     .filter(|(seat, leaf)| {
                         leaf.view.projection.horizontal().max_x_origin().0 > 0
-                            && !leaf.session.session.terminal_modes().alternate_screen
+                            && !leaf.session.terminal().terminal_modes().alternate_screen
                             && !leaf.view.projection.horizontal().is_scrolled()
                             && self
                                 .held_terminal_column_drag()
@@ -3025,12 +3023,11 @@ impl<B: Backend> Runtime<'_, B> {
                 // The product's "if due, finish": `bt_compose::advance` is the same step for a
                 // single-call host (the web road); this loop keeps its own to read the name evidence
                 // between the two, for a due leaf only.
-                if !bt_compose::deadlines(&leaf.session).synchronized_update_due(now) {
+                if !bt_compose::deadlines(leaf.terminal()).synchronized_update_due(now) {
                     continue;
                 }
                 let name_before = leaf.name_evidence();
                 let finished = leaf
-                    .session
                     .finish_synchronized_update(now)
                     .context("finish timed-out DEC 2026 synchronized update")?;
                 chrome_changed |= leaf.name_evidence() != name_before;
@@ -3198,8 +3195,8 @@ pub(crate) fn seen_revision(previous_seen: u64, output: u64, leaf_was_painted: b
 /// them is not hearing it.
 pub(crate) fn mark_leaf_painted(leaf: &mut ShellSession) {
     leaf.mark_seen(seen_revision(
-        leaf.last_seen_revision,
-        leaf.output_revision,
+        leaf.last_seen_revision(),
+        leaf.output_revision(),
         true,
     ));
 }
@@ -3448,13 +3445,8 @@ pub(crate) fn dispatch_tab_decoration_tasks(
                 seat: *seat,
             },
         };
-        disabled |= dispatch_pending_math_tasks(
-            address,
-            &mut leaf.session,
-            &senders.computation,
-            running,
-            notice_pending,
-        );
+        disabled |=
+            leaf.hand_out_decoration_work(address, &senders.computation, running, notice_pending);
         foreground_program::request(leaf, child, address, &senders.foreground, now);
     }
     disabled

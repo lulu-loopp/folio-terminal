@@ -1486,7 +1486,7 @@ pub(crate) fn settle_attention(
                 // One snapshot for both this and the bell below: `status()` is a coherent reading
                 // of the session, and asking twice would let two decisions in one turn be taken
                 // from two readings of one shell.
-                let reported = leaf.session.status();
+                let reported = leaf.terminal().status();
                 let edge = registry.child_attention_at(at).and_then(|attention| {
                     attention
                         .held_ledger()
@@ -1498,8 +1498,8 @@ pub(crate) fn settle_attention(
                     emit_attention_lines(trace, outcome.lines);
                     allowed.extend(outcome.raised.map(|one| (*seat, one)));
                 }
-                if let Some(rang) = reported.bell.filter(|_| !leaf.attention.bell_reported) {
-                    leaf.attention.bell_reported = true;
+                if let Some(rang) = reported.bell.filter(|_| !leaf.attention().bell_reported) {
+                    leaf.set_bell_reported(true);
                     // **Neither ringer carries a sentence**, which is the whole of what is wrong
                     // with reading a bell as "it is waiting for you" — so the interruption this
                     // raises is worded from the i18n table rather than quoted from anybody. What the
@@ -1526,11 +1526,11 @@ pub(crate) fn settle_attention(
                 }
             }
             if consumed {
-                leaf.session.clear_attention();
+                leaf.clear_attention();
             }
             // Whatever spent the latch — this look, or `mark_seen` on the way in — re-arms the
             // edge, so the next turn that ends is announced instead of being read as this one.
-            leaf.attention.bell_reported = leaf.session.status().bell_latched();
+            leaf.set_bell_reported(leaf.terminal().status().bell_latched());
         }
         for (seat, one) in allowed {
             raised.push(attention_delivery(tab, tab_id, seat, None, one));
@@ -1656,7 +1656,7 @@ pub(crate) fn deliver_osc_attention(
             let Some(at) = pane.attention_site() else {
                 continue;
             };
-            let reported = pane.session.session.status().attention_request;
+            let reported = pane.session.terminal().status().attention_request;
             let Some(event) = registry
                 .child_attention_at(at)
                 .and_then(|attention| attention.held_ledger().weak_edge(reported))

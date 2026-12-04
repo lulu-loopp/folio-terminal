@@ -92,7 +92,6 @@ fn the_open_door_is_handed_the_printed_name_and_the_reveal_the_resolved_one() {
             .runtime()
             .focused_mut()
             .expect("the shell")
-            .session
             .complete_path_verification(printed.clone(), verdict.clone());
         folio
             .runtime()
@@ -170,7 +169,7 @@ fn every_visible_pane_settles_its_rows_and_schedules_its_own_artifacts() {
     for _ in 0..8 {
         if !folio.runtime().sessions[&beside]
             .session
-            .session
+            .terminal()
             .resize_transaction_open()
         {
             break;
@@ -185,7 +184,7 @@ fn every_visible_pane_settles_its_rows_and_schedules_its_own_artifacts() {
     assert!(
         !folio.runtime().sessions[&beside]
             .session
-            .session
+            .terminal()
             .resize_transaction_open(),
         "the fixture's own precondition: the pane beside has settled its first size"
     );
@@ -198,8 +197,7 @@ fn every_visible_pane_settles_its_rows_and_schedules_its_own_artifacts() {
         .get_mut(&beside)
         .expect("the pane beside")
         .session
-        .session
-        .feed(b"$$x^2$$\r\n")
+        .feed_locally(b"$$x^2$$\r\n")
         .expect("the formula is printed");
     let deadline = folio
         .runtime()
@@ -224,14 +222,13 @@ fn every_visible_pane_settles_its_rows_and_schedules_its_own_artifacts() {
         let mut printed = b"\r\n$$a^2$$\r\n".to_vec();
         printed.extend(b"\r\n".repeat(64));
         pane.session
-            .session
-            .feed(&printed)
+            .feed_locally(&printed)
             .expect("the formula is printed");
         pane.session
-            .session
+            .terminal()
             .refresh_projection(&mut pane.view.projection);
         pane.session
-            .session
+            .terminal()
             .viewport_frame(&mut pane.view.projection)
             .expect("the pane projects");
         pane.view.projection.scroll_to_top();
@@ -247,7 +244,6 @@ fn every_visible_pane_settles_its_rows_and_schedules_its_own_artifacts() {
         .sessions
         .get_mut(&beside)
         .expect("the pane beside")
-        .session
         .session
         .forget_work_in_flight();
     let before = asked(&watched);
@@ -416,8 +412,7 @@ fn the_root_menu_reads_the_shells_folders_once_as_it_opens() {
             .get_mut(&terminal)
             .expect("the terminal pane")
             .session
-            .session
-            .feed(report(folder).as_bytes())
+            .feed_locally(report(folder).as_bytes())
             .expect("the report is read");
     };
     let offers = |runtime: &crate::Runtime<'_, crate::headless::Headless>, folder: &Path| {
@@ -503,7 +498,7 @@ fn a_working_mark_steps_over_a_quiet_pane_without_recomposing_it() {
     for _ in 0..8 {
         if !folio.runtime().sessions[&beside]
             .session
-            .session
+            .terminal()
             .resize_transaction_open()
         {
             break;
@@ -521,15 +516,14 @@ fn a_working_mark_steps_over_a_quiet_pane_without_recomposing_it() {
         .get_mut(&beside)
         .expect("the pane beside")
         .session
-        .session
-        .feed(b"\x1b]133;A\x07PS> \x1b]133;B\x07sleep 60\r\n\x1b]133;C\x07")
+        .feed_locally(b"\x1b]133;A\x07PS> \x1b]133;B\x07sleep 60\r\n\x1b]133;C\x07")
         .expect("the command starts");
     folio.draw();
     let _ = bodies_presented(&mut folio);
     assert!(
         folio.runtime().sessions[&beside]
             .session
-            .session
+            .terminal()
             .status()
             .working,
         "the fixture's own precondition: the pane beside is running a command"
@@ -568,8 +562,7 @@ fn a_working_mark_steps_over_a_quiet_pane_without_recomposing_it() {
         .get_mut(&focused)
         .expect("the keyboard's pane")
         .session
-        .session
-        .feed(b"one more line\r\n")
+        .feed_locally(b"one more line\r\n")
         .expect("the pane prints");
     folio.draw();
     assert_eq!(
