@@ -412,8 +412,9 @@ after Codex's review of the ticket:
   a replacement keeps the list as it is. A Developer-ID-signed release keeps its
   access across moves and upgrades while its designated requirement matches
   (Apple's documented behaviour, not yet observed); an ad-hoc build is matched
-  by its code hash — a moved copy reads, a rebuilt one is another program
-  (observed by the ticket's tests).
+  by its code hash — a moved copy reads and a copy of another code hash is
+  refused with prompts forbidden (observed by the ticket's tests), so a
+  rebuilt one is another program (expected from its hash, not tried).
 - **Which roads remove the secrets.** Every road that runs Folio's cleanup:
   `uninstall.cmd` and `--uninstall` (the program kept when any row refuses),
   Scoop's `pre_uninstall` (a refused blob stays in the data folder Scoop keeps,

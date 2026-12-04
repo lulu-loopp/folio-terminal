@@ -40,9 +40,10 @@
 //! **What it never does**: write a value to a log, an error, a `Debug` form or a file other than
 //! its own blob. Every error names the key and the step, never the value ([`SecretError`]);
 //! [`SecretValue`]'s `Debug` says only its length. **What it wipes** is what Folio's own code
-//! holds: a [`SecretValue`]'s bytes when it is dropped, and on Windows the plaintext block
-//! `CryptUnprotectData` hands back, before it is freed — both with volatile writes the compiler
-//! may not remove ([`wipe`]). Copies the system keeps (DPAPI's and the Keychain's own buffers,
+//! holds: a [`SecretValue`]'s bytes when it is dropped, and on Windows every block DPAPI hands
+//! back (the plaintext from `CryptUnprotectData`, the blob from `CryptProtectData`), before it is
+//! freed on every path — both with volatile writes the compiler may not remove ([`wipe`]). The
+//! `Vec` a block is copied into is the caller's: a fetched value goes on as a [`SecretValue`]. Copies the system keeps (DPAPI's and the Keychain's own buffers,
 //! the `CFData` a fetch is answered with, which is released unwiped) are the system's.
 //!
 //! **Every call can wait**, and takes the [`WorkerCtx`] a worker body is lent: on macOS the
@@ -59,24 +60,30 @@
 //!   build that is only ad-hoc signed (a development build, or `scripts/release/macos/sign.sh`
 //!   without an identity) is matched by its code hash: a copy of the same binary moved elsewhere
 //!   is the same program, and a rebuilt one is another program, which gets the prompt (or, with
-//!   nobody to answer, a refusal) — both observed by the tests with a copied and a re-identified
-//!   test binary. A release signed with a Developer ID keeps its access across moves and
-//!   upgrades while its designated requirement (the identifier and the team's certificate) still
-//!   matches — Apple's documented behaviour, not observed here.
+//!   nobody to answer, a refusal). Observed by the tests: a copy of the test binary in another
+//!   folder reads the secret; a copy re-signed ad hoc under another identifier — another code
+//!   hash — is refused, with prompts forbidden. That a rebuilt binary fares as the re-signed copy
+//!   does follows from its code hash; no real rebuild was tried. A release signed with a
+//!   Developer ID keeps its access across moves and upgrades while its designated requirement
+//!   (the identifier and the team's certificate) still matches — Apple's documented behaviour,
+//!   not observed here.
 //!
 //! **Uninstall** removes every secret on every run, with `--purge` or without
 //! ([`SecretStore::clear_secrets`]; `bt-app`'s uninstall inventory row "Connector secrets"), on
 //! each road that runs Folio's cleanup: `uninstall.cmd` and `--uninstall` (which keep the program
 //! when any row refuses), Scoop's `pre_uninstall` hook (`--uninstall-cleanup`), and Homebrew's
 //! `zap` (`--uninstall-cleanup` with `must_succeed: true`, so a running Folio or a refused row
-//! stops the zap before the app is removed). **Two roads run no code of Folio's** and so remove
+//! stops the zap with Homebrew's error, the cask still installed: from Homebrew 7.0.10 before
+//! the app and the data are removed, earlier before the data are — observed with a probe cask
+//! on Homebrew 7.0.16). **Two roads run no code of Folio's** and so remove
 //! no secret: a plain `brew uninstall` (no zap: Homebrew runs a cask's `uninstall` steps on
 //! upgrades too) and an app dragged to the Trash. The Keychain items stay in the login keychain
 //! after them; they are removed by running the cleanup before the app goes
 //! (`Folio.app/Contents/MacOS/folio --uninstall-cleanup`, or `brew uninstall --zap folio`), or
 //! afterwards by `security delete-generic-password -s io.github.lulu-loopp.folio.secrets`, once
-//! per item until it answers that none is left (observed by the tests to need no prompt), or in
-//! Keychain Access by the items labelled `Folio: `.
+//! per item until it answers that none is left (observed against an unlocked test keychain,
+//! with no prompt; a locked login keychain asks for its password first), or in Keychain Access
+//! by the items labelled `Folio: `.
 
 use crate::admission::WorkerCtx;
 use std::{fmt, path::Path};
