@@ -4909,7 +4909,7 @@ fn the_uninstall_log_names_each_secret_and_never_its_value() {
         "uninstall-secrets-test",
         bt_platform::ThreadPriority::Normal,
         move |worker| {
-            let store = SecretStore::for_data_folder(&scope.data[0]);
+            let store = SecretStore::for_account(&scope.data[0], &scope.home);
             for key in [
                 SecretKey::new(SecretKind::Mail, "m1").unwrap(),
                 SecretKey::new(SecretKind::Calendar, "c1").unwrap(),
@@ -4921,7 +4921,7 @@ fn the_uninstall_log_names_each_secret_and_never_its_value() {
             let run = || {
                 let report = execute(&scope, false, |remover| {
                     if remover == Remover::Secrets {
-                        secret_entries_in(worker, &scope.data[0], Lang::English)
+                        secret_entries_in(worker, &scope.data[0], &scope.home, Lang::English)
                     } else {
                         system_absent(remover)
                     }
@@ -4956,5 +4956,202 @@ fn the_uninstall_log_names_each_secret_and_never_its_value() {
         second.contains("Connector secrets (per-account): not present"),
         "{second}"
     );
+    let _ = fs::remove_dir_all(root);
+}
+
+/// The environment variable that makes a copy of this test binary run the door instead of the
+/// test (`the_cleanup_door_the_package_managers_run_takes_every_secret`).
+const SECRETS_DOOR_CHILD: &str = "BT_UNINSTALL_SECRETS_DOOR_CHILD";
+
+/// macOS: a sandbox's login keychain, deleted when it drops — also when the test fails part way,
+/// so no run leaves a keychain file behind.
+#[cfg(target_os = "macos")]
+struct SandboxKeychain(Option<PathBuf>);
+
+#[cfg(target_os = "macos")]
+impl SandboxKeychain {
+    /// Deletes the keychain now and says whether `security delete-keychain` did.
+    fn delete(mut self) -> std::process::Output {
+        let path = self.0.take().expect("a keychain not yet deleted");
+        bt_platform::quiet_command("/usr/bin/security")
+            .arg("delete-keychain")
+            .arg(path)
+            .output()
+            .unwrap()
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for SandboxKeychain {
+    fn drop(&mut self) {
+        if let Some(path) = self.0.take() {
+            let _ = bt_platform::quiet_command("/usr/bin/security")
+                .arg("delete-keychain")
+                .arg(path)
+                .output();
+        }
+    }
+}
+
+/// macOS: a keychain file at `path` for a sandbox's home, made by `security create-keychain` and
+/// put out of the account's search list again (the system adds a new keychain to it).
+#[cfg(target_os = "macos")]
+fn sandbox_login_keychain(path: &Path) -> SandboxKeychain {
+    let listed = |output: std::process::Output| -> Vec<String> {
+        String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .map(|line| line.trim().trim_matches('"').to_owned())
+            .filter(|line| !line.is_empty())
+            .collect()
+    };
+    let security = |args: &[&std::ffi::OsStr]| {
+        let output = bt_platform::quiet_command("/usr/bin/security")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "security {args:?}: {output:?}");
+        output
+    };
+    let before = listed(security(&[
+        "list-keychains".as_ref(),
+        "-d".as_ref(),
+        "user".as_ref(),
+    ]));
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    security(&[
+        "create-keychain".as_ref(),
+        "-p".as_ref(),
+        "folio-uninstall-test".as_ref(),
+        path.as_os_str(),
+    ]);
+    let mut set: Vec<&std::ffi::OsStr> = vec![
+        "list-keychains".as_ref(),
+        "-d".as_ref(),
+        "user".as_ref(),
+        "-s".as_ref(),
+    ];
+    set.extend(
+        before
+            .iter()
+            .map(|path| std::ffi::OsStr::new(path.as_str())),
+    );
+    security(&set);
+    SandboxKeychain(Some(path.to_owned()))
+}
+
+/// RED (0.5.0 ticket T-05-SECRET-STORE, the review's P1) — **the door the package managers run
+/// takes every secret, and a secret it cannot remove is its answer**: the whole
+/// `--uninstall-cleanup` door (`run_within`, as Scoop's `pre_uninstall` and Homebrew's `zap`
+/// run it, over a sandbox through `BT_UNINSTALL_ROOT`) in a child run of this test binary, over two
+/// secrets stored in the sandbox's store — on Windows the blobs in its data folder, on macOS the
+/// login keychain of its home (a keychain file this test makes there). The door answers 0, names
+/// both by their keys, and the store holds nothing after it. On Windows a third run finds a blob
+/// it cannot delete (held open by the test, with no delete sharing) and answers 1, the answer `uninstall.cmd` and `--uninstall` keep
+/// the program on and Homebrew's `zap` (`must_succeed: true`) stops on.
+///
+/// MUTATION (`plant-05-11-P2.py`): the secrets go only with `--purge`; the door leaves them.
+/// (`plant-05-11-P1.py` reddens it too: the door's lines name a value where a key belongs.)
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn the_cleanup_door_the_package_managers_run_takes_every_secret() {
+    use bt_platform::secret_store::{SecretKey, SecretKind, SecretStore, SecretValue};
+    const NAME: &str =
+        "uninstall::tests::the_cleanup_door_the_package_managers_run_takes_every_secret";
+    if std::env::var_os(SECRETS_DOOR_CHILD).is_some() {
+        let code = on_a_worker(|worker| {
+            run_within(worker, crate::cli::UninstallDoor::Cleanup { purge: false })
+        });
+        println!("ANSWER {code}");
+        return;
+    }
+    let (root, scope) = sandbox("secrets-door");
+    fs::create_dir_all(&scope.data[0]).unwrap();
+    #[cfg(target_os = "macos")]
+    let keychain = bt_platform::secret_store::login_keychain(&scope.home);
+    #[cfg(target_os = "macos")]
+    let keychain = sandbox_login_keychain(&keychain);
+    let (data, home) = (scope.data[0].clone(), scope.home.clone());
+    let keys = [
+        SecretKey::new(SecretKind::Mail, "m1").unwrap(),
+        SecretKey::new(SecretKind::Calendar, "c1").unwrap(),
+    ];
+    let store_both = {
+        let (data, home, keys) = (data.clone(), home.clone(), keys.clone());
+        move || {
+            let (data, home, keys) = (data.clone(), home.clone(), keys.clone());
+            on_a_worker(move |worker| {
+                let store = SecretStore::for_account(&data, &home);
+                for key in &keys {
+                    store
+                        .store_secret(worker, key, &SecretValue::new(b"door-test".to_vec()))
+                        .unwrap();
+                }
+            });
+        }
+    };
+    let held = {
+        let (data, home) = (data.clone(), home.clone());
+        move || {
+            let (data, home) = (data.clone(), home.clone());
+            on_a_worker(move |worker| {
+                SecretStore::for_account(&data, &home)
+                    .secret_keys(worker)
+                    .unwrap()
+            })
+        }
+    };
+    let door = || {
+        let output = bt_platform::quiet_command(std::env::current_exe().unwrap())
+            .args(["--exact", NAME, "--nocapture", "--test-threads=1"])
+            .env(SECRETS_DOOR_CHILD, "1")
+            .env("BT_UNINSTALL_ROOT", &root)
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    };
+    store_both();
+    assert_eq!(held().len(), 2);
+    let said = door();
+    assert!(said.contains("ANSWER 0"), "{said}");
+    for key in &keys {
+        assert!(
+            said.contains(&format!("Connector secrets (per-account): {key}: removed")),
+            "{said}"
+        );
+    }
+    assert!(!said.contains("door-test"), "{said}");
+    assert!(
+        held().is_empty(),
+        "the store still holds secrets after the door"
+    );
+    #[cfg(windows)]
+    {
+        store_both();
+        let blob = data
+            .join(bt_platform::secret_store::SECRETS_FOLDER)
+            .join("mail.m1.secret");
+        // Held open with no delete sharing, the blob cannot be removed while the door runs
+        // (a read-only attribute would not do: the standard library's `remove_file` clears it).
+        let held_open = {
+            use std::os::windows::fs::OpenOptionsExt;
+            fs::OpenOptions::new()
+                .read(true)
+                .share_mode(1) // FILE_SHARE_READ
+                .open(&blob)
+                .unwrap()
+        };
+        let said = door();
+        assert!(said.contains("ANSWER 1"), "{said}");
+        assert!(
+            said.contains("Connector secrets (per-account): mail:m1: refused"),
+            "{said}"
+        );
+        drop(held_open);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let deleted = keychain.delete();
+        assert!(deleted.status.success(), "{deleted:?}");
+    }
     let _ = fs::remove_dir_all(root);
 }

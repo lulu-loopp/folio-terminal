@@ -4,15 +4,18 @@
 //! is not passed), with no prompt (`CRYPTPROTECT_UI_FORBIDDEN`), no description (DPAPI keeps a
 //! description in the clear inside the blob) and the key's written form as the optional
 //! entropy: a blob renamed to another key's file does not decrypt. The account binds the blob,
-//! not the program — see the store's documentation.
+//! not the program — see the store's documentation. The plaintext DPAPI answers with is held by
+//! [`LocalBlock`], which wipes and frees it on every road out; a fetch reads at most
+//! [`BLOB_LIMIT`] bytes of a file.
 
 use super::{
-    SECRETS_FOLDER, STAGING_KIND, SecretError, SecretKey, SecretStep, SecretValue, SecretsCleared,
+    BLOB_LIMIT, SECRETS_FOLDER, STAGING_KIND, SecretError, SecretKey, SecretStep, SecretValue,
+    SecretsCleared, wipe,
 };
 use crate::admission::WorkerCtx;
 use std::{
     fs, io,
-    io::Write,
+    io::{Read, Write},
     path::{Path, PathBuf},
 };
 use windows::{
@@ -30,7 +33,7 @@ pub(super) struct Place {
 }
 
 impl Place {
-    pub(super) fn for_data_folder(data: &Path) -> Self {
+    pub(super) fn for_account(data: &Path, _home: &Path) -> Self {
         Self {
             folder: data.join(SECRETS_FOLDER),
         }
@@ -69,24 +72,23 @@ impl Place {
         _worker: &WorkerCtx,
         key: &SecretKey,
     ) -> Result<Option<SecretValue>, SecretError> {
+        if !self.refuse_a_linked_folder(Some(key), SecretStep::Fetch)? {
+            return Ok(None);
+        }
         let path = self.blob_path(key);
-        let blob = match fs::read(&path) {
-            Ok(blob) => blob,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => {
-                return Err(SecretError::refused(
-                    Some(key),
-                    SecretStep::Fetch,
-                    on(&path, &error),
-                ));
-            }
+        let refused = |reason: String| SecretError::refused(Some(key), SecretStep::Fetch, reason);
+        let blob = match read_bounded(&path) {
+            Ok(Some(blob)) => blob,
+            Ok(None) => return Ok(None),
+            Err(error) => return Err(refused(on(&path, &error))),
         };
-        unprotect(key, &blob)
-            .map(|plain| Some(SecretValue::new(plain)))
-            .map_err(|reason| SecretError::refused(Some(key), SecretStep::Fetch, reason))
+        unprotect(key, &blob).map(Some).map_err(refused)
     }
 
     pub(super) fn delete(&self, _worker: &WorkerCtx, key: &SecretKey) -> Result<bool, SecretError> {
+        if !self.refuse_a_linked_folder(Some(key), SecretStep::Delete)? {
+            return Ok(false);
+        }
         let path = self.blob_path(key);
         match fs::remove_file(&path) {
             Ok(()) => Ok(true),
@@ -190,6 +192,26 @@ fn on(path: &Path, error: &io::Error) -> String {
     format!("{}: {error}", path.display())
 }
 
+/// **A blob's bytes, at most [`BLOB_LIMIT`] of them read**: `None` when there is no file; a file
+/// longer than the limit is refused by name after the limit and one byte more are read, so
+/// a file grown past any blob the store writes is never read whole.
+fn read_bounded(path: &Path) -> io::Result<Option<Vec<u8>>> {
+    let file = match fs::File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let mut blob = Vec::new();
+    file.take(BLOB_LIMIT as u64 + 1).read_to_end(&mut blob)?;
+    if blob.len() > BLOB_LIMIT {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("larger than the {BLOB_LIMIT} bytes of any blob the store writes"),
+        ));
+    }
+    Ok(Some(blob))
+}
+
 /// Write `bytes` to a new file at `path`, flushed to the disk before the rename that puts it in
 /// place.
 fn write_new(_worker: &WorkerCtx, path: &Path, bytes: &[u8]) -> io::Result<()> {
@@ -214,19 +236,36 @@ fn blob_over(bytes: &[u8]) -> Result<CRYPT_INTEGER_BLOB, String> {
     })
 }
 
-/// The bytes DPAPI answered with, copied out, overwritten and handed back to `LocalFree`.
-fn take_answer(answer: CRYPT_INTEGER_BLOB) -> Vec<u8> {
-    if answer.pbData.is_null() {
-        return Vec::new();
+/// **The block DPAPI answered with**, owned from the moment the call returns: its bytes wiped
+/// ([`wipe`]) and the block handed back to `LocalFree` when it is dropped, on every road out —
+/// the copy's, a refusal's, an unwinding panic's.
+struct LocalBlock(CRYPT_INTEGER_BLOB);
+
+impl LocalBlock {
+    /// The block's bytes.
+    fn bytes(&self) -> &[u8] {
+        if self.0.pbData.is_null() {
+            return &[];
+        }
+        // SAFETY: DPAPI answered `cbData` bytes at `pbData`, which live until this owner drops.
+        unsafe { std::slice::from_raw_parts(self.0.pbData, self.0.cbData as usize) }
     }
-    let length = answer.cbData as usize;
-    // SAFETY: DPAPI answered `cbData` bytes at `pbData`, allocated with `LocalAlloc`, which this
-    // function is the one owner of: read once, zeroed, freed once.
-    unsafe {
-        let bytes = std::slice::from_raw_parts(answer.pbData, length).to_vec();
-        std::ptr::write_bytes(answer.pbData, 0, length);
-        let _ = LocalFree(Some(HLOCAL(answer.pbData.cast())));
-        bytes
+}
+
+impl Drop for LocalBlock {
+    fn drop(&mut self) {
+        if self.0.pbData.is_null() {
+            return;
+        }
+        // SAFETY: the `LocalAlloc` block of `cbData` bytes DPAPI handed this owner alone: wiped,
+        // then freed once.
+        unsafe {
+            wipe(std::slice::from_raw_parts_mut(
+                self.0.pbData,
+                self.0.cbData as usize,
+            ));
+            let _ = LocalFree(Some(HLOCAL(self.0.pbData.cast())));
+        }
     }
 }
 
@@ -236,8 +275,8 @@ fn protect(key: &SecretKey, plain: &[u8]) -> Result<Vec<u8>, String> {
     let extra = blob_over(&entropy)?;
     let mut answer = CRYPT_INTEGER_BLOB::default();
     // SAFETY: `input` and `extra` point at live slices for the call; no description, no prompt
-    // structure; `answer` receives a `LocalAlloc` block that `take_answer` frees.
-    unsafe {
+    // structure; `answer` receives a `LocalAlloc` block that `LocalBlock` owns from here.
+    let protected = unsafe {
         CryptProtectData(
             &input,
             PCWSTR::null(),
@@ -247,18 +286,21 @@ fn protect(key: &SecretKey, plain: &[u8]) -> Result<Vec<u8>, String> {
             CRYPTPROTECT_UI_FORBIDDEN,
             &mut answer,
         )
-    }
-    .map_err(|error| format!("DPAPI refused to protect it: {error}"))?;
-    Ok(take_answer(answer))
+    };
+    let block = LocalBlock(answer);
+    protected.map_err(|error| format!("DPAPI refused to protect it: {error}"))?;
+    Ok(block.bytes().to_vec())
 }
 
-fn unprotect(key: &SecretKey, blob: &[u8]) -> Result<Vec<u8>, String> {
+/// The value a blob holds, copied from DPAPI's block straight into the [`SecretValue`] that
+/// wipes it; the block is wiped and freed by its owner.
+fn unprotect(key: &SecretKey, blob: &[u8]) -> Result<SecretValue, String> {
     let entropy = entropy(key);
     let input = blob_over(blob)?;
     let extra = blob_over(&entropy)?;
     let mut answer = CRYPT_INTEGER_BLOB::default();
     // SAFETY: as in `protect`; the description is not asked for.
-    unsafe {
+    let unprotected = unsafe {
         CryptUnprotectData(
             &input,
             None,
@@ -268,9 +310,10 @@ fn unprotect(key: &SecretKey, blob: &[u8]) -> Result<Vec<u8>, String> {
             CRYPTPROTECT_UI_FORBIDDEN,
             &mut answer,
         )
-    }
-    .map_err(|error| {
+    };
+    let block = LocalBlock(answer);
+    unprotected.map_err(|error| {
         format!("DPAPI refused to decrypt it for this account under this key: {error}")
     })?;
-    Ok(take_answer(answer))
+    Ok(SecretValue::new(block.bytes().to_vec()))
 }

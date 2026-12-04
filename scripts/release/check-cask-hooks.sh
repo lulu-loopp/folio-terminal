@@ -22,10 +22,12 @@
 #   3. plain `brew uninstall --cask`: the app is gone and the cleanup did not
 #      run — the consequence of `uninstall_hook: false`, recorded.
 #   4. `brew uninstall --cask --zap` while that Folio runs: the door refuses
-#      with exit 2, the app is taken away anyway, and the zap goes on. Since
-#      Homebrew 7.0.10 the zap's `script:` runs before the app is removed,
-#      through the Caskroom's link to it; before, after it was moved back into
-#      the Caskroom. Either way the refusal cannot keep the app.
+#      with exit 2 and the zap stops on it (`must_succeed: true`): brew fails,
+#      the door said why, its marks and the data folder are there, and the
+#      cask is still installed. Since Homebrew 7.0.10 the zap's `script:` runs
+#      before the app is removed, through the Caskroom's link to it, so the
+#      app is there too; before, it ran after the app was moved back into the
+#      Caskroom. The run prints which.
 #   5. `brew uninstall --cask --zap` with Folio closed: the door ran, the
 #      planted entrance is gone, and the data folder, a planted remover's
 #      folder (`Folio-uninstall`) and a planted update home beside the app
@@ -89,6 +91,7 @@ b() {
 	HOME="$home" HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_FROM_API=1 \
 		HOMEBREW_NO_ANALYTICS=1 HOMEBREW_NO_ENV_HINTS=1 brew "$@"
 }
+installed() { b list --cask "$1" >/dev/null 2>&1; }
 
 # 0 when the command succeeds, 1 when it does not — without `set -e` ending
 # the script at the first check that fails.
@@ -189,18 +192,25 @@ check "$(ok [ -f "$planted" ])" "uninstall: the cleanup did not run (uninstall_h
 # ── 4. zap while Folio runs ───────────────────────────────────────────────────
 b install --cask --appdir="$apps" "$tap/folio"
 start_folio
-said=$(b uninstall --cask --zap "$tap/folio" 2>&1 || true)
+if said=$(b uninstall --cask --zap "$tap/folio" 2>&1); then stopped=1; else stopped=0; fi
 echo "$said"
-check "$(ok [ ! -e "$apps/Folio.app" ])" "zap while Folio runs: the app is taken away anyway (recorded)"
+check "$stopped" "zap while Folio runs: brew failed on the door's refusal (must_succeed)"
 case "$said" in
 *"A Folio instance is running"*) check 0 "zap while Folio runs: the door refused, and said why" ;;
 *) check 1 "zap while Folio runs: the door refused, and said why" ;;
 esac
 check "$(ok [ -f "$planted" ])" "zap while Folio runs: the door changed nothing"
+check "$(ok [ -d "$home/Library/Application Support/Folio" ])" "zap while Folio runs: the data folder is there"
+check "$(ok installed "$tap/folio")" "zap while Folio runs: the cask is still installed, to zap again"
+if [ -e "$apps/Folio.app" ]; then
+	echo "info this Homebrew stopped the zap before it removed the app (7.0.10 and later)"
+else
+	echo "info this Homebrew had removed the app before the zap's script ran (before 7.0.10)"
+fi
 stop_folio
 
 # ── 5. zap ────────────────────────────────────────────────────────────────────
-b install --cask --appdir="$apps" "$tap/folio"
+[ -e "$apps/Folio.app" ] || b reinstall --cask --appdir="$apps" "$tap/folio"
 # What a remover ended before it could retire leaves behind (REMOVER_HOME).
 mkdir -p "$home/Library/Application Support/Folio-uninstall/uninstall-0123"
 # What an update that finished leaves beside the app it updated (update_txn::Home::for_bundle):

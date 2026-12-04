@@ -36070,11 +36070,14 @@ impl Runtime<'_, Native> {
         }
         // **And the Connectors page's door** (0.5.0 T-05-CONNECTOR-ACCOUNTS): the mail door over
         // this account's secret store, its answers woken onto the loop. The product's alone — a
-        // window built for a test has no door, so no test reaches the person's secret store.
-        {
+        // window built for a test has no door, so no test reaches the person's secret store. The
+        // store is the account's whose data folder this is and whose home the environment names
+        // (on macOS its login keychain); with no home named there is no store to name, so no
+        // door, and the page's verbs answer nothing.
+        if let Some(home) = profiles::home_directory(&bt_pty::SystemShellEnvironment) {
             let proxy = proxy.clone();
             connector_accounts::install_connector_door(connector_accounts::ConnectorDoor::new(
-                mail_connector::MailErrands::for_the_product(&persist::storage_dir()),
+                mail_connector::MailErrands::for_the_product(&persist::storage_dir(), &home),
                 move || {
                     let _ = proxy.send_event(AppEvent::ConnectorAnswered);
                 },

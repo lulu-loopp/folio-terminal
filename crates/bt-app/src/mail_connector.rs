@@ -637,14 +637,15 @@ impl Drop for ErrandPlace {
 
 impl MailErrands {
     /// **The product's door**: the system's trust, the standard deadlines, the secret store
-    /// of the account whose data folder is `data_folder`, and the diagnostics log.
-    pub(crate) fn for_the_product(data_folder: &std::path::Path) -> Self {
+    /// of the account whose data folder is `data_folder` and whose home is `home`
+    /// (`SecretStore::for_account`), and the diagnostics log.
+    pub(crate) fn for_the_product(data_folder: &std::path::Path, home: &std::path::Path) -> Self {
         Self::on_road(
             MailRoad {
                 trust: TlsTrust::System,
                 timeouts: TlsTimeouts::STANDARD,
             },
-            SecretStore::for_data_folder(data_folder),
+            SecretStore::for_account(data_folder, home),
             Arc::new(|line: &str| crate::diagnostics::note(line)),
         )
     }
