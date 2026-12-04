@@ -100,6 +100,17 @@ fn settings_write_then_read_round_trips_a_non_default_value() {
             }],
             minted: 1,
         },
+        browser: bt_persist::BrowserV1 {
+            profiles: vec![bt_persist::BrowserProfileV1 {
+                id: "p1".into(),
+                name: "school Canvas".into(),
+                made: 1_764_800_000,
+                used: 1_764_900_000,
+                ask_before_acting: true,
+                social: true,
+            }],
+            minted: 1,
+        },
         launch_opens: bt_persist::LaunchOpensV1::TabInLastWindow,
         option_sends_alt: true,
     };

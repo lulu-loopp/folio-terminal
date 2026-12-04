@@ -62,7 +62,7 @@ use crate::{
     push_markdown_table, reference_activation, scrollback_quota, seats, settings, tab_owes_frame,
     table_block, text_field, toast, tooltip, video_seat, webhost, webnav,
 };
-use crate::{LeafView, TextScale};
+use crate::{LeafView, TextScale, browser_profiles};
 use anyhow::Context;
 use anyhow::Result;
 use bt_layout::{SeatId, SeatLayout};
@@ -12059,6 +12059,7 @@ impl<B: Backend> Runtime<'_, B> {
         let (anchor, items) = self.preview_menu_stand(seat)?;
         let scale = self.window.renderer.scale_factor() as f32;
         let (width, height) = self.window.renderer.presentation_geometry().swapchain_size;
+        let section = self.preview_profile_section(seat);
         let (gpu, renderer) = (&mut self.app.gpu, &mut self.window.renderer);
         let mut measure = |text: &str, size: f32| renderer.measure_chrome_text(gpu, text, size);
         Some(profiles::preview_menu_layout(
@@ -12066,8 +12067,77 @@ impl<B: Backend> Runtime<'_, B> {
             (width as f32, height as f32),
             scale,
             &items,
+            section.as_ref(),
             &mut measure,
         ))
+    }
+
+    /// **The ⌄'s browser profile section on this pane** (0.5.0 T-05-BROWSER-PROFILES): on a pane
+    /// showing a page, where this machine opens profiles; `None` everywhere else.
+    fn preview_profile_section(&self, seat: SeatId) -> Option<profiles::PreviewProfileSection> {
+        if !browser_profiles::profiles_open_here() {
+            return None;
+        }
+        let current = self.window.web.get(&self.leaf_here(seat))?.pane_profile();
+        let mut hint = String::new();
+        let choices = browser_profiles::profile_list(&self.app.settings_store.loaded().browser)
+            .into_iter()
+            .map(|(item, name)| {
+                let on_it = item == browser_profiles::ProfileListItem::Open(current.clone());
+                if on_it {
+                    hint.clone_from(&name);
+                }
+                profiles::PreviewProfileChoice {
+                    name,
+                    current: on_it,
+                }
+            })
+            .collect();
+        Some(profiles::PreviewProfileSection {
+            current: hint,
+            choices,
+            open: self.window.preview_menu.profiles_open(),
+        })
+    }
+
+    /// **`Open in profile ▸`**: the list out beside the menu, or taken in.
+    pub(in crate::runtime) fn toggle_preview_profiles(&mut self) -> Result<()> {
+        self.window.preview_menu.toggle_profiles();
+        if self.refresh_chrome() {
+            self.present_chrome_change()?;
+        }
+        Ok(())
+    }
+
+    /// **An item of the list, chosen**: the page moves to that profile — nothing when it is on it
+    /// already — or `New profile…` opens the Settings form for it. The menu shuts either way.
+    pub(in crate::runtime) fn choose_preview_profile(
+        &mut self,
+        seat: SeatId,
+        index: usize,
+    ) -> Result<()> {
+        let leaf = self.leaf_here(seat);
+        let current = self
+            .window
+            .web
+            .get(&leaf)
+            .map(webhost::WebSeat::pane_profile);
+        let chosen = browser_profiles::profile_list(&self.app.settings_store.loaded().browser)
+            .into_iter()
+            .nth(index)
+            .map(|(item, _)| item);
+        self.close_preview_menu()?;
+        match (chosen, current) {
+            (Some(browser_profiles::ProfileListItem::Open(profile)), Some(current))
+                if profile != current =>
+            {
+                self.move_web_page_to_profile(leaf, &profile)
+            }
+            (Some(browser_profiles::ProfileListItem::New), Some(_)) => {
+                self.open_browser_profile_form_for(leaf)
+            }
+            _ => Ok(()),
+        }
     }
 
     /// The name button: open the switcher here, or shut it if it is already here

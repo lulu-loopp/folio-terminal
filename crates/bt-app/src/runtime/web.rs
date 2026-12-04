@@ -5,8 +5,8 @@ use crate::runtime::preview::{preview_image_placement, shown_address, source_ope
 use crate::window_seam::prelude::*;
 use crate::{
     AppEvent, FOOT_REVEAL_FEEDBACK, LeafId, PageKeepsake, PreviewSurface, RenameExit, Runtime,
-    TabRename, WebHeadVerb, WebPlacement, hang_watch, input, marks, preview, restore, seats,
-    web_thumb, web_trace, web_warmup, webhost, webnav, websheet,
+    TabRename, WebHeadVerb, WebPlacement, browser_profiles, hang_watch, input, marks, preview,
+    restore, seats, web_thumb, web_trace, web_warmup, webhost, webnav, websheet,
 };
 use anyhow::{Result, anyhow};
 use bt_layout::SeatId;
@@ -1096,6 +1096,37 @@ impl<B: Backend> Runtime<'_, B> {
             Err(error) => crate::diagnostics::stderr_line(format!("BT_WEB {error}")),
         }
         Ok(())
+    }
+
+    /// **Move the page on `leaf` to another browser profile** (0.5.0 T-05-BROWSER-PROFILES): the
+    /// pane's own engine is built again on that profile's environment, at the page it was showing
+    /// (`webhost::WebSeat::move_to_profile`). A named profile's record notes when a pane last
+    /// opened on it. A profile this machine cannot name a folder for is said on `stderr`, as a
+    /// page with no profile is, and the page stays where it is.
+    pub(crate) fn move_web_page_to_profile(
+        &mut self,
+        leaf: LeafId,
+        profile: &browser_profiles::PaneProfile,
+    ) -> Result<()> {
+        let Some(web_folder) = webhost::user_data_folder() else {
+            return Ok(());
+        };
+        let request = match browser_profiles::environment_request(profile, &web_folder) {
+            Ok(request) => request,
+            Err(error) => {
+                crate::diagnostics::stderr_line(format!("BT_WEB {error}"));
+                return Ok(());
+            }
+        };
+        let Some(web) = self.window.web.get_mut(&leaf) else {
+            return Ok(());
+        };
+        let outcomes = web.move_to_profile(request);
+        if let browser_profiles::PaneProfile::Named(id) = profile {
+            let now = browser_profiles::now_seconds();
+            self.store_browser_profiles(|browser| browser_profiles::mark_used(browser, id, now));
+        }
+        self.apply_web_outcomes(leaf, outcomes)
     }
 
     /// **A page's seat enters this window** — the one bookkeeping tail, whichever road made the
@@ -2509,3 +2540,7 @@ pub(in crate::runtime) fn browser_ask(url: &str) -> Option<crate::handoff_lane::
         },
     ))
 }
+
+#[cfg(test)]
+#[path = "browser_profile_tests.rs"]
+mod browser_profile_tests;

@@ -12,12 +12,12 @@
 use crate::runtime;
 use crate::window_seam::prelude::*;
 use crate::{
-    Announce, ApplicationChange, FilePick, RAIL_TRANSITION, RevealTween, Runtime,
+    Announce, ApplicationChange, FilePick, LeafId, RAIL_TRANSITION, RevealTween, Runtime,
     adopt_stored_schemes, agent_hooks_step, attention_copilot, attention_wire, block_max_height_px,
-    cardhint, carry_pass, connector_accounts, context_menu, explorer_menu, handoff_lane,
-    hang_watch, i18n, install_minimum_contrast, marks, preview, profiles, programs_lane,
-    psreadline, rail_state_for, schemes, seats, settings, shell_integration, shortcuts,
-    start_at_sign_in, text_field, toast, update, update_card,
+    browser_profiles, cardhint, carry_pass, connector_accounts, context_menu, explorer_menu,
+    handoff_lane, hang_watch, i18n, install_minimum_contrast, marks, preview, profiles,
+    programs_lane, psreadline, rail_state_for, schemes, seats, settings, shell_integration,
+    shortcuts, start_at_sign_in, text_field, toast, update, update_card,
 };
 use anyhow::Result;
 use bt_persist::ThemeModeV1;
@@ -206,6 +206,7 @@ impl<B: Backend> Runtime<'_, B> {
         }
         self.apply_editor_choice(target)?;
         self.apply_connector_choice(target);
+        self.apply_browser_profile_choice(target)?;
         if let Some(mode) = settings::theme_requested(target) {
             self.apply_theme_mode(mode)?;
         }
@@ -762,7 +763,11 @@ impl<B: Backend> Runtime<'_, B> {
             | Row::MailIncomingTls
             | Row::MailOutgoing
             | Row::MailOutgoingTls
-            | Row::MailPassword => {}
+            | Row::MailPassword
+            // And the browser profiles' (0.5.0 T-05-BROWSER-PROFILES): a door, and the name form's
+            // row.
+            | Row::BrowserProfiles
+            | Row::BrowserProfileName => {}
         }
         Ok(())
     }
@@ -917,6 +922,212 @@ impl<B: Backend> Runtime<'_, B> {
             && let Some(door) = connector_accounts::connector_door()
         {
             door.ask_for_a_turn();
+        }
+    }
+
+    /// **A press on the Browser profiles block** (0.5.0 T-05-BROWSER-PROFILES): the name form
+    /// opened, closed and saved; a profile's two switches; its `Rename…`; and its `Delete`, refused
+    /// while a page or a browser of it is still open — the line says so until the next press on
+    /// the block. Every change is one store of `settings.json` through
+    /// [`crate::browser_profiles`]'s writers.
+    fn apply_browser_profile_choice(&mut self, target: settings::SettingsTarget) -> Result<()> {
+        use settings::{SettingsRow as Row, SettingsTarget as Target};
+        let index = match target {
+            Target::Link(Row::BrowserProfiles) => {
+                self.window
+                    .settings
+                    .open_browser_form(settings::BrowserProfileForm::new_profile(None));
+                self.window.settings_scroll = 0.0;
+                return Ok(());
+            }
+            Target::BrowserBack => {
+                self.window.settings.close_browser_form();
+                self.window.settings_scroll = 0.0;
+                return Ok(());
+            }
+            Target::BrowserSave => return self.save_browser_profile_form(),
+            Target::BrowserRename(index)
+            | Target::BrowserDelete(index)
+            | Target::BrowserAsk(index)
+            | Target::BrowserSocial(index) => index,
+            _ => return Ok(()),
+        };
+        self.window.settings.set_browser_refused(None);
+        let Some(record) = self
+            .app
+            .settings_store
+            .loaded()
+            .browser
+            .profiles
+            .get(index)
+            .cloned()
+        else {
+            return Ok(());
+        };
+        match target {
+            Target::BrowserRename(_) => {
+                self.window
+                    .settings
+                    .open_browser_form(settings::BrowserProfileForm::rename(
+                        record.id,
+                        &record.name,
+                    ));
+                self.window.settings_scroll = 0.0;
+            }
+            Target::BrowserAsk(_) => {
+                self.store_browser_profiles(|browser| {
+                    browser_profiles::set_ask_before_acting(
+                        browser,
+                        &record.id,
+                        !record.ask_before_acting,
+                    )
+                });
+            }
+            Target::BrowserSocial(_) => {
+                self.store_browser_profiles(|browser| {
+                    browser_profiles::set_social(browser, &record.id, !record.social)
+                });
+            }
+            Target::BrowserDelete(_) => self.delete_named_browser_profile(&record.id),
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// **One change to the browser profiles' records, stored** — nothing when `change` answers
+    /// that it changed nothing.
+    pub(crate) fn store_browser_profiles(
+        &mut self,
+        change: impl FnOnce(&mut bt_persist::BrowserV1) -> bool,
+    ) {
+        let mut settings = self.app.settings_store.loaded().clone();
+        if change(&mut settings.browser) {
+            self.app.settings_store.store(settings);
+        }
+    }
+
+    /// **`Delete`**: the record taken out and stored, then the profile's folder removed on a
+    /// worker — or, while a page or a browser of it is still open, nothing but the line saying so.
+    ///
+    /// **And nothing at all from a Folio that does not write `settings.json`** (a second launch
+    /// over the same data folder): the Folio that does may have the profile open, and this one
+    /// cannot ask its browsers — so it treats the profile as open, which is the one answer that
+    /// never removes a folder from under a browser.
+    fn delete_named_browser_profile(&mut self, id: &str) {
+        let mut settings = self.app.settings_store.loaded().clone();
+        let answer = if self.app.settings_store.writes_the_file() {
+            browser_profiles::delete_browser_profile(
+                &mut settings.browser,
+                id,
+                bt_platform::may_remove_browser_profile,
+            )
+        } else {
+            Err(browser_profiles::BrowserDeleteRefusal::InUse(
+                bt_platform::RemovalRefusal::BrowserRunning,
+            ))
+        };
+        match answer {
+            Ok(_) => {
+                self.app.settings_store.store(settings);
+                if let Some(folder) = browser_profiles::named_folder_here(id) {
+                    browser_profiles::remove_profile_folder(folder);
+                }
+            }
+            Err(browser_profiles::BrowserDeleteRefusal::InUse(_)) => {
+                self.window
+                    .settings
+                    .set_browser_refused(Some(id.to_owned()));
+            }
+            Err(browser_profiles::BrowserDeleteRefusal::Unknown) => {}
+        }
+    }
+
+    /// **The name form's foot verb**: `Add` names a new profile and `Rename` renames the one the
+    /// form holds; a refused name is said on the form's row. A profile added from a page's ⌄
+    /// (`New profile…`) takes that page to it.
+    fn save_browser_profile_form(&mut self) -> Result<()> {
+        let Some(form) = self.window.settings.browser_form() else {
+            return Ok(());
+        };
+        let (typed, renaming, for_page) = (
+            form.typed().to_owned(),
+            form.renaming.clone(),
+            form.for_page(),
+        );
+        let mut settings = self.app.settings_store.loaded().clone();
+        let answer = match &renaming {
+            Some(id) => browser_profiles::rename_profile(&mut settings.browser, id, &typed)
+                .map(|()| id.clone())
+                .map_err(browser_profiles::AddProfileRefusal::Name),
+            None => browser_profiles::add_profile(
+                &mut settings.browser,
+                &typed,
+                browser_profiles::now_seconds(),
+            ),
+        };
+        match answer {
+            Err(refusal) => {
+                if let Some(form) = self.window.settings.browser_form_mut() {
+                    form.refusal = Some(refusal);
+                }
+                Ok(())
+            }
+            Ok(id) => {
+                self.app.settings_store.store(settings);
+                self.window.settings.close_browser_form();
+                self.window.settings_scroll = 0.0;
+                match for_page {
+                    Some(leaf) => self
+                        .move_web_page_to_profile(leaf, &browser_profiles::PaneProfile::Named(id)),
+                    None => Ok(()),
+                }
+            }
+        }
+    }
+
+    /// **The settings dialog on the browser profile name form, for a page** — `New profile…` in
+    /// that page's ⌄ list.
+    pub(crate) fn open_browser_profile_form_for(&mut self, leaf: LeafId) -> Result<()> {
+        if !self.window.settings.is_open() {
+            self.toggle_settings_panel()?;
+        }
+        self.window
+            .settings
+            .select_category(settings::SettingsCategory::Connectors);
+        self.window
+            .settings
+            .open_browser_form(settings::BrowserProfileForm::new_profile(Some(leaf)));
+        self.window.settings_scroll = 0.0;
+        if self.refresh_chrome() {
+            self.present_chrome_change()?;
+        }
+        Ok(())
+    }
+
+    /// **What the Browser profiles block shows**: each named profile's name and switches, the
+    /// refused delete's line on the one it names, and the name form's facts while it is up.
+    fn browser_profiles_block(&self) -> settings::BrowserProfilesBlock {
+        let refused = self.window.settings.browser_refused();
+        settings::BrowserProfilesBlock {
+            lines: self
+                .app
+                .settings_store
+                .loaded()
+                .browser
+                .profiles
+                .iter()
+                .map(|record| settings::BrowserProfileLine {
+                    name: record.name.clone(),
+                    ask_before_acting: record.ask_before_acting,
+                    social: record.social,
+                    delete_refused: refused == Some(record.id.as_str()),
+                })
+                .collect(),
+            form: self
+                .window
+                .settings
+                .browser_form()
+                .map(settings::BrowserProfileForm::facts),
         }
     }
 
@@ -3000,6 +3211,7 @@ impl<B: Backend> Runtime<'_, B> {
             translucency_available: self.window.translucency_available,
             scheme_in_force_is_user_file: self.scheme_in_force().is_some(),
             connectors: self.connectors_page(),
+            browser: self.browser_profiles_block(),
         }
     }
 

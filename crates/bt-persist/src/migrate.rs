@@ -81,6 +81,7 @@ pub const SETTINGS_MIGRATIONS: &[(u32, MigrationStep)] = &[
     (40, migrate_settings_v40_to_v41),
     (41, migrate_settings_v41_to_v42),
     (42, migrate_settings_v42_to_v43),
+    (43, migrate_settings_v43_to_v44),
 ];
 
 fn migrate_settings_v1_to_v2(mut value: Value) -> Value {
@@ -951,6 +952,20 @@ fn migrate_settings_v42_to_v43(mut value: Value) -> Value {
             "connectors".to_owned(),
             serde_json::to_value(crate::ConnectorsV1::default())
                 .expect("an empty record serialises"),
+        );
+    }
+    value
+}
+
+/// v43 -> v44: `browser`, the person's named browser profiles (0.5.0 T-05-BROWSER-PROFILES),
+/// written **empty**: no build before this one had a named profile. One key,
+/// [`migrate_settings_v42_to_v43`]'s shape; no sibling is read.
+fn migrate_settings_v43_to_v44(mut value: Value) -> Value {
+    if let Some(object) = value.as_object_mut() {
+        object.insert("schema_version".to_owned(), Value::from(44));
+        object.insert(
+            "browser".to_owned(),
+            serde_json::to_value(crate::BrowserV1::default()).expect("an empty record serialises"),
         );
     }
     value
@@ -3583,6 +3598,50 @@ mod tests {
         let absent: crate::SettingsV1 =
             serde_json::from_value(whole).expect("this key has a default");
         assert!(absent.connectors.mail.is_empty());
+    }
+
+    /// RED (0.5.0 T-05-BROWSER-PROFILES) — **the v43 -> v44 step writes `browser` empty and leaves
+    /// every sibling exactly as it found it**, and a v44 document without the key reads as no named
+    /// profile.
+    #[test]
+    fn migrate_settings_v43_to_v44_writes_no_profiles_and_leaves_every_sibling_alone() {
+        let before = json!({
+            "schema_version": 43,
+            "theme_mode": "Dark",
+            "connectors": { "mail": [], "minted": 3 },
+            "terminal_notifications": false
+        });
+        let migrated = migrate_value(before.clone(), 43, 44, SETTINGS_MIGRATIONS).unwrap();
+        assert_eq!(migrated["browser"], json!({ "profiles": [], "minted": 0 }));
+        assert_eq!(migrated["schema_version"], json!(44));
+        let (before, after) = (
+            before.as_object().expect("an object"),
+            migrated.as_object().expect("an object"),
+        );
+        assert_eq!(after.len(), before.len() + 1, "exactly one key is added");
+        for (key, value) in before {
+            if key != "schema_version" {
+                assert_eq!(&after[key], value, "`{key}` was rewritten by the step");
+            }
+        }
+        let mut whole = serde_json::to_value(crate::SettingsV1::default())
+            .expect("a settings document serialises");
+        let fields = whole
+            .as_object_mut()
+            .expect("a settings document is an object");
+        fields.remove("browser");
+        fields.insert("schema_version".to_owned(), json!(43));
+        let carried = migrate_value(whole.clone(), 43, 44, SETTINGS_MIGRATIONS).unwrap();
+        let read: crate::SettingsV1 =
+            serde_json::from_value(carried).expect("the migrated document reads");
+        assert_eq!(read.browser, crate::BrowserV1::default());
+        whole
+            .as_object_mut()
+            .expect("an object")
+            .insert("schema_version".to_owned(), json!(44));
+        let absent: crate::SettingsV1 =
+            serde_json::from_value(whole).expect("this key has a default");
+        assert!(absent.browser.profiles.is_empty());
     }
 
     /// The v15 -> v16 session step takes the number and nothing else: no older key holds an agent.

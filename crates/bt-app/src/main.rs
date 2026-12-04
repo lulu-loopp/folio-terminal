@@ -56,6 +56,7 @@ mod attention_ownership;
 mod attention_trace;
 mod attention_wire;
 mod attention_words;
+mod browser_profiles;
 mod card_trace;
 mod cardhint;
 mod carry_pass;

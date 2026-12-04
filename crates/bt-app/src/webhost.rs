@@ -548,6 +548,27 @@ impl WebMachine {
             .or_else(|| self.desired_url.clone());
         WebEffect::AwaitBrowserExitBeforeRebuild
     }
+
+    /// **The page moves to another browser profile** (0.5.0 T-05-BROWSER-PROFILES): its engine is
+    /// built again on the other profile's environment, at the page it was showing. The same new
+    /// generation as a crash's, and the same address — the last one that loaded, or the one still
+    /// on its way — but nothing has failed, so the caller neither reports the old environment
+    /// lost nor waits for its browser: that browser stays for the profile's other panes, or ends
+    /// with a Blank's last one (ticket 6). Answers whether the seat moves: not while it closes.
+    pub(crate) fn move_to_another_profile(&mut self) -> bool {
+        if self.state == WebState::Closing {
+            return false;
+        }
+        self.generation += 1;
+        self.state = WebState::EnvironmentPending;
+        self.events_installed = false;
+        self.awaiting_bounds = false;
+        self.desired_url = self
+            .recoverable_url
+            .clone()
+            .or_else(|| self.desired_url.clone());
+        true
+    }
 }
 
 fn is_blank(url: &str) -> bool {
@@ -2876,6 +2897,55 @@ impl WebSeat {
         outcomes
     }
 
+    /// **The browser profile this seat's pages are on** (0.5.0 T-05-BROWSER-PROFILES).
+    pub(crate) fn pane_profile(&self) -> crate::browser_profiles::PaneProfile {
+        crate::browser_profiles::PaneProfile::of(&self.environment)
+    }
+
+    /// **A person's Blank comes back as a new Blank** (0.5.0 T-05-BROWSER-PROFILES): a Blank's
+    /// environment is not made again in place — its lost browser starts its close, folder and all
+    /// (ticket 6, `Invalidated::Closing`) — so the rebuild asks for a fresh one. An agent's Blank
+    /// (it carries an endpoint, ticket 20) is the agent's to ask for again, and every other profile
+    /// is made again over its own folder.
+    fn a_fresh_blank_for_the_person(&mut self) {
+        if !self.environment.profile().is_blank() || self.environment.endpoint() {
+            return;
+        }
+        let fresh = user_data_folder().map(|web_folder| {
+            crate::browser_profiles::environment_request(
+                &crate::browser_profiles::PaneProfile::Blank,
+                &web_folder,
+            )
+        });
+        if let Some(Ok(request)) = fresh {
+            self.environment = request;
+        }
+    }
+
+    /// **Move this page to another browser profile** (0.5.0 T-05-BROWSER-PROFILES): the controller
+    /// on the profile it was on is closed — which leaves that environment, so a Blank's browser
+    /// and folder go with it (ticket 6) — and an environment of `request`'s profile is asked for,
+    /// at the page the seat was showing ([`WebMachine::move_to_another_profile`]). Nothing while
+    /// the seat closes, or waits for an old browser to go before a rebuild: the move would race
+    /// that wait's own environment.
+    pub(crate) fn move_to_profile(
+        &mut self,
+        request: bt_platform::EnvironmentRequest,
+    ) -> Vec<WebOutcome> {
+        let mut outcomes = Vec::new();
+        if request == self.environment
+            || self.waiting.is_some()
+            || !self.machine.move_to_another_profile()
+        {
+            return outcomes;
+        }
+        self.host.close();
+        self.the_controller_has_been_told_nothing();
+        self.environment = request;
+        self.start_environment(&mut outcomes);
+        outcomes
+    }
+
     /// **Read the page again** - the file behind it was saved (W2 slice 5).
     ///
     /// [`WebMachine::reload`] is the sentence; this is that plus the compositor
@@ -3635,6 +3705,7 @@ impl WebSeat {
                 // Its environment, once for every pane on it (ticket 6): a sibling that
                 // reports the same crash finds it already invalidated.
                 self.host.invalidate_environment();
+                self.a_fresh_blank_for_the_person();
                 self.start_environment(outcomes);
                 Ok(None)
             }

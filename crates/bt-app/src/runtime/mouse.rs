@@ -5088,6 +5088,15 @@ impl<B: Backend> Runtime<'_, B> {
                             Some(profiles::PreviewMenuHit::Row(index)) => {
                                 self.choose_preview_row(seat, index)?;
                             }
+                            // The browser profile section (0.5.0 T-05-BROWSER-PROFILES): the row
+                            // puts its list out and leaves the menu up, as the pin does; an item
+                            // of the list is chosen and shuts it.
+                            Some(profiles::PreviewMenuHit::Profiles) => {
+                                self.toggle_preview_profiles()?;
+                            }
+                            Some(profiles::PreviewMenuHit::Profile(index)) => {
+                                self.choose_preview_profile(seat, index)?;
+                            }
                             None => {
                                 self.close_preview_menu()?;
                             }

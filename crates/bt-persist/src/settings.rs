@@ -364,7 +364,13 @@ use serde::{Deserialize, Serialize};
 /// id, never here.
 ///
 /// **It lands empty**: no build before this one held an account.
-pub const SETTINGS_SCHEMA_VERSION: u32 = 43;
+///
+/// **v44 carries `browser`**, the person's named browser profiles (0.5.0 T-05-BROWSER-PROFILES;
+/// `docs/plans/design/browser-multi-instance-2026-11-30.md` §2) — see [`BrowserV1`]. Only the
+/// records: a profile's cookies and sign-ins stay in its own folder, which the engine keeps.
+///
+/// **It lands empty**: no build before this one had a named profile.
+pub const SETTINGS_SCHEMA_VERSION: u32 = 44;
 
 /// The profile id a `settings.json` that has never named one is read as.
 ///
@@ -634,7 +640,11 @@ pub const DEFAULT_FOCUS_CARD_HEIGHT: u32 = 160;
 ///                               "login": "…", "imap": { "host": "…", "port": 993,
 ///                               "security": "Implicit" | "StartTls" }, "smtp": { … },
 ///                               "state": "Kept" | "Keeping" | "NotKept" | "Removing" } ],
-///                   "minted": 1 }
+///                   "minted": 1 },
+///   "browser": { "profiles": [ { "id": "p1", "name": "…", "made": 1764800000, "used": 0,
+///                                "ask_before_acting": true | false,
+///                                "social": true | false } ],
+///                "minted": 1 }
 /// }
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1303,6 +1313,12 @@ pub struct SettingsV1 {
     /// `#[serde(default)]` because no accounts is the honest reading of a missing key.
     #[serde(default)]
     pub connectors: ConnectorsV1,
+    /// **The person's named browser profiles** (v44, 0.5.0 T-05-BROWSER-PROFILES) — see
+    /// [`BrowserV1`]. Settings ▸ Connectors ▸ Browser profiles and a page's `⌄` write it.
+    ///
+    /// `#[serde(default)]` because no named profile is the honest reading of a missing key.
+    #[serde(default)]
+    pub browser: BrowserV1,
     /// **What a second start of Folio opens when one is already running** (v33,
     /// `docs/DESIGN.md` §7.59) — see [`LaunchOpensV1`].
     ///
@@ -1604,6 +1620,8 @@ impl Default for SettingsV1 {
             first_hide_toast: FirstHideToastV1::NotShown,
             // No account has been added.
             connectors: ConnectorsV1::default(),
+            // No browser profile has been named.
+            browser: BrowserV1::default(),
             // Starting a program again opens that program — see `LaunchOpensV1`.
             launch_opens: LaunchOpensV1::NewWindow,
             // Option composes text, which is what the key does everywhere else
@@ -1928,6 +1946,136 @@ pub enum MailSecurityV1 {
     Implicit,
     /// IMAP 143, SMTP 587.
     StartTls,
+}
+
+/// **The person's named browser profiles** (v44, 0.5.0 T-05-BROWSER-PROFILES; the browser note
+/// §2): what a page's `⌄` and Settings ▸ Connectors ▸ Browser profiles add, rename and delete.
+///
+/// **Records, never what a site keeps.** A profile's cookies, storage and sign-ins live in its own
+/// folder, `BrowserProfiles\Named\<id>` beside the web folder of Folio's own profile, which the
+/// engine writes; this document holds the id that folder is named after, the name the person gave
+/// it and two flags the agents' doors read. Folio's own profile and a Blank one have no record:
+/// the first is not the person's to name, and the second ends with its pane.
+///
+/// **Read through [`BrowserV1::accepted`]**, [`ConnectorsV1`]'s rule: a record whose id is not
+/// `p<number>`, whose name is not one a reader could have typed, or whose id or name an earlier
+/// record already has, is dropped where the document is read, and `minted` is raised past every
+/// number a record carries.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "BrowserRead")]
+pub struct BrowserV1 {
+    /// The named profiles, in the order they were made.
+    #[serde(default)]
+    pub profiles: Vec<BrowserProfileV1>,
+    /// **The last profile number handed out**: a profile's id is `p<number>`, and a number is
+    /// never handed out twice, so a folder or a grant that named a deleted profile never names a
+    /// later one.
+    #[serde(default)]
+    pub minted: u64,
+}
+
+/// [`BrowserV1`] as a file says it, before [`BrowserV1::accepted`].
+#[derive(Deserialize)]
+struct BrowserRead {
+    #[serde(default)]
+    profiles: Vec<BrowserProfileV1>,
+    #[serde(default)]
+    minted: u64,
+}
+
+impl From<BrowserRead> for BrowserV1 {
+    fn from(read: BrowserRead) -> Self {
+        Self {
+            profiles: read.profiles,
+            minted: read.minted,
+        }
+        .accepted()
+    }
+}
+
+impl BrowserV1 {
+    /// **The profiles this build accepts**: `minted` raised to the highest number any record
+    /// carries, the records kept and dropped alike, and then every record dropped that is not well
+    /// formed or repeats an earlier record's id or (letter case aside) its name.
+    #[must_use]
+    pub fn accepted(mut self) -> Self {
+        let highest = self
+            .profiles
+            .iter()
+            .filter_map(|record| browser_profile_number(&record.id))
+            .max()
+            .unwrap_or(0);
+        self.minted = self.minted.max(highest);
+        let mut ids = std::collections::BTreeSet::new();
+        let mut names = std::collections::BTreeSet::new();
+        self.profiles.retain(|record| {
+            record.is_well_formed()
+                && ids.insert(record.id.clone())
+                && names.insert(record.name.to_lowercase())
+        });
+        self
+    }
+
+    /// **The number the next profile takes**: one past every number handed out, or `None` once
+    /// every number has been.
+    #[must_use]
+    pub fn next_number(&self) -> Option<u64> {
+        self.minted.checked_add(1)
+    }
+}
+
+/// **One named browser profile** (the browser note §2): the person signs in once and it is kept.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BrowserProfileV1 {
+    /// Folio's own id for the profile, `p<number>`: its folder's name and the grant's name for it.
+    /// Never the name the person gave it, which can change.
+    pub id: String,
+    /// The name the person gave it.
+    pub name: String,
+    /// When it was made, in seconds since 1970.
+    pub made: u64,
+    /// When a pane last opened on it, in seconds since 1970; `0` for never.
+    #[serde(default)]
+    pub used: u64,
+    /// **Ask before acting** (the browser note §6): an agent may read this profile's pages, and
+    /// acts on them only through a proposal the person answers. The grant door (ticket 22) and the
+    /// browser tools (ticket 25) read it.
+    #[serde(default)]
+    pub ask_before_acting: bool,
+    /// **The person uses this profile for social sites** (the browser note §2, §6): marking it so
+    /// turns *Ask before acting* on with it. The browser tools (ticket 25) read it.
+    #[serde(default)]
+    pub social: bool,
+}
+
+impl BrowserProfileV1 {
+    /// **Whether this build takes the record**: an id `p<number>` and a well-formed name.
+    #[must_use]
+    pub fn is_well_formed(&self) -> bool {
+        browser_profile_number(&self.id).is_some() && is_browser_profile_name(&self.name)
+    }
+}
+
+/// **The number in a browser profile's id**: `p<number>`, the number from 1 and written without a
+/// leading zero, so one number has one id — and an id is always one plain folder name.
+#[must_use]
+pub fn browser_profile_number(id: &str) -> Option<u64> {
+    let digits = id.strip_prefix('p')?;
+    let number: u64 = digits.parse().ok()?;
+    (number > 0 && digits == number.to_string()).then_some(number)
+}
+
+/// The longest name a browser profile takes, in characters.
+pub const BROWSER_PROFILE_NAME_MAX: usize = 64;
+
+/// **A name a browser profile can have**: 1 to [`BROWSER_PROFILE_NAME_MAX`] characters, no
+/// control character, and no space at either end.
+#[must_use]
+pub fn is_browser_profile_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.chars().count() <= BROWSER_PROFILE_NAME_MAX
+        && name.trim() == name
+        && !name.chars().any(char::is_control)
 }
 
 /// Which language the interface is written in — `docs/DESIGN.md` §7.1.6c-3.
@@ -2537,5 +2685,116 @@ mod tests {
         value.as_object_mut().unwrap().remove("state");
         let read: MailAccountV1 = serde_json::from_value(value).unwrap();
         assert_eq!(read.state, MailAccountStateV1::Kept);
+    }
+
+    /// A named browser profile as the tests write one.
+    fn browser_profile(id: &str, name: &str) -> BrowserProfileV1 {
+        BrowserProfileV1 {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            made: 1_764_800_000,
+            used: 0,
+            ask_before_acting: false,
+            social: false,
+        }
+    }
+
+    /// RED (0.5.0 T-05-BROWSER-PROFILES) — **a file's browser profiles are accepted well formed and
+    /// once each, by id and by name, and `minted` is never behind a record's number**: an id that is
+    /// not `p<number>` (a path, a leading zero), an empty or padded name, a repeated id and a name
+    /// another record has in other letter case are each dropped where the document is read — so no
+    /// record can name a folder outside `BrowserProfiles\Named`, and two rows never read alike.
+    ///
+    /// MUTATION: drop the `#[serde(from = …)]` — the path-shaped id reads, and the next profile
+    /// reuses `p7`.
+    #[test]
+    fn a_files_browser_profiles_are_accepted_well_formed_once_each_and_never_behind_minted() {
+        let mut value = serde_json::to_value(SettingsV1::default()).unwrap();
+        value["browser"] = serde_json::json!({
+            "profiles": [
+                browser_profile("p1", "school Canvas"),
+                browser_profile(r"..\..\Desktop", "Escape"),
+                browser_profile("p05", "Leading zero"),
+                browser_profile("p2", ""),
+                browser_profile("p3", " padded"),
+                browser_profile("p1", "Repeated id"),
+                browser_profile("p4", "SCHOOL canvas"),
+                browser_profile("p7", "my Xiaohongshu"),
+            ],
+        });
+        let read: SettingsV1 = serde_json::from_value(value).unwrap();
+        let ids: Vec<&str> = read
+            .browser
+            .profiles
+            .iter()
+            .map(|record| record.id.as_str())
+            .collect();
+        assert_eq!(ids, ["p1", "p7"]);
+        assert_eq!(read.browser.profiles[0].name, "school Canvas");
+        assert_eq!(
+            read.browser.minted, 7,
+            "minted is raised past every record's number"
+        );
+        assert_eq!(read.browser.next_number(), Some(8));
+        let exhausted = BrowserV1 {
+            profiles: Vec::new(),
+            minted: u64::MAX,
+        };
+        assert_eq!(exhausted.next_number(), None);
+    }
+
+    /// RED (0.5.0 T-05-BROWSER-PROFILES) — **both of a profile's flags survive the file**: *Ask
+    /// before acting* and *Social sites* are what the grant door and the browser tools read, so a
+    /// flag the file forgot would be an agent acting freely on a profile the person marked.
+    ///
+    /// MUTATION: `#[serde(skip)]` on `social` (plant P4) — the round trip reads it `false`.
+    #[test]
+    fn a_profiles_two_flags_and_its_times_survive_the_file() {
+        let mut marked = browser_profile("p3", "my Xiaohongshu");
+        marked.ask_before_acting = true;
+        marked.social = true;
+        marked.used = 1_764_900_000;
+        let settings = SettingsV1 {
+            browser: BrowserV1 {
+                profiles: vec![marked.clone(), browser_profile("p4", "school Canvas")],
+                minted: 4,
+            },
+            ..SettingsV1::default()
+        };
+        let text = serde_json::to_string(&settings).unwrap();
+        let read: SettingsV1 = serde_json::from_str(&text).unwrap();
+        assert_eq!(read.browser, settings.browser);
+        assert!(read.browser.profiles[0].social, "the social mark is kept");
+        assert!(read.browser.profiles[0].ask_before_acting);
+        let mut value = serde_json::to_value(&marked).unwrap();
+        for key in ["used", "ask_before_acting", "social"] {
+            value.as_object_mut().unwrap().remove(key);
+        }
+        let bare: BrowserProfileV1 = serde_json::from_value(value).unwrap();
+        assert_eq!(
+            (bare.used, bare.ask_before_acting, bare.social),
+            (0, false, false)
+        );
+    }
+
+    /// **A name is what a reader could have typed**: trimmed, no control character, at most
+    /// [`BROWSER_PROFILE_NAME_MAX`] characters (counted as characters, so a Chinese name is not
+    /// cut at a third of its length); an id is `p<number>` and nothing else.
+    #[test]
+    fn a_browser_profile_name_is_trimmed_printable_and_bounded() {
+        assert!(is_browser_profile_name("my Xiaohongshu"));
+        assert!(is_browser_profile_name(
+            &"档".repeat(BROWSER_PROFILE_NAME_MAX)
+        ));
+        assert!(!is_browser_profile_name(
+            &"档".repeat(BROWSER_PROFILE_NAME_MAX + 1)
+        ));
+        for refused in ["", " a", "a ", "a\tb", "a\nb"] {
+            assert!(!is_browser_profile_name(refused), "{refused:?}");
+        }
+        assert_eq!(browser_profile_number("p12"), Some(12));
+        for refused in ["p0", "p012", "q1", "p", r"p1\x", "P1"] {
+            assert_eq!(browser_profile_number(refused), None, "{refused:?}");
+        }
     }
 }
