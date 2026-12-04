@@ -1677,9 +1677,10 @@ fn a_session_ends_without_reading_its_view() {
 /// the pane (2026-10-28, rulings E2 and E5): `view` and `successor`, and with `agent`, the account
 /// of the agent the pane runs and the session it named (0.4.9 plan row 195), and `turn_account`,
 /// the account of that agent's turns its blue dot reads (0.4.10 plan row 75), less `incarnation`,
-/// which the session registry holds (T-05-SESSION-REGISTRY, 2026-12-03). Twenty-one.
+/// which the session registry holds (T-05-SESSION-REGISTRY, 2026-12-03), and less `agent`, whose
+/// runs and record the session registry holds too (T-05-05B, 2026-12-04), with `marks_told`, the
+/// shell's mark revision last told to the registry. Twenty-one.
 const SHELL_SESSION_FIELDS: [&str; 21] = [
-    "agent",
     "attention",
     "attention_ended",
     "conpty_grid",
@@ -1690,6 +1691,7 @@ const SHELL_SESSION_FIELDS: [&str; 21] = [
     "last_seen_revision",
     "launch",
     "life",
+    "marks_told",
     "output_revision",
     "paste_hold",
     "pending_paste",
