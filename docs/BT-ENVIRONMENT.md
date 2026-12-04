@@ -238,7 +238,15 @@ that `bt-app`'s `update_apply_windows::tests::a_road_line_reaches_the_log_once_w
 its `update_apply_macos` twin and `update_recover::tests::a_recovery_line_reaches_the_log_once_whatever_standard_error_is`
 set on the copy of their own test binary whose standard error is that same file:
 only those tests' child halves read them, and they write one line or two into
-that file. `BT_TRUST_RELEASE_TAG` names the release (`v0.4.5-preview`)
+that file. `BT_UNINSTALL_SECRETS_DOOR_CHILD` marks the child run of its own test binary
+`bt-app`'s `uninstall::tests::the_cleanup_door_the_package_managers_run_takes_every_secret`
+starts to run the whole `--uninstall-cleanup` door over the test's sandbox
+(`BT_UNINSTALL_ROOT`) and print its answer; `BT_SECRET_STORE_COPY_PLACE` and
+`BT_SECRET_STORE_COPY_KEY` name the test's own store (its folder on Windows, its throwaway
+keychain on macOS) and the key that `bt-platform`'s
+`secret_store::tests::a_copy_elsewhere_reads_what_another_copy_stored` has a copy of its own
+test binary read, which prints what it read and writes nothing. Only those tests' child halves
+read them. `BT_TRUST_RELEASE_TAG` names the release (`v0.4.5-preview`)
 `bt-platform`'s ignored `trust::tests::the_released_windows_assets_carry_an_identity_oid`
 downloads to hold to its release statement and read real signatures from (E-6); unset or
 empty, it asks GitHub for the latest release. It downloads into the temporary folder and
