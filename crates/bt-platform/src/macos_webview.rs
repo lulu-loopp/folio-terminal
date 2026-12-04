@@ -123,7 +123,7 @@ use super::{
 };
 use crate::admission::{WaitToken, doors};
 use crate::macos_impl::{window_for, window_thread};
-use crate::{Compositor, EnvironmentAnswer, NativeWindow, WebWarmUp};
+use crate::{Compositor, EnvironmentAnswer, EnvironmentRequest, NativeWindow, WebWarmUp};
 
 // ── the panic that must not leave this file ────────────────────────────────
 
@@ -1461,14 +1461,24 @@ impl WebHost {
     /// The event is queued on the spot rather than from a callback, which is the
     /// same shape the Windows arm takes when the environment is already cached.
     ///
+    /// **Folio's own browser profile only** (0.5.0 ticket 6): a Blank or named
+    /// profile — a `WKWebsiteDataStore` of its own — is ticket 14's, and is refused
+    /// here until then.
+    ///
     /// **A door** (`doors::WebEnvironment`), the same signature as the Windows arm's.
     pub fn request_environment(
         &mut self,
         token: WaitToken<'_, doors::WebEnvironment>,
-        folder: &Path,
+        request: &EnvironmentRequest,
         generation: u64,
     ) -> Result<(), String> {
         let _ = token;
+        if *request.profile() != crate::BrowserProfile::Own {
+            return Err(
+                crate::EnvironmentRefusal::NotOnThisPlatform(request.profile().clone()).to_string(),
+            );
+        }
+        let folder = request.folder();
         let what = "the page's engine";
         let mtm = window_thread(what)?;
         std::fs::create_dir_all(folder)
@@ -1485,6 +1495,24 @@ impl WebHost {
             error: None,
         });
         Ok(())
+    }
+
+    /// **The browser this host's pages were on crashed.** There is no process-wide
+    /// environment on this platform to invalidate (WebKit makes a `WKWebView` on the
+    /// spot), so there is nothing to do; the Windows arm invalidates its profile's
+    /// environment once per lifetime (0.5.0 ticket 6).
+    pub fn invalidate_environment(&mut self) {}
+
+    /// **A newer runtime is to be adopted.** Nothing to invalidate on this platform,
+    /// as [`Self::invalidate_environment`].
+    pub fn invalidate_environment_for_update(&mut self) {}
+
+    /// **The debugging endpoint of this host's Blank profile.** None on this
+    /// platform: a Blank profile is not opened here until its own ticket (macOS:
+    /// ticket 14).
+    #[must_use]
+    pub fn debugging_endpoint(&self) -> Option<crate::DebuggingEndpoint> {
+        None
     }
 
     /// **Make the page**, reporting the answer as a [`WebEvent::Controller`] for
@@ -2215,6 +2243,26 @@ fn native_window_of(view: &WKWebView) -> NativeWindow {
 /// for itself — the content rule list store — is let go of by
 /// [`CloseStep::CachedEnvironment`].
 pub fn forget_web_environment() {}
+
+/// **Carry out what the Blank keepers reported.** This platform keeps none: a Blank
+/// profile is not opened here until its own ticket (0.5.0 ticket 6; macOS: ticket 14).
+pub fn pump_web_environments() {}
+
+/// **Whether `profile` may be removed now** (BMI §4): never Folio's own. No other
+/// profile's environment is open on this platform, so nothing else is in use.
+///
+/// # Errors
+///
+/// The refusal, with its reason.
+pub fn may_remove_browser_profile(
+    profile: &crate::BrowserProfile,
+) -> Result<(), crate::RemovalRefusal> {
+    if *profile == crate::BrowserProfile::Own {
+        Err(crate::RemovalRefusal::FolioOwn)
+    } else {
+        Ok(())
+    }
+}
 
 /// **Which environment the process has** (0.4.5 ticket 60). There is no process-wide environment
 /// on this platform, so there is nothing to move: always `0`.

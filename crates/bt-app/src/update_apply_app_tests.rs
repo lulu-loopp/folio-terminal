@@ -145,7 +145,7 @@ fn every_owner_door_takes_its_own_token_by_value() {
     let _: fn(
         &mut WebHost,
         WaitToken<'_, doors::WebEnvironment>,
-        &Path,
+        &bt_platform::EnvironmentRequest,
         u64,
     ) -> Result<(), String> = WebHost::request_environment;
     let _: fn(

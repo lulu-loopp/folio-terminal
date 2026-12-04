@@ -21,7 +21,7 @@ use super::{
     WebNavigationVerdict, WebRequestVerdict,
 };
 use crate::admission::{WaitToken, doors};
-use crate::{Compositor, EnvironmentAnswer, WebWarmUp};
+use crate::{Compositor, EnvironmentAnswer, EnvironmentRequest, WebWarmUp};
 
 /// What every door of this host answers with.
 fn no_engine(what: &str) -> String {
@@ -112,11 +112,29 @@ impl WebHost {
     pub fn request_environment(
         &mut self,
         token: WaitToken<'_, doors::WebEnvironment>,
-        folder: &Path,
+        request: &EnvironmentRequest,
         generation: u64,
     ) -> Result<(), String> {
-        let _ = (token, folder, generation);
+        let _ = (token, request, generation);
         Err(no_engine("the web preview"))
+    }
+
+    /// **The browser this host's pages were on crashed.** There is no process-wide
+    /// environment on this platform to invalidate (WebKit makes a `WKWebView` on the
+    /// spot), so there is nothing to do; the Windows arm invalidates its profile's
+    /// environment once per lifetime (0.5.0 ticket 6).
+    pub fn invalidate_environment(&mut self) {}
+
+    /// **A newer runtime is to be adopted.** Nothing to invalidate on this platform,
+    /// as [`Self::invalidate_environment`].
+    pub fn invalidate_environment_for_update(&mut self) {}
+
+    /// **The debugging endpoint of this host's Blank profile.** None on this
+    /// platform: a Blank profile is not opened here until its own ticket (macOS:
+    /// ticket 14).
+    #[must_use]
+    pub fn debugging_endpoint(&self) -> Option<crate::DebuggingEndpoint> {
+        None
     }
 
     /// Ask for a controller on this window. Unreachable: no environment.
@@ -316,6 +334,26 @@ impl WebHost {
 /// answer, and M4-2 answered it in the macOS arm — see §4.5 of the plan and
 /// `docs/DESIGN.md` §13.29.
 pub fn forget_web_environment() {}
+
+/// **Carry out what the Blank keepers reported.** This platform keeps none: a Blank
+/// profile is not opened here until its own ticket (0.5.0 ticket 6; macOS: ticket 14).
+pub fn pump_web_environments() {}
+
+/// **Whether `profile` may be removed now** (BMI §4): never Folio's own. No other
+/// profile's environment is open on this platform, so nothing else is in use.
+///
+/// # Errors
+///
+/// The refusal, with its reason.
+pub fn may_remove_browser_profile(
+    profile: &crate::BrowserProfile,
+) -> Result<(), crate::RemovalRefusal> {
+    if *profile == crate::BrowserProfile::Own {
+        Err(crate::RemovalRefusal::FolioOwn)
+    } else {
+        Ok(())
+    }
+}
 
 /// **Which environment the process has** (0.4.5 ticket 60). There is no process-wide environment
 /// on this platform, so there is nothing to move: always `0`.

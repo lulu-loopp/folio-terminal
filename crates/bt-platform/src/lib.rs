@@ -1278,42 +1278,32 @@ mod web_security_tests {
         );
     }
 
-    /// **One browser argument, named here, and no second one** (user ruling
-    /// 2026-08-27, route A; `docs/DESIGN.md` §7.23 ⑩).
+    /// **One browser argument, for one kind of profile, and no second one** (user
+    /// ruling 2026-08-27, route A; route B 2026-08-28; 0.5.0 ticket 6, BMI §3).
     ///
-    /// This test used to say *none at all*, and it said so on purpose: the
-    /// environment was created with no `ICoreWebView2EnvironmentOptions`, so
-    /// there was no place for any command line to be added, and the note ended
-    /// "a future slice that needs one has to come through here and past this
-    /// test". That slice arrived. It came through here, and what it changed is
-    /// the claim rather than the discipline: the strong form was never "the
-    /// number is zero", it was **"the list is written down where a reader will
-    /// see it"** — an argument nobody had to declare is an argument nobody has
+    /// This test once said *none at all*, then *exactly one, the autoplay policy*,
+    /// then *zero* again when the shell page that needed it retired. The strong
+    /// form was never a number, it was **"the list is written down where a reader
+    /// will see it"** — an argument nobody had to declare is an argument nobody has
     /// to justify.
     ///
-    /// So the list is one line long and it is asserted verbatim. What it buys is
-    /// written where it is passed: Chromium will not let a page start audible
-    /// playback until somebody has interacted with *that page*, and the press
-    /// that asks for playback here lands on this window's own play button, which
-    /// no page can see.
+    /// Since 0.5.0 the list is one line again, and narrower than any before it:
+    /// `--remote-debugging-port=0`, written by one call, its value read off the
+    /// request's own [`crate::EnvironmentRequest::browser_arguments`], which
+    /// answers it only for an agent's Blank profile asked for with an endpoint.
+    /// Folio's own environment, a named profile and a Blank one without an endpoint
+    /// write none.
     ///
     /// **`--allow-file-access-from-files` stays pinned absent**, and it is the
     /// flag this test was originally written about: it would let one `file:`
-    /// document read another, which is a different thing entirely from letting
-    /// one start playing. The `count()` on the arguments string is what keeps a
-    /// second flag from arriving beside the first without a second reading of
-    /// this comment.
+    /// document read another. So do `--disable-web-security` and
+    /// `--remote-allow-origins`: the endpoint lets in only a connection that sends
+    /// no `Origin`, and nothing here widens that (S-1).
     #[test]
     fn the_environment_is_created_with_no_browser_arguments_at_all() {
         let request = source_test::body(
             &ItemQuery::method("WebHost", "request_environment").in_module("crate::webview"),
         );
-        // **Zero, since route B** (2026-08-28; `docs/DESIGN.md` §7.44 ④). This
-        // pinned "exactly one, and it is the autoplay policy" while a video was
-        // played by a page this window wrote; the page is gone and the policy
-        // has nothing left to permit. Zero is a stronger pin than one: an
-        // argument added later has to arrive with its own reason and its own
-        // line here, rather than joining a list that already existed.
         assert_eq!(
             source_test::found(
                 Needle::new(Pattern::call("set_additional_browser_arguments")),
@@ -1322,27 +1312,65 @@ mod web_security_tests {
             )
             .in_the_product(source_test::index())
             .len(),
-            0,
-            "this host writes no browser command line"
+            1,
+            "this host writes one browser command line, in one place"
+        );
+        let options = source_test::body(
+            &ItemQuery::function("environment_options").in_module("crate::webview"),
+        );
+        assert!(
+            options.contains("request.browser_arguments()")
+                && options.contains("set_additional_browser_arguments"),
+            "the one argument is the request's own, read where the options are made"
+        );
+        assert_eq!(
+            crate::ENDPOINT_BROWSER_ARGUMENT,
+            concat!("--remote-debugging", "-port=0"),
+            "the endpoint's port is the browser's to choose, on loopback"
+        );
+        let arguments = source_test::body(
+            &ItemQuery::method("EnvironmentRequest", "browser_arguments")
+                .in_module("crate::browser_environment"),
+        );
+        assert!(
+            arguments.contains("ENDPOINT_BROWSER_ARGUMENT") && arguments.contains("self.endpoint"),
+            "the argument is answered only for a request with an endpoint"
         );
         assert!(
             !request.contains("--autoplay-policy=no-user-gesture-required"),
             "the shell page's autoplay argument retired with the shell page"
         );
-        for absent in [
-            concat!("allow-file-access", "-from-files"),
-            concat!("disable-web", "-security"),
-            concat!("remote-debugging", "-port"),
+        for (module, absent) in [
+            (
+                "crate::webview",
+                concat!("allow-file-access", "-from-files"),
+            ),
+            ("crate::webview", concat!("disable-web", "-security")),
+            ("crate::webview", concat!("remote-debugging", "-port")),
+            ("crate::webview", concat!("remote-allow", "-origins")),
+            (
+                "crate::browser_environment",
+                concat!("allow-file-access", "-from-files"),
+            ),
+            (
+                "crate::browser_environment",
+                concat!("disable-web", "-security"),
+            ),
+            (
+                "crate::browser_environment",
+                concat!("remote-allow", "-origins"),
+            ),
+            ("crate::blank_keeper", concat!("remote-allow", "-origins")),
         ] {
             assert!(
                 source_test::found(
                     Needle::new(Pattern::text(absent)),
                     View::CodeKeepingLiterals,
-                    Scope::Module("crate::webview".to_owned()),
+                    Scope::Module(module.to_owned()),
                 )
                 .in_the_product(source_test::index())
                 .is_empty(),
-                "this host does not pass this argument: {absent}"
+                "{module} does not pass this argument: {absent}"
             );
         }
     }
@@ -10266,6 +10294,42 @@ pub mod deferred_removal;
 mod web_environment;
 mod webview;
 
+/// **The keeper of one Blank browser** (0.5.0 ticket 6): its record, its kept process
+/// handle, Folio's own CDP connection, its close and its cleanup — the Windows arm.
+#[cfg(windows)]
+mod blank_keeper;
+/// **One web environment per open browser profile** (0.5.0 ticket 6, contract C4):
+/// the map from profile to environment, the overrides from outside Folio, the Blank
+/// pane's cleanup record and the next start's sweep — the portable rules.
+mod browser_environment;
+/// **A Blank browser's debugging endpoint** (0.5.0 ticket 6): the port file, its
+/// check, and the download rule of Folio's own CDP connection — the portable rules.
+mod devtools_endpoint;
+
+#[cfg(windows)]
+pub use blank_keeper::{
+    BROWSER_CLOSE_BOUND, KeeperCommand, KeeperJob, KeeperReport, KeptBrowser, LOOPBACK_BOUND,
+    LoopbackSocket, PORT_FILE_PATIENCE, file_time_now, loopback_get, read_webview2_policies,
+    spawn_keeper, sweep_blank_browsers, this_instance,
+};
+#[cfg(not(windows))]
+pub use browser_environment::sweep_blank_browsers;
+pub use browser_environment::{
+    BLANK_ENVIRONMENT_CAP, BlankRecord, BlankSweepMachine, BrowserEnd, BrowserProfile,
+    ENDPOINT_BROWSER_ARGUMENT, EnvironmentLife, EnvironmentMap, EnvironmentRefusal,
+    EnvironmentRequest, EnvironmentTicket, FOLDER_DELETION_TRIES, Invalidated, MapArrival, MapAsk,
+    PaneLeft, PolicyFinding, PolicyFindings, PolicyRefusal, PolicyRoot, ProcessIdentity,
+    RemovalRefusal, SweepReport, WEBVIEW2_BROWSER_EXECUTABLE, WEBVIEW2_OVERRIDE_VARIABLES,
+    WEBVIEW2_POLICIES, WebPolicy, blank_record_path, clear_webview2_overrides,
+    effective_folder_refusal, is_the_browser, policy_value_names, sweep_blank_records,
+    webview2_overrides_cleared,
+};
+pub use devtools_endpoint::{
+    CdpAction, CdpSession, DebuggingEndpoint, EndpointClaim, EndpointNow, JSON_DEPTH, JsonValue,
+    PORT_FILE_CEILING, PortFile, VERSION_ANSWER_CEILING, devtools_port_file, is_browser_path,
+    version_answer_matches,
+};
+
 pub use web_environment::{
     ControllerSink, ControllerSlots, EnvironmentAnswer, EnvironmentAsk, EnvironmentSlot,
     SparePhase, SpareSlot, WebEnvironmentPhase, WebWarmUp,
@@ -10275,9 +10339,9 @@ pub use webview::{
     RehostOutcome, RehostSide, RehostStep, SpareParent, WEB_CLOSE_STEPS, WEB_SETTINGS, WebChord,
     WebColorScheme, WebDpiOwnership, WebEvent, WebGuards, WebHost, WebInstallReport, WebKey,
     WebMouseEvent, WebNavigationVerdict, WebRequestVerdict, WebSetting, WebSettingRule,
-    forget_web_environment, install_rollback, rehost_compensation, same_resource,
-    serves_the_navigation, spare_parent, warm_web_environment, web_controller_visibility,
-    web_environment_epoch, web_mouse_buttons, webview2_runtime_version,
+    forget_web_environment, install_rollback, may_remove_browser_profile, pump_web_environments,
+    rehost_compensation, same_resource, serves_the_navigation, spare_parent, warm_web_environment,
+    web_controller_visibility, web_environment_epoch, web_mouse_buttons, webview2_runtime_version,
 };
 
 #[cfg(windows)]
