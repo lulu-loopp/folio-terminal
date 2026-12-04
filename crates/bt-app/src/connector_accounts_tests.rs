@@ -875,7 +875,10 @@ fn a_removal_the_door_did_not_begin_stays_removing_until_it_is_begun() {
     connectors.let_the_workers_go(&held);
 
     let moved = connectors.settle(&mut settings, &on_disk, false, &mut rows);
-    assert!(moved.records_changed && settings.mail.is_empty(), "{settings:?}");
+    assert!(
+        moved.records_changed && settings.mail.is_empty(),
+        "{settings:?}"
+    );
     assert!(rows.notes.is_empty());
     assert!(
         connectors

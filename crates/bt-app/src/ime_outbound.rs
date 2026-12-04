@@ -270,7 +270,10 @@ mod tests {
         for (method, trace) in [
             ("keyboard_owner", "self.trace_ime_owner(owner)"),
             ("route_ime_input", "self.trace_ime_input(event)"),
-            ("route_ime_input", "self.trace_ime_ruling(event, &here, ruling)"),
+            (
+                "route_ime_input",
+                "self.trace_ime_ruling(event, &here, ruling)",
+            ),
             (
                 "cancel_composition",
                 "self.trace_ime_cancel(started_in, reason, None)",

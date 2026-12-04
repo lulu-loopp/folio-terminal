@@ -212,8 +212,7 @@ impl Redactor {
 /// size it needs, so no grown copy of `text` is left behind.
 fn redact(text: &str, needle: &str) -> String {
     let found = text.matches(needle).count();
-    let mut out =
-        String::with_capacity(text.len() - found * needle.len() + found * REDACTED.len());
+    let mut out = String::with_capacity(text.len() - found * needle.len() + found * REDACTED.len());
     let mut rest = text;
     while let Some(at) = rest.find(needle) {
         out.push_str(&rest[..at]);

@@ -909,9 +909,12 @@ impl<B: Backend> Runtime<'_, B> {
         }
         if rows.press_remove(&mut settings.connectors, &id) {
             self.app.settings_store.store(settings);
-        } else if settings.connectors.mail.get(index).is_some_and(|record| {
-            record.state == bt_persist::MailAccountStateV1::Removing
-        }) && let Some(door) = connector_accounts::connector_door()
+        } else if settings
+            .connectors
+            .mail
+            .get(index)
+            .is_some_and(|record| record.state == bt_persist::MailAccountStateV1::Removing)
+            && let Some(door) = connector_accounts::connector_door()
         {
             door.ask_for_a_turn();
         }
