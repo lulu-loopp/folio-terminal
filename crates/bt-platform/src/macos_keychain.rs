@@ -56,6 +56,7 @@ unsafe extern "C" {
     fn SecAccessCreate(descriptor: CfRef, trusted: CfRef, access: *mut CfRef) -> OsStatus;
     fn SecCopyErrorMessageString(status: OsStatus, reserved: *mut c_void) -> CfRef;
     fn SecKeychainOpen(path: *const c_char, keychain: *mut CfRef) -> OsStatus;
+    fn SecKeychainGetStatus(keychain: CfRef, status: *mut u32) -> OsStatus;
     #[cfg(any(test, feature = "trust-harness"))]
     fn SecKeychainCreate(
         path: *const c_char,
@@ -247,6 +248,23 @@ fn no_keychain(status: OsStatus) -> bool {
     status == ERR_NO_SUCH_KEYCHAIN
 }
 
+/// **Whether the keychain file `keychain` names is there**, asked of the keychain itself
+/// (`SecKeychainGetStatus`) before any item call names it. An item call that names a keychain
+/// whose file is missing is not answered the same way on every Mac: on one it is refused with
+/// `errSecNoSuchKeychain`, on another (a hosted CI runner, 2026-12-04) an add answered success
+/// and the item went to a keychain the call did not name. So a missing keychain is never handed
+/// to `SecItemAdd`, `SecItemUpdate`, `SecItemCopyMatching` or `SecItemDelete`: it holds nothing,
+/// and a store into it is refused by name.
+fn keychain_is_there(keychain: &KeychainObject) -> Result<bool, OsStatus> {
+    let mut status_bits = 0u32;
+    // SAFETY: a live keychain reference and a place for its status bits.
+    match unsafe { SecKeychainGetStatus(keychain.0, &mut status_bits) } {
+        ERR_SUCCESS => Ok(true),
+        status if no_keychain(status) => Ok(false),
+        status => Err(status),
+    }
+}
+
 /// The keychain the arm files into, named on every call: the login keychain of the account's
 /// home ([`login_keychain`]), or, in this crate's tests, a keychain file of the test's own.
 pub(super) struct Place {
@@ -267,15 +285,18 @@ impl Place {
         }
     }
 
-    /// The keychain every call names, or the refusal of `step`.
+    /// The keychain every call names when its file is there, `None` when it is not (a keychain
+    /// that holds nothing, [`keychain_is_there`]), or the refusal of `step`.
     fn bound(
         &self,
         key: Option<&SecretKey>,
         step: SecretStep,
-    ) -> Result<&KeychainObject, SecretError> {
-        self.keychain
-            .as_ref()
-            .map_err(|status| SecretError::refused(key, step, status_words(*status)))
+    ) -> Result<Option<&KeychainObject>, SecretError> {
+        let refused = |status| SecretError::refused(key, step, status_words(status));
+        let keychain = self.keychain.as_ref().map_err(|status| refused(*status))?;
+        Ok(keychain_is_there(keychain)
+            .map_err(refused)?
+            .then_some(keychain))
     }
 
     /// The query's common pairs: the class, the service, the key's account when one is named,
@@ -308,7 +329,11 @@ impl Place {
     ) -> Result<(), SecretError> {
         let refused =
             |status| SecretError::refused(Some(key), SecretStep::Store, status_words(status));
-        let keychain = self.bound(Some(key), SecretStep::Store)?;
+        // A keychain that is not there is never made here: the store is refused by the
+        // system's own words for a missing keychain.
+        let Some(keychain) = self.bound(Some(key), SecretStep::Store)? else {
+            return Err(refused(ERR_NO_SUCH_KEYCHAIN));
+        };
         let service = keychain_string(KEYCHAIN_SERVICE);
         let account = keychain_string(&key.to_string());
         let list = search_list(keychain);
@@ -371,7 +396,9 @@ impl Place {
     ) -> Result<Option<SecretValue>, SecretError> {
         let refused =
             |status| SecretError::refused(Some(key), SecretStep::Fetch, status_words(status));
-        let keychain = self.bound(Some(key), SecretStep::Fetch)?;
+        let Some(keychain) = self.bound(Some(key), SecretStep::Fetch)? else {
+            return Ok(None);
+        };
         let service = keychain_string(KEYCHAIN_SERVICE);
         let account = keychain_string(&key.to_string());
         let list = search_list(keychain);
@@ -413,7 +440,9 @@ impl Place {
     }
 
     pub(super) fn delete(&self, _worker: &WorkerCtx, key: &SecretKey) -> Result<bool, SecretError> {
-        let keychain = self.bound(Some(key), SecretStep::Delete)?;
+        let Some(keychain) = self.bound(Some(key), SecretStep::Delete)? else {
+            return Ok(false);
+        };
         Self::delete_account(keychain, &key.to_string()).map_err(|status| {
             SecretError::refused(Some(key), SecretStep::Delete, status_words(status))
         })
@@ -480,7 +509,9 @@ impl Place {
     }
 
     pub(super) fn stored_keys(&self, _worker: &WorkerCtx) -> Result<Vec<SecretKey>, SecretError> {
-        let keychain = self.bound(None, SecretStep::List)?;
+        let Some(keychain) = self.bound(None, SecretStep::List)? else {
+            return Ok(Vec::new());
+        };
         Ok(Self::accounts(keychain, SecretStep::List)?
             .iter()
             .filter_map(|account| SecretKey::parse_written(account).ok())
@@ -489,7 +520,9 @@ impl Place {
 
     /// Every item under the service, whatever its account: the service is Folio's alone.
     pub(super) fn clear(&self, _worker: &WorkerCtx) -> Result<SecretsCleared, SecretError> {
-        let keychain = self.bound(None, SecretStep::Clear)?;
+        let Some(keychain) = self.bound(None, SecretStep::Clear)? else {
+            return Ok(SecretsCleared::default());
+        };
         let mut cleared = SecretsCleared::default();
         let mut accounts = Self::accounts(keychain, SecretStep::Clear)?;
         accounts.sort();
