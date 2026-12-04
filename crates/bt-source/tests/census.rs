@@ -2800,9 +2800,9 @@ fn a_restart_asks_only_whether_one_is_in_flight() {
             .iter()
             .filter(|callee| {
                 callee.starts_with(&life(""))
-                    || LIFE_OBSERVATIONS
-                        .iter()
-                        .any(|name| callee.as_str() == app(&format!("ShellSession::{name}")))
+                    || LIFE_OBSERVATIONS.iter().any(|name| {
+                        callee.as_str() == app(&format!("session_domain::ShellSession::{name}"))
+                    })
             })
             .cloned()
             .collect();
@@ -2826,7 +2826,7 @@ fn a_restart_asks_only_whether_one_is_in_flight() {
     assert_eq!(
         asked("runtime::terminal::Runtime::restart_shell"),
         (
-            vec![app("ShellSession::in_birth")],
+            vec![app("session_domain::ShellSession::in_birth")],
             vec![pane("await_successor"), pane("restart_in_flight")]
         ),
         "a restart asks the record whether one is in flight, and the replacement whether it waits"
@@ -2834,7 +2834,7 @@ fn a_restart_asks_only_whether_one_is_in_flight() {
     let (of_life, _) = asked("runtime::panes::Runtime::land_pane_birth");
     assert_eq!(
         of_life,
-        [app("ShellSession::in_birth")],
+        [app("session_domain::ShellSession::in_birth")],
         "a successor made again is asked only whether it waits"
     );
 }
