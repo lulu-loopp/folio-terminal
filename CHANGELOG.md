@@ -6,7 +6,9 @@ All notable changes to Folio are recorded here. The format follows
 
 ## Unreleased
 
-Nothing yet.
+### Changed
+
+- An agent typed into PowerShell, zsh or bash is now matched to the command it was typed as by the number Folio's shell integration gives each command, so what the agent says is filed under the right command even when it arrives before or after the shell's own marks. A fork of a conversation no longer replaces the conversation the pane brings back; `/clear` and `/resume` still do. <!-- zh: pending T-05-05B -->
 
 ## 0.4.11-preview — 2026-12-01
 
