@@ -487,7 +487,7 @@ impl<B: Backend> Runtime<'_, B> {
         }
         let line = Ime::Commit(text_field::one_line(text));
         match field {
-            TextFieldSeat::FindBar => self.search_ime(line),
+            TextFieldSeat::FindBar => self.search_ime(&line),
             TextFieldSeat::GraphSearch => self.graph_search_ime(&line),
             TextFieldSeat::GitPrompt => self.git_prompt_ime(&line),
             TextFieldSeat::Palette => self.palette_ime(&line),
@@ -874,20 +874,14 @@ impl<B: Backend> Runtime<'_, B> {
                 | Terminal::Cancelled
                 | Terminal::Joined { .. } => Ok(()),
             },
+            // The clipboard's text overwrites itself wherever the reply goes (`ClipText`): the
+            // field may be the mail form's password (0.5.0 T-05-CONNECTOR-ACCOUNTS).
             PasteInto::Field(field) => match ended {
-                // The clipboard's text is overwritten once the field has it: the field may be the
-                // mail form's password (0.5.0 T-05-CONNECTOR-ACCOUNTS).
-                Terminal::Done(Reply::Text(mut text))
+                Terminal::Done(Reply::Text(text))
                     if menubar::paste_seat(self.clipboard_focus())
                         == menubar::ClipboardSeat::Field(field) =>
                 {
-                    let applied = self.apply_clipboard_text_to_field(field, &text);
-                    text_field::wipe_string(&mut text);
-                    applied
-                }
-                Terminal::Done(Reply::Text(mut text)) => {
-                    text_field::wipe_string(&mut text);
-                    Ok(())
+                    self.apply_clipboard_text_to_field(field, text.as_str())
                 }
                 _ => Ok(()),
             },
@@ -895,7 +889,7 @@ impl<B: Backend> Runtime<'_, B> {
                 Terminal::Done(Reply::Text(text))
                     if self.preview_keyboard_surface() == Some(surface) =>
                 {
-                    self.apply_clipboard_text_to_preview(&text)
+                    self.apply_clipboard_text_to_preview(text.as_str())
                 }
                 _ => Ok(()),
             },

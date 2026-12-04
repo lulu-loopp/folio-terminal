@@ -832,20 +832,20 @@ impl<B: Backend> Runtime<'_, B> {
     /// half-composed `ni'hao` is not a query anybody asked for, and scanning a
     /// hundred thousand lines for it on the way to the two characters it becomes
     /// would be work done for a string the reader never typed.
-    pub(in crate::runtime) fn search_ime(&mut self, event: Ime) -> Result<()> {
+    pub(in crate::runtime) fn search_ime(&mut self, event: &Ime) -> Result<()> {
         if !self.window.search.is_focused() {
             return Ok(());
         }
         match event {
             Ime::Preedit(text, _) => {
-                self.window.search.field_mut().set_preedit(&text);
+                self.window.search.field_mut().set_preedit(text);
                 if self.refresh_overlay() {
                     self.present_chrome_change()?;
                 }
                 return Ok(());
             }
             Ime::Commit(text) => {
-                self.window.search.field_mut().insert(&text);
+                self.window.search.field_mut().insert(text);
             }
             Ime::Enabled | Ime::Disabled => return Ok(()),
         }

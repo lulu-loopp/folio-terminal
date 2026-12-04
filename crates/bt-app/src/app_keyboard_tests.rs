@@ -380,7 +380,7 @@ fn ten_caret_moves_in_one_turn_tell_the_system_the_cursor_area_once() {
     let flushes = calls_of("Runtime", "flush_ime_cursor_area").in_the_product(source());
     assert_eq!(
         reader_names(&flushes),
-        vec!["ime_input".to_owned(), "turn".to_owned()],
+        vec!["route_ime_input".to_owned(), "turn".to_owned()],
         "{}",
         flushes.report(source())
     );
@@ -460,7 +460,7 @@ fn an_unchanged_ime_cursor_area_is_not_told_again_and_a_changed_one_is_on_the_ne
 /// of `Runtime::ime_input` (the first area waits for the turn) — red.
 #[test]
 fn enabling_the_ime_tells_the_area_before_the_first_preedit() {
-    let input = method_body("Runtime", "ime_input");
+    let input = method_body("Runtime", "route_ime_input");
     let arm_at = input
         .find("Ime::Enabled => {")
         .expect("ime_input answers Enabled");
@@ -1083,7 +1083,7 @@ fn a_composition_goes_where_the_keyboard_is_and_only_the_shell_has_a_pty() {
 /// goes red.
 #[test]
 fn a_commit_with_no_composition_in_front_of_it_still_reaches_the_child() {
-    let door = method_body("Runtime", "ime_input");
+    let door = method_body("Runtime", "route_ime_input");
     let commit = door
         .find("Ime::Commit(text) => {")
         .expect("the composition door has a commit arm");

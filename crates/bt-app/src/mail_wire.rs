@@ -16,13 +16,125 @@ use bt_platform::tls::{TlsError, TlsPhase, TlsPlaintext, TlsStream};
 
 use super::{MailCredentials, MailError, ServerWords};
 
+/// **Bytes that hold a secret, overwritten where they live when they go** (Codex second pass of
+/// T-05-11b, P1): the app password, the forms a login sends it in, and a command line that
+/// carries one. Every byte of the allocation is overwritten when it drops
+/// ([`crate::text_field::wipe_bytes`]), on an error's way out as on success's; and an append
+/// that would not fit moves the bytes into a larger allocation of its own and overwrites the old
+/// one, so growing leaves no ordinary copy behind either. A courtesy to the memory, not a
+/// boundary, as [`super::MailSecret`]'s is: copies the TLS stack makes are out of its reach.
+pub(crate) struct SecretBytes(Vec<u8>);
+
+impl SecretBytes {
+    /// Room for `capacity` bytes, none written.
+    pub(crate) fn with_room(capacity: usize) -> Self {
+        Self(Vec::with_capacity(capacity))
+    }
+
+    /// **`bytes` appended**, into a larger allocation if this one has no room (the old one
+    /// overwritten as it goes).
+    pub(crate) fn append(&mut self, bytes: &[u8]) {
+        let needed = self.0.len() + bytes.len();
+        if needed > self.0.capacity() {
+            let mut larger = Self::with_room(needed.max(self.0.capacity() * 2));
+            larger.0.extend_from_slice(&self.0);
+            // `larger` holds the old allocation after the swap, and overwrites it as it drops.
+            std::mem::swap(self, &mut larger);
+        }
+        self.0.extend_from_slice(bytes);
+    }
+
+    /// **`input` in base64 appended**, encoded straight into this allocation: no buffer of the
+    /// encoder's own holds it on the way.
+    pub(crate) fn append_base64(&mut self, input: &[u8]) {
+        let encoded = base64::encoded_len(input.len(), true)
+            .expect("a secret's base64 length fits in memory");
+        let at = self.0.len();
+        if at + encoded > self.0.capacity() {
+            let mut larger = Self::with_room((at + encoded).max(self.0.capacity() * 2));
+            larger.0.extend_from_slice(&self.0);
+            // As in `append`: the old allocation is overwritten as `larger` drops.
+            std::mem::swap(self, &mut larger);
+        }
+        self.0.extend(std::iter::repeat_n(0, encoded));
+        let written = BASE64
+            .encode_slice(input, &mut self.0[at..])
+            .expect("the room is the encoded length");
+        self.0.truncate(at + written);
+    }
+
+    /// The bytes.
+    pub(crate) fn as_bytes(&self) -> &[u8] {
+        &self.0
+    }
+
+    /// The bytes as text: every one of them is, for what this module builds (a login, a
+    /// password, base64, IMAP's quoted form).
+    pub(crate) fn as_text(&self) -> &str {
+        std::str::from_utf8(&self.0).unwrap_or_default()
+    }
+
+    /// How many bytes the allocation holds, for the tests that check a line is built at its
+    /// size.
+    #[cfg(test)]
+    pub(crate) fn room(&self) -> usize {
+        self.0.capacity()
+    }
+
+    /// Overwritten and empty, the allocation kept.
+    pub(crate) fn wipe(&mut self) {
+        crate::text_field::wipe_bytes(&mut self.0);
+    }
+}
+
+impl Drop for SecretBytes {
+    fn drop(&mut self) {
+        crate::text_field::wipe_bytes(&mut self.0);
+    }
+}
+
+/// **SASL `PLAIN`'s message**: `\0login\0password`, in a wiping owner of its exact size.
+pub(crate) fn sasl_plain(login: &[u8], password: &[u8]) -> SecretBytes {
+    let mut plain = SecretBytes::with_room(login.len() + password.len() + 2);
+    plain.append(&[0]);
+    plain.append(login);
+    plain.append(&[0]);
+    plain.append(password);
+    plain
+}
+
+/// **`input` in base64**, in a wiping owner of its exact size.
+pub(crate) fn base64_secret(input: &[u8]) -> SecretBytes {
+    let mut encoded = SecretBytes::with_room(
+        base64::encoded_len(input.len(), true).expect("a secret's base64 length fits in memory"),
+    );
+    encoded.append_base64(input);
+    encoded
+}
+
+/// **A command line that carries a secret**: `head`, `input` in base64, then CRLF, in a wiping
+/// owner of its exact size.
+pub(crate) fn base64_line(head: &[u8], input: &[u8]) -> SecretBytes {
+    let encoded =
+        base64::encoded_len(input.len(), true).expect("a secret's base64 length fits in memory");
+    let mut line = SecretBytes::with_room(head.len() + encoded + 2);
+    line.append(head);
+    line.append_base64(input);
+    line.append(b"\r\n");
+    line
+}
+
 /// **The secrets of one errand, taken out of every server word** an error keeps: the app
 /// password and the login as they are, and in every form a login sends them in — base64
 /// (SASL `PLAIN`'s `\0login\0password`, and each alone) and IMAP's quoted string (`"` and
 /// `\` each escaped with `\`) — so a server that echoes what it heard echoes none of them.
 /// The second layer: the first is [`ServerWords`], which nothing prints.
+///
+/// Every needle is a [`SecretBytes`], each built at its exact size, so the redactor's copies of
+/// the password are overwritten when it goes — those it dedups away included — on every way an
+/// errand ends (Codex second pass of T-05-11b, P1).
 pub(crate) struct Redactor {
-    needles: Vec<String>,
+    needles: Vec<SecretBytes>,
 }
 
 /// What a secret is replaced with.
@@ -34,60 +146,98 @@ const SERVER_WORDS_CEILING: usize = 300;
 impl Redactor {
     /// The redactor of `credentials`.
     pub(crate) fn for_credentials(credentials: &MailCredentials) -> Self {
-        let login = credentials.login.as_str();
-        let password = credentials.password.reveal_for_login();
-        let mut plain = Vec::with_capacity(login.len() + password.len() + 2);
-        plain.push(0);
-        plain.extend_from_slice(login.as_bytes());
-        plain.push(0);
-        plain.extend_from_slice(password.as_bytes());
-        let mut needles: Vec<String> = [
-            password.to_owned(),
+        let login = credentials.login.as_bytes();
+        let password = credentials.password.reveal_for_login().as_bytes();
+        let plain = sasl_plain(login, password);
+        let as_it_is = |value: &[u8]| {
+            let mut copy = SecretBytes::with_room(value.len());
+            copy.append(value);
+            copy
+        };
+        let mut needles: Vec<SecretBytes> = [
+            as_it_is(password),
             quoted_form(password),
-            BASE64.encode(&plain),
-            BASE64.encode(password),
-            BASE64.encode(login),
-            login.to_owned(),
+            base64_secret(plain.as_bytes()),
+            base64_secret(password),
+            base64_secret(login),
+            as_it_is(login),
             quoted_form(login),
         ]
         .into_iter()
-        .filter(|needle| !needle.is_empty())
+        .filter(|needle| !needle.as_bytes().is_empty())
         .collect();
         // The longest first, so a secret inside a longer one is not cut in half first.
-        needles.sort_by_key(|needle| std::cmp::Reverse(needle.len()));
-        needles.dedup();
+        needles.sort_by_key(|needle| std::cmp::Reverse(needle.as_bytes().len()));
+        needles.dedup_by(|one, other| one.as_bytes() == other.as_bytes());
         Self { needles }
     }
 
     /// **A server's words, fit for an error**: read as UTF-8 (lossily), every secret
-    /// replaced, control characters dropped, and cut at [`SERVER_WORDS_CEILING`].
+    /// replaced, control characters dropped, and cut at [`SERVER_WORDS_CEILING`]. The text on
+    /// its way, which may carry an echoed secret, is overwritten as each step leaves it.
     pub(crate) fn server_words(&self, raw: &[u8]) -> ServerWords {
-        let mut text: String = String::from_utf8_lossy(raw)
-            .chars()
-            .filter(|character| !character.is_control())
-            .collect();
+        let lossy = String::from_utf8_lossy(raw);
+        let mut text = String::with_capacity(lossy.len());
+        text.extend(lossy.chars().filter(|character| !character.is_control()));
+        if let std::borrow::Cow::Owned(mut read) = lossy {
+            crate::text_field::wipe_string(&mut read);
+        }
         for needle in &self.needles {
-            if text.contains(needle.as_str()) {
-                text = text.replace(needle.as_str(), REDACTED);
+            let needle = needle.as_text();
+            if !needle.is_empty() && text.contains(needle) {
+                let mut redacted = redact(&text, needle);
+                std::mem::swap(&mut text, &mut redacted);
+                crate::text_field::wipe_string(&mut redacted);
             }
         }
         let mut words: String = text.trim().chars().take(SERVER_WORDS_CEILING).collect();
         if text.trim().chars().count() > SERVER_WORDS_CEILING {
             words.push('…');
         }
+        crate::text_field::wipe_string(&mut text);
         ServerWords::redacted(words)
+    }
+
+    /// The needles, for the tests that watch them go.
+    #[cfg(test)]
+    pub(crate) fn needle_addresses(&self) -> Vec<*const u8> {
+        self.needles
+            .iter()
+            .map(|needle| needle.as_bytes().as_ptr())
+            .collect()
     }
 }
 
+/// **`text` with every `needle` replaced by [`REDACTED`]**, built in one allocation of the
+/// size it needs, so no grown copy of `text` is left behind.
+fn redact(text: &str, needle: &str) -> String {
+    let found = text.matches(needle).count();
+    let mut out =
+        String::with_capacity(text.len() - found * needle.len() + found * REDACTED.len());
+    let mut rest = text;
+    while let Some(at) = rest.find(needle) {
+        out.push_str(&rest[..at]);
+        out.push_str(REDACTED);
+        rest = &rest[at + needle.len()..];
+    }
+    out.push_str(rest);
+    out
+}
+
 /// **`value` as an IMAP quoted string carries it**, the quotes left off: `"` and `\` each
-/// after a `\` (how `mail_imap.rs`'s `quoted` writes `LOGIN`'s arguments).
-fn quoted_form(value: &str) -> String {
-    let mut out = String::with_capacity(value.len());
-    for character in value.chars() {
-        if matches!(character, '"' | '\\') {
-            out.push('\\');
+/// after a `\` (how `mail_imap.rs`'s `push_quoted` writes `LOGIN`'s arguments), in a wiping
+/// owner of its exact size.
+fn quoted_form(value: &[u8]) -> SecretBytes {
+    let escapes = value
+        .iter()
+        .filter(|byte| matches!(byte, b'"' | b'\\'))
+        .count();
+    let mut out = SecretBytes::with_room(value.len() + escapes);
+    for byte in value {
+        if matches!(byte, b'"' | b'\\') {
+            out.append(b"\\");
         }
-        out.push(character);
+        out.append(std::slice::from_ref(byte));
     }
     out
 }

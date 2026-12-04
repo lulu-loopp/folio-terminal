@@ -179,10 +179,12 @@ pub(crate) enum Ask {
 /// **What the clipboard answered**, for the ask it answers.
 ///
 /// Its `Debug` says how long a text is and never what it says (Codex review of T-05-11b, P1):
-/// the text may be a password on its way into the mail form.
+/// the text may be a password on its way into the mail form. The text is a [`ClipText`], which
+/// overwrites itself wherever the reply ends: in the field it was read for, or in the lane's sink
+/// when the window that asked has closed (Codex second pass of T-05-11b, P1).
 #[derive(Clone, Eq, PartialEq)]
 pub(crate) enum Reply {
-    Text(String),
+    Text(ClipText),
     /// What a terminal paste reads, and the clipboard's own count of its changes at the read
     /// (plan row 81): the number the refusal line says, so the read line and the refusal line
     /// can be matched in `diagnostics.log`.
@@ -193,10 +195,43 @@ pub(crate) enum Reply {
     Written,
 }
 
+/// **A text the clipboard answered, overwritten where it lives when it goes**
+/// ([`crate::text_field::wipe_string`]): the owner of a paste's text from the worker's read to
+/// wherever the reply is dropped, so a password pasted into the mail form leaves no ordinary copy
+/// behind whether it lands, is refused, or is abandoned with its window. Every text reply is one,
+/// since the lane does not know what a field holds.
+#[derive(Eq, PartialEq)]
+pub(crate) struct ClipText(String);
+
+impl ClipText {
+    /// The text the clipboard answered.
+    pub(crate) fn from_read(text: String) -> Self {
+        Self(text)
+    }
+
+    /// The text.
+    pub(crate) fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl Clone for ClipText {
+    /// A copy of its own, overwritten as it goes too.
+    fn clone(&self) -> Self {
+        Self(self.0.clone())
+    }
+}
+
+impl Drop for ClipText {
+    fn drop(&mut self) {
+        crate::text_field::wipe_string(&mut self.0);
+    }
+}
+
 impl std::fmt::Debug for Reply {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Text(text) => write!(f, "Text(<{} bytes>)", text.len()),
+            Self::Text(text) => write!(f, "Text(<{} bytes>)", text.as_str().len()),
             Self::Payload { sequence, payload } => f
                 .debug_struct("Payload")
                 .field("sequence", sequence)
@@ -248,7 +283,8 @@ impl ClipboardDoor for PlatformClipboard {
     /// made only by the thread door, and the contention wait is inside the entrances named here.
     fn serve(&self, worker: &WorkerCtx, ask: &Ask) -> Result<Reply, String> {
         match ask {
-            Ask::Text => bt_platform::clipboard_text(worker).map(Reply::Text),
+            Ask::Text => bt_platform::clipboard_text(worker)
+                .map(|text| Reply::Text(ClipText::from_read(text))),
             Ask::Payload => {
                 let read = bt_platform::clipboard_payload(worker);
                 crate::diagnostics::note(&clipboard_read_line(&read));
@@ -1358,7 +1394,29 @@ mod tests {
     /// is and never what it says**: the text may be a password on its way into the mail form.
     #[test]
     fn a_replys_debug_never_says_its_text() {
-        let said = format!("{:?}", Reply::Text("zqxw plnt pass word".to_owned()));
+        let said = format!(
+            "{:?}",
+            Reply::Text(ClipText::from_read("zqxw plnt pass word".to_owned()))
+        );
         assert_eq!(said, "Text(<19 bytes>)");
+    }
+
+    /// RED (Codex second pass of T-05-11b, P1) — **a reply's text is overwritten wherever the
+    /// reply is dropped**: in the field it was read for, and in the lane's sink when the window
+    /// that asked has closed (the product's sink lets the terminal go). The text's owner is the
+    /// reply, so no road out of the lane leaves the password a paste carried.
+    ///
+    /// MUTATION: hold the text as a `String` (as first built) — an abandoned paste's text goes
+    /// back unwiped.
+    #[test]
+    fn a_replys_text_is_overwritten_wherever_the_reply_is_dropped() {
+        let text = String::from("zqxw plnt pass word");
+        let at = text.as_ptr();
+        let terminal: ClipboardTerminal = Terminal::Done(Reply::Text(ClipText::from_read(text)));
+        let mark = crate::test_support::wipes_so_far();
+        // What the product's sink does with a closed window's terminal.
+        let product_sink = |_: ClipboardTerminal| {};
+        product_sink(terminal);
+        assert!(crate::test_support::wiped_since(mark, at));
     }
 }

@@ -255,7 +255,7 @@ fn ime_self_report_startup_and_focus_source_pin() {
         ))) > 0
     );
     assert!(
-        method_body("Runtime", "ime_input")
+        method_body("Runtime", "route_ime_input")
             .split("let composing =")
             .next()
             .unwrap()

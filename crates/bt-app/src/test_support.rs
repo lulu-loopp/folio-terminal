@@ -4366,3 +4366,40 @@ pub(crate) fn link_folder_to(link: &Path, target: &Path) {
         String::from_utf8_lossy(&made.stderr)
     );
 }
+
+// ── the wiping owners' record (Codex second pass of T-05-11b, P1)
+
+/// **Every allocation a wiping owner overwrote** in this test process, as its address and its
+/// capacity, in the order the wipes ran — what a test asks to know that a buffer which held a
+/// secret was overwritten before it went back. Only the address and the size: never a byte.
+static WIPED: std::sync::Mutex<Vec<(usize, usize)>> = std::sync::Mutex::new(Vec::new());
+
+/// Record the wipe of the allocation at `address`, `capacity` bytes (`text_field::wipe_string`,
+/// `text_field::wipe_bytes`).
+pub(crate) fn note_wiped(address: *const u8, capacity: usize) {
+    if capacity > 0 {
+        WIPED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push((address as usize, capacity));
+    }
+}
+
+/// How many wipes are recorded so far: the mark [`wiped_since`] reads from.
+pub(crate) fn wipes_so_far() -> usize {
+    WIPED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .len()
+}
+
+/// **Whether the allocation at `address` was overwritten after `mark`.** Sound across the
+/// suite's threads when `address` was alive at the mark: no other allocation could stand there
+/// until it went back, and it was overwritten before it went.
+pub(crate) fn wiped_since(mark: usize, address: *const u8) -> bool {
+    WIPED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)[mark..]
+        .iter()
+        .any(|(at, _)| *at == address as usize)
+}

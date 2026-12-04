@@ -8,12 +8,10 @@
 //! sender the account's login. A difference refuses the send before a byte reaches the
 //! server. Nothing but [`SendRecord::message_bytes`] is ever written after `DATA`.
 
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD as BASE64;
 use bt_platform::admission::WorkerCtx;
 use bt_platform::tls::{TlsError, TlsPeer, TlsStream};
 
-use super::wire::{Redactor, SecuredWire, Wire};
+use super::wire::{Redactor, SecuredWire, Wire, base64_line, sasl_plain};
 use super::writer::SendRecord;
 use super::{LINE_CEILING, MailCredentials, MailError, MailRoad, MailSecurity, ServerWords};
 
@@ -184,16 +182,13 @@ fn smtp_authenticate(
         .collect();
     let login = credentials.login.as_bytes();
     let password = credentials.password.reveal_for_login().as_bytes();
+    // Each form of the password, and each line that carries one, in a wiping owner of its exact
+    // size, overwritten on every way out (Codex second pass of T-05-11b, P1).
     let reply = if mechanisms.contains(&"PLAIN") {
-        let mut plain = Vec::with_capacity(login.len() + password.len() + 2);
-        plain.push(0);
-        plain.extend_from_slice(login);
-        plain.push(0);
-        plain.extend_from_slice(password);
         smtp_command(
             wire,
             step,
-            format!("AUTH PLAIN {}\r\n", BASE64.encode(&plain)).as_bytes(),
+            base64_line(b"AUTH PLAIN ", sasl_plain(login, password).as_bytes()).as_bytes(),
         )?
     } else if mechanisms.contains(&"LOGIN") {
         expect_code(
@@ -203,20 +198,12 @@ fn smtp_authenticate(
             redactor,
         )?;
         expect_code(
-            smtp_command(
-                wire,
-                step,
-                format!("{}\r\n", BASE64.encode(login)).as_bytes(),
-            )?,
+            smtp_command(wire, step, base64_line(b"", login).as_bytes())?,
             334,
             step,
             redactor,
         )?;
-        smtp_command(
-            wire,
-            step,
-            format!("{}\r\n", BASE64.encode(password)).as_bytes(),
-        )?
+        smtp_command(wire, step, base64_line(b"", password).as_bytes())?
     } else {
         return Err(MailError::NoLoginOffered);
     };

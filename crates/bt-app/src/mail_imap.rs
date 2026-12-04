@@ -15,12 +15,11 @@
 //! [`MailError::Cut`], however the TLS stream ended.
 
 use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD as BASE64;
 use bt_platform::admission::WorkerCtx;
 use bt_platform::tls::{TlsError, TlsPeer, TlsStream};
 
 use super::model::{self, MailMessage, MailSummary};
-use super::wire::{Redactor, SecuredWire, Wire};
+use super::wire::{Redactor, SecretBytes, SecuredWire, Wire, base64_secret, sasl_plain};
 use super::{
     LINE_CEILING, LITERAL_CEILING, MAILBOX_CEILING, MESSAGE_CEILING, MailCredentials, MailDay,
     MailError, MailQuery, MailRoad, MailSecurity, RESPONSE_CEILING, SEARCH_CEILING,
@@ -403,20 +402,25 @@ fn tokens_of_line(text: &[u8], tokens: &mut Vec<Token>) -> Result<(), &'static s
 }
 
 /// **A string argument, as IMAP carries it**: quoted when every byte is printable ASCII,
-/// as a literal when not. `None` asks for a literal.
-fn quoted(value: &[u8]) -> Option<String> {
+/// as a literal when not. `None` asks for a literal. Built in a wiping owner of its exact size,
+/// quotes included: `LOGIN`'s password goes this way (Codex second pass of T-05-11b, P1).
+fn quoted(value: &[u8]) -> Option<SecretBytes> {
     if value.len() > 1000 || !value.iter().all(|byte| (0x20..0x7F).contains(byte)) {
         return None;
     }
-    let mut out = String::with_capacity(value.len() + 2);
-    out.push('"');
+    let escapes = value
+        .iter()
+        .filter(|byte| matches!(byte, b'"' | b'\\'))
+        .count();
+    let mut out = SecretBytes::with_room(value.len() + escapes + 2);
+    out.append(b"\"");
     for byte in value {
         if matches!(byte, b'"' | b'\\') {
-            out.push('\\');
+            out.append(b"\\");
         }
-        out.push(char::from(*byte));
+        out.append(std::slice::from_ref(byte));
     }
-    out.push('"');
+    out.append(b"\"");
     Some(out)
 }
 
@@ -521,19 +525,31 @@ fn imap_command(
     redactor: &Redactor,
 ) -> Result<Answer, MailError> {
     let mut collecting = Collecting::new();
-    let mut line = tag.as_bytes().to_vec();
+    // The line may carry `LOGIN`'s password: a wiping owner, sized for the most each argument
+    // can take (a quoted string's every byte escaped, or a literal's head), so it never grows.
+    let room = tag.len()
+        + 2
+        + args
+            .iter()
+            .map(|arg| match arg {
+                Arg::Syntax(syntax) => 1 + syntax.len(),
+                Arg::Text(value) => 1 + (2 * value.len() + 2).max(24),
+            })
+            .sum::<usize>();
+    let mut line = SecretBytes::with_room(room);
+    line.append(tag.as_bytes());
     for arg in args {
-        line.push(b' ');
+        line.append(b" ");
         match arg {
-            Arg::Syntax(syntax) => line.extend_from_slice(syntax.as_bytes()),
+            Arg::Syntax(syntax) => line.append(syntax.as_bytes()),
             Arg::Text(value) => match quoted(value) {
-                Some(quoted) => line.extend_from_slice(quoted.as_bytes()),
+                Some(quoted) => line.append(quoted.as_bytes()),
                 None => {
                     // A synchronising literal: the length, then the server's go-ahead, then
                     // the bytes.
-                    line.extend_from_slice(format!("{{{}}}\r\n", value.len()).as_bytes());
-                    wire.wire_send(&line)?;
-                    line.clear();
+                    line.append(format!("{{{}}}\r\n", value.len()).as_bytes());
+                    wire.wire_send(line.as_bytes())?;
+                    line.wipe();
                     loop {
                         match collecting.take(wire, tag, step, reading, redactor)? {
                             Taken::Done(answer) => return Ok(answer),
@@ -546,8 +562,8 @@ fn imap_command(
             },
         }
     }
-    line.extend_from_slice(b"\r\n");
-    wire.wire_send(&line)?;
+    line.append(b"\r\n");
+    wire.wire_send(line.as_bytes())?;
     loop {
         match collecting.take(wire, tag, step, reading, redactor)? {
             Taken::Done(answer) => return Ok(answer),
@@ -707,23 +723,23 @@ fn log_in_on(
     let login = credentials.login.as_bytes();
     let password = credentials.password.reveal_for_login().as_bytes();
     let answer = if has("AUTH=PLAIN") {
-        let mut plain = Vec::with_capacity(login.len() + password.len() + 2);
-        plain.push(0);
-        plain.extend_from_slice(login);
-        plain.push(0);
-        plain.extend_from_slice(password);
-        let encoded = BASE64.encode(&plain);
+        // Each form of the password in a wiping owner, overwritten on every way out
+        // (Codex second pass of T-05-11b, P1).
+        let encoded = base64_secret(sasl_plain(login, password).as_bytes());
         if has("SASL-IR") {
             imap_command(
                 wire,
                 tag,
                 step,
-                &[Arg::Syntax("AUTHENTICATE PLAIN"), Arg::Syntax(&encoded)],
+                &[
+                    Arg::Syntax("AUTHENTICATE PLAIN"),
+                    Arg::Syntax(encoded.as_text()),
+                ],
                 Reading::STATUS_ONLY,
                 redactor,
             )?
         } else {
-            authenticate_after_go_ahead(wire, tag, &encoded, redactor)?
+            authenticate_after_go_ahead(wire, tag, encoded.as_bytes(), redactor)?
         }
     } else if !has("LOGINDISABLED") {
         imap_command(
@@ -762,7 +778,7 @@ fn log_in_on(
 fn authenticate_after_go_ahead(
     wire: &mut Wire<'_, '_>,
     tag: &str,
-    encoded: &str,
+    encoded: &[u8],
     redactor: &Redactor,
 ) -> Result<Answer, MailError> {
     let step = "the login";
@@ -775,7 +791,10 @@ fn authenticate_after_go_ahead(
             Taken::More => {}
         }
     }
-    wire.wire_send(format!("{encoded}\r\n").as_bytes())?;
+    let mut line = SecretBytes::with_room(encoded.len() + 2);
+    line.append(encoded);
+    line.append(b"\r\n");
+    wire.wire_send(line.as_bytes())?;
     loop {
         match collecting.take(wire, tag, step, Reading::STATUS_ONLY, redactor)? {
             Taken::Done(answer) => return Ok(answer),
@@ -1481,9 +1500,10 @@ mod tests {
     /// RED — **a string is quoted when it can be and a literal when it cannot.**
     #[test]
     fn a_string_is_quoted_or_left_to_a_literal() {
-        assert_eq!(quoted(br#"a"b"#).as_deref(), Some(r#""a\"b""#));
-        assert_eq!(quoted(b"line\r\nbreak"), None);
-        assert_eq!(quoted("中文".as_bytes()), None);
+        let text = |value: &[u8]| quoted(value).map(|quoted| quoted.as_text().to_owned());
+        assert_eq!(text(br#"a"b"#).as_deref(), Some(r#""a\"b""#));
+        assert_eq!(text(b"line\r\nbreak"), None);
+        assert_eq!(text("中文".as_bytes()), None);
     }
 
     /// RED — **modified UTF-7 names read as a person writes them** (`&-` is `&`), and a

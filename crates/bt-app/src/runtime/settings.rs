@@ -909,6 +909,11 @@ impl<B: Backend> Runtime<'_, B> {
         }
         if rows.press_remove(&mut settings.connectors, &id) {
             self.app.settings_store.store(settings);
+        } else if settings.connectors.mail.get(index).is_some_and(|record| {
+            record.state == bt_persist::MailAccountStateV1::Removing
+        }) && let Some(door) = connector_accounts::connector_door()
+        {
+            door.ask_for_a_turn();
         }
     }
 
@@ -2165,12 +2170,9 @@ impl<B: Backend> Runtime<'_, B> {
     ///
     /// **The event is this function's, and its text is overwritten once the field has it**: the
     /// field may be the mail form's password (0.5.0 T-05-CONNECTOR-ACCOUNTS).
-    pub(in crate::runtime) fn settings_field_ime(&mut self, mut event: Ime) -> Result<()> {
-        let landed = self.settings_field_ime_into(&event);
-        if let Ime::Preedit(text, _) | Ime::Commit(text) = &mut event {
-            text_field::wipe_string(text);
-        }
-        let Some((target, wrote)) = landed else {
+    pub(in crate::runtime) fn settings_field_ime(&mut self, event: &Ime) -> Result<()> {
+        // The event's text is overwritten by its owner, `ime_input`, on every way out.
+        let Some((target, wrote)) = self.settings_field_ime_into(event) else {
             return Ok(());
         };
         if wrote {

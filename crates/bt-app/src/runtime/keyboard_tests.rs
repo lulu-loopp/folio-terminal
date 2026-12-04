@@ -2504,3 +2504,63 @@ fn the_mail_forms_password_is_bullets_and_reaches_no_file() {
     assert!(folio.runtime().window.settings.close_one_layer());
     assert!(folio.window.settings.mail_form().is_none());
 }
+
+/// RED (Codex second pass of T-05-11b, P1) — **an IME event's text is overwritten on every way
+/// out of the handler**, the one discarded included: a composition begun in the mail form's
+/// password field, the keyboard moved to the name field, and the input method's late commit of
+/// the password arrives. The event is refused (its composition was left behind), it lands in
+/// neither field, and its text is overwritten as the handler returns — as a delivered one's is.
+///
+/// MUTATION: wipe only inside `settings_field_ime` (as first built) — the refused commit returns
+/// before it, and its text goes back unwiped.
+#[test]
+fn a_late_password_commit_the_window_refuses_is_overwritten_all_the_same() {
+    use crate::settings::{SettingsRow, SettingsTarget};
+    const PASSWORD: &str = "zqxw plnt pass word";
+    let mut folio = HeadlessFolio::with_tabs(
+        "mail-form-late-commit",
+        vec![tab_holding(leaf_saying("PS> "))],
+        0,
+    );
+    folio
+        .runtime()
+        .open_settings_on_row(SettingsRow::MailAccounts)
+        .expect("the dialog opens on the row");
+    folio
+        .runtime()
+        .apply_settings_choice(SettingsTarget::Link(SettingsRow::MailAccounts))
+        .expect("the door opens the form");
+    let password = SettingsTarget::Field(SettingsRow::MailPassword);
+    let name = SettingsTarget::Field(SettingsRow::MailName);
+    folio.runtime().window.settings.press(password);
+    folio
+        .runtime()
+        .ime_input(Ime::Enabled)
+        .expect("a start is answered");
+    let preedit = String::from("zqxw");
+    let preedit_at = preedit.as_ptr();
+    let mark = crate::test_support::wipes_so_far();
+    folio
+        .runtime()
+        .ime_input(Ime::Preedit(preedit, Some((4, 4))))
+        .expect("a pre-edit is answered");
+    assert!(
+        crate::test_support::wiped_since(mark, preedit_at),
+        "a delivered pre-edit's text is overwritten"
+    );
+    folio.runtime().window.settings.press(name);
+
+    let commit = PASSWORD.to_owned();
+    let commit_at = commit.as_ptr();
+    let mark = crate::test_support::wipes_so_far();
+    folio
+        .runtime()
+        .ime_input(Ime::Commit(commit))
+        .expect("a late commit is answered");
+    assert!(
+        crate::test_support::wiped_since(mark, commit_at),
+        "the refused commit's text went back unwiped"
+    );
+    assert!(!field_text(&folio, name).0.contains("plnt"));
+    assert!(!field_text(&folio, password).0.contains("plnt"));
+}

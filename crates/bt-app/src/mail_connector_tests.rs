@@ -2036,3 +2036,107 @@ mod against_loopback_servers {
         assert!(matches!(outcome, Err(MailError::NoPassword)), "{outcome:?}");
     }
 }
+
+/// The test account's credentials, the password [`PASSWORD`].
+fn test_credentials() -> MailCredentials {
+    let server = |port| MailServer {
+        host: "localhost".to_owned(),
+        port,
+        security: MailSecurity::Implicit,
+    };
+    MailCredentials {
+        account: MailAccountKey {
+            id: "m1".to_owned(),
+            generation: 1,
+        },
+        login: LOGIN.to_owned(),
+        password: MailSecret::from_pasted(PASSWORD.to_owned()),
+        imap: server(993),
+        smtp: server(465),
+    }
+}
+
+/// RED (Codex second pass of T-05-11b, P1) — **the redactor's copies of the password are
+/// overwritten when it goes**: every needle (the password as it is, quoted, and in base64, alone
+/// and in SASL `PLAIN`'s message) is a wiping owner, so a session that ends — on success or on an
+/// error's way out, before connecting or after — leaves none of them in freed memory.
+///
+/// MUTATION: hold the needles as `String`s (as first built) — the drop overwrites nothing.
+#[test]
+fn the_redactors_copies_of_the_password_are_overwritten_when_it_goes() {
+    let redactor = wire::Redactor::for_credentials(&test_credentials());
+    let needles = redactor.needle_addresses();
+    assert!(needles.len() >= 5, "{}", needles.len());
+    let mark = crate::test_support::wipes_so_far();
+    drop(redactor);
+    for needle in needles {
+        assert!(
+            crate::test_support::wiped_since(mark, needle),
+            "a needle went back unwiped"
+        );
+    }
+}
+
+/// RED (Codex second pass of T-05-11b, P1) — **a secret's buffer that grows overwrites the room
+/// it leaves**, for bytes and for base64 alike: no ordinary copy is left where it was.
+///
+/// MUTATION: grow with `Vec::extend_from_slice` alone — the old allocation goes back unwiped.
+#[test]
+fn a_secret_buffer_that_grows_overwrites_the_room_it_leaves() {
+    let mut bytes = wire::SecretBytes::with_room(4);
+    bytes.append(b"zqxw");
+    let old = bytes.as_bytes().as_ptr();
+    let mark = crate::test_support::wipes_so_far();
+    bytes.append(b" plnt");
+    assert!(crate::test_support::wiped_since(mark, old));
+    assert_eq!(bytes.as_bytes(), b"zqxw plnt");
+
+    let mut encoded = wire::SecretBytes::with_room(2);
+    encoded.append(b"> ");
+    let old = encoded.as_bytes().as_ptr();
+    let mark = crate::test_support::wipes_so_far();
+    encoded.append_base64(PASSWORD.as_bytes());
+    assert!(crate::test_support::wiped_since(mark, old));
+    use base64::Engine as _;
+    assert_eq!(
+        encoded.as_text(),
+        format!(
+            "> {}",
+            base64::engine::general_purpose::STANDARD.encode(PASSWORD)
+        )
+    );
+    let at = encoded.as_bytes().as_ptr();
+    let mark = crate::test_support::wipes_so_far();
+    drop(encoded);
+    assert!(crate::test_support::wiped_since(mark, at));
+}
+
+/// RED (Codex second pass of T-05-11b, P1) — **the lines a login sends are built at their
+/// size**, in wiping owners: SASL `PLAIN`'s message and its base64 line never grow, so the only
+/// copy of each is the one overwritten when it goes; and what they say is what SMTP's and IMAP's
+/// logins send.
+///
+/// MUTATION: `format!` the line (as first built) — an ordinary `String` holds the password.
+#[test]
+fn the_lines_a_login_sends_are_built_at_their_size() {
+    use base64::Engine as _;
+    let engine = base64::engine::general_purpose::STANDARD;
+    let plain = wire::sasl_plain(LOGIN.as_bytes(), PASSWORD.as_bytes());
+    assert_eq!(plain.room(), plain.as_bytes().len());
+    assert_eq!(
+        plain.as_bytes(),
+        format!("\0{LOGIN}\0{PASSWORD}").as_bytes()
+    );
+    let line = wire::base64_line(b"AUTH PLAIN ", plain.as_bytes());
+    assert_eq!(line.room(), line.as_bytes().len());
+    assert_eq!(
+        line.as_text(),
+        format!(
+            "AUTH PLAIN {}\r\n",
+            engine.encode(format!("\0{LOGIN}\0{PASSWORD}"))
+        )
+    );
+    let alone = wire::base64_secret(PASSWORD.as_bytes());
+    assert_eq!(alone.room(), alone.as_bytes().len());
+    assert_eq!(alone.as_text(), engine.encode(PASSWORD));
+}

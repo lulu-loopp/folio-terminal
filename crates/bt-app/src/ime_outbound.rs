@@ -269,8 +269,8 @@ mod tests {
         );
         for (method, trace) in [
             ("keyboard_owner", "self.trace_ime_owner(owner)"),
-            ("ime_input", "self.trace_ime_input(&event)"),
-            ("ime_input", "self.trace_ime_ruling(&event, &here, ruling)"),
+            ("route_ime_input", "self.trace_ime_input(event)"),
+            ("route_ime_input", "self.trace_ime_ruling(event, &here, ruling)"),
             (
                 "cancel_composition",
                 "self.trace_ime_cancel(started_in, reason, None)",
@@ -295,7 +295,7 @@ mod tests {
         ] {
             assert!(body(method).contains(trace), "{method}: {trace}");
         }
-        let input = body("ime_input");
+        let input = body("route_ime_input");
         assert!(input.find("trace_ime_ruling") < input.find("!ruling.deliver"));
         assert!(
             in_the_product_raw(bt_source::needle!(bt_source::Pattern::text(

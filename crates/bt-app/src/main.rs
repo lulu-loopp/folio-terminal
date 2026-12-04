@@ -63168,7 +63168,7 @@ mod palette_wiring_tests {
         // And the composition ladder, which is a second function and the same
         // rule: the palette's arm returns, so no pre-edit and no commit reaches
         // the `write_pty_input` at the bottom of `ime_input`.
-        let ime = method_body("Runtime", "ime_input");
+        let ime = method_body("Runtime", "route_ime_input");
         let palette = ime
             .find("ImeOwner::Palette => {")
             .expect("a composition has a palette arm");
@@ -63183,7 +63183,7 @@ mod palette_wiring_tests {
             "the palette answers before the shell does, and returns"
         );
         assert!(
-            ime[palette..shell].contains("self.palette_ime(&event)?;")
+            ime[palette..shell].contains("self.palette_ime(event)?;")
                 && ime[palette..shell].contains("return Ok(());"),
             "and it returns rather than falling through"
         );
@@ -66487,7 +66487,7 @@ mod clipboard_path_tests {
                 "{notice:?} reached the ruling, which is one way to lose the origin"
             );
         }
-        let door = method_body("Runtime", "ime_input");
+        let door = method_body("Runtime", "route_ime_input");
         assert_eq!(
             door.matches("self.window.composing_in = ").count(),
             1,
@@ -66599,7 +66599,7 @@ mod clipboard_path_tests {
         }
         // **And the rule stands in front of the ladder, not inside one of its
         // arms**, which is the placement every row above depends on.
-        let door = method_body("Runtime", "ime_input");
+        let door = method_body("Runtime", "route_ime_input");
         let (ruled, routed) = (
             door.find("composition_ruling(&self.window.composing_in"),
             door.find("match ime_owner(self.keyboard_owner())"),

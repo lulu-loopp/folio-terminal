@@ -110,10 +110,24 @@ pub(crate) const MASKED_CAPACITY: usize = 256;
 /// `unsafe` for a volatile write.
 pub(crate) fn wipe_string(buffer: &mut String) {
     let room = buffer.capacity();
+    #[cfg(test)]
+    crate::test_support::note_wiped(buffer.as_ptr(), room);
     buffer.clear();
     buffer.extend(std::iter::repeat_n('\0', room));
     std::hint::black_box(buffer.as_str());
     buffer.clear();
+}
+
+/// **Zeros over every byte `bytes`' allocation holds**, its spare room included, leaving it
+/// empty with the allocation kept: [`wipe_string`] for bytes, written the same way.
+pub(crate) fn wipe_bytes(bytes: &mut Vec<u8>) {
+    let room = bytes.capacity();
+    #[cfg(test)]
+    crate::test_support::note_wiped(bytes.as_ptr(), room);
+    bytes.clear();
+    bytes.extend(std::iter::repeat_n(0, room));
+    std::hint::black_box(bytes.as_slice());
+    bytes.clear();
 }
 
 /// **Zeros over the bytes past `buffer`'s end**, up to its capacity: what an edit that shortened

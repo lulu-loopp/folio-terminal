@@ -185,10 +185,7 @@ impl Drop for MailSecret {
         // made while sending is out of its reach.
         // The whole allocation, its spare room included: a pasted password arrives in the
         // buffer a masked field held, which is larger than the password.
-        let room = self.0.capacity();
-        self.0.clear();
-        self.0.extend(std::iter::repeat_n(0, room));
-        std::hint::black_box(&self.0);
+        crate::text_field::wipe_bytes(&mut self.0);
     }
 }
 
