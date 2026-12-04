@@ -1033,7 +1033,11 @@ function click(id) { document.getElementById(id).click(); }
 
         let store_folder = work.join("m4-2-rules");
         if let Err(reason) = admit::<doors::WebEnvironment, _>(|token| {
-            host.request_environment(token, &store_folder, 1)
+            host.request_environment(
+                token,
+                &bt_platform::EnvironmentRequest::own(store_folder.clone()),
+                1,
+            )
         }) {
             report.fail("the engine is asked for", &reason);
             report.say("ALL_DONE");
@@ -1392,7 +1396,11 @@ function click(id) { document.getElementById(id).click(); }
                 )
                 .is_ok()
             && admit::<doors::WebEnvironment, _>(|token| {
-                browsing.request_environment(token, &store_folder, 2)
+                browsing.request_environment(
+                    token,
+                    &bt_platform::EnvironmentRequest::own(store_folder.clone()),
+                    2,
+                )
             })
             .is_ok()
             && until(&browsing, &mut net, 3.0, |events| {
