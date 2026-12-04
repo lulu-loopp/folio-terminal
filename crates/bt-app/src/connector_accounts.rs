@@ -20,8 +20,10 @@
 //!   overwritten when the worker drops it after the store.
 //! - **Remove** writes the record as `Removing`; once the file holds it, the secret is deleted
 //!   ([`MailErrand::ForgetPassword`]) and then the record. A start that finds a record `Removing`
-//!   deletes again. A refused delete puts the record back as `Kept`, and its row says so — the
-//!   file never names an account as kept whose password is gone.
+//!   deletes again. A refused delete, or one the door did not begin, leaves the record
+//!   `Removing` and its row says so: the store is asked ([`MailErrand::HasPassword`]) before a
+//!   refused one says anything else, and the record is `Kept` again only on the store's word —
+//!   the file never names an account as kept whose password is gone.
 //! - **A refused write of `settings.json`** ends the step before the secret moves: the add is
 //!   dropped and the form says so, the removal is put back and its row says so.
 //! - **An errand whose worker panicked** ([`ConnectorAnswer::Lost`]) leaves the record in
