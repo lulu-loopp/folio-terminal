@@ -36,6 +36,13 @@ pub(crate) enum StorageAnswer {
 }
 
 impl<B: Backend> App<B> {
+    /// **`grants.json` read again** (0.5.0 T-05-CARD fix round): the storage watch's due re-read
+    /// (`Runtime::advance_storage_watch`), asked beside the drain that hears its answer, so the
+    /// store keeps one writer module — this one.
+    pub(crate) fn ask_grants_reread(&mut self) {
+        self.grant_store.ask_reread();
+    }
+
     /// **One drain's answers, every asker's, in admission order**: the lane's earliest request
     /// still owed, read once (`persist::StorageLane::drain_mark`); each asker's answers below
     /// it — the five stores', the preview desk's and the hand-over's; merged by the order the

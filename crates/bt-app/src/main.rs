@@ -37842,7 +37842,7 @@ impl<B: Backend> Runtime<'_, B> {
         // **And `grants.json`, on the same clock** (0.5.0 T-05-CARD fix round): what its re-read
         // finds is merged and put in force when the drain hears it (`GrantStore::answers_heard`).
         if documents.contains(storage_watch::Document::Grants) {
-            self.app.grant_store.ask_reread();
+            self.app.ask_grants_reread();
         }
         // **A pass is an ear event for the session too** (the side-effects contract's C5): a
         // session document a refusal left owed is handed over once more.
