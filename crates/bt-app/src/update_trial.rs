@@ -146,6 +146,9 @@ pub(crate) enum Writer {
     Profiles,
     /// `pins.json` (`PinsStore::store`).
     Pins,
+    /// `grants.json` (`GrantStore::record_always`, `GrantStore::revoke_grant`; 0.5.0
+    /// T-05-CARD): the person's *Always allow* answers and their revocations.
+    Grants,
     /// `update-check.json` and its claim file: the check (`update::begin`) and
     /// every change to the file (`OfferState::transact`).
     UpdateCheck,
@@ -224,7 +227,11 @@ impl Writer {
     /// the start's own, and the next start makes it again.
     pub(crate) fn is_a_persons_change(self) -> bool {
         match self {
-            Writer::Settings | Writer::Keybindings | Writer::Profiles | Writer::Pins => true,
+            Writer::Settings
+            | Writer::Keybindings
+            | Writer::Profiles
+            | Writer::Pins
+            | Writer::Grants => true,
             Writer::DataFolderMove
             | Writer::DataFolder
             | Writer::RefusedCopies
@@ -247,7 +254,7 @@ impl Writer {
 
     /// Every writer, in release order.
     #[cfg(test)]
-    pub(crate) const ALL: [Writer; 21] = [
+    pub(crate) const ALL: [Writer; 22] = [
         Writer::DataFolderMove,
         Writer::DataFolder,
         Writer::RefusedCopies,
@@ -256,6 +263,7 @@ impl Writer {
         Writer::Keybindings,
         Writer::Profiles,
         Writer::Pins,
+        Writer::Grants,
         Writer::UpdateCheck,
         Writer::ProfileMigration,
         Writer::BashScript,
@@ -4421,6 +4429,8 @@ mod tests {
             "Profiles"
         } else if name == "pins.json" {
             "Pins"
+        } else if name == crate::grant_records::GRANTS_FILE_NAME {
+            "Grants"
         } else if name == crate::recovered::ANNOUNCED_RECORD {
             "RecoveredAnnouncement"
         } else if name.starts_with("update-check") {
@@ -4497,6 +4507,27 @@ mod tests {
             ..bt_persist::PinsV1::default()
         });
         let _ = pins.settle();
+
+        let mut grants = crate::grant_records::GrantStore::open(session.lane());
+        grants.record_always(
+            &bt_workbench::grant::AlwaysRecord {
+                key: bt_workbench::grant::GrantKey {
+                    program: bt_workbench::grant::ProgramName::recognised("claude-code")
+                        .expect("a family"),
+                    root: bt_workbench::grant::ConfigRoot::resolved("C:/Users/someone/.claude")
+                        .expect("a root"),
+                    resource: bt_workbench::grant::ResourceId::new(
+                        bt_workbench::grant::ResourceKind::Mail,
+                        "6f1c",
+                    )
+                    .expect("an id"),
+                    class: bt_workbench::grant::OperationClass::Read,
+                },
+                generation: bt_workbench::grant::Generation::new(1),
+            },
+            1,
+        );
+        let _ = grants.document().settle();
 
         let offers = crate::update::OfferState::load(&storage, true);
         offers.skip("v9.9.9").unwrap();
@@ -4826,19 +4857,20 @@ mod tests {
             Writer::Keybindings => 5,
             Writer::Profiles => 6,
             Writer::Pins => 7,
-            Writer::UpdateCheck => 8,
-            Writer::ProfileMigration => 9,
-            Writer::BashScript => 10,
-            Writer::ZshScripts => 11,
-            Writer::PowerShellScript => 12,
-            Writer::PsReadLineModule => 13,
-            Writer::ExplorerRepair => 14,
-            Writer::ToastIdentity => 15,
-            Writer::RecoveredAnnouncement => 16,
-            Writer::RestartRegistration => 17,
-            Writer::AgentHooksRepair => 18,
-            Writer::OrphanSweep => 19,
-            Writer::StartAtSignIn => 20,
+            Writer::Grants => 8,
+            Writer::UpdateCheck => 9,
+            Writer::ProfileMigration => 10,
+            Writer::BashScript => 11,
+            Writer::ZshScripts => 12,
+            Writer::PowerShellScript => 13,
+            Writer::PsReadLineModule => 14,
+            Writer::ExplorerRepair => 15,
+            Writer::ToastIdentity => 16,
+            Writer::RecoveredAnnouncement => 17,
+            Writer::RestartRegistration => 18,
+            Writer::AgentHooksRepair => 19,
+            Writer::OrphanSweep => 20,
+            Writer::StartAtSignIn => 21,
         };
         for (index, writer) in Writer::ALL.into_iter().enumerate() {
             assert_eq!(

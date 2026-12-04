@@ -48,6 +48,7 @@ append_panic_report: .open
 open_first_window: GpuContext::open
 open_the_data_directorys_endpoints: attention_wire::open
 open_the_data_directorys_endpoints: launch_wire::open
+Runtime::create: grant_records::GrantStore::open
 Runtime::create: persist::KeybindingsStore::open
 Runtime::create: persist::ProfilesStore::open
 Runtime::create: persist::SessionStore::open

@@ -1421,6 +1421,7 @@ struct TrialRun {
     keybindings: KeybindingsStore,
     profiles: persist::ProfilesStore,
     pins: PinsStore,
+    grants: crate::grant_records::GrantStore,
     disk: Disk,
 }
 
@@ -1447,6 +1448,10 @@ fn a_trial_run(case: &str) -> TrialRun {
             root.join(persist::PROFILES_FILE_NAME),
             lane.clone(),
         ),
+        grants: crate::grant_records::GrantStore::at_on(
+            root.join(crate::grant_records::GRANTS_FILE_NAME),
+            lane.clone(),
+        ),
         pins: PinsStore::at_on(root.join(crate::pins::PINS_FILE_NAME), lane),
         session,
         root,
@@ -1467,6 +1472,7 @@ impl TrialRun {
             keybindings: &mut self.keybindings,
             profiles: &mut self.profiles,
             pins: &mut self.pins,
+            grants: &mut self.grants,
             restart: &|| {},
         }
     }

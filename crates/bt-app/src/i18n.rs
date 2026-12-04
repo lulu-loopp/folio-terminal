@@ -3607,6 +3607,27 @@ text_entries! {
     MailOptionTls,
     /// The TLS picker: STARTTLS after the greeting. A protocol name, the same in both columns.
     MailOptionStartTls,
+
+    // ── the grant card: Allow · Deny · Always allow (0.5.0 T-05-CARD, V6a and C5) ──
+    /// Its first answer: this operation, once.
+    GrantCardAllow,
+    /// Its second answer.
+    GrantCardDeny,
+    /// Its third answer, offered only where nothing bars it: recorded until revoked.
+    GrantCardAlwaysAllow,
+    /// Folio's statement for a read: `{agent}` the program's name, `{resource}` the resource's
+    /// label.
+    GrantCardAsksRead,
+    /// Folio's statement for an operation (open, click, type): `{agent}`, `{resource}`.
+    GrantCardAsksOperate,
+    /// Folio's statement for a write: `{agent}`, `{resource}`.
+    GrantCardAsksWrite,
+    /// The agent's reason, marked as the agent's words: `{agent}`, `{reason}`.
+    GrantCardReason,
+    /// The asker when no program is established.
+    GrantCardAnAgent,
+    /// The line of a card whose asker withdrew or went.
+    GrantCardNoLongerAsked,
 }
 
 impl Text {
@@ -7176,6 +7197,29 @@ impl Text {
             ),
             Self::MailOptionTls => pick(lang, "TLS", "TLS"),
             Self::MailOptionStartTls => pick(lang, "STARTTLS", "STARTTLS"),
+            // The three answers' words are the owner's (C5, 2026-11-03: 允许 · 拒绝 · 始终允许);
+            // the rest of the card's Chinese is drafted for the Chinese pass.
+            Self::GrantCardAllow => pick(lang, "Allow", "允许"),
+            Self::GrantCardDeny => pick(lang, "Deny", "拒绝"),
+            Self::GrantCardAlwaysAllow => pick(lang, "Always allow", "始终允许"),
+            Self::GrantCardAsksRead => pick(
+                lang,
+                "{agent} asks to read {resource}",
+                "{agent} 请求读取「{resource}」",
+            ),
+            Self::GrantCardAsksOperate => pick(
+                lang,
+                "{agent} asks to use {resource}",
+                "{agent} 请求使用「{resource}」",
+            ),
+            Self::GrantCardAsksWrite => pick(
+                lang,
+                "{agent} asks to write through {resource}",
+                "{agent} 请求通过「{resource}」写入",
+            ),
+            Self::GrantCardReason => pick(lang, "{agent} says: {reason}", "{agent} 说：{reason}"),
+            Self::GrantCardAnAgent => pick(lang, "An agent", "一个 agent"),
+            Self::GrantCardNoLongerAsked => pick(lang, "No longer asked", "已不再询问"),
             Self::UpdateCardRestartMissed => {
                 pick(lang, "The restart did not happen.", "未能重启。")
             }
@@ -9967,6 +10011,18 @@ fn profiles_file_unreadable_in(lang: Lang, file: &str) -> String {
             format!("{file} could not be read; the profiles this build ships are in force")
         }
         Lang::Chinese => format!("{file} 无法读取；现在生效的是随程序自带的配置文件"),
+    }
+}
+
+/// `grants.json` refusing to parse at startup (0.5.0 T-05-CARD): no grant stands in for it, so
+/// every card is asked again, and the sentence says so.
+#[must_use]
+pub fn grants_file_unreadable(file: &str) -> String {
+    match current() {
+        Lang::English => {
+            format!("{file} could not be read; every agent is asked again this session")
+        }
+        Lang::Chinese => format!("{file} 无法读取；这次启动会重新询问每个 agent"),
     }
 }
 

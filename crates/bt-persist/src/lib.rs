@@ -33,6 +33,8 @@
 //!   page was last asked and what it said.
 //! - [`release_keys`] / [`ReleaseKeysV1`] — `release-keys.json`, the release keys a verified
 //!   release statement has retired.
+//! - [`grants`] / [`GrantsV1`] — `grants.json`, the *Always allow* answers the person gave an
+//!   agent program for a resource (0.5.0 T-05-CARD).
 //! - [`export`] — the one-file settings export (`folio_export`), whose parts
 //!   are read back through the same chain their own files are.
 //! - [`scheme`] — one Windows Terminal colour-scheme object, parsed. The one
@@ -52,6 +54,7 @@ mod atomic;
 mod debounce;
 mod error;
 mod export;
+mod grants;
 mod keybindings;
 mod layout;
 mod migrate;
@@ -75,6 +78,10 @@ pub use export::{
     EXPORT_FILE_NAME, ExportParts, ExportRefusal, FOLIO_EXPORT_VERSION, ImportedParts,
     parse_export, read_export, serialize_export,
 };
+pub use grants::{
+    GRANTS_SCHEMA_VERSION, GrantOperationV1, GrantRecordV1, GrantResourceKindV1, GrantResourceV1,
+    GrantsV1,
+};
 pub use keybindings::{
     BindingOverrideV1, KEYBINDINGS_SCHEMA_VERSION, KeybindingsPlatformV1, KeybindingsV1,
 };
@@ -84,11 +91,11 @@ pub use layout::{
     resume_id_is_well_formed, session_id_is_well_formed,
 };
 pub use migrate::{
-    DocumentBytes, FallbackReason, KEYBINDINGS_MIGRATIONS, Keeping, MAX_DOCUMENT_BYTES,
-    MigrationStep, PINS_MIGRATIONS, PROFILES_MIGRATIONS, RELEASE_KEYS_MIGRATIONS, ReadReport,
-    RejectedStamp, SESSION_MIGRATIONS, SETTINGS_MIGRATIONS, StableRead, UPDATE_CHECK_MIGRATIONS,
-    keep_beside_as_rejected, read_kept_copy, read_stable, read_stable_between, rejected_stamp_of,
-    schema_version_of,
+    DocumentBytes, FallbackReason, GRANTS_MIGRATIONS, KEYBINDINGS_MIGRATIONS, Keeping,
+    MAX_DOCUMENT_BYTES, MigrationStep, PINS_MIGRATIONS, PROFILES_MIGRATIONS,
+    RELEASE_KEYS_MIGRATIONS, ReadReport, RejectedStamp, SESSION_MIGRATIONS, SETTINGS_MIGRATIONS,
+    StableRead, UPDATE_CHECK_MIGRATIONS, keep_beside_as_rejected, read_kept_copy, read_stable,
+    read_stable_between, rejected_stamp_of, schema_version_of,
 };
 pub use pins::{PINS_SCHEMA_VERSION, PinEntryV1, PinKind, PinsV1};
 pub use profiles::{
@@ -444,6 +451,46 @@ pub fn write_release_keys_atomic(path: &Path, keys: &ReleaseKeysV1) -> Result<()
         source,
     })?;
     atomic_write(path, &bytes)
+}
+
+/// Reads `grants.json` from `path`, on the same §5.4 fallback chain as the rest (0.5.0
+/// T-05-CARD). A missing file is [`ReadReport::NotFound`] and is what every machine reads until a
+/// person first answers *Always allow*; a refused one — damaged, from a newer build, or holding a
+/// row of a kind this build does not know — falls back to no grant at all, so every card is asked
+/// again, and is kept beside itself.
+pub fn read_grants(path: &Path) -> (GrantsV1, ReadReport) {
+    let (grants, report, _) = read_grants_keeping_bytes(path, Keeping::Now);
+    (grants, report)
+}
+
+/// [`read_grants`], with the keeping of a refused file the caller's to choose ([`Keeping`]), also
+/// returning the bytes the read had in hand ([`DocumentBytes`]).
+pub fn read_grants_keeping_bytes(
+    path: &Path,
+    keeping: Keeping,
+) -> (GrantsV1, ReadReport, DocumentBytes) {
+    migrate::read_with_fallback_bytes(path, GRANTS_SCHEMA_VERSION, GRANTS_MIGRATIONS, keeping)
+}
+
+/// Serializes `grants` and writes it to `path` via [`atomic_write`], and answers the bytes that
+/// landed: a half-written file read by the next start would lose every grant in it.
+pub fn write_grants_atomic(path: &Path, grants: &GrantsV1) -> Result<Arc<[u8]>, WriteError> {
+    let bytes = serialize_grants(grants)?;
+    atomic_write(path, &bytes)?;
+    Ok(bytes.into())
+}
+
+/// `grants` as the bytes [`write_grants_atomic`] writes, without touching a disk.
+pub fn serialize_grants(grants: &GrantsV1) -> Result<Vec<u8>, WriteError> {
+    serde_json::to_vec_pretty(grants).map_err(|source| WriteError::Serialize {
+        what: "GrantsV1",
+        source,
+    })
+}
+
+/// `bytes` read as `grants.json` is read, without a disk ([`parse_settings`]'s rule).
+pub fn parse_grants(bytes: &[u8]) -> Result<GrantsV1, FallbackReason> {
+    migrate::parse_document(bytes, GRANTS_SCHEMA_VERSION, GRANTS_MIGRATIONS)
 }
 
 /// The document as bytes, without touching a disk.

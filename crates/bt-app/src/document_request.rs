@@ -1351,6 +1351,96 @@ impl StoredDocument for PinsV1 {
     }
 }
 
+/// The key a `grants.json` row is one answer by: program, root, resource and class
+/// (`bt_persist::GrantRecordV1::key`), owned.
+type GrantRowKey = (
+    String,
+    String,
+    bt_persist::GrantResourceV1,
+    bt_persist::GrantOperationV1,
+);
+
+/// **`grants.json`'s reader**: the first row under a key is the grant in force (the grant
+/// records' rule, `grant_records::GrantStore`); every row is usable.
+fn grant_reader() -> First<
+    impl Fn(&bt_persist::GrantRecordV1) -> GrantRowKey,
+    impl Fn(&bt_persist::GrantRecordV1) -> bool,
+> {
+    First {
+        key: |row: &bt_persist::GrantRecordV1| {
+            (
+                row.program.clone(),
+                row.root.clone(),
+                row.resource.clone(),
+                row.operation,
+            )
+        },
+        usable: |_: &bt_persist::GrantRecordV1| true,
+    }
+}
+
+/// `grants.json` (0.5.0 T-05-CARD) on the storage worker, as the hand-editable documents are: one
+/// writer, a write landed only over the bytes the store read, and a file changed beside it merged
+/// by its rows' keys (`grant_records::merge_grants`).
+impl StoredDocument for bt_persist::GrantsV1 {
+    fn to_bytes(&self) -> Result<Vec<u8>, String> {
+        bt_persist::serialize_grants(self).map_err(|error| error.to_string())
+    }
+
+    fn from_bytes(bytes: &[u8]) -> Result<Self, FallbackReason> {
+        bt_persist::parse_grants(bytes)
+    }
+
+    /// The unit is the grant, by its key; a top-level key of the file's own the press changed is a
+    /// unit too.
+    fn apply_press(desired: &mut Self, before: &Self, after: &Self) {
+        if desired == before {
+            *desired = after.clone();
+            return;
+        }
+        desired.schema_version = after.schema_version;
+        for (name, value) in &after.extra {
+            if before.extra.get(name) != Some(value) {
+                desired.extra.insert(name.clone(), value.clone());
+            }
+        }
+        for name in before.extra.keys() {
+            if !after.extra.contains_key(name) {
+                desired.extra.remove(name);
+            }
+        }
+        let reader = grant_reader();
+        apply_keyed_press(
+            &mut desired.grants,
+            &before.grants,
+            &after.grants,
+            |row| (reader.key)(row),
+            &reader,
+        );
+    }
+
+    /// The unit is the grant, by its key — never a secret, there being none in it — and each
+    /// top-level key of the file's own.
+    fn units(desired: &Self, on_disk: &Self) -> Vec<String> {
+        let mut units: Vec<String> = keys_differing(&desired.grants, &on_disk.grants, |row| {
+            format!(
+                "{} {} {:?}:{} {:?}",
+                row.program, row.root, row.resource.kind, row.resource.id, row.operation
+            )
+        });
+        units.extend(
+            desired
+                .extra
+                .keys()
+                .chain(on_disk.extra.keys())
+                .filter(|name| desired.extra.get(*name) != on_disk.extra.get(*name))
+                .cloned(),
+        );
+        units.dedup();
+        units
+    }
+}
+
 /// **What a stable read came to, parsed on the worker.**
 #[derive(Debug)]
 pub(crate) enum ReadAnswer<T> {

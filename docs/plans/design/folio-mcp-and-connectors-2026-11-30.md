@@ -442,6 +442,15 @@ agent's own permission prompts, which Folio cannot answer (plan §3 row 27).
   card has two parts: **Folio's own statement** of who asks for what, and the
   **agent's reason**, marked as the agent's words. A grant request is Folio's;
   a `card_ask` is the agent's own content and is never read as one.
+  **Assumed (packet Q2), 2026-12-04:** ticket 15 (T-05-CARD) builds the card
+  on these defaults while Q2 stays open — the card has no recommended verb and
+  its ring is unlit when it rises, Esc and the `×` put it away and its asker
+  hears nothing, the cards wait in arrival order with one shown at a time, and
+  the session registry's word (the asker's session, child and run still the
+  running ones) is read every turn and before every press, so a card whose
+  asker went reads *No longer asked* and records nothing. Its window half —
+  where the card stands, the pointer's road to it, and how a key reaches a
+  card that took no focus — is left for the ruling (T-05-CARD's report §1).
 
 **What each answer gives** (C5 finding 6; the rows marked *Q9* are open in the
 owner's packet, and the tickets assume what is written):
@@ -1166,6 +1175,8 @@ recommended answer, written here as the default, until he rules:
   focus taken, no default button, Esc folds without answering, arrival order,
   withdrawn or ended or replaced takes the card away unanswered; Folio's
   statement apart from the agent's reason. Tickets 15 and 22 wait for this row.
+  **Assumed (packet Q2), 2026-12-04** by ticket 15's domain half (§5); §7 of
+  this note is the registration, so the assumption is recorded here and in §5.
 - **Q7 — what *Always allow* is keyed on** (§3, §5): the program path and
   configuration root the record names, a copied program the same program;
   consent recorded, not a barrier against a hostile program of the same user.
