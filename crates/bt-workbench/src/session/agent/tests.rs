@@ -1194,7 +1194,7 @@ fn a_lines_owner_is_the_run_it_was_placed_in_or_the_pane() {
 /// the run's.
 ///
 /// MUTATION: drop the run-start test from `own_lines` (`before`) and the batched and replayed
-/// requests become run 1's (the report's plant 6).
+/// requests become run 1's (the report's plant 7).
 #[test]
 fn a_request_before_a_run_began_is_the_panes_however_it_was_heard() {
     // Before the first start: one hearing.
