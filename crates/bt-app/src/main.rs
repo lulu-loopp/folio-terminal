@@ -6810,6 +6810,7 @@ fn cli_leaf_seed(plan: &cli::CliPlan) -> LeafSeed {
         // command line asked for it, and the account's otherwise.
         carried_environment: plan.carried_environment.clone(),
         agent: crate::agent_resume::SeedAgent::None,
+        saved_session: None,
     }
 }
 
@@ -30208,6 +30209,9 @@ fn revive_plan_with(
                         .filter(|it| !it.is_empty() && !resuming),
                     carried_environment: None,
                     agent,
+                    // The sixth fact read out of the same saved leaf in the same pass (A3d): the
+                    // id the reader already checked is thirty-two lowercase hex digits, or none.
+                    saved_session: leaf.session.as_deref().and_then(SessionId::parse),
                 },
             )
         })
@@ -30686,6 +30690,12 @@ struct LeafSeed {
     /// restored pane's record asks for ([`agent_resume::revived`]), the failure line a hand-back
     /// shell opens with, or nothing — which is every seed that is not a restore's.
     agent: agent_resume::SeedAgent,
+    /// **The session the saved pane was written with** (C1; the session-identity note's §2.5,
+    /// schema 18; A3d): a revived pane asks the registry to readmit it ([`readmitted_session`])
+    /// and is that session again, unless this process has already issued the id. `None` for every
+    /// seed that is not a restore's and for a pane saved without one. It names the session and
+    /// nothing else: no grant, no run and no attention comes back with it.
+    saved_session: Option<SessionId>,
 }
 
 /// **The profile a saved pane comes back as, and the id its banner names** — one reading of a
@@ -31991,6 +32001,7 @@ impl SplitSeed {
                 prefill: None,
                 carried_environment: None,
                 agent: crate::agent_resume::SeedAgent::None,
+                saved_session: None,
             },
             Self::Profile(profile) => LeafSeed {
                 profile: profile.clone(),
@@ -32007,6 +32018,7 @@ impl SplitSeed {
                 prefill: None,
                 carried_environment: None,
                 agent: crate::agent_resume::SeedAgent::None,
+                saved_session: None,
             },
             // The chooser answers with a Windows path, because
             // `FOS_FORCEFILESYSTEM` is what makes it answer with a path at all —
@@ -32027,6 +32039,7 @@ impl SplitSeed {
                 prefill: None,
                 carried_environment: None,
                 agent: crate::agent_resume::SeedAgent::None,
+                saved_session: None,
             },
         }
     }
@@ -32943,6 +32956,7 @@ mod shell_birth_tests {
             prefill: None,
             carried_environment: None,
             agent: crate::agent_resume::SeedAgent::None,
+            saved_session: None,
         }
     }
 
@@ -33851,6 +33865,49 @@ enum Construction {
     },
 }
 
+/// **The session a new pane is, minted or read back** (C1; the session-identity note's §2.5; A3d).
+///
+/// A pane with no saved id is a new session under fresh bits. A pane revived with one asks the
+/// registry to readmit it, in one step: an id this process never issued is the pane's again; an
+/// id it has issued — live in another pane (a copied data directory, one document restored
+/// twice) or ended earlier in this boot (a window reopened from the session file after its pane
+/// closed) — is replaced by fresh bits, said once in `diagnostics.log` ([`reminted_line`]), and
+/// the layout writes the new id at the next save, since it writes the id the pane holds. A
+/// restore refused because the fresh bits were themselves issued builds the pane as a new one;
+/// there is no retry loop beyond that.
+fn readmitted_session(
+    registry: &mut SessionRegistry,
+    saved: Option<SessionId>,
+) -> Result<SessionId> {
+    if let Some(persisted) = saved
+        && let Ok(readmission) =
+            registry.restore(persisted, bt_platform::attention_pipe::unguessable_bits())
+    {
+        return Ok(match readmission {
+            bt_workbench::session::Readmission::Kept(session) => session,
+            bt_workbench::session::Readmission::Reminted { from, to } => {
+                diagnostics::note(&reminted_line(from, to));
+                to
+            }
+        });
+    }
+    registry
+        .create(bt_platform::attention_pipe::unguessable_bits())
+        .map_err(|_| anyhow::anyhow!("a fresh session id was already issued"))
+}
+
+/// **The one line a reminted session leaves in `diagnostics.log`**, naming neither id in full (the
+/// note's §2.5): the first eight hex digits of each are enough to match the line to a saved
+/// document.
+fn reminted_line(from: SessionId, to: SessionId) -> String {
+    let (from, to) = (from.to_string(), to.to_string());
+    format!(
+        "Folio: a restored pane's session {}… was already issued in this run; it continues as {}…",
+        &from[..8],
+        &to[..8]
+    )
+}
+
 /// **The three variables a child is told about its pane** — `FOLIO_PANE`, the endpoint, and the
 /// attention capability the registry minted for `token`'s child — as a spawn's environment
 /// lays them down (`attention_wire::pane_environment`; none of them when `endpoint` is absent),
@@ -34045,9 +34102,7 @@ fn create_leaf_session(
     let wake = LeafWake::bound_to(wake);
     let (identity, purpose) = match construction {
         Construction::New => (
-            registry
-                .create(bt_platform::attention_pipe::unguessable_bits())
-                .map_err(|_| anyhow::anyhow!("a fresh session id was already issued"))?,
+            readmitted_session(registry, seed.saved_session)?,
             bt_workbench::session::ChildPurpose::Spawn,
         ),
         Construction::Rebuild { session, purpose }
@@ -35165,6 +35220,7 @@ fn create_tab_state<G: Glass>(
                     prefill: None,
                     carried_environment: None,
                     agent: crate::agent_resume::SeedAgent::None,
+                    saved_session: None,
                 }),
                 seed.carried_environment.as_ref(),
             ),

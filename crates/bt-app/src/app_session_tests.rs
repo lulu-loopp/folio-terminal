@@ -424,3 +424,144 @@ fn an_ended_sessions_line_never_reaches_the_pane_in_its_place() {
         "the pane in its place is not rung"
     );
 }
+
+// ---------------------------------------------------------------------------
+// A3d: a saved pane's session, read back (the note's §2.5, §5 case 11)
+// ---------------------------------------------------------------------------
+
+/// A saved one-pane tab of PowerShell whose pane was written with `session`.
+fn saved_with_session(session: Option<bt_workbench::session::SessionId>) -> TabV1 {
+    let mut tab = crate::test_support::saved_tab("pwsh", r"C:\work", None, false);
+    if let LayoutNodeV1::Leaf(LeafNodeV1::Term(leaf)) = &mut tab.root {
+        leaf.session = session.map(|session| session.to_string());
+    }
+    tab
+}
+
+/// The one terminal seed a revived one-pane tab is made of, as a launch revives it.
+fn revived(tab: &TabV1) -> LeafSeed {
+    let (seats, _, leaves, _, _) = revive_plan(tab);
+    leaves
+        .get(&seats.identity())
+        .cloned()
+        .expect("the saved pane comes back as a terminal")
+}
+
+/// The session id the layout writes for the one pane of `tab` at the next save.
+fn written_session(tab: &TabState, registry: &SessionRegistry) -> Option<String> {
+    tab.term_leaf(registry, tab.seats.terminals()[0], false)
+        .session
+}
+
+/// RED (A3d; the note's §2.5) — **a saved pane is its saved session again**: an id this process
+/// never issued is read back off the file, readmitted by the registry, and is the session the
+/// pane is and the layout writes. A pane saved without one is a new session.
+///
+/// MUTATION: build every pane `New` from fresh bits (ignore `saved_session` in
+/// `readmitted_session`) and the pane is a session the file never named.
+#[test]
+fn a_saved_pane_never_issued_in_this_run_is_its_saved_session_again() {
+    let mut registry = fixture_registry();
+    let saved = bt_workbench::session::SessionId::parse("5ea55ed0000000000000000000000a3d")
+        .expect("thirty-two hex digits");
+    let seed = revived(&saved_with_session(Some(saved)));
+    assert_eq!(seed.saved_session, Some(saved), "the reader keeps the id");
+    let pane = crate::test_support::born_without_a_shell(&mut registry, &seed);
+    assert_eq!(pane.identity, saved, "the pane is the saved session");
+    assert!(registry.is_live(saved), "readmitted, live");
+    let tab = tab_holding(pane);
+    assert_eq!(
+        written_session(&tab, &registry),
+        Some(saved.to_string()),
+        "and the next save writes it again"
+    );
+
+    let unnamed = revived(&saved_with_session(None));
+    assert_eq!(unnamed.saved_session, None);
+    let fresh = crate::test_support::born_without_a_shell(&mut registry, &unnamed);
+    assert_ne!(fresh.identity, saved, "a pane saved without one is new");
+}
+
+/// RED (A3d; §5 case 11, the window's half) — **a same-boot restore after retirement remints**:
+/// a pane's session ends, and its window is restored from the session file in the same process.
+/// The id is a tombstone, so the restored pane is a new session — replaced in one step, said once
+/// in `diagnostics.log` naming neither id in full, and written at the next save.
+///
+/// MUTATION: let `Registry::restore` answer `Kept` for a tombstone and the ended session's id
+/// comes back to life in the restored pane.
+#[test]
+fn a_pane_restored_after_its_session_ended_is_reminted_and_written_anew() {
+    let mut registry = fixture_registry();
+    let first = crate::test_support::born_without_a_shell(
+        &mut registry,
+        &revived(&saved_with_session(None)),
+    );
+    let ended = first.identity;
+    let mut tab = tab_holding(first);
+    let written = written_session(&tab, &registry).expect("a pane's id is written");
+    end_leaves_of(
+        [(0, &mut tab)],
+        &mut registry,
+        None,
+        None,
+        |_| attention::Reach::Nothing,
+        &mut attention::Places::default(),
+        Instant::now(),
+        None,
+    );
+    assert!(!registry.is_live(ended), "the fixture's own precondition");
+
+    let seed = revived(&saved_with_session(
+        bt_workbench::session::SessionId::parse(&written),
+    ));
+    let restored = crate::test_support::born_without_a_shell(&mut registry, &seed);
+    assert_ne!(
+        restored.identity, ended,
+        "an ended session is not issued again"
+    );
+    assert!(registry.is_live(restored.identity), "the new one is live");
+    assert!(!registry.is_live(ended), "and the old one stays ended");
+    let line = reminted_line(ended, restored.identity);
+    let (from, to) = (ended.to_string(), restored.identity.to_string());
+    assert!(
+        line.contains(&from[..8]) && line.contains(&to[..8]),
+        "the line says which: {line}"
+    );
+    assert!(
+        !line.contains(&from) && !line.contains(&to),
+        "and names neither in full: {line}"
+    );
+    let restored_tab = tab_holding(restored);
+    assert_eq!(
+        written_session(&restored_tab, &registry),
+        Some(to),
+        "the next save writes the new id"
+    );
+}
+
+/// RED (A3d; the note's §2.5) — **a restored id that is live in another pane is replaced, never
+/// installed beside it**: one document restored twice, or a data directory copied, brings the
+/// same id back while the first pane stands. The second pane is a session of its own; the first
+/// is untouched, and its child still answers.
+///
+/// MUTATION: let `Registry::restore` answer `Kept` for a live id (the report's plant 3) and the
+/// second pane takes the first one's session.
+#[test]
+fn a_restored_id_live_in_another_pane_is_replaced_and_the_live_one_stands() {
+    let mut registry = fixture_registry();
+    let mut live = leaf_saying("已在 live");
+    let capability = admit_fixture(&mut registry, &mut live);
+    let id = live.identity;
+    let seed = revived(&saved_with_session(Some(id)));
+    let second = crate::test_support::born_without_a_shell(&mut registry, &seed);
+    assert_ne!(second.identity, id, "the collision is reminted");
+    assert!(registry.is_live(id) && registry.is_live(second.identity));
+    let resolved = registry
+        .by_attention(capability)
+        .expect("the live pane's child still answers");
+    assert_eq!(
+        (resolved.session, resolved.phase),
+        (id, ChildPhase::Current),
+        "the first pane keeps its session and its child"
+    );
+}

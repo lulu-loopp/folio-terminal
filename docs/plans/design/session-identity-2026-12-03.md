@@ -991,6 +991,15 @@ does not prove an old path is gone, so the A3b brief lists the deleted items.
     `expire_leaf_attention` (from `end_leaves_of`, before the session ends) go
     through the registry; `Places` stays the window's. The WebView2 generations
     (§3.6) are listed in the A4 report and left unchanged.
+54. Decided by A3d: the saved id travels on the seed (`LeafSeed::saved_session`,
+    read by `revive_plan_with` with `SessionId::parse`) and is read only by
+    `create_leaf_session`'s `New` construction, through `readmitted_session`:
+    `Kept` is the pane's session; `Reminted` writes one `diagnostics.log` line
+    with the first eight hex digits of each id (`reminted_line`) and the layout
+    writes the new id at the next save, as it writes the id the pane holds; a
+    refused restore builds the pane `New`. A `Rebuild` or `Successor` already
+    has its session and never reads the seed's. A restored resume brings back
+    its session and its record, and no run, connection or wait.
 
 ## 8. Architecture impact
 

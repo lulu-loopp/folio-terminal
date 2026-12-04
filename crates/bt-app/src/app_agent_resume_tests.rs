@@ -255,6 +255,79 @@ fn a_saved_agent_pane_with_a_recorded_session_is_born_through_its_vendors_resume
     )));
 }
 
+/// RED (A3d; the note's §2.5 and §2.6) — **a restore brings back the session and the resume,
+/// and no standing**: a saved agent pane, revived with its session id and its record, is the same
+/// session again and its child is born as the vendor's resume holding the record — but no run is
+/// open until the resumed agent's own start, so a tool connection its child makes is a program in
+/// the pane with no run's grants, and nothing waits on its fresh ledger.
+///
+/// MUTATION: open a run for a resume's child at its commit (the report's plant 4) and the
+/// connection is bound to it.
+#[test]
+fn a_restored_resume_brings_back_its_session_and_no_grant() {
+    let saved = bt_workbench::session::SessionId::parse("5ea55ed0000000000000000000a3d004")
+        .expect("thirty-two hex digits");
+    let mut tab = saved_agent_tab("claude", "", Some(claude_record()));
+    if let LayoutNodeV1::Leaf(LeafNodeV1::Term(leaf)) = &mut tab.root {
+        leaf.session = Some(saved.to_string());
+    }
+    let seed = revived_seed(&tab, RESUMING);
+    let SeedAgent::Resume(resume) = &seed.agent else {
+        panic!("the saved record is resumed: {:?}", seed.agent);
+    };
+    let mut registry = crate::test_support::fixture_registry();
+    let session = readmitted_session(&mut registry, seed.saved_session).expect("readmitted");
+    assert_eq!(session, saved, "the same session again");
+    // The child `create_leaf_session` reserves for this seed's spawn.
+    let token = registry
+        .reserve_child(
+            session,
+            bt_workbench::session::ChildPurpose::Spawn,
+            crate::fresh_child_credentials(),
+            crate::agent_resume::child_program(Path::new("claude.exe")),
+            Some(crate::agent_resume::resume_as_seed(resume)),
+        )
+        .expect("a readmitted session takes its first child");
+    let incarnation = registry
+        .commit_child(token, ChildLanding::Running)
+        .expect("the token is the reservation")
+        .incarnation;
+    assert!(
+        registry.is_resumed(session, incarnation),
+        "born as the resume"
+    );
+    assert_eq!(
+        registry
+            .record(session, incarnation)
+            .map(crate::agent_resume::persisted_record),
+        Some(claude_record()),
+        "holding the record"
+    );
+    assert_eq!(
+        registry.run(session, incarnation),
+        None,
+        "no run is open before the agent's own start"
+    );
+    let connection = registry
+        .connect(session, incarnation)
+        .expect("a running child connects");
+    assert_eq!(
+        registry.connection(connection),
+        bt_workbench::session::ConnectionStanding::ProgramInPane,
+        "a program in the pane, with no run's grants"
+    );
+    assert_eq!(
+        registry
+            .child_attention_at(attention::Site {
+                session,
+                incarnation,
+            })
+            .map(|attention| attention.held_ledger().state()),
+        Some(attention::State::Idle),
+        "and nothing waits"
+    );
+}
+
 /// RED (row 195) — **the switch off, a pane comes back as its shell**, exactly as before this
 /// row: its own profile, its own folder, and its last typed line owed to its prompt, on Windows
 /// and on a Mac alike (T-AGENT-RESUME-ON-MACOS). And on a platform this build does not resume on

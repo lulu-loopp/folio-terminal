@@ -102,6 +102,7 @@ fn each_saved_pane_comes_back_as_the_shell_it_was_saved_as() {
             prefill: None,
             carried_environment: None,
             agent: crate::agent_resume::SeedAgent::None,
+            saved_session: None,
         }
     );
     assert_eq!(
@@ -114,6 +115,7 @@ fn each_saved_pane_comes_back_as_the_shell_it_was_saved_as() {
             prefill: None,
             carried_environment: None,
             agent: crate::agent_resume::SeedAgent::None,
+            saved_session: None,
         }
     );
     assert_ne!(

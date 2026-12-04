@@ -3612,6 +3612,7 @@ pub(crate) fn recent_term_leaf_seed(profile_id: &str, cwd: String) -> LeafSeed {
         prefill: None,
         carried_environment: None,
         agent: crate::agent_resume::SeedAgent::None,
+        saved_session: None,
     }
 }
 

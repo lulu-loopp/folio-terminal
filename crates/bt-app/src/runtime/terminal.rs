@@ -2550,6 +2550,7 @@ pub(crate) fn restart_seed(profile: &str, standing_in: Option<profiles::SeedPlac
         // the tab's carried environment (coordinator's ruling 2026-10-09).
         carried_environment: None,
         agent: crate::agent_resume::SeedAgent::None,
+        saved_session: None,
     }
 }
 

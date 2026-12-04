@@ -2993,6 +2993,41 @@ pub(crate) fn attended_facts(pane: &TerminalPane, tab_is_active: bool) -> crate:
     pane.session.session_facts(awaiting, tab_is_active)
 }
 
+/// **A pane made from `seed` by the product's own builder, with no shell behind it** — the
+/// probe's bytes stand in for a process — so the session it is (minted, or read back from a
+/// saved one, A3d) is the registry's answer to `create_leaf_session` and nothing else.
+pub(crate) fn born_without_a_shell(
+    registry: &mut crate::SessionRegistry,
+    seed: &LeafSeed,
+) -> TerminalPane {
+    let every_row =
+        profiles::ProfilePrograms::with_only(&(0..profiles::count()).collect::<Vec<_>>());
+    let wake = PtyWakeSignal::new(crate::headless::LoopEvents::default().proxy());
+    create_leaf_session(
+        LeafView {
+            text_scale: TextScale::ACTUAL,
+            metrics: fixture_cell_metrics(1.0, 16.0),
+        },
+        bt_render::SeatViewport::whole(800, 600),
+        LeafId {
+            tab: TabId(1),
+            seat: SeatId(1),
+        },
+        Construction::New,
+        registry,
+        &wake,
+        Some(b"PS> ".as_slice()),
+        seed,
+        &every_row,
+        "",
+        FormulaSwitches::from_settings(&bt_persist::SettingsV1::default()),
+        NonZeroUsize::new(1_000).expect("a capacity"),
+        true,
+        &bt_pty::SystemShellEnvironment,
+    )
+    .expect("a pane with no shell behind it is born")
+}
+
 /// **The agent record the layout would write for an attended pane** — the one the registry
 /// composes for the child the pane shows.
 pub(crate) fn attended_record(pane: &TerminalPane) -> Option<bt_persist::AgentRecordV1> {
