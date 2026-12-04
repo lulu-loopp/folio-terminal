@@ -366,7 +366,7 @@ enum RunOpening {
 
 impl RunOpening {
     /// Whether a line sent at `sent` is clearly before the run began.
-    fn after(self, sent: SendStamp) -> bool {
+    fn began_clearly_after(self, sent: SendStamp) -> bool {
         match self {
             Self::Row => false,
             Self::At(start) => start.clearly_after(sent),
@@ -794,12 +794,11 @@ impl<L> AgentState<L> {
             // Sent clearly before a run began: no line of that run (the note's §7 item 49), in
             // whatever hearing the run's start and the line arrived — together, apart, or the
             // line held and replayed.
-            let before = |opened: Option<RunOpening>| opened.is_some_and(|at| at.after(line.sent));
             let owner = ended
                 .iter()
                 .find(|run| {
                     run.scope == line.scope
-                        && !before(run.opened)
+                        && !sent_before_it_began(run.opened, line.sent)
                         && run.end.is_none_or(|end| !line.sent.clearly_after(end))
                 })
                 .map(|run| run_owner(run.epoch, &run.fold, named))
@@ -812,7 +811,7 @@ impl<L> AgentState<L> {
                         // Stamped before an earlier hearing's run ended: no run's.
                         return None;
                     }
-                    if before(slot.opened) {
+                    if sent_before_it_began(slot.opened, line.sent) {
                         return None;
                     }
                     Some(run_owner(slot.epoch?, &slot.fold, named))
@@ -990,6 +989,12 @@ const fn pane_line<L>(line: L) -> HeardLine<L> {
         place: LinePlace::Pane,
         owner: WaitOwner::Pane,
     }
+}
+
+/// Whether a line sent at `sent` is clearly before the run that `opened` describes began; a slot
+/// with no run open bounds nothing.
+fn sent_before_it_began(opened: Option<RunOpening>, sent: SendStamp) -> bool {
+    opened.is_some_and(|at| at.began_clearly_after(sent))
 }
 
 /// Whose a line placed in run `epoch` is: the run's, unless it names a conversation that is not
