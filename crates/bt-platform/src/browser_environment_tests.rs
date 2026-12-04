@@ -460,16 +460,16 @@ fn a_blank_that_never_got_a_controller_has_nothing_to_wait_for() {
     assert!(map.close(&profile, entry));
     assert!(map.awaits_a_browser(&profile, entry), "its answer is owed");
     assert!(
-        map.controller_answered(&profile, entry, false),
+        map.controller_answered(&profile, entry, None),
         "a refused controller was the last chance: nothing to wait for now"
     );
 
     let mut map = EnvironmentMap::<u32>::new(BLANK_ENVIRONMENT_CAP);
-    live(&mut map, &blank("b", true), 1);
+    let lifetime = live(&mut map, &blank("b", true), 1);
     let entry = entry_of(&map, &profile);
     map.controller_asked(&profile, entry);
     assert!(
-        !map.controller_answered(&profile, entry, true),
+        !map.controller_answered(&profile, entry, Some(lifetime)),
         "not closing"
     );
     assert!(map.close(&profile, entry));
@@ -492,7 +492,7 @@ fn a_lost_connection_closes_a_live_blank_environment_once() {
     assert!(map.close(&profile, entry));
     assert!(!map.close(&profile, entry), "already closing");
     assert!(!map.close(&profile, entry + 1), "another entry's close");
-    map.exited(&profile, entry);
+    map.exited(&profile, entry, None);
     assert_eq!(map.life(&profile), Some(EnvironmentLife::Exited));
     assert!(map.environment(&profile).is_none(), "let go of once exited");
 }
@@ -556,7 +556,7 @@ fn the_cap_refuses_the_new_blank_and_closes_nobody_else() {
     );
     live(&mut map, &blank("exited", false), 3);
     let exited = BrowserProfile::Blank("exited".into());
-    map.exited(&exited, map.entry_id(&exited).expect("an entry"));
+    map.exited(&exited, map.entry_id(&exited).expect("an entry"), None);
     assert_eq!(map.blank_count(), 4);
 
     let before: Vec<_> = ["creating", "live", "closing", "exited"]
@@ -621,7 +621,7 @@ fn a_profile_is_never_removed_while_in_use_or_running() {
     assert!(map.attach_pane(&profile, lifetime));
     let entry = map.entry_id(&profile).expect("an entry");
     map.controller_asked(&profile, entry);
-    map.controller_answered(&profile, entry, true);
+    map.controller_answered(&profile, entry, Some(lifetime));
     assert_eq!(
         map.may_remove(&profile),
         Err(RemovalRefusal::InUse { panes: 1 })
@@ -632,7 +632,7 @@ fn a_profile_is_never_removed_while_in_use_or_running() {
         Err(RemovalRefusal::BrowserRunning),
         "the last pane gone, its browser still runs"
     );
-    map.exited(&profile, entry);
+    map.exited(&profile, entry, Some(lifetime));
     assert_eq!(map.may_remove(&profile), Ok(()));
     assert_eq!(
         map.life(&profile),
@@ -640,6 +640,181 @@ fn a_profile_is_never_removed_while_in_use_or_running() {
         "a named profile's environment stays for the next page"
     );
     assert_eq!(map.environment(&profile), Some((1, lifetime)));
+}
+
+/// RED (plant 15) — Codex second review of the branch, item 6: **a Blank whose
+/// environment arrived and which a runtime update let go of before any controller
+/// was asked for has nothing to wait for when it closes.** No controller can answer
+/// and no browser can exit on it, so the close settles it on the spot — told by the
+/// adoption, not by an environment still being cached. One whose controller was
+/// made still waits for its browser's exit, and one never adopted is its arrival's
+/// to settle.
+///
+/// Run on macOS too: `cargo test -p bt-platform browser_environment::tests::a_blank_an_update_let_go_of_before_any_controller_has_nothing_to_wait_for`.
+#[test]
+fn a_blank_an_update_let_go_of_before_any_controller_has_nothing_to_wait_for() {
+    let profile = BrowserProfile::Blank("b".into());
+    let mut map = EnvironmentMap::<u32>::new(BLANK_ENVIRONMENT_CAP);
+    let lifetime = live(&mut map, &blank("b", true), 1);
+    let entry = entry_of(&map, &profile);
+    assert_eq!(
+        map.invalidate_for_update(&profile, lifetime),
+        vec![(profile.clone(), Invalidated::Closing)]
+    );
+    assert!(
+        map.environment(&profile).is_none(),
+        "the update let go of it"
+    );
+    map.close(&profile, entry);
+    assert!(
+        map.settled_without_a_browser(&profile, entry),
+        "an update then a close: nothing can ever finish it but this"
+    );
+
+    let mut map = EnvironmentMap::<u32>::new(BLANK_ENVIRONMENT_CAP);
+    let lifetime = live(&mut map, &blank("b", true), 1);
+    let entry = entry_of(&map, &profile);
+    map.controller_asked(&profile, entry);
+    map.controller_answered(&profile, entry, Some(lifetime));
+    map.invalidate_for_update(&profile, lifetime);
+    map.close(&profile, entry);
+    assert!(
+        !map.settled_without_a_browser(&profile, entry),
+        "a browser started: its exit is what the close waits for"
+    );
+
+    let mut map = EnvironmentMap::<u32>::new(BLANK_ENVIRONMENT_CAP);
+    let heard: Heard = Rc::default();
+    let ticket = created(map.ask(&blank("b", true), listener(&heard, "page")));
+    assert!(map.close(&profile, ticket.entry));
+    assert!(
+        !map.settled_without_a_browser(&profile, ticket.entry),
+        "its creation is in flight: the arrival settles it"
+    );
+}
+
+/// RED (plant 16) — Codex second review of the branch, item 7: **a named profile
+/// with a controller still asked for is not removed** — that controller may yet
+/// start its browser — though no pane is on it and no browser has run.
+///
+/// Run on macOS too: `cargo test -p bt-platform browser_environment::tests::a_controller_still_asked_for_keeps_a_named_profile`.
+#[test]
+fn a_controller_still_asked_for_keeps_a_named_profile() {
+    let mut map = EnvironmentMap::<u32>::new(BLANK_ENVIRONMENT_CAP);
+    let profile = BrowserProfile::Named("n".into());
+    live(&mut map, &named("n"), 1);
+    let entry = entry_of(&map, &profile);
+    map.controller_asked(&profile, entry);
+    assert_eq!(
+        map.may_remove(&profile),
+        Err(RemovalRefusal::BrowserRunning),
+        "its host closed before the controller answered: a browser may still start"
+    );
+    map.controller_answered(&profile, entry, None);
+    assert_eq!(
+        map.may_remove(&profile),
+        Ok(()),
+        "refused: no browser started"
+    );
+}
+
+/// Codex second review of the branch, item 7: **a named profile invalidated while
+/// its browser runs is running until that browser's own exit** — and that exit
+/// never clears the browser a later environment of the same profile started.
+///
+/// Run on macOS too: `cargo test -p bt-platform browser_environment::tests::an_invalidated_named_profile_runs_until_that_browsers_own_exit`.
+#[test]
+fn an_invalidated_named_profile_runs_until_that_browsers_own_exit() {
+    let mut map = EnvironmentMap::<u32>::new(BLANK_ENVIRONMENT_CAP);
+    let profile = BrowserProfile::Named("n".into());
+    let first = live(&mut map, &named("n"), 1);
+    let entry = entry_of(&map, &profile);
+    map.controller_asked(&profile, entry);
+    map.controller_answered(&profile, entry, Some(first));
+    assert_eq!(map.invalidate(&profile, first), Invalidated::Forgotten);
+    assert_eq!(
+        map.may_remove(&profile),
+        Err(RemovalRefusal::BrowserRunning),
+        "invalidated, its browser still runs"
+    );
+    assert!(map.may_have_a_browser(&profile, entry, first));
+    let second = live(&mut map, &named("n"), 2);
+    assert_eq!(
+        entry_of(&map, &profile),
+        entry,
+        "the same entry, made again"
+    );
+    map.controller_asked(&profile, entry);
+    map.controller_answered(&profile, entry, Some(second));
+    map.exited(&profile, entry, Some(first));
+    assert!(!map.may_have_a_browser(&profile, entry, first));
+    assert_eq!(
+        map.may_remove(&profile),
+        Err(RemovalRefusal::BrowserRunning),
+        "the first browser's exit is not the second's"
+    );
+    map.exited(&profile, entry, Some(second));
+    assert_eq!(map.may_remove(&profile), Ok(()));
+}
+
+/// RED (plant 17) — Codex second review of the branch, item 7: **the owner's watch
+/// on an invalidated environment retires and stays until that environment's
+/// browser exits** — taken off at the invalidation, that exit would never be heard
+/// and the profile never removable. Its exit, once heard, takes it off and is told
+/// to its own lifetime; the current watch stays after an exit (the environment may
+/// start a browser again); a retiring watch on which no browser can run is taken
+/// off at once.
+///
+/// Run on macOS too: `cargo test -p bt-platform browser_environment::tests::a_retired_watch_stays_until_its_browsers_exit`.
+#[test]
+fn a_retired_watch_stays_until_its_browsers_exit() {
+    let mut map = EnvironmentMap::<u32>::new(BLANK_ENVIRONMENT_CAP);
+    let mut watches = ExitWatches::<&'static str>::new();
+    let profile = BrowserProfile::Named("n".into());
+    let first = live(&mut map, &named("n"), 1);
+    let entry = entry_of(&map, &profile);
+    let first_watch = watches.mint();
+    watches.adopt(first_watch, &profile, entry, first, "first");
+    map.controller_asked(&profile, entry);
+    map.controller_answered(&profile, entry, Some(first));
+
+    assert_eq!(map.invalidate(&profile, first), Invalidated::Forgotten);
+    watches.retire(&profile, entry);
+    let gone =
+        watches.settle(|profile, entry, lifetime| map.may_have_a_browser(profile, entry, lifetime));
+    assert!(gone.is_empty(), "its browser still runs: the watch stays");
+
+    let second = live(&mut map, &named("n"), 2);
+    let second_watch = watches.mint();
+    watches.adopt(second_watch, &profile, entry, second, "second");
+    let (heard_profile, heard_entry, lifetime, done) = watches
+        .heard(first_watch)
+        .expect("the retired watch is still on");
+    assert_eq!(
+        (&heard_profile, heard_entry, lifetime, done),
+        (&profile, entry, first, Some("first"))
+    );
+    map.exited(&heard_profile, heard_entry, Some(lifetime));
+    assert_eq!(map.may_remove(&profile), Ok(()), "no browser runs any more");
+    assert!(watches.heard(first_watch).is_none(), "taken off once heard");
+
+    map.controller_asked(&profile, entry);
+    map.controller_answered(&profile, entry, Some(second));
+    let (_, _, lifetime, done) = watches.heard(second_watch).expect("the current watch");
+    assert_eq!((lifetime, done), (second, None), "the current watch stays");
+    map.exited(&profile, entry, Some(lifetime));
+    assert!(watches.heard(second_watch).is_some());
+
+    assert_eq!(map.invalidate(&profile, second), Invalidated::Forgotten);
+    watches.retire(&profile, entry);
+    let gone =
+        watches.settle(|profile, entry, lifetime| map.may_have_a_browser(profile, entry, lifetime));
+    assert_eq!(
+        gone,
+        vec!["second"],
+        "no browser can run on it: taken off now"
+    );
+    assert!(watches.take_all().is_empty());
 }
 
 // ── Overrides from outside Folio ────────────────────────────────────────────
@@ -1145,7 +1320,7 @@ fn a_closing_blank_holds_its_environment_until_its_browser_exits() {
     );
     assert!(!map.close(&profile, entry), "already closing");
     assert_eq!(map.environment(&profile), Some((7, lifetime)));
-    map.exited(&profile, entry);
+    map.exited(&profile, entry, None);
     assert_eq!(map.environment(&profile), None, "let go of once exited");
 }
 

@@ -365,7 +365,8 @@ pub enum RemovalRefusal {
         /// How many panes.
         panes: usize,
     },
-    /// Its browser has not exited yet.
+    /// Its browser has not exited yet, or a controller asked for on it may still
+    /// start one.
     BrowserRunning,
     /// Folio's own profile is never removed.
     FolioOwn,
@@ -483,9 +484,15 @@ struct Entry<E> {
     controllers: usize,
     /// A controller was made on this entry, so a browser was started.
     browser_started: bool,
-    /// Its browser runs: a controller was made since the last
-    /// `BrowserProcessExited` the owner heard.
-    browser_running: bool,
+    /// **The environment lifetimes whose browser runs**: a controller was made on
+    /// that environment, and the owner has not heard its `BrowserProcessExited`
+    /// (Codex second review of the branch, item 7) — an environment invalidated
+    /// while its browser runs stays here until that browser's own exit.
+    running: std::collections::BTreeSet<u64>,
+    /// An environment was adopted on this entry: what the entry's close may have
+    /// to wait for is told by its controllers from then on, whether or not the
+    /// environment is still the current one (Codex second review, item 6).
+    adopted: bool,
 }
 
 /// **The process's environments, one per open browser profile** — the map the
@@ -598,7 +605,8 @@ impl<E: Clone> EnvironmentMap<E> {
                     panes: 0,
                     controllers: 0,
                     browser_started: false,
-                    browser_running: false,
+                    running: std::collections::BTreeSet::new(),
+                    adopted: false,
                 },
             );
         }
@@ -704,6 +712,7 @@ impl<E: Clone> EnvironmentMap<E> {
             entry.lifetime = Some(fresh);
             entry.made_in = generation;
             entry.life = EnvironmentLife::Live;
+            entry.adopted = true;
             Some(fresh)
         } else {
             if error.is_some() && entry.request.profile().is_blank() {
@@ -859,15 +868,16 @@ impl<E: Clone> EnvironmentMap<E> {
     }
 
     /// **A controller creation on `profile`'s entry `entry_id` answered**, with a
-    /// controller when `made` — which started (or found) the browser. Answers
-    /// whether the entry is closing and **no browser can start on it any more**: no
-    /// controller was ever made and none is still asked for, so no
-    /// `BrowserProcessExited` will ever come, and the caller treats it as exited.
+    /// controller when `made` is the lifetime of the environment it was made on —
+    /// which started (or found) that environment's browser. Answers whether the
+    /// entry is closing and **no browser can start on it any more**: no controller
+    /// was ever made and none is still asked for, so no `BrowserProcessExited`
+    /// will ever come, and the caller treats it as exited.
     pub fn controller_answered(
         &mut self,
         profile: &BrowserProfile,
         entry_id: u64,
-        made: bool,
+        made: Option<u64>,
     ) -> bool {
         let Some(entry) = self
             .entries
@@ -877,9 +887,9 @@ impl<E: Clone> EnvironmentMap<E> {
             return false;
         };
         entry.controllers = entry.controllers.saturating_sub(1);
-        if made {
+        if let Some(lifetime) = made {
             entry.browser_started = true;
-            entry.browser_running = true;
+            entry.running.insert(lifetime);
         }
         entry.life == EnvironmentLife::Closing && !Self::may_start_a_browser(entry)
     }
@@ -897,6 +907,38 @@ impl<E: Clone> EnvironmentMap<E> {
             .get(profile)
             .filter(|entry| entry.id == entry_id)
             .is_some_and(Self::may_start_a_browser)
+    }
+
+    /// **Whether `profile`'s entry `entry_id`, closed now, has nothing to wait
+    /// for**: an environment was adopted on it — so its creation is done and no
+    /// arrival will settle it — and no browser started or can still start on it.
+    /// Told by the adoption, not by the environment still being cached: one a
+    /// runtime update let go of before any controller was asked for is settled the
+    /// same (Codex second review of the branch, item 6).
+    #[must_use]
+    pub fn settled_without_a_browser(&self, profile: &BrowserProfile, entry_id: u64) -> bool {
+        self.entries
+            .get(profile)
+            .filter(|entry| entry.id == entry_id)
+            .is_some_and(|entry| entry.adopted && !Self::may_start_a_browser(entry))
+    }
+
+    /// **Whether the browser of `profile`'s environment of `lifetime` (entry
+    /// `entry_id`) may still run**: a controller made on it and that browser's exit
+    /// not heard, or a controller still asked for on the entry, which may start it
+    /// yet. While this holds, the owner's exit watch on that environment stays on —
+    /// even once the environment is invalidated (Codex second review, item 7).
+    #[must_use]
+    pub fn may_have_a_browser(
+        &self,
+        profile: &BrowserProfile,
+        entry_id: u64,
+        lifetime: u64,
+    ) -> bool {
+        self.entries
+            .get(profile)
+            .filter(|entry| entry.id == entry_id)
+            .is_some_and(|entry| entry.controllers > 0 || entry.running.contains(&lifetime))
     }
 
     /// **A pane on `profile`'s environment of `lifetime` has gone.** The last pane
@@ -971,18 +1013,25 @@ impl<E: Clone> EnvironmentMap<E> {
     }
 
     /// **`profile`'s browser has exited** — `BrowserProcessExited` on the owner's
-    /// own subscription, heard for every profile (Codex review of the branch, item
-    /// 7). A Blank environment is done: the event is the only one that authorises
-    /// its folder's deletion (BMI §3). Folio's own and a named profile's
-    /// environment stays for the next page, its browser no longer running — which
-    /// is what lets a named profile be removed ([`Self::may_remove`]).
-    pub fn exited(&mut self, profile: &BrowserProfile, entry_id: u64) {
+    /// own subscription on the environment of `lifetime`, heard for every profile
+    /// (Codex review of the branch, item 7), or — with no lifetime — a Blank on
+    /// which no browser can start. A Blank environment is done: the event is the
+    /// only one that authorises its folder's deletion (BMI §3). Folio's own and a
+    /// named profile's environment stays for the next page, that environment's
+    /// browser no longer running — which, once none runs, is what lets a named
+    /// profile be removed ([`Self::may_remove`]).
+    pub fn exited(&mut self, profile: &BrowserProfile, entry_id: u64, lifetime: Option<u64>) {
         if let Some(entry) = self
             .entries
             .get_mut(profile)
             .filter(|entry| entry.id == entry_id)
         {
-            entry.browser_running = false;
+            match lifetime {
+                Some(lifetime) => {
+                    entry.running.remove(&lifetime);
+                }
+                None => entry.running.clear(),
+            }
             if profile.is_blank() {
                 entry.life = EnvironmentLife::Exited;
                 entry.lifetime = None;
@@ -1009,7 +1058,10 @@ impl<E: Clone> EnvironmentMap<E> {
     }
 
     /// **Whether `profile` may be removed now** (BMI §4; the rule both platforms
-    /// keep): never while a pane uses it or its browser runs.
+    /// keep): never while a pane uses it, a browser of it runs — on its current
+    /// environment or on one invalidated before that browser exited — or a
+    /// controller asked for on it may still start one (Codex second review of the
+    /// branch, item 7).
     ///
     /// # Errors
     ///
@@ -1022,7 +1074,11 @@ impl<E: Clone> EnvironmentMap<E> {
             None => Ok(()),
             Some(entry) if entry.panes > 0 => Err(RemovalRefusal::InUse { panes: entry.panes }),
             Some(entry) if entry.life == EnvironmentLife::Exited => Ok(()),
-            Some(entry) if !profile.is_blank() && !entry.browser_running => Ok(()),
+            Some(entry)
+                if !profile.is_blank() && entry.running.is_empty() && entry.controllers == 0 =>
+            {
+                Ok(())
+            }
             Some(_) => Err(RemovalRefusal::BrowserRunning),
         }
     }
@@ -1044,6 +1100,173 @@ impl<E: Clone> EnvironmentMap<E> {
             self.retire(&profile, &entry);
         }
         self.released += 1;
+    }
+
+    /// **The folders of every entry but `profile`'s** — what a new Blank's keeper
+    /// resolves through the file system before it reserves anything, so a Blank
+    /// root reached through a junction inside one of them is refused (Codex second
+    /// review of the branch, item 4). Read on the window thread, resolved off it.
+    #[must_use]
+    pub fn folders_beside(&self, profile: &BrowserProfile) -> Vec<PathBuf> {
+        self.entries
+            .iter()
+            .filter(|(other, _)| *other != profile)
+            .map(|(_, entry)| entry.request.folder().to_path_buf())
+            .collect()
+    }
+}
+
+// ── The owner's exit watches ────────────────────────────────────────────────
+
+/// **One exit watch the owner put on an environment**: the profile and entry it
+/// reports for, the lifetime of the environment it is on, whether that
+/// environment is still the profile's current one, and the platform's watch.
+#[derive(Debug)]
+pub struct HeldWatch<W> {
+    /// The profile it reports for.
+    pub profile: BrowserProfile,
+    /// The map entry it reports for.
+    pub entry: u64,
+    /// The lifetime of the environment it is on.
+    pub lifetime: u64,
+    /// The environment was invalidated: the watch stays only until its browser's
+    /// exit is heard, or no browser can run on it.
+    pub retiring: bool,
+    /// The platform's own (on Windows: the environment and the subscription's
+    /// token).
+    pub watch: W,
+}
+
+/// **The owner's exit watches** (Codex review of the branch, item 7; second
+/// review, item 7): one current watch per profile, on its current environment,
+/// and the **retiring** ones — on environments invalidated while their browser
+/// may still run — each kept until that browser's own `BrowserProcessExited` is
+/// heard, or until the map says no browser can run on it any more. A watch taken
+/// off at the invalidation would never hear the exit of the browser that still
+/// runs, and the profile would stay "running" — never removable — for good.
+///
+/// Each watch is named by a number of its own, minted before its subscription is
+/// made and carried by it, so an exit is told to the lifetime it was heard on and
+/// never clears a later environment's browser.
+#[derive(Debug)]
+pub struct ExitWatches<W> {
+    next: u64,
+    held: BTreeMap<u64, HeldWatch<W>>,
+}
+
+impl<W> Default for ExitWatches<W> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<W> ExitWatches<W> {
+    /// None held.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            next: 1,
+            held: BTreeMap::new(),
+        }
+    }
+
+    /// The number of the next watch, for its subscription to carry.
+    pub fn mint(&mut self) -> u64 {
+        let id = self.next;
+        self.next += 1;
+        id
+    }
+
+    /// **Hold watch `id`**, on `profile`'s environment of `lifetime` (entry
+    /// `entry`), as the profile's current one; a current one it replaces retires.
+    pub fn adopt(
+        &mut self,
+        id: u64,
+        profile: &BrowserProfile,
+        entry: u64,
+        lifetime: u64,
+        watch: W,
+    ) {
+        for held in self.held.values_mut() {
+            if held.profile == *profile {
+                held.retiring = true;
+            }
+        }
+        self.held.insert(
+            id,
+            HeldWatch {
+                profile: profile.clone(),
+                entry,
+                lifetime,
+                retiring: false,
+                watch,
+            },
+        );
+    }
+
+    /// **`profile`'s environment of entry `entry` was invalidated**: its current
+    /// watch retires — kept, not taken off.
+    pub fn retire(&mut self, profile: &BrowserProfile, entry: u64) {
+        for held in self.held.values_mut() {
+            if held.profile == *profile && held.entry == entry {
+                held.retiring = true;
+            }
+        }
+    }
+
+    /// **Watch `id` heard its browser exit**: answers the profile, the entry and
+    /// the lifetime it reports for, and — for a retiring watch, whose work is done
+    /// — the watch itself, to be taken off. A current watch stays: Folio's own or
+    /// a named profile's environment may start a browser again.
+    pub fn heard(&mut self, id: u64) -> Option<(BrowserProfile, u64, u64, Option<W>)> {
+        let held = self.held.get(&id)?;
+        let told = (held.profile.clone(), held.entry, held.lifetime);
+        let done = held.retiring.then(|| self.held.remove(&id)).flatten();
+        Some((told.0, told.1, told.2, done.map(|held| held.watch)))
+    }
+
+    /// **The retiring watches no browser can be heard on any more** — `browser_may_run`
+    /// answers, for a profile, entry and lifetime, whether a browser may still run
+    /// there — taken out, to be taken off.
+    pub fn settle(
+        &mut self,
+        mut browser_may_run: impl FnMut(&BrowserProfile, u64, u64) -> bool,
+    ) -> Vec<W> {
+        let done: Vec<u64> = self
+            .held
+            .iter()
+            .filter(|(_, held)| {
+                held.retiring && !browser_may_run(&held.profile, held.entry, held.lifetime)
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        done.into_iter()
+            .filter_map(|id| self.held.remove(&id))
+            .map(|held| held.watch)
+            .collect()
+    }
+
+    /// **Every watch of `profile`'s entry `entry`**, current and retiring, taken
+    /// out: the entry is done with.
+    pub fn take_entry(&mut self, profile: &BrowserProfile, entry: u64) -> Vec<W> {
+        let ids: Vec<u64> = self
+            .held
+            .iter()
+            .filter(|(_, held)| held.profile == *profile && held.entry == entry)
+            .map(|(id, _)| *id)
+            .collect();
+        ids.into_iter()
+            .filter_map(|id| self.held.remove(&id))
+            .map(|held| held.watch)
+            .collect()
+    }
+
+    /// Every watch, taken out: everything is let go of.
+    pub fn take_all(&mut self) -> Vec<W> {
+        std::mem::take(&mut self.held)
+            .into_values()
+            .map(|held| held.watch)
+            .collect()
     }
 }
 

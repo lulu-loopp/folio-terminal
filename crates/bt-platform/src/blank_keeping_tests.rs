@@ -1,6 +1,7 @@
 //! The keeper's rule with stand-ins for every effect and a clock of its own (0.5.0
-//! ticket 6; the Codex review of the branch, 2026-12-04, items 2, 4, 5, 6, 8, 9):
-//! each order of events is a list of commands, and what the keeper did is a log.
+//! ticket 6; the Codex review of the branch, 2026-12-04, items 2, 4, 5, 6, 8, 9;
+//! its second review, item 5): each order of events is a list of commands, and
+//! what the keeper and its ender did is a log.
 
 use super::*;
 use std::path::PathBuf;
@@ -22,7 +23,8 @@ enum Did {
     RemovedRecord,
     /// Waited for this browser's exit until this deadline (since the start).
     WaitedFor(u32, Duration),
-    Terminated(u32),
+    /// Ended this browser, at this time on the clock (since the start).
+    Terminated(u32, Duration),
 }
 
 /// The stand-ins' shared clock and log.
@@ -88,7 +90,8 @@ impl KeptProcess for Browser {
         }
     }
     fn terminate(&self) -> Result<(), String> {
-        did(&self.world, Did::Terminated(self.pid));
+        let now = self.world.lock().expect("the clock").at;
+        did(&self.world, Did::Terminated(self.pid, now));
         Ok(())
     }
 }
@@ -97,12 +100,13 @@ impl KeptProcess for Browser {
 struct Effects {
     world: Shared,
     rewrite_takes: Duration,
+    /// The rewrite does not return until this is let go of.
+    rewrite_waits: Option<Receiver<()>>,
     send_takes: Duration,
     reserve_fails: Option<String>,
 }
 
 impl KeeperEffects for Effects {
-    type Browser = Browser;
     fn now(&self) -> Instant {
         let world = self.world.lock().expect("the clock");
         world.start + world.at
@@ -110,9 +114,9 @@ impl KeeperEffects for Effects {
     fn next(
         &mut self,
         _: &WorkerCtx,
-        inbox: &Receiver<KeeperCommand<Browser>>,
+        inbox: &Receiver<KeeperCommand>,
         deadline: Option<Instant>,
-    ) -> KeeperNext<Browser> {
+    ) -> KeeperNext {
         match (inbox.try_recv(), deadline) {
             (Ok(command), _) => KeeperNext::Command(command),
             (Err(_), Some(deadline)) => {
@@ -124,7 +128,13 @@ impl KeeperEffects for Effects {
             (Err(_), None) => KeeperNext::NobodyLeft,
         }
     }
-    fn reserve(&mut self, _: &WorkerCtx, _: &Path, _: &BlankRecord) -> Result<(), String> {
+    fn reserve(
+        &mut self,
+        _: &WorkerCtx,
+        _: &Path,
+        _: &BlankRecord,
+        _: &[PathBuf],
+    ) -> Result<(), String> {
         did(&self.world, Did::Reserved);
         self.reserve_fails.clone().map_or(Ok(()), Err)
     }
@@ -134,6 +144,9 @@ impl KeeperEffects for Effects {
         _: &Path,
         record: &BlankRecord,
     ) -> Result<(), String> {
+        if let Some(gate) = &self.rewrite_waits {
+            let _ = gate.recv();
+        }
         pass(&self.world, self.rewrite_takes);
         did(&self.world, Did::Rewrote(record.browser));
         Ok(())
@@ -199,6 +212,7 @@ fn job(endpoint: bool) -> KeeperJob {
         },
         record_path: blank_record_path(&root(), "b1"),
         endpoint,
+        beside: Vec::new(),
     }
 }
 
@@ -206,9 +220,15 @@ fn effects(world: &Shared) -> Effects {
     Effects {
         world: Arc::clone(world),
         rewrite_takes: Duration::ZERO,
+        rewrite_waits: None,
         send_takes: Duration::ZERO,
         reserve_fails: None,
     }
+}
+
+/// Who the ender holds, as the keeper is told.
+const fn who(pid: u32) -> ProcessIdentity {
+    ProcessIdentity { pid, created: 100 }
 }
 
 fn browser(world: &Shared, pid: u32, exits_at: Option<Duration>) -> Browser {
@@ -225,7 +245,7 @@ fn kept(
     world: &Shared,
     job: KeeperJob,
     effects: Effects,
-    commands: Vec<KeeperCommand<Browser>>,
+    commands: Vec<KeeperCommand>,
 ) -> (Vec<KeeperReport>, Vec<Did>, usize) {
     let (reports_to, reports) = mpsc::channel();
     let (commands_to, inbox) = mpsc::channel();
@@ -251,90 +271,162 @@ fn kept(
 
 const OPEN_ANSWER: &str = r#"{"id":1,"result":{}}"#;
 
-/// RED (plant 9) — Codex review of the branch, item 5: **the close has one
-/// deadline, fixed when the close was asked for.** Work queued ahead of it (here a
-/// record rewrite of 3 s) and a `Browser.close` send that stalls (here 10 s) fall
-/// inside it: the kept handle ends the browser at the deadline the window thread
-/// set, not one counted from after them.
+/// RED (plants 9 and 14) — Codex second review of the branch, item 5:
+/// **the browser is ended at the close's deadline whatever the keeper is doing.**
+/// The keeper is held inside its record's rewrite (a stalled disk: it does not
+/// return until the test lets it, and then it has taken 10 s more of the clock),
+/// with the close queued behind it; the ender, told by the window thread straight,
+/// waits for the exit until the deadline and ends the browser there — at 1.5 s
+/// on the shared clock, while the keeper has not yet even read the close.
 #[test]
-fn the_close_has_one_deadline_from_when_it_was_asked() {
+fn the_browser_is_ended_at_its_deadline_whatever_the_keeper_is_doing() {
     let world = world();
     let deadline = at(&world, BROWSER_CLOSE_BOUND);
+    let (release, gate) = mpsc::channel::<()>();
     let mut effects = effects(&world);
-    effects.rewrite_takes = Duration::from_secs(3);
-    effects.send_takes = Duration::from_secs(10);
-    let (reports, log, _) = kept(
-        &world,
-        job(true),
-        effects,
-        vec![
-            KeeperCommand::Identify {
-                browser: browser(&world, 7, None),
-            },
-            KeeperCommand::Opened(Ok(9222)),
-            KeeperCommand::Message(OPEN_ANSWER.to_owned()),
-            KeeperCommand::Close { deadline },
-        ],
+    effects.rewrite_takes = Duration::from_secs(10);
+    effects.rewrite_waits = Some(gate);
+    let (keeper_reports_to, keeper_reports) = mpsc::channel();
+    let (commands_to, inbox) = mpsc::channel();
+    for command in [
+        KeeperCommand::Identify { browser: who(7) },
+        KeeperCommand::Close { deadline },
+        KeeperCommand::Abandon,
+    ] {
+        commands_to.send(command).expect("the inbox is open");
+    }
+    let job = job(true);
+    let keeper = crate::spawn_at_priority(
+        "blank-keeping-test",
+        crate::ThreadPriority::BelowNormal,
+        move |worker| {
+            let _effects =
+                Keeper::new(job, effects, keeper_reports_to, Arc::new(|| {})).run(worker, &inbox);
+        },
+    )
+    .expect("the door starts a thread");
+    let (ender_reports_to, ender_reports) = mpsc::channel();
+    let (ender_to, ender_inbox) = mpsc::channel();
+    ender_to
+        .send(EnderCommand::Keep(browser(&world, 7, None)))
+        .expect("the ender's inbox is open");
+    ender_to
+        .send(EnderCommand::Close { deadline })
+        .expect("the ender's inbox is open");
+    let ender = crate::spawn_at_priority(
+        "blank-ender-test",
+        crate::ThreadPriority::BelowNormal,
+        move |worker| end_by_deadline(worker, &ender_inbox, &ender_reports_to, &|| {}),
+    )
+    .expect("the door starts a thread");
+    // Nothing more for the ender: with both told it ends the browser; told less, it
+    // lets go with nothing done and its report channel closes. Either way this
+    // receive answers, and the keeper is still held inside its rewrite.
+    drop(ender_to);
+    let ended = ender_reports
+        .recv()
+        .expect("the ender ended the browser while the keeper was still held");
+    let log = world.lock().expect("the log").log.clone();
+    assert_eq!(ended, KeeperReport::BrowserEnded { terminated: true });
+    assert!(
+        log.contains(&Did::Terminated(7, BROWSER_CLOSE_BOUND)),
+        "ended at the deadline on the shared clock, not after the keeper's work: {log:?}"
     );
-    let sent_close = log
-        .iter()
-        .position(|what| *what == Did::Sent("Browser.close".to_owned()))
-        .expect("Browser.close was handed to the writer");
-    let waited = log
-        .iter()
-        .position(|what| matches!(what, Did::WaitedFor(7, _)))
-        .expect("the exit was waited for");
-    assert!(sent_close < waited);
-    assert_eq!(
-        log[waited],
-        Did::WaitedFor(7, BROWSER_CLOSE_BOUND),
-        "the deadline is the one asked for, not one counted from after the queued work and the send"
+    assert!(
+        !log.iter().any(|what| matches!(what, Did::Rewrote(_))),
+        "the keeper is still inside its rewrite: {log:?}"
     );
-    assert_eq!(log[waited + 1], Did::Terminated(7));
-    assert!(reports.contains(&KeeperReport::BrowserEnded { terminated: true }));
+    drop(release);
+    keeper.join().expect("the keeper did not panic");
+    ender.join().expect("the ender did not panic");
+    assert!(
+        !keeper_reports
+            .try_iter()
+            .any(|report| matches!(report, KeeperReport::BrowserEnded { .. })),
+        "the keeper ends nothing itself"
+    );
+}
+
+/// Run an ender over `commands`, then let it go; answer its reports and the log.
+fn ended(world: &Shared, commands: Vec<EnderCommand<Browser>>) -> (Vec<KeeperReport>, Vec<Did>) {
+    let (reports_to, reports) = mpsc::channel();
+    let (commands_to, inbox) = mpsc::channel();
+    for command in commands {
+        commands_to.send(command).expect("the inbox is open");
+    }
+    drop(commands_to);
+    crate::spawn_at_priority(
+        "blank-ender-test",
+        crate::ThreadPriority::BelowNormal,
+        move |worker| end_by_deadline(worker, &inbox, &reports_to, &|| {}),
+    )
+    .expect("the door starts a thread")
+    .join()
+    .expect("the ender did not panic");
+    let log = world.lock().expect("the log").log.clone();
+    (reports.try_iter().collect(), log)
 }
 
 /// Codex review of the branch, item 2: **the browser is ended through the handle
 /// the window thread kept**, and one that starts after its pane closed — kept when
-/// its controller arrives — is ended by the close's own deadline.
+/// its controller arrives — is ended by the close's own deadline; one that exits
+/// in time is not ended; one no close was asked for is never ended.
 #[test]
 fn a_browser_kept_after_its_close_is_ended_by_the_closes_deadline() {
     let world = world();
     let deadline = at(&world, BROWSER_CLOSE_BOUND);
-    let (reports, log, _) = kept(
+    let (reports, log) = ended(
+        &world,
+        vec![
+            EnderCommand::Close { deadline },
+            EnderCommand::Keep(browser(&world, 9, None)),
+        ],
+    );
+    assert!(log.contains(&Did::WaitedFor(9, BROWSER_CLOSE_BOUND)));
+    assert!(log.contains(&Did::Terminated(9, BROWSER_CLOSE_BOUND)));
+    assert_eq!(
+        reports,
+        vec![KeeperReport::BrowserEnded { terminated: true }]
+    );
+
+    let world = self::world();
+    let deadline = at(&world, BROWSER_CLOSE_BOUND);
+    let (reports, log) = ended(
+        &world,
+        vec![
+            EnderCommand::Keep(browser(&world, 3, Some(Duration::from_millis(200)))),
+            EnderCommand::Close { deadline },
+        ],
+    );
+    assert!(!log.iter().any(|what| matches!(what, Did::Terminated(3, _))));
+    assert_eq!(
+        reports,
+        vec![KeeperReport::BrowserEnded { terminated: false }]
+    );
+
+    let world = self::world();
+    let (reports, log) = ended(&world, vec![EnderCommand::Keep(browser(&world, 4, None))]);
+    assert!(
+        log.is_empty() && reports.is_empty(),
+        "no close, no end: {log:?}"
+    );
+
+    // The keeper, told of a browser after its close, opens no endpoint for it.
+    let world = self::world();
+    let deadline = at(&world, BROWSER_CLOSE_BOUND);
+    let (_, log, _) = kept(
         &world,
         job(true),
         effects(&world),
         vec![
             KeeperCommand::Close { deadline },
-            KeeperCommand::Identify {
-                browser: browser(&world, 9, None),
-            },
+            KeeperCommand::Identify { browser: who(9) },
         ],
     );
     assert!(
         !log.contains(&Did::StartedOpening),
         "no endpoint for a closing pane"
     );
-    assert!(log.contains(&Did::WaitedFor(9, BROWSER_CLOSE_BOUND)));
-    assert!(log.contains(&Did::Terminated(9)));
-    assert!(reports.contains(&KeeperReport::BrowserEnded { terminated: true }));
-    // One that exits in time is not ended.
-    let world = self::world();
-    let deadline = at(&world, BROWSER_CLOSE_BOUND);
-    let (reports, log, _) = kept(
-        &world,
-        job(false),
-        effects(&world),
-        vec![
-            KeeperCommand::Identify {
-                browser: browser(&world, 3, Some(Duration::from_millis(200))),
-            },
-            KeeperCommand::Close { deadline },
-        ],
-    );
-    assert!(!log.contains(&Did::Terminated(3)));
-    assert!(reports.contains(&KeeperReport::BrowserEnded { terminated: false }));
 }
 
 /// RED (plant 7) — Codex review of the branch, item 4: **a record whose folder is
@@ -409,9 +501,7 @@ fn no_port_is_read_before_the_browser_is_kept() {
         job(true),
         effects(&world),
         vec![
-            KeeperCommand::Identify {
-                browser: browser(&world, 5, None),
-            },
+            KeeperCommand::Identify { browser: who(5) },
             KeeperCommand::Abandon,
         ],
     );
@@ -436,9 +526,7 @@ fn the_endpoint_is_ready_only_once_the_rule_is_answered() {
         job(true),
         effects(&world),
         vec![
-            KeeperCommand::Identify {
-                browser: browser(&world, 5, None),
-            },
+            KeeperCommand::Identify { browser: who(5) },
             KeeperCommand::Opened(Ok(9333)),
             KeeperCommand::Message(OPEN_ANSWER.to_owned()),
             KeeperCommand::Abandon,
@@ -458,9 +546,7 @@ fn the_endpoint_is_ready_only_once_the_rule_is_answered() {
         job(true),
         effects(&world),
         vec![
-            KeeperCommand::Identify {
-                browser: browser(&world, 5, None),
-            },
+            KeeperCommand::Identify { browser: who(5) },
             KeeperCommand::Opened(Ok(9333)),
         ],
     );
@@ -488,9 +574,7 @@ fn the_window_thread_letting_go_ends_the_keeper_and_deletes_nothing() {
         job(true),
         effects(&world),
         vec![
-            KeeperCommand::Identify {
-                browser: browser(&world, 5, None),
-            },
+            KeeperCommand::Identify { browser: who(5) },
             KeeperCommand::Abandon,
             KeeperCommand::Exited,
         ],
@@ -514,9 +598,7 @@ fn an_exit_during_the_opening_cleans_once_and_ends_the_keeper() {
         job(true),
         effects(&world),
         vec![
-            KeeperCommand::Identify {
-                browser: browser(&world, 5, None),
-            },
+            KeeperCommand::Identify { browser: who(5) },
             KeeperCommand::Exited,
             KeeperCommand::Opened(Ok(9222)),
         ],
@@ -557,7 +639,7 @@ fn a_close_with_no_browser_is_cleaned_on_the_exit_it_is_told() {
     );
     assert!(
         !log.iter()
-            .any(|what| matches!(what, Did::Terminated(_) | Did::WaitedFor(..)))
+            .any(|what| matches!(what, Did::Terminated(..) | Did::WaitedFor(..)))
     );
     assert_eq!(reports.last(), Some(&KeeperReport::Cleaned));
 }
@@ -576,9 +658,7 @@ fn every_download_outcome_is_reported() {
         job(true),
         effects(&world),
         vec![
-            KeeperCommand::Identify {
-                browser: browser(&world, 5, None),
-            },
+            KeeperCommand::Identify { browser: who(5) },
             KeeperCommand::Opened(Ok(9333)),
             KeeperCommand::Message(OPEN_ANSWER.to_owned()),
             KeeperCommand::Message(
@@ -620,9 +700,7 @@ fn a_lost_connection_is_reported_by_what_it_cost() {
         job(true),
         effects(&world),
         vec![
-            KeeperCommand::Identify {
-                browser: browser(&world, 5, None),
-            },
+            KeeperCommand::Identify { browser: who(5) },
             KeeperCommand::Opened(Ok(9333)),
             KeeperCommand::Message(OPEN_ANSWER.to_owned()),
             KeeperCommand::ConnectionLost("reset".to_owned()),
@@ -636,9 +714,7 @@ fn a_lost_connection_is_reported_by_what_it_cost() {
         job(true),
         effects(&world),
         vec![
-            KeeperCommand::Identify {
-                browser: browser(&world, 5, None),
-            },
+            KeeperCommand::Identify { browser: who(5) },
             KeeperCommand::Opened(Ok(9333)),
             KeeperCommand::ConnectionLost("reset".to_owned()),
             KeeperCommand::Abandon,
@@ -649,5 +725,39 @@ fn a_lost_connection_is_reported_by_what_it_cost() {
         !reports
             .iter()
             .any(|report| matches!(report, KeeperReport::ConnectionLost(_)))
+    );
+}
+
+/// The keeper's own part of the close: **`Browser.close` handed to its writer**,
+/// and nothing ended by the keeper itself — the end is the ender's.
+#[test]
+fn the_keepers_close_sends_browser_close_and_ends_nothing() {
+    let world = world();
+    let deadline = at(&world, BROWSER_CLOSE_BOUND);
+    let (reports, log, _) = kept(
+        &world,
+        job(true),
+        effects(&world),
+        vec![
+            KeeperCommand::Identify { browser: who(7) },
+            KeeperCommand::Opened(Ok(9222)),
+            KeeperCommand::Message(OPEN_ANSWER.to_owned()),
+            KeeperCommand::Close { deadline },
+            KeeperCommand::Abandon,
+        ],
+    );
+    assert!(
+        log.contains(&Did::Sent("Browser.close".to_owned())),
+        "{log:?}"
+    );
+    assert!(
+        !log.iter()
+            .any(|what| matches!(what, Did::Terminated(..) | Did::WaitedFor(..))),
+        "{log:?}"
+    );
+    assert!(
+        !reports
+            .iter()
+            .any(|report| matches!(report, KeeperReport::BrowserEnded { .. }))
     );
 }

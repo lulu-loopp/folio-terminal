@@ -13,22 +13,25 @@
 //! The keeper's steps (BMI §3, *The close, step by step*):
 //!
 //! 1. the record is checked to name the folder it is given under the Blank root,
-//!    written, and the folder **reserved fresh** (created where nothing was) —
-//!    all before the environment is asked for; nothing else is ever deleted;
+//!    the folder **reserved fresh** (created where nothing was) and only then the
+//!    record written **where none was** — all before the environment is asked
+//!    for; nothing else is ever deleted, and no record ever names a folder Folio
+//!    did not just make (Codex second review of the branch, item 4);
 //! 2. the browser arrives **as a kept handle**, opened by the window thread in
 //!    the controller's own completion — the earliest moment the engine names it —
-//!    never as a number for the keeper to open later; the record is rewritten
-//!    with its identity;
+//!    never as a number for anyone to open later: the handle goes to the
+//!    **ender** ([`end_by_deadline`]), its identity to the keeper, which rewrites
+//!    the record with it;
 //! 3. with an endpoint: the port is read and checked off this thread (the
 //!    opener), Folio's own connection opened, and the endpoint reported only once
 //!    the download rule is answered; downloads are then cancelled in every
 //!    browser context, and one no context cancels is reported, on which the
 //!    window thread closes the browser;
-//! 4. the close has **one deadline**, fixed when the close was asked for: queued
-//!    work, the opening and the `Browser.close` send all fall inside it, because
-//!    nothing on the keeper's thread waits on the connection — sends go to a
-//!    writer of their own — and past the deadline the kept handle ends the
-//!    browser;
+//! 4. the close has **one deadline**, fixed when the close was asked for, and it
+//!    is kept by the ender — a thread of its own that holds the handle and does
+//!    nothing else — so no work queued on the keeper (a record's rewrite, a
+//!    download's deletion) can make the end late (second review, item 5); the
+//!    keeper's part is the `Browser.close` it hands its writer;
 //! 5. once the window thread has seen `BrowserProcessExited` — or established
 //!    that no browser can start — the connection goes, the folder is deleted
 //!    (retried) and the record removed last; that, or the window thread letting
@@ -74,14 +77,16 @@ pub trait KeptProcess: Send {
 /// **What the window thread, the opener, the reader and the writer tell a
 /// keeper.**
 #[derive(Debug)]
-pub enum KeeperCommand<B> {
-    /// The first controller exists, and this is its browser, kept: the handle was
-    /// opened in the controller's completion, by the engine's own word.
+pub enum KeeperCommand {
+    /// The first controller exists, and this is its browser: the handle was opened
+    /// in the controller's completion, by the engine's own word, and went to the
+    /// ender; this is who it holds.
     Identify {
-        /// The kept browser.
-        browser: B,
+        /// The kept browser's identity.
+        browser: ProcessIdentity,
     },
-    /// The environment's close has started: end the whole browser by `deadline`.
+    /// The environment's close has started: `Browser.close` goes out, and the
+    /// ender ends the whole browser by `deadline`.
     Close {
         /// When the kept handle ends it, if it has not exited.
         deadline: Instant,
@@ -150,13 +155,16 @@ pub struct KeeperJob {
     pub record_path: PathBuf,
     /// Whether this browser has a debugging endpoint.
     pub endpoint: bool,
+    /// Every other profile's folder when this one was admitted, which the folder
+    /// must not lie in or around once both are resolved through the file system.
+    pub beside: Vec<PathBuf>,
 }
 
 /// **What a keeper's wait for its next command came to.**
 #[derive(Debug)]
-pub enum KeeperNext<B> {
+pub enum KeeperNext {
     /// A command.
-    Command(KeeperCommand<B>),
+    Command(KeeperCommand),
     /// The deadline passed with none.
     TimedOut,
     /// Every sender is gone: nobody can tell the keeper anything any more.
@@ -166,29 +174,35 @@ pub enum KeeperNext<B> {
 /// **What a platform does for a keeper** — every effect that touches the disk, a
 /// thread, a socket or the clock.
 pub trait KeeperEffects {
-    /// The kept browser's type.
-    type Browser: KeptProcess;
     /// Now.
     fn now(&self) -> Instant;
     /// The next command, waiting at most until `deadline` when there is one.
     fn next(
         &mut self,
         worker: &WorkerCtx,
-        inbox: &Receiver<KeeperCommand<Self::Browser>>,
+        inbox: &Receiver<KeeperCommand>,
         deadline: Option<Instant>,
-    ) -> KeeperNext<Self::Browser>;
-    /// Write the record, then create its folder **where nothing was**. A folder
-    /// that already exists is not this pane's: the record is removed and nothing
-    /// else touched.
+    ) -> KeeperNext;
+    /// **Reserve the record's folder, then write the record** (Codex second review
+    /// of the branch, item 4), in that order so a crash between the two leaves a
+    /// folder no record names — never a record naming a folder that was there
+    /// before: the folder is created **where nothing was** (one that exists, under
+    /// any name, is not this pane's: refused, nothing written), its path first
+    /// resolved through the file system and refused when it lies in, or around, one
+    /// of `beside` (another profile's folder, resolved the same way: a junction or
+    /// a short name is seen through); then the record is created **where none
+    /// was** — an existing one, another owner's evidence, is never replaced, and
+    /// the empty folder just made is removed again.
     ///
     /// # Errors
     ///
-    /// Why the record or the folder could not be.
+    /// Why the folder or the record could not be.
     fn reserve(
         &mut self,
         worker: &WorkerCtx,
         path: &Path,
         record: &BlankRecord,
+        beside: &[PathBuf],
     ) -> Result<(), String>;
     /// Rewrite the record (now naming its browser).
     ///
@@ -271,13 +285,12 @@ pub struct Keeper<E: KeeperEffects> {
     effects: E,
     reports: Sender<KeeperReport>,
     wake: Arc<dyn Fn() + Send + Sync>,
-    browser: Option<E::Browser>,
+    /// Who the ender holds, once told.
+    browser: Option<ProcessIdentity>,
     connection: Connection,
     session: CdpSession,
     /// The close's deadline, once asked for.
     close_by: Option<Instant>,
-    /// The close's end — exit, termination or its failure — was reported.
-    ended: bool,
 }
 
 impl<E: KeeperEffects> Keeper<E> {
@@ -297,7 +310,6 @@ impl<E: KeeperEffects> Keeper<E> {
             connection: Connection::None,
             session: CdpSession::new(),
             close_by: None,
-            ended: false,
         }
     }
 
@@ -309,7 +321,7 @@ impl<E: KeeperEffects> Keeper<E> {
     /// **The keeper's door**: the record and the folder first, then every command
     /// until the browser's folder is gone or the window thread lets go. Answers its
     /// effects, for a caller that looks at what they did.
-    pub fn run(mut self, worker: &WorkerCtx, inbox: &Receiver<KeeperCommand<E::Browser>>) -> E {
+    pub fn run(mut self, worker: &WorkerCtx, inbox: &Receiver<KeeperCommand>) -> E {
         if let Err(why) = self.reserve(worker) {
             self.report(KeeperReport::RecordRefused(why));
             return self.effects;
@@ -342,7 +354,7 @@ impl<E: KeeperEffects> Keeper<E> {
     }
 
     /// The record names its own folder under the Blank root (Codex review of the
-    /// branch, item 4), then it is written and the folder reserved.
+    /// branch, item 4), then the folder is reserved and the record written.
     fn reserve(&mut self, worker: &WorkerCtx) -> Result<(), String> {
         let record = &self.job.record;
         let root = self
@@ -361,10 +373,11 @@ impl<E: KeeperEffects> Keeper<E> {
         }
         let path = self.job.record_path.clone();
         let record = record.clone();
-        self.effects.reserve(worker, &path, &record)
+        let beside = self.job.beside.clone();
+        self.effects.reserve(worker, &path, &record, &beside)
     }
 
-    fn on(&mut self, worker: &WorkerCtx, command: KeeperCommand<E::Browser>) -> Keeping {
+    fn on(&mut self, worker: &WorkerCtx, command: KeeperCommand) -> Keeping {
         match command {
             KeeperCommand::Identify { browser } => self.identify(worker, browser),
             KeeperCommand::Opened(result) => self.opened(worker, result),
@@ -383,14 +396,14 @@ impl<E: KeeperEffects> Keeper<E> {
         Keeping::On
     }
 
-    /// **The browser, kept by the window thread** — kept here even when the pane
-    /// has already closed, so the close can still end it.
-    fn identify(&mut self, worker: &WorkerCtx, browser: E::Browser) {
+    /// **The browser the ender holds**, named here even when the pane has already
+    /// closed: the record is rewritten with it, and — with no close asked for —
+    /// its endpoint opened.
+    fn identify(&mut self, worker: &WorkerCtx, identity: ProcessIdentity) {
         if self.browser.is_some() {
             return;
         }
-        let identity = browser.identity();
-        self.browser = Some(browser);
+        self.browser = Some(identity);
         let mut record = self.job.record.clone();
         record.browser = Some(identity);
         let path = self.job.record_path.clone();
@@ -404,7 +417,6 @@ impl<E: KeeperEffects> Keeper<E> {
             ))),
         }
         if self.close_by.is_some() {
-            self.finish_close(worker);
             return;
         }
         if self.job.endpoint {
@@ -456,10 +468,9 @@ impl<E: KeeperEffects> Keeper<E> {
                 CdpAction::Send(message) => self.effects.send(message),
                 CdpAction::Opened => {
                     if let (Connection::Answering { port, .. }, Some(browser)) =
-                        (self.connection, &self.browser)
+                        (self.connection, self.browser)
                     {
                         self.connection = Connection::Open;
-                        let browser = browser.identity();
                         self.report(KeeperReport::EndpointReady { browser, port });
                     }
                 }
@@ -495,9 +506,9 @@ impl<E: KeeperEffects> Keeper<E> {
         }
     }
 
-    /// **End the whole browser by `deadline`**: `Browser.close` handed to the
-    /// writer, the opening let go, then the kept handle once the deadline passes.
-    /// A browser not kept yet is ended when it arrives. Idempotent.
+    /// **The close, on the keeper's side**: `Browser.close` handed to the writer
+    /// and the opening let go. The deadline is the ender's, which ends the browser
+    /// through the kept handle whatever this thread is doing. Idempotent.
     fn close(&mut self, worker: &WorkerCtx, deadline: Instant) {
         if self.close_by.is_some() {
             return;
@@ -514,28 +525,6 @@ impl<E: KeeperEffects> Keeper<E> {
             }
             Connection::None => {}
         }
-        if self.browser.is_some() {
-            self.finish_close(worker);
-        }
-    }
-
-    fn finish_close(&mut self, worker: &WorkerCtx) {
-        let (Some(browser), Some(deadline)) = (&self.browser, self.close_by) else {
-            return;
-        };
-        if self.ended {
-            return;
-        }
-        self.ended = true;
-        let report = if browser.exited_by(worker, deadline) {
-            KeeperReport::BrowserEnded { terminated: false }
-        } else {
-            match browser.terminate() {
-                Ok(()) => KeeperReport::BrowserEnded { terminated: true },
-                Err(why) => KeeperReport::BrowserLeftRunning(why),
-            }
-        };
-        self.report(report);
     }
 
     /// **The browser has exited**: the connection goes, then the folder the keeper
@@ -567,6 +556,66 @@ impl<E: KeeperEffects> Keeper<E> {
             Err(why) => self.report(KeeperReport::CleanupLeft(why)),
         }
     }
+}
+
+/// **What the ender is told** — by the window thread, straight: never through the
+/// keeper's inbox, so nothing queued there stands before it.
+#[derive(Debug)]
+pub enum EnderCommand<B> {
+    /// The browser, kept: the handle opened in its first controller's completion.
+    Keep(B),
+    /// The close has started: the browser ends by `deadline`.
+    Close {
+        /// When the kept handle ends it, if it has not exited.
+        deadline: Instant,
+    },
+}
+
+/// **The ender: the one holder of the kept handle, and the keeper of the close's
+/// deadline** (Codex second review of the branch, item 5). A thread of its own,
+/// doing nothing else: once it has both the browser and the deadline — in either
+/// order — it waits for the exit until the deadline and no longer, then ends the
+/// browser through the handle. No rewrite of the record, no deletion of a
+/// download, no stalled send on the keeper's thread can make that late. It reports
+/// the close's end once ([`KeeperReport::BrowserEnded`],
+/// [`KeeperReport::BrowserLeftRunning`]), each report followed by `wake`.
+///
+/// Nobody left to tell it anything before both have come — the window thread let
+/// go, or the browser's exit cleaned the entry — ends it with nothing done: a
+/// browser no close was asked for is not ended.
+pub fn end_by_deadline<B: KeptProcess>(
+    worker: &WorkerCtx,
+    inbox: &Receiver<EnderCommand<B>>,
+    reports: &Sender<KeeperReport>,
+    wake: &(dyn Fn() + Send + Sync),
+) {
+    let mut browser = None;
+    let mut deadline = None;
+    let (browser, deadline) = loop {
+        match (browser.take(), deadline) {
+            (Some(kept), Some(by)) => break (kept, by),
+            (kept, _) => browser = kept,
+        }
+        match inbox.recv() {
+            Ok(EnderCommand::Keep(kept)) => {
+                browser.get_or_insert(kept);
+            }
+            Ok(EnderCommand::Close { deadline: by }) => {
+                deadline.get_or_insert(by);
+            }
+            Err(_) => return,
+        }
+    };
+    let report = if browser.exited_by(worker, deadline) {
+        KeeperReport::BrowserEnded { terminated: false }
+    } else {
+        match browser.terminate() {
+            Ok(()) => KeeperReport::BrowserEnded { terminated: true },
+            Err(why) => KeeperReport::BrowserLeftRunning(why),
+        }
+    };
+    let _ = reports.send(report);
+    wake();
 }
 
 #[cfg(test)]

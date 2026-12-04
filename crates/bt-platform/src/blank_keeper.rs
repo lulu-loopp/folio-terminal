@@ -46,10 +46,11 @@ use windows::core::{PCWSTR, PWSTR};
 
 use crate::admission::WorkerCtx;
 use crate::{
-    BlankRecord, BlankSweepMachine, BrowserEnd, Keeper, KeeperCommand, KeeperEffects, KeeperJob,
-    KeeperNext, KeeperReport, KeptProcess, PolicyFinding, PolicyFindings, PolicyRoot, PortFile,
-    ProcessIdentity, SweepLiveness, SweepReport, WEBVIEW2_POLICIES, devtools_port_file,
-    is_the_browser, policy_value_names, version_answer_matches,
+    BlankRecord, BlankSweepMachine, BrowserEnd, EnderCommand, FolderKey, Keeper, KeeperCommand,
+    KeeperEffects, KeeperJob, KeeperNext, KeeperReport, KeptProcess, PolicyFinding, PolicyFindings,
+    PolicyRoot, PortFile, ProcessIdentity, SweepLiveness, SweepReport, WEBVIEW2_POLICIES,
+    devtools_port_file, end_by_deadline, is_the_browser, policy_value_names,
+    version_answer_matches,
 };
 
 /// How long a loopback request, the WebSocket's upgrade or one send may take.
@@ -538,19 +539,37 @@ impl KeptProcess for KeptBrowser {
     }
 }
 
-/// **The window thread's side of one keeper**: the commands it sends, and — when
-/// it lets go of the keeper without the browser's exit (an orderly stop, a probe's
-/// teardown) — the explicit [`KeeperCommand::Abandon`] that ends it (Codex review of
-/// the branch, item 8): the keeper's own helpers hold senders into its inbox, so
-/// the inbox closing is never what ends it.
+/// **The window thread's side of one keeper and its ender**: the commands it
+/// sends, and — when it lets go of the keeper without the browser's exit (an
+/// orderly stop, a probe's teardown) — the explicit [`KeeperCommand::Abandon`] that
+/// ends it (Codex review of the branch, item 8): the keeper's own helpers hold
+/// senders into its inbox, so the inbox closing is never what ends it. The ender's
+/// inbox has one sender, this one, so the ender ends when it is let go of.
 pub struct KeeperHandle {
-    commands: Sender<KeeperCommand<KeptBrowser>>,
+    commands: Sender<KeeperCommand>,
+    ender: Sender<EnderCommand<KeptBrowser>>,
 }
 
 impl KeeperHandle {
-    /// Tell the keeper `command`; answers whether it was there to hear it.
-    pub fn tell(&self, command: KeeperCommand<KeptBrowser>) -> bool {
+    /// Tell the keeper `command` — a close also to the ender, straight, so nothing
+    /// queued on the keeper stands before its deadline (Codex second review of the
+    /// branch, item 5); answers whether the keeper was there to hear it.
+    pub fn tell(&self, command: KeeperCommand) -> bool {
+        if let KeeperCommand::Close { deadline } = command {
+            let _ = self.ender.send(EnderCommand::Close { deadline });
+        }
         self.commands.send(command).is_ok()
+    }
+
+    /// **Hand over the kept browser**: the handle to the ender, which alone ends
+    /// it, and its identity to the keeper, which records it. Answers whether the
+    /// keeper was there to hear it.
+    pub fn keep(&self, browser: KeptBrowser) -> bool {
+        let identity = browser.identity();
+        let _ = self.ender.send(EnderCommand::Keep(browser));
+        self.commands
+            .send(KeeperCommand::Identify { browser: identity })
+            .is_ok()
     }
 }
 
@@ -563,17 +582,27 @@ impl Drop for KeeperHandle {
     }
 }
 
-/// **Start a keeper** on a worker of its own. Its reports arrive on `reports`,
-/// each followed by `wake`.
+/// **Start a keeper and its ender**, each on a worker of its own. Their reports
+/// arrive on `reports`, each followed by `wake`.
 ///
 /// # Errors
 ///
-/// The thread door's refusal to start the worker.
+/// The thread door's refusal to start a worker.
 pub fn spawn_keeper(
     job: KeeperJob,
     reports: Sender<KeeperReport>,
     wake: Arc<dyn Fn() + Send + Sync>,
 ) -> Result<KeeperHandle, String> {
+    // The ender first: one that could not start leaves no keeper running, and a
+    // keeper that could not start lets the ender go with its inbox's one sender.
+    let (ender, ender_inbox) = std::sync::mpsc::channel();
+    let (ender_reports, ender_wake) = (reports.clone(), Arc::clone(&wake));
+    crate::spawn_at_priority(
+        "folio-blank-ender",
+        crate::ThreadPriority::BelowNormal,
+        move |worker| end_by_deadline(worker, &ender_inbox, &ender_reports, &*ender_wake),
+    )
+    .map_err(|error| format!("the Blank browser's ender could not start: {error}"))?;
     let (commands, inbox) = std::sync::mpsc::channel();
     let into = commands.clone();
     crate::spawn_at_priority(
@@ -589,7 +618,7 @@ pub fn spawn_keeper(
         },
     )
     .map_err(|error| format!("the Blank browser's keeper could not start: {error}"))?;
-    Ok(KeeperHandle { commands })
+    Ok(KeeperHandle { commands, ender })
 }
 
 /// An endpoint being opened: the opener's stop, and where it leaves the connection
@@ -611,14 +640,12 @@ enum WriterOrder {
 /// writer of Folio's own connection, and the clock.
 struct WindowsKeeper {
     /// A sender into the keeper's own inbox, for the threads it starts.
-    into: Sender<KeeperCommand<KeptBrowser>>,
+    into: Sender<KeeperCommand>,
     opening: Option<Opening>,
     writer: Option<Sender<WriterOrder>>,
 }
 
 impl KeeperEffects for WindowsKeeper {
-    type Browser = KeptBrowser;
-
     fn now(&self) -> Instant {
         Instant::now()
     }
@@ -626,9 +653,9 @@ impl KeeperEffects for WindowsKeeper {
     fn next(
         &mut self,
         _worker: &WorkerCtx,
-        inbox: &Receiver<KeeperCommand<KeptBrowser>>,
+        inbox: &Receiver<KeeperCommand>,
         deadline: Option<Instant>,
-    ) -> KeeperNext<KeptBrowser> {
+    ) -> KeeperNext {
         use std::sync::mpsc::RecvTimeoutError;
         match deadline {
             None => inbox
@@ -649,21 +676,9 @@ impl KeeperEffects for WindowsKeeper {
         worker: &WorkerCtx,
         path: &Path,
         record: &BlankRecord,
+        beside: &[PathBuf],
     ) -> Result<(), String> {
-        write_record(worker, path, record)?;
-        // **Created where nothing was** (Codex review of the branch, item 4): a folder
-        // that already exists — left behind, another's, or another spelling of one in
-        // use — is not this pane's, and is never deleted for it.
-        match std::fs::create_dir(&record.folder) {
-            Ok(()) => Ok(()),
-            Err(error) => {
-                let _ = remove_record(path);
-                Err(format!(
-                    "{} could not be made a fresh folder ({error}), so it is not this pane's",
-                    record.folder.display()
-                ))
-            }
-        }
+        reserve_fresh(worker, path, record, beside, &mut || {})
     }
 
     fn rewrite_record(
@@ -794,7 +809,7 @@ fn open_connection(
 /// A thread that could not start.
 fn start_connection(
     socket: Arc<LoopbackSocket>,
-    into: &Sender<KeeperCommand<KeptBrowser>>,
+    into: &Sender<KeeperCommand>,
 ) -> Result<(Sender<WriterOrder>, [std::thread::JoinHandle<()>; 2]), String> {
     let (orders, inbox) = std::sync::mpsc::channel();
     let (writing, lost) = (Arc::clone(&socket), into.clone());
@@ -822,7 +837,7 @@ fn start_connection(
 fn write_connection(
     socket: &LoopbackSocket,
     orders: &Receiver<WriterOrder>,
-    into: &Sender<KeeperCommand<KeptBrowser>>,
+    into: &Sender<KeeperCommand>,
 ) {
     for order in orders {
         match order {
@@ -842,7 +857,7 @@ fn write_connection(
 
 /// The reader of Folio's own connection: every message into the keeper's inbox,
 /// then the end.
-fn read_connection(socket: &LoopbackSocket, into: &Sender<KeeperCommand<KeptBrowser>>) {
+fn read_connection(socket: &LoopbackSocket, into: &Sender<KeeperCommand>) {
     loop {
         match socket.receive() {
             Ok(Some(text)) => {
@@ -896,6 +911,125 @@ fn read_port_file(
         }
         crate::wait::sleep_within(worker, PORT_FILE_LOOK);
     }
+}
+
+/// **Reserve a Blank's folder, then write its record** — the keeper's first step
+/// (Codex second review of the branch, item 4), in the one order that is safe to
+/// stop anywhere:
+///
+/// 1. the folder's path is resolved through the file system — its deepest
+///    ancestor that exists, by its final path — and so is each of `beside`; one it
+///    lies in or around is another profile's folder under another name (a
+///    junction, a symbolic link, a short name), and the reservation is refused
+///    before anything is made;
+/// 2. the folder is created **where nothing was**: one that is there — left
+///    behind, another's, or reached by another name — is not this pane's, and the
+///    reservation is refused with nothing written;
+/// 3. `between` is called (the tests' stand-in for a process that stops here: a
+///    folder no record names, which no sweep ever deletes, and which a later
+///    reservation of the same id refuses);
+/// 4. the record is created **where none was**: one already there is another
+///    owner's cleanup evidence and is never replaced — the reservation is refused,
+///    the caller chooses another id, and the empty folder just made is removed.
+///
+/// # Errors
+///
+/// Why the folder is not this pane's, or the record could not be written.
+pub(crate) fn reserve_fresh(
+    _worker: &WorkerCtx,
+    path: &Path,
+    record: &BlankRecord,
+    beside: &[PathBuf],
+    between: &mut dyn FnMut(),
+) -> Result<(), String> {
+    aliased_beside(&record.folder, beside)?;
+    if let Some(root) = path.parent() {
+        std::fs::create_dir_all(root).map_err(|error| format!("{}: {error}", root.display()))?;
+    }
+    std::fs::create_dir(&record.folder).map_err(|error| {
+        format!(
+            "{} could not be made a fresh folder ({error}), so it is not this pane's",
+            record.folder.display()
+        )
+    })?;
+    between();
+    write_new_record(path, record).inspect_err(|_| {
+        // Empty and this keeper's own, made a moment ago: nothing else is in it.
+        let _ = std::fs::remove_dir(&record.folder);
+    })
+}
+
+/// **Create the record where none was**, whole: an existing record is refused,
+/// never replaced. A record this call created and could not finish is removed
+/// before the error is answered, so none is left naming a folder about to go.
+fn write_new_record(path: &Path, record: &BlankRecord) -> Result<(), String> {
+    use std::io::Write as _;
+    let text = record.to_text()?;
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map_err(|error| {
+            format!(
+                "{} could not be created where none was ({error}): a record already there is \
+                 another owner's, left as it is; another id is needed",
+                path.display()
+            )
+        })?;
+    let written = file
+        .write_all(text.as_bytes())
+        .and_then(|()| file.sync_all());
+    drop(file);
+    written.map_err(|error| {
+        let _ = std::fs::remove_file(path);
+        format!("{}: {error}", path.display())
+    })
+}
+
+/// **`folder` as the file system names it**: its deepest ancestor that exists,
+/// resolved to its final path — junctions, symbolic links and short names seen
+/// through (`std::fs::canonicalize`, which is `GetFinalPathNameByHandleW` on the
+/// opened directory) — with the components below it that do not exist yet put
+/// back. A path with no ancestor that resolves is answered as it was given.
+fn resolved_folder(folder: &Path) -> PathBuf {
+    let mut below = Vec::new();
+    let mut at = folder;
+    loop {
+        if let Ok(real) = std::fs::canonicalize(at) {
+            return below.iter().rev().fold(real, |path, name| path.join(name));
+        }
+        match (at.parent(), at.file_name()) {
+            (Some(parent), Some(name)) => {
+                below.push(name.to_owned());
+                at = parent;
+            }
+            _ => return folder.to_path_buf(),
+        }
+    }
+}
+
+/// **Refuse a Blank folder that lies in or around another profile's** once both
+/// are resolved through the file system (Codex second review of the branch, item
+/// 4): the map's admission compares spellings, and a Blank root reached through a
+/// junction inside an occupied folder spells differently from it.
+///
+/// # Errors
+///
+/// The other profile's folder it overlaps, or a folder that cannot be named.
+fn aliased_beside(folder: &Path, beside: &[PathBuf]) -> Result<(), String> {
+    let mine = FolderKey::of(&resolved_folder(folder))?;
+    for other in beside {
+        let theirs = FolderKey::of(&resolved_folder(other))?;
+        if theirs.overlaps(&mine) {
+            return Err(format!(
+                "{} is, through the file system, in or around {}, another profile's folder, so \
+                 it is not this pane's",
+                folder.display(),
+                other.display()
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn write_record(_worker: &WorkerCtx, path: &Path, record: &BlankRecord) -> Result<(), String> {

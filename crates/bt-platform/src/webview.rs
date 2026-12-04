@@ -855,11 +855,11 @@ struct BlankOwner {
 
 /// **The owner's own `BrowserProcessExited` on one environment** (Codex review of
 /// the branch, item 7): put on every environment the map adopts, whatever its
-/// profile, beside every pane's, and heard after the last pane has gone.
+/// profile, beside every pane's, and heard after the last pane has gone — and, on
+/// an environment invalidated while its browser runs, until that browser's exit
+/// (second review, item 7; [`crate::ExitWatches`]).
 #[cfg(windows)]
 struct ExitWatch {
-    /// The map entry it reports for.
-    entry: u64,
     /// The environment it was added to, held until it is taken off.
     environment: ICoreWebView2Environment,
     token: i64,
@@ -871,7 +871,7 @@ struct ExitWatch {
 struct Environments {
     map: EnvironmentMap<ICoreWebView2Environment>,
     blanks: std::collections::BTreeMap<BrowserProfile, BlankOwner>,
-    watches: std::collections::BTreeMap<BrowserProfile, ExitWatch>,
+    watches: crate::ExitWatches<ExitWatch>,
 }
 
 #[cfg(windows)]
@@ -889,7 +889,7 @@ thread_local! {
         RefCell::new(Environments {
             map: EnvironmentMap::new(crate::BLANK_ENVIRONMENT_CAP),
             blanks: std::collections::BTreeMap::new(),
-            watches: std::collections::BTreeMap::new(),
+            watches: crate::ExitWatches::new(),
         })
     };
 }
@@ -909,12 +909,12 @@ pub fn forget_web_environment() {
         environments.map.release_all();
         (
             std::mem::take(&mut environments.blanks),
-            std::mem::take(&mut environments.watches),
+            environments.watches.take_all(),
         )
     });
     // Each owner's keeper hears that it is let go of as its handle drops.
     drop(owners);
-    for watch in watches.into_values() {
+    for watch in watches {
         unwatch(watch);
     }
 }
@@ -969,22 +969,27 @@ fn unwatch(watch: ExitWatch) {
     }
 }
 
-/// Take `profile`'s exit watch off, if it is entry `entry`'s.
+/// Take every exit watch of `profile`'s entry `entry` off, current and retiring.
 #[cfg(windows)]
 fn unwatch_entry(profile: &BrowserProfile, entry: u64) {
-    let watch = ENVIRONMENTS.with(|cell| {
+    let watches = ENVIRONMENTS.with(|cell| cell.borrow_mut().watches.take_entry(profile, entry));
+    for watch in watches {
+        unwatch(watch);
+    }
+}
+
+/// **Take off the retiring exit watches no browser can be heard on any more**:
+/// those on an invalidated environment whose browser's exit was already heard
+/// through another way, or on which no browser ever started and none can (Codex
+/// second review of the branch, item 7).
+#[cfg(windows)]
+fn settle_watches() {
+    let done = ENVIRONMENTS.with(|cell| {
         let mut environments = cell.borrow_mut();
-        let mine = environments
-            .watches
-            .get(profile)
-            .is_some_and(|watch| watch.entry == entry);
-        if mine {
-            environments.watches.remove(profile)
-        } else {
-            None
-        }
+        let Environments { map, watches, .. } = &mut *environments;
+        watches.settle(|profile, entry, lifetime| map.may_have_a_browser(profile, entry, lifetime))
     });
-    if let Some(watch) = watch {
+    for watch in done {
         unwatch(watch);
     }
 }
@@ -1013,11 +1018,7 @@ fn erase_blank(profile: &BrowserProfile, entry: u64) {
 /// **Send the keeper of `profile`'s entry `entry` one command**; answers whether
 /// it was there to hear it.
 #[cfg(windows)]
-fn tell_keeper(
-    profile: &BrowserProfile,
-    entry: u64,
-    command: crate::KeeperCommand<crate::KeptBrowser>,
-) -> bool {
+fn tell_keeper(profile: &BrowserProfile, entry: u64, command: crate::KeeperCommand) -> bool {
     ENVIRONMENTS.with(|cell| {
         cell.borrow()
             .blanks
@@ -1055,17 +1056,18 @@ fn tell_panes(profile: &BrowserProfile, entry: u64, event: &crate::BlankBrowserE
 /// endpoint is no longer told, and the keeper sends `Browser.close` and, at the
 /// deadline fixed here — the moment the close is asked for (Codex review of the
 /// branch, item 5) — ends the process through the kept handle (BMI §3). A Blank
-/// whose environment exists and on which no browser started or can still start
-/// (no controller made, none asked for) has nothing to wait for: it is exited
-/// now, since no `BrowserProcessExited` will ever come (item 6).
+/// whose environment was adopted and on which no browser started or can still
+/// start (no controller made, none asked for) has nothing to wait for: it is
+/// exited now, since no `BrowserProcessExited` will ever come (item 6) — told by
+/// the adoption, so an environment a runtime update let go of first is no
+/// exception (second review, item 6).
 #[cfg(windows)]
 fn close_blank(profile: &BrowserProfile, entry: u64) {
     let deadline = std::time::Instant::now() + crate::BROWSER_CLOSE_BOUND;
     let (due, nothing_to_wait_for) = ENVIRONMENTS.with(|cell| {
         let mut environments = cell.borrow_mut();
         environments.map.close(profile, entry);
-        let nothing_to_wait_for = environments.map.environment(profile).is_some()
-            && !environments.map.awaits_a_browser(profile, entry);
+        let nothing_to_wait_for = environments.map.settled_without_a_browser(profile, entry);
         let due = match environments
             .blanks
             .get_mut(profile)
@@ -1083,18 +1085,24 @@ fn close_blank(profile: &BrowserProfile, entry: u64) {
     if due {
         tell_keeper(profile, entry, crate::KeeperCommand::Close { deadline });
         if nothing_to_wait_for {
-            browser_exited(profile, entry);
+            browser_exited(profile, entry, None);
         }
     }
 }
 
 /// **What an invalidation leaves to do**: a Blank closes; Folio's own or a named
-/// profile's environment is forgotten, and the owner's watch on it taken off.
+/// profile's environment is forgotten, and the owner's watch on it **retires** —
+/// kept until the browser that environment ran exits, or none can (Codex second
+/// review of the branch, item 7): taken off now, that exit would never be heard
+/// and the profile would never be removable.
 #[cfg(windows)]
 fn follow_invalidation(profile: &BrowserProfile, entry: u64, invalidated: Invalidated) {
     match invalidated {
         Invalidated::Closing => close_blank(profile, entry),
-        Invalidated::Forgotten => unwatch_entry(profile, entry),
+        Invalidated::Forgotten => {
+            ENVIRONMENTS.with(|cell| cell.borrow_mut().watches.retire(profile, entry));
+            settle_watches();
+        }
         Invalidated::Already => {}
     }
 }
@@ -1118,12 +1126,15 @@ fn controller_answered(
         keep_the_browser(profile, entry, lifetime, controller);
     }
     let nothing_to_wait_for = ENVIRONMENTS.with(|cell| {
-        cell.borrow_mut()
-            .map
-            .controller_answered(profile, entry, made.is_some())
+        cell.borrow_mut().map.controller_answered(
+            profile,
+            entry,
+            made.is_some().then_some(lifetime),
+        )
     });
+    settle_watches();
     if nothing_to_wait_for {
-        browser_exited(profile, entry);
+        browser_exited(profile, entry, None);
     }
 }
 
@@ -1133,9 +1144,10 @@ fn controller_answered(
 /// opened at once and checked ([`crate::KeptBrowser::open`]: the runtime's browser,
 /// created after Folio asked), and the engine is asked again once the handle is
 /// held: the same number from it then is the same process, because a held handle
-/// keeps the number from being reused. The keeper is handed the handle — never the
-/// number — and keeps it even when the pane has already closed, so the close can
-/// still end it.
+/// keeps the number from being reused. The handle — never the number — goes to the
+/// keeper's ender, which holds it even when the pane has already closed, so the
+/// close can still end it by its deadline; the keeper is told whom it holds
+/// ([`crate::KeeperHandle::keep`]).
 #[cfg(windows)]
 fn keep_the_browser(
     profile: &BrowserProfile,
@@ -1173,7 +1185,13 @@ fn keep_the_browser(
         });
     match kept {
         Ok(browser) => {
-            tell_keeper(profile, entry, crate::KeeperCommand::Identify { browser });
+            ENVIRONMENTS.with(|cell| {
+                cell.borrow()
+                    .blanks
+                    .get(profile)
+                    .filter(|owner| owner.entry == entry)
+                    .map(|owner| owner.keeper.keep(browser))
+            });
         }
         Err(why) => crate::stderr_road::say(format!(
             "web: {profile}: its browser is not kept, so it has no endpoint and no kill: {why}"
@@ -1182,15 +1200,16 @@ fn keep_the_browser(
 }
 
 /// **The browser of `profile`'s entry `entry` has exited** — `BrowserProcessExited`
-/// on the owner's own watch, heard for every profile (Codex review of the branch,
-/// item 7), or a Blank closed with no browser able to start (item 6). For a Blank
-/// it is the one event that authorises the folder's deletion (BMI §3); for Folio's
-/// own or a named profile the environment stays, its browser no longer running.
+/// on the owner's own watch on the environment of `lifetime`, heard for every
+/// profile (Codex review of the branch, item 7), or — with no lifetime — a Blank
+/// closed with no browser able to start (item 6). For a Blank it is the one event
+/// that authorises the folder's deletion (BMI §3); for Folio's own or a named
+/// profile the environment stays, that environment's browser no longer running.
 #[cfg(windows)]
-fn browser_exited(profile: &BrowserProfile, entry: u64) {
+fn browser_exited(profile: &BrowserProfile, entry: u64, lifetime: Option<u64>) {
     ENVIRONMENTS.with(|cell| {
         let mut environments = cell.borrow_mut();
-        environments.map.exited(profile, entry);
+        environments.map.exited(profile, entry, lifetime);
         if let Some(owner) = environments
             .blanks
             .get_mut(profile)
@@ -1209,6 +1228,8 @@ fn browser_exited(profile: &BrowserProfile, entry: u64) {
 #[cfg(windows)]
 fn blank_reported(profile: &BrowserProfile, entry: u64, report: crate::KeeperReport) {
     use crate::KeeperReport;
+    #[cfg(test)]
+    BLANK_REPORTS.with(|reports| reports.borrow_mut().push((profile.clone(), report.clone())));
     let say = |line: String| crate::stderr_road::say(format!("web: {profile}: {line}"));
     match report {
         KeeperReport::RecordWritten => {
@@ -1385,6 +1406,16 @@ fn hide_new_controller(controller: &ICoreWebView2Controller) -> Result<(), Strin
     #[cfg(test)]
     NEW_CONTROLLER_HIDES.with(|hides| hides.set(hides.get() + 1));
     Ok(())
+}
+
+#[cfg(all(windows, test))]
+thread_local! {
+    /// **The real-engine Blank probe's receipt of every keeper report the window
+    /// thread carried out**, by profile — the kill fallback and the close-stage
+    /// crash are told by these, after the pane that would have heard them is gone.
+    /// Per thread, as the probe's environments are.
+    static BLANK_REPORTS: RefCell<Vec<(BrowserProfile, crate::KeeperReport)>> =
+        const { RefCell::new(Vec::new()) };
 }
 
 #[cfg(all(windows, test))]
@@ -1699,6 +1730,7 @@ fn start_keeper(
         },
         record_path: record_path.to_path_buf(),
         endpoint: request.endpoint(),
+        beside: ENVIRONMENTS.with(|cell| cell.borrow().map.folders_beside(request.profile())),
     };
     let (reports_to, reports) = std::sync::mpsc::channel();
     let keeper = crate::spawn_keeper(job, reports_to, wake)?;
@@ -1741,27 +1773,24 @@ fn environment_arrived(
         .and_then(|environment| effective_folder_held(request, environment))
         .and_then(|environment| runtime_floor_held(request, environment))
         .and_then(|environment| {
-            watch_exits(profile, ticket.entry, &environment).map(|token| (environment, token))
+            watch_exits(&environment).map(|(id, token)| (environment, id, token))
         });
     let (result, watch) = match watched {
-        Ok((environment, token)) => (
+        Ok((environment, id, token)) => (
             Ok(environment.clone()),
-            Some(ExitWatch {
-                entry: ticket.entry,
-                environment,
-                token,
-            }),
+            Some((id, ExitWatch { environment, token })),
         ),
         Err(error) => (Err(error), None),
     };
     let arrival = ENVIRONMENTS.with(|cell| cell.borrow_mut().map.arrived(ticket, result));
-    if let Some(watch) = watch {
-        if arrival.lifetime.is_some() {
-            let replaced =
-                ENVIRONMENTS.with(|cell| cell.borrow_mut().watches.insert(profile.clone(), watch));
-            if let Some(replaced) = replaced {
-                unwatch(replaced);
-            }
+    if let Some((id, watch)) = watch {
+        if let Some(lifetime) = arrival.lifetime {
+            ENVIRONMENTS.with(|cell| {
+                cell.borrow_mut()
+                    .watches
+                    .adopt(id, profile, ticket.entry, lifetime, watch);
+            });
+            settle_watches();
         } else {
             unwatch(watch);
         }
@@ -1830,31 +1859,45 @@ fn runtime_floor_held(
     }
 }
 
-/// **Put the owner's own `BrowserProcessExited` on `environment`**, for `profile`'s
-/// entry `entry`, beside every pane's: heard even after the last pane has gone
-/// (Codex review of the branch, item 7). Answers its token.
+/// **Put the owner's own `BrowserProcessExited` on `environment`**, beside every
+/// pane's: heard even after the last pane has gone (Codex review of the branch,
+/// item 7). Answers the watch's own number — which the subscription carries, so
+/// the exit is told to the profile, entry and environment it is held for once
+/// adopted ([`crate::ExitWatches`]) — and its token.
 #[cfg(windows)]
-fn watch_exits(
-    profile: &BrowserProfile,
-    entry: u64,
-    environment: &ICoreWebView2Environment,
-) -> Result<i64, String> {
+fn watch_exits(environment: &ICoreWebView2Environment) -> Result<(u64, i64), String> {
     let environment5: ICoreWebView2Environment5 = environment
         .cast()
         .map_err(|error| failure("ICoreWebView2Environment5", &error))?;
-    let watched = profile.clone();
+    let id = ENVIRONMENTS.with(|cell| cell.borrow_mut().watches.mint());
     let mut token = 0i64;
     unsafe {
         environment5.add_BrowserProcessExited(
             &BrowserProcessExitedEventHandler::create(Box::new(move |_, _| {
-                browser_exited(&watched, entry);
+                exit_heard(id);
                 Ok(())
             })),
             &mut token,
         )
     }
     .map_err(|error| failure("add_BrowserProcessExited", &error))?;
-    Ok(token)
+    Ok((id, token))
+}
+
+/// **The owner's exit watch `id` heard its browser exit**: told to the profile,
+/// entry and environment lifetime it was put on; a retiring watch, its work done,
+/// is taken off.
+#[cfg(windows)]
+fn exit_heard(id: u64) {
+    let Some((profile, entry, lifetime, done)) =
+        ENVIRONMENTS.with(|cell| cell.borrow_mut().watches.heard(id))
+    else {
+        return;
+    };
+    if let Some(watch) = done {
+        unwatch(watch);
+    }
+    browser_exited(&profile, entry, Some(lifetime));
 }
 
 /// **The options the process-wide environment is created with: the runtime's
@@ -5741,14 +5784,35 @@ mod webview2_runtime_probe {
         })
     }
 
-    /// One Blank pane, opened and closed: answers the endpoint it was told while it
-    /// was open, the browser it ran on (opened by this probe only to watch it), and
-    /// whether the record named that browser.
-    fn open_and_close_a_blank_pane(
-        root: &Path,
-        id: &str,
-        endpoint: bool,
-    ) -> (Option<crate::DebuggingEndpoint>, crate::KeptBrowser, bool) {
+    /// **A Blank pane open on the real engine**: its host, what it has said, the
+    /// browser it runs on (opened by this probe only to watch it, and — in the cases
+    /// that need one — to stop or end it: the probe's own browser), the endpoint it
+    /// was told, and where its folder and record are. Dropped in field order: the
+    /// host before the compositor and the window it is on.
+    struct OpenBlank {
+        host: ClosingHost,
+        seen: Vec<WebEvent>,
+        watched: crate::KeptBrowser,
+        told: Option<crate::DebuggingEndpoint>,
+        profile: BrowserProfile,
+        folder: PathBuf,
+        record: PathBuf,
+        compositor: Compositor,
+        window: HiddenWindow,
+    }
+
+    impl OpenBlank {
+        /// Read what the host has said since.
+        fn heard(&mut self) -> &[WebEvent] {
+            self.seen.extend(self.host.drain());
+            &self.seen
+        }
+    }
+
+    /// **One Blank pane, opened**: the record written before the creation, a
+    /// controller, a page, and — with an endpoint — the endpoint told; without one,
+    /// the browser kept and no endpoint.
+    fn open_a_blank_pane(root: &Path, id: &str, endpoint: bool) -> OpenBlank {
         use crate::admission::{admitted, doors};
         let folder = root.join(id);
         let record = crate::blank_record_path(root, id);
@@ -5817,74 +5881,84 @@ mod webview2_runtime_probe {
             assert_eq!(host.debugging_endpoint(), None, "no endpoint was asked for");
             None
         };
-        if let Some(endpoint) = told {
-            let port_file = crate::file_reads::read_to_string(
-                crate::file_reads::Lane::Other,
-                crate::devtools_port_file(&folder),
-            )
-            .ok()
-            .and_then(|text| crate::PortFile::parse(&text).ok())
-            .expect("the port file under the folder's EBWebView");
-            assert_eq!(port_file.port, endpoint.port());
-            let port = endpoint.port();
-            let answer = crate::spawn_at_priority(
-                "blank-probe-loopback",
-                crate::ThreadPriority::BelowNormal,
-                move |worker| {
-                    crate::loopback_get(
-                        worker,
-                        port,
-                        "/json/version",
-                        crate::VERSION_ANSWER_CEILING,
-                    )
-                },
-            )
-            .expect("a worker")
-            .join()
-            .expect("the worker did not panic")
-            .expect("the endpoint answers on loopback");
-            crate::version_answer_matches(&answer, &port_file)
-                .expect("it answers for the browser its port file names");
-            // Codex review of the branch, item 3, on the real engine: the folder a
-            // running browser holds is told by its lock, which the sweep reads
-            // before it deletes anything.
-            assert_eq!(
-                crate::blank_keeper::lock_held(&folder),
-                crate::SweepLiveness::Alive,
-                "the running browser holds its folder's lock"
-            );
-            // Item 1, on the real engine: a download in a browser context an
-            // agent made (Playwright's `newContext`) is cancelled in that context.
-            let agent = a_download_in_a_context_of_its_own(port_file);
-            wait_on_messages(|| {
-                seen.extend(host.drain());
-                seen.iter().any(|event| {
-                    matches!(
-                        event,
-                        WebEvent::BlankBrowser(crate::BlankBrowserEvent::Download(_))
-                    )
-                })
-            });
-            let outcome = seen.iter().find_map(|event| match event {
-                WebEvent::BlankBrowser(crate::BlankBrowserEvent::Download(outcome)) => {
-                    Some(outcome.clone())
-                }
-                _ => None,
-            });
-            assert!(
-                matches!(outcome, Some(crate::BlankDownload::Cancelled { .. })),
-                "the download in the agent's own context was cancelled: {outcome:?}"
-            );
-            drop(agent);
+        OpenBlank {
+            host,
+            seen,
+            watched,
+            told,
+            profile,
+            folder,
+            record,
+            compositor,
+            window,
         }
-        let recorded = crate::file_reads::read_to_string(crate::file_reads::Lane::Other, &record)
+    }
+
+    /// The port file under the folder's `EBWebView`, as the browser wrote it.
+    fn port_file_of(folder: &Path) -> crate::PortFile {
+        crate::file_reads::read_to_string(
+            crate::file_reads::Lane::Other,
+            crate::devtools_port_file(folder),
+        )
+        .ok()
+        .and_then(|text| crate::PortFile::parse(&text).ok())
+        .expect("the port file under the folder's EBWebView")
+    }
+
+    /// `/json/version` over loopback on `port`, asked on a worker.
+    fn version_on(port: u16) -> Result<String, String> {
+        crate::spawn_at_priority(
+            "blank-probe-loopback",
+            crate::ThreadPriority::BelowNormal,
+            move |worker| {
+                crate::loopback_get(worker, port, "/json/version", crate::VERSION_ANSWER_CEILING)
+            },
+        )
+        .expect("a worker")
+        .join()
+        .expect("the worker did not panic")
+    }
+
+    /// The browser the record names, if it names one.
+    fn recorded_browser(record: &Path) -> Option<crate::ProcessIdentity> {
+        crate::file_reads::read_to_string(crate::file_reads::Lane::Other, record)
             .ok()
             .and_then(|text| crate::BlankRecord::parse(&text).ok())
             .and_then(|record| record.browser)
-            .is_some_and(|browser| browser == watched.identity());
+    }
+
+    /// Every keeper report the window thread carried out for `profile`.
+    fn reports_of(profile: &BrowserProfile) -> Vec<crate::KeeperReport> {
+        BLANK_REPORTS.with(|reports| {
+            reports
+                .borrow()
+                .iter()
+                .filter(|(of, _)| of == profile)
+                .map(|(_, report)| report.clone())
+                .collect()
+        })
+    }
+
+    /// **Close the pane and wait for its cleanup**: `after_close` runs at once after
+    /// the host is let go of (the close has started); then the keeper's `Cleaned`
+    /// erases the owner, and the folder, then the record, are gone and no lock is
+    /// held. Answers the watched browser.
+    fn close_and_clean(
+        open: OpenBlank,
+        after_close: impl FnOnce(&crate::KeptBrowser),
+    ) -> crate::KeptBrowser {
+        let OpenBlank {
+            host,
+            watched,
+            profile,
+            folder,
+            record,
+            compositor,
+            window,
+            ..
+        } = open;
         drop(host);
-        // The keeper reports `Cleaned` once the browser has exited, the folder is
-        // gone and the record after it; the owner is erased on that report.
+        after_close(&watched);
         wait_on_messages(|| ENVIRONMENTS.with(|cell| !cell.borrow().blanks.contains_key(&profile)));
         assert!(
             !folder.exists() && !record.exists(),
@@ -5898,14 +5972,144 @@ mod webview2_runtime_probe {
         drop(compositor);
         drop(window);
         turn_the_pump();
-        (told, watched, recorded)
+        watched
     }
 
-    /// **A Blank whose folder is already there is refused**, the folder left as it
-    /// was and no record written (Codex review of the branch, item 4): a Blank's
-    /// folder is made fresh, so it is never one some other owner holds.
-    fn a_folder_already_there_is_refused(root: &Path, id: &str) {
+    /// **Stop every thread of the process `pid`** — the probe's own browser, so
+    /// that it answers nothing: not `Browser.close`, not its controllers' close.
+    /// Only an exit ends it after this: the kept handle's, or the probe's.
+    fn freeze(pid: u32) {
+        use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _, OwnedHandle};
+        use windows::Win32::Foundation::HANDLE;
+        use windows::Win32::System::Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
+        };
+        use windows::Win32::System::Threading::{OpenThread, SuspendThread, THREAD_SUSPEND_RESUME};
+        let snapshot =
+            unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) }.expect("a thread snapshot");
+        let snapshot = unsafe { OwnedHandle::from_raw_handle(snapshot.0) };
+        let mut entry = THREADENTRY32 {
+            dwSize: u32::try_from(size_of::<THREADENTRY32>()).expect("a small struct"),
+            ..Default::default()
+        };
+        let raw = HANDLE(snapshot.as_raw_handle());
+        let mut found = unsafe { Thread32First(raw, &raw mut entry) }.is_ok();
+        let mut stopped = 0;
+        while found {
+            if entry.th32OwnerProcessID == pid
+                && let Ok(thread) =
+                    unsafe { OpenThread(THREAD_SUSPEND_RESUME, false, entry.th32ThreadID) }
+            {
+                let thread = unsafe { OwnedHandle::from_raw_handle(thread.0) };
+                if unsafe { SuspendThread(HANDLE(thread.as_raw_handle())) } != u32::MAX {
+                    stopped += 1;
+                }
+            }
+            found = unsafe { Thread32Next(raw, &raw mut entry) }.is_ok();
+        }
+        assert!(stopped > 0, "the browser's threads were stopped");
+    }
+
+    /// **A process this account may not look at** — one whose open with the
+    /// sweep's own rights (`PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE`) is
+    /// refused `E_ACCESSDENIED`: a protected or another account's process, as a
+    /// standard desktop session has around it.
+    fn a_process_this_account_may_not_open() -> Option<u32> {
+        use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _, OwnedHandle};
+        use windows::Win32::Foundation::HANDLE;
+        use windows::Win32::System::Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+            TH32CS_SNAPPROCESS,
+        };
+        use windows::Win32::System::Threading::{
+            OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+        };
+        let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }.ok()?;
+        let snapshot = unsafe { OwnedHandle::from_raw_handle(snapshot.0) };
+        let raw = HANDLE(snapshot.as_raw_handle());
+        let mut entry = PROCESSENTRY32W {
+            dwSize: u32::try_from(size_of::<PROCESSENTRY32W>()).ok()?,
+            ..Default::default()
+        };
+        let mut found = unsafe { Process32FirstW(raw, &raw mut entry) }.is_ok();
+        while found {
+            let pid = entry.th32ProcessID;
+            if pid != 0 {
+                match unsafe {
+                    OpenProcess(
+                        PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
+                        false,
+                        pid,
+                    )
+                } {
+                    Ok(opened) => drop(unsafe { OwnedHandle::from_raw_handle(opened.0) }),
+                    Err(error) if error.code() == E_ACCESSDENIED => return Some(pid),
+                    Err(_) => {}
+                }
+            }
+            found = unsafe { Process32NextW(raw, &raw mut entry) }.is_ok();
+        }
+        None
+    }
+
+    /// Case 1 — **an agent's Blank browser**: its endpoint is told only once it
+    /// answers for the browser its port file names; the running browser holds its
+    /// folder's lock (Codex review of the branch, item 3); a download in a browser
+    /// context the agent made is cancelled in that context (item 1); and the pane's
+    /// close ends the whole browser and deletes its folder, then its record.
+    fn an_agents_blank_browser_is_told_and_goes_whole(root: &Path) {
+        let mut open = open_a_blank_pane(root, "agent", true);
+        let told = open.told.expect("the endpoint was told");
+        let port_file = port_file_of(&open.folder);
+        assert_eq!(port_file.port, told.port());
+        let answer = version_on(told.port()).expect("the endpoint answers on loopback");
+        crate::version_answer_matches(&answer, &port_file)
+            .expect("it answers for the browser its port file names");
+        assert_eq!(
+            crate::blank_keeper::lock_held(&open.folder),
+            crate::SweepLiveness::Alive,
+            "the running browser holds its folder's lock"
+        );
+        let agent = an_agents_download(port_file, "data:text/plain,folio-probe".to_owned());
+        wait_on_messages(|| {
+            open.heard().iter().any(|event| {
+                matches!(
+                    event,
+                    WebEvent::BlankBrowser(crate::BlankBrowserEvent::Download(_))
+                )
+            })
+        });
+        let outcome = open.seen.iter().find_map(|event| match event {
+            WebEvent::BlankBrowser(crate::BlankBrowserEvent::Download(outcome)) => {
+                Some(outcome.clone())
+            }
+            _ => None,
+        });
+        assert!(
+            matches!(outcome, Some(crate::BlankDownload::Cancelled { .. })),
+            "the download in the agent's own context was cancelled: {outcome:?}"
+        );
+        drop(agent);
+        let recorded = recorded_browser(&open.record) == Some(open.watched.identity());
+        let browser = close_and_clean(open, |_| {});
+        assert!(recorded, "the record named the browser it kept");
+        assert!(
+            has_exited(browser),
+            "the pane's close ended its whole browser"
+        );
+        let answered = version_on(told.port());
+        assert!(
+            answered.is_err(),
+            "the endpoint is gone with its browser: {answered:?}"
+        );
+    }
+
+    /// Case 2 — **a Blank whose folder is already there is refused**, the folder
+    /// left as it was and no record written (Codex review of the branch, item 4): a
+    /// Blank's folder is made fresh, so it is never one some other owner holds.
+    fn a_folder_already_there_is_refused(root: &Path) {
         use crate::admission::{admitted, doors};
+        let id = "taken";
         let folder = root.join(id);
         std::fs::create_dir_all(&folder).expect("someone else's folder");
         std::fs::write(folder.join("theirs.txt"), b"theirs").expect("someone else's file");
@@ -5953,12 +6157,219 @@ mod webview2_runtime_probe {
         std::fs::remove_dir_all(&folder).expect("the probe's own stand-in");
     }
 
+    /// Case 3 — **a Blank with no endpoint**: no port, the same whole end.
+    fn a_quiet_blank_browser_goes_whole(root: &Path) {
+        let open = open_a_blank_pane(root, "quiet", false);
+        assert_eq!(open.told, None);
+        let recorded = recorded_browser(&open.record) == Some(open.watched.identity());
+        let browser = close_and_clean(open, |_| {});
+        assert!(recorded, "the record named the browser it kept");
+        assert!(has_exited(browser));
+    }
+
+    /// Case 4 — **the kill fallback**: a browser that answers nothing (its threads
+    /// stopped) does not exit on `Browser.close`; at the close's deadline the ender
+    /// ends it through the kept handle, and the cleanup follows its exit (BMI §3;
+    /// Codex second review of the branch, item 5).
+    fn an_unanswering_browser_is_ended_at_the_deadline(root: &Path) {
+        let open = open_a_blank_pane(root, "unanswering", true);
+        let profile = open.profile.clone();
+        freeze(open.watched.identity().pid);
+        let browser = close_and_clean(open, |_| {});
+        assert!(has_exited(browser));
+        let reports = reports_of(&profile);
+        assert!(
+            reports.contains(&crate::KeeperReport::BrowserEnded { terminated: true }),
+            "ended through the kept handle: {reports:?}"
+        );
+    }
+
+    /// Case 5 — **a crash in the close stage**: the browser stops answering, its
+    /// pane closes, and it dies before the deadline (the probe ends its own
+    /// browser). Its exit is what cleans it; the ender, waiting on the handle, sees
+    /// the exit and ends nothing.
+    fn a_browser_that_dies_during_its_close_is_cleaned(root: &Path) {
+        let open = open_a_blank_pane(root, "dying", true);
+        let profile = open.profile.clone();
+        freeze(open.watched.identity().pid);
+        let browser = close_and_clean(open, |watched| {
+            crate::KeptProcess::terminate(watched).expect("the probe's own browser ends");
+        });
+        assert!(has_exited(browser));
+        let reports = reports_of(&profile);
+        assert!(
+            reports.contains(&crate::KeeperReport::BrowserEnded { terminated: false })
+                && !reports
+                    .iter()
+                    .any(|report| matches!(report, crate::KeeperReport::BrowserLeftRunning(_))),
+            "its own death ended it: {reports:?}"
+        );
+    }
+
+    /// Case 6 — **Folio stops with its browser running, and the next start cleans
+    /// up**: the window thread lets everything go (its keeper and ender with it, no
+    /// close asked), the browser — stopped, so it outlives its controllers — keeps
+    /// the folder; the record is then the next start's (its Folio, rewritten to one
+    /// that no longer runs), and the sweep ends the browser through its recorded
+    /// identity, deletes the folder and removes the record.
+    fn a_browser_folio_left_running_is_cleaned_by_the_next_start(root: &Path) {
+        let open = open_a_blank_pane(root, "left", true);
+        freeze(open.watched.identity().pid);
+        forget_web_environment();
+        let OpenBlank {
+            host,
+            watched,
+            folder,
+            record,
+            compositor,
+            window,
+            ..
+        } = open;
+        drop(host);
+        drop(compositor);
+        drop(window);
+        turn_the_pump();
+        let mut left = crate::file_reads::read_to_string(crate::file_reads::Lane::Other, &record)
+            .ok()
+            .and_then(|text| crate::BlankRecord::parse(&text).ok())
+            .expect("the record is left for the next start");
+        assert_eq!(
+            left.browser,
+            Some(watched.identity()),
+            "it names its browser"
+        );
+        left.folio = crate::ProcessIdentity { pid: 0, created: 1 };
+        std::fs::write(&record, left.to_text().expect("writable"))
+            .expect("the next start's record");
+        let swept = root.to_path_buf();
+        let report = crate::spawn_at_priority(
+            "blank-probe-sweep",
+            crate::ThreadPriority::BelowNormal,
+            move |worker| crate::sweep_blank_browsers(worker, &swept),
+        )
+        .expect("a worker")
+        .join()
+        .expect("the worker did not panic");
+        assert_eq!(report.cleaned, vec![record.clone()], "{report:?}");
+        assert!(!folder.exists() && !record.exists());
+        assert!(
+            has_exited(watched),
+            "the sweep ended the browser it recorded"
+        );
+    }
+
+    /// Case 7 — **no endpoint outlives its browser**: the browser of an open pane
+    /// dies (the probe ends its own browser); the endpoint is withdrawn from the
+    /// pane at the exit, its port no longer answers, and the folder and record are
+    /// cleaned while the pane is still open.
+    fn a_dead_browsers_endpoint_is_withdrawn(root: &Path) {
+        let mut open = open_a_blank_pane(root, "crashed", true);
+        let told = open.told.expect("the endpoint was told");
+        crate::KeptProcess::terminate(&open.watched).expect("the probe's own browser ends");
+        let profile = open.profile.clone();
+        wait_on_messages(|| {
+            open.heard();
+            open.host.debugging_endpoint().is_none()
+                && ENVIRONMENTS.with(|cell| !cell.borrow().blanks.contains_key(&profile))
+        });
+        assert!(
+            version_on(told.port()).is_err(),
+            "the old port answers nothing"
+        );
+        assert!(
+            !open.folder.exists() && !open.record.exists(),
+            "cleaned on the exit, the pane still open"
+        );
+        let browser = close_and_clean(open, |_| {});
+        assert!(has_exited(browser));
+    }
+
+    /// Case 8 — **a recorded browser this account may not look at is never taken
+    /// for dead** (Codex review of the branch, item 3): the sweep is refused the
+    /// process, so it deletes nothing and leaves the record, saying why.
+    fn a_browser_the_sweep_may_not_open_keeps_its_folder(root: &Path) {
+        let pid = a_process_this_account_may_not_open().expect(
+            "a process that refuses this account (run the probe in a standard user's desktop \
+             session)",
+        );
+        let id = "denied";
+        let folder = root.join(id);
+        std::fs::create_dir_all(&folder).expect("the folder");
+        let record = crate::blank_record_path(root, id);
+        let text = crate::BlankRecord {
+            id: id.to_owned(),
+            folder: folder.clone(),
+            folio: crate::ProcessIdentity { pid: 0, created: 1 },
+            browser: Some(crate::ProcessIdentity { pid, created: 1 }),
+        }
+        .to_text()
+        .expect("writable");
+        std::fs::write(&record, text).expect("the record");
+        let swept = root.to_path_buf();
+        let report = crate::spawn_at_priority(
+            "blank-probe-sweep",
+            crate::ThreadPriority::BelowNormal,
+            move |worker| crate::sweep_blank_browsers(worker, &swept),
+        )
+        .expect("a worker")
+        .join()
+        .expect("the worker did not panic");
+        assert!(
+            report.left.iter().any(|(left, _)| *left == record),
+            "the record is left, with why: {report:?}"
+        );
+        assert!(folder.exists() && record.exists(), "nothing was deleted");
+        std::fs::remove_dir_all(&folder).expect("the probe's own folder");
+        std::fs::remove_file(&record).expect("the probe's own record");
+    }
+
+    /// Case 9 — **Folio's own connection lost while the browser runs** (BMI
+    /// revision (m)): an agent's download whose address is over the connection's
+    /// message ceiling makes the browser's `Browser.downloadWillBegin` one Folio's
+    /// reader refuses, which ends that connection; the rule no longer holds, so the
+    /// pane is told and the whole browser is ended and cleaned. A download outcome
+    /// heard first means the event was not over the ceiling: the case fails there
+    /// rather than waiting for a loss that will not come.
+    fn a_lost_connection_ends_the_browser(root: &Path) {
+        let mut open = open_a_blank_pane(root, "overrun", true);
+        let port_file = port_file_of(&open.folder);
+        let big = format!("data:text/plain,{}", "x".repeat(1_200_000));
+        let agent = an_agents_download(port_file, big);
+        wait_on_messages(|| {
+            open.heard().iter().any(|event| {
+                matches!(
+                    event,
+                    WebEvent::BlankBrowser(
+                        crate::BlankBrowserEvent::ConnectionLost(_)
+                            | crate::BlankBrowserEvent::Download(_)
+                    )
+                )
+            })
+        });
+        assert!(
+            open.seen.iter().any(|event| matches!(
+                event,
+                WebEvent::BlankBrowser(crate::BlankBrowserEvent::ConnectionLost(_))
+            )),
+            "the connection was lost on the oversized event: {:?}",
+            open.seen
+        );
+        assert_eq!(
+            open.host.debugging_endpoint(),
+            None,
+            "the endpoint goes with the rule"
+        );
+        drop(agent);
+        let browser = close_and_clean(open, |_| {});
+        assert!(has_exited(browser));
+    }
+
     /// **An agent's own CDP client starts a download in a browser context of its
     /// own**, as Playwright's `newContext` makes one: `Target.createBrowserContext`,
-    /// a page in it, and a click on a `download` link there. Answers the client's
-    /// connection, which the caller holds until the download's outcome has come: a
-    /// context its client lets go of is disposed with its downloads.
-    fn a_download_in_a_context_of_its_own(port_file: crate::PortFile) -> crate::LoopbackSocket {
+    /// a page in it, and a click on a `download` link to `href` there. Answers the
+    /// client's connection, which the caller holds until the download's outcome has
+    /// come: a context its client lets go of is disposed with its downloads.
+    fn an_agents_download(port_file: crate::PortFile, href: String) -> crate::LoopbackSocket {
         crate::spawn_at_priority(
             "blank-probe-agent",
             crate::ThreadPriority::BelowNormal,
@@ -6013,14 +6424,17 @@ mod webview2_runtime_probe {
                     .and_then(crate::JsonValue::as_str)
                     .expect("the agent's session on its page")
                     .to_owned();
-                let click = "var a=document.createElement('a');a.href='data:text/plain,folio-probe';\
-                             a.download='folio-blank-probe.txt';document.body.appendChild(a);a.click();";
+                let click = format!(
+                    "var a=document.createElement('a');a.href={};\
+                     a.download='folio-blank-probe.txt';document.body.appendChild(a);a.click();",
+                    crate::JsonValue::String(href)
+                );
                 ask(
                     4,
                     format!(
                         r#"{{"id":4,"sessionId":{},"method":"Runtime.evaluate","params":{{"expression":{},"userGesture":true}}}}"#,
                         crate::JsonValue::String(session),
-                        crate::JsonValue::String(click.to_owned())
+                        crate::JsonValue::String(click)
                     ),
                 );
                 socket
@@ -6031,19 +6445,29 @@ mod webview2_runtime_probe {
         .expect("the worker did not panic")
     }
 
-    /// RED (0.5.0 ticket 6) — **an agent's Blank browser: its endpoint is told only once
-    /// it answers for the browser its port file names, and its pane's close ends the
-    /// whole browser and deletes its folder and record.** Then the same without an
-    /// endpoint: no port, and the same end.
+    /// One case of the Blank probe: its line's name, and the case, on the Blank root.
+    type BlankCase = (&'static str, fn(&Path));
+
+    /// RED (0.5.0 ticket 6) — **an agent's Blank browser on the real engine, case by
+    /// case** (Codex second review of the branch, item 10): the endpoint and the
+    /// whole end; a folder already there; a Blank with no endpoint; the kill
+    /// fallback; a crash in the close stage; Folio stopping with its browser
+    /// running and the next start's sweep; an endpoint withdrawn when its browser
+    /// dies; a recorded browser the sweep may not open; Folio's own connection lost.
+    /// **One `PASS` or `FAIL` line per case** on stderr, then the test fails if any
+    /// case did. The case whose trigger is the least certain (the lost connection)
+    /// runs last, so a step that never comes leaves every other line said.
     ///
-    /// The endpoint is read under `<folder>\EBWebView\`, checked by `/json/version`
-    /// over loopback, and handed over only after Folio's own connection holds the
-    /// download rule. The close sends `Browser.close` over that connection; past
-    /// [`crate::BROWSER_CLOSE_BOUND`] the kept handle ends the process. The folder
-    /// goes only after `BrowserProcessExited`.
+    /// The endpoint is read from the folder's `EBWebView` port file, checked by
+    /// `/json/version` over loopback, and handed over only after Folio's own
+    /// connection holds the download rule. The close sends `Browser.close` over that
+    /// connection; at [`crate::BROWSER_CLOSE_BOUND`] the ender ends the process
+    /// through the kept handle. The folder goes only after `BrowserProcessExited`.
     ///
     /// It needs a WebView2 runtime, a window and a message pump, which session 0 (the
-    /// build box over ssh) does not have: it skips there with a named reason.
+    /// build box over ssh) does not have: it skips there with a named reason. Case 8
+    /// needs a process that refuses this account, which a standard user's desktop
+    /// session has and an elevated one may not.
     #[test]
     #[ignore = "needs a WebView2 runtime, a window and a message pump: run it with --ignored"]
     fn an_agents_blank_browser_tells_its_endpoint_and_goes_whole_with_its_pane() {
@@ -6056,36 +6480,60 @@ mod webview2_runtime_probe {
             assert!(loop_running());
         }
         let root = Scratch::make("blank-root");
-
-        let (told, browser, recorded) = open_and_close_a_blank_pane(&root.0, "agent", true);
-        let told = told.expect("the endpoint was told");
-        assert!(recorded, "the record named the browser it kept");
-        assert!(
-            has_exited(browser),
-            "the pane's close ended its whole browser"
-        );
-        let port = told.port();
-        let answered = crate::spawn_at_priority(
-            "blank-probe-loopback",
-            crate::ThreadPriority::BelowNormal,
-            move |worker| crate::loopback_get(worker, port, "/json/version", 16 * 1024),
-        )
-        .expect("a worker")
-        .join()
-        .expect("the worker did not panic");
-        assert!(
-            answered.is_err(),
-            "the endpoint is gone with its browser: {answered:?}"
-        );
-
-        // Item 4, on the real engine: a folder already there is not reserved, and
-        // nothing of it is touched.
-        a_folder_already_there_is_refused(&root.0, "taken");
-
-        let (told, browser, recorded) = open_and_close_a_blank_pane(&root.0, "quiet", false);
-        assert_eq!(told, None);
-        assert!(recorded);
-        assert!(has_exited(browser));
+        let cases: [BlankCase; 9] = [
+            (
+                "endpoint told, whole browser ended, folder then record deleted",
+                an_agents_blank_browser_is_told_and_goes_whole,
+            ),
+            (
+                "a folder already there is refused",
+                a_folder_already_there_is_refused,
+            ),
+            (
+                "no endpoint: the same whole end",
+                a_quiet_blank_browser_goes_whole,
+            ),
+            (
+                "kill fallback: an unanswering browser is ended at the deadline",
+                an_unanswering_browser_is_ended_at_the_deadline,
+            ),
+            (
+                "close-stage crash: a browser dying during its close is cleaned",
+                a_browser_that_dies_during_its_close_is_cleaned,
+            ),
+            (
+                "Folio stopped with its browser running: the next start's sweep cleans",
+                a_browser_folio_left_running_is_cleaned_by_the_next_start,
+            ),
+            (
+                "stale endpoint: a dead browser's endpoint is withdrawn",
+                a_dead_browsers_endpoint_is_withdrawn,
+            ),
+            (
+                "denied access: a recorded browser the sweep may not open keeps its folder",
+                a_browser_the_sweep_may_not_open_keeps_its_folder,
+            ),
+            (
+                "connection loss: Folio's own connection lost ends the browser",
+                a_lost_connection_ends_the_browser,
+            ),
+        ];
+        let mut failed = Vec::new();
+        for (name, case) in cases {
+            let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| case(&root.0)));
+            match ran {
+                Ok(()) => eprintln!("PASS {name}"),
+                Err(panic) => {
+                    let why = panic
+                        .downcast_ref::<String>()
+                        .cloned()
+                        .or_else(|| panic.downcast_ref::<&str>().map(|why| (*why).to_owned()))
+                        .unwrap_or_default();
+                    eprintln!("FAIL {name}: {why}");
+                    failed.push(name);
+                }
+            }
+        }
         assert_eq!(
             ENVIRONMENTS.with(|cell| cell.borrow().map.blank_count()),
             0,
@@ -6093,6 +6541,7 @@ mod webview2_runtime_probe {
         );
         drop(engine);
         turn_the_pump();
+        assert!(failed.is_empty(), "failed cases: {failed:?}");
     }
 
     /// RED — **an `<img>` and an `<iframe>` in a previewed local page reach the

@@ -48,8 +48,9 @@ fn a_process_that_is_not_the_browser_is_not_kept() {
 /// known to be the browser**, never through a process opened later by its number:
 /// by then the number may be another program's (BMI §3; Codex finding 3).
 /// `TerminateProcess` is called in one place, the kept browser's own
-/// [`KeptProcess::terminate`], on its own handle; the keeper's close ends the one
-/// it was handed and opens nothing.
+/// [`KeptProcess::terminate`], on its own handle; the ender ends the one it was
+/// handed and opens nothing (Codex second review of the branch, item 5: the end is
+/// the ender's, never the keeper's).
 ///
 /// Windows only (there is no Blank keeper on macOS until ticket 14).
 #[test]
@@ -70,18 +71,24 @@ fn the_browser_is_ended_only_through_the_handle_kept_when_it_was_known() {
                 && owner.name == "terminate"),
         "the termination is the kept browser's own: {owners:?}"
     );
-    let finish = source_test::body(
-        &ItemQuery::method("Keeper", "finish_close").in_module("crate::blank_keeping"),
+    let ender = source_test::body(
+        &ItemQuery::function("end_by_deadline").in_module("crate::blank_keeping"),
     );
     for opened in ["OpenProcess", "open(", "opened(", ".pid"] {
         assert!(
-            !finish.contains(opened),
-            "the keeper's close looks the browser up again ({opened}) instead of ending the one it was handed"
+            !ender.contains(opened),
+            "the ender looks the browser up again ({opened}) instead of ending the one it was handed"
         );
     }
     assert!(
-        finish.contains("&self.browser") && finish.contains("browser.terminate()"),
-        "the keeper's close ends the browser it was handed"
+        ender.contains("EnderCommand::Keep(kept)") && ender.contains("browser.terminate()"),
+        "the ender ends the browser it was handed"
+    );
+    let keeper =
+        source_test::body(&ItemQuery::type_item("Keeper").in_module("crate::blank_keeping"));
+    assert!(
+        !keeper.contains("KeptProcess") && !keeper.contains("E::Browser"),
+        "the keeper holds no process to end: {keeper}"
     );
     // A process is opened by its number in two places only: the window thread's
     // keep, in the controller's completion, and the start-time sweep, which checks
@@ -159,7 +166,7 @@ fn the_browser_reaches_the_keeper_as_the_handle_its_controllers_completion_opene
         &ItemQuery::function("keep_the_browser").in_module("crate::webview"),
     );
     assert!(
-        keep.contains("KeeperCommand::Identify{browser}") && keep.contains("ifagain==pid"),
+        keep.contains("owner.keeper.keep(browser)") && keep.contains("ifagain==pid"),
         "the handle is handed over, once the engine named the same number again"
     );
     let command = source_test::squeezed(source_test::body(
@@ -280,6 +287,186 @@ fn the_sweep_leaves_a_running_instances_record() {
     assert_eq!(report.another_instance, vec![record_path.clone()]);
     assert!(folder.exists() && record_path.exists());
     std::fs::remove_dir_all(&root).expect("the test's own root");
+}
+
+// ── The reservation (Codex second review of the branch, item 4) ────────────
+
+/// A record of `id`'s folder under `root`, of a Folio that is not running.
+fn record_under(root: &Path, id: &str) -> (BlankRecord, PathBuf) {
+    (
+        BlankRecord {
+            id: id.to_owned(),
+            folder: root.join(id),
+            folio: ProcessIdentity { pid: 0, created: 1 },
+            browser: None,
+        },
+        crate::blank_record_path(root, id),
+    )
+}
+
+/// RED (plant 12) — Codex second review of the branch, item 4: **the folder is
+/// made before any record names it.** At the moment between the two writes — where
+/// a crash would stop it — the folder is there and empty and no record exists, so a
+/// stop there can never leave a record naming a folder that was there before; after
+/// it, the record names the folder.
+///
+/// Windows only (there is no Blank keeper on macOS until ticket 14).
+#[test]
+fn the_folder_is_made_before_any_record_names_it() {
+    let root = bt_testpath::temp_path("bt-platform-blank-reserve");
+    let (record, record_path) = record_under(&root, "fresh");
+    let (folder, path) = (record.folder.clone(), record_path.clone());
+    let (between, done) = on_a_worker(move |worker| {
+        let mut between = None;
+        let done = reserve_fresh(worker, &record_path, &record, &[], &mut || {
+            let empty =
+                std::fs::read_dir(&folder).is_ok_and(|mut entries| entries.next().is_none());
+            between = Some((folder.is_dir(), empty, record_path.exists()));
+        });
+        (between, done)
+    });
+    assert_eq!(done, Ok(()));
+    assert_eq!(
+        between,
+        Some((true, true, false)),
+        "between the two writes: the folder made and empty, no record yet"
+    );
+    let written = std::fs::read_to_string(&path).expect("the record");
+    let parsed = BlankRecord::parse(&written).expect("a whole record");
+    assert_eq!(parsed.folder, root.join("fresh"));
+    std::fs::remove_dir_all(&root).expect("the test's own root");
+}
+
+/// Codex second review of the branch, item 4: **a reservation stopped between its
+/// two writes** — simulated by a stop (a panic) at that very point — leaves a
+/// folder no record names: the next start's sweep never touches it, and a later
+/// reservation of the same id is refused with nothing written.
+#[test]
+fn an_interrupted_reservation_leaves_a_folder_nothing_deletes() {
+    let root = bt_testpath::temp_path("bt-platform-blank-interrupted");
+    let (record, record_path) = record_under(&root, "cut");
+    let (again, again_path) = (record.clone(), record_path.clone());
+    let stopped = crate::spawn_at_priority(
+        "blank-keeper-test",
+        crate::ThreadPriority::BelowNormal,
+        move |worker| {
+            let _ = reserve_fresh(worker, &record_path, &record, &[], &mut || {
+                panic!("the process stops between the two writes")
+            });
+        },
+    )
+    .expect("the door starts a thread")
+    .join();
+    assert!(stopped.is_err(), "the stand-in stop happened");
+    let folder = root.join("cut");
+    assert!(
+        folder.is_dir() && !again_path.exists(),
+        "a folder no record names"
+    );
+    let swept_root = root.clone();
+    let report = on_a_worker(move |worker| sweep_blank_browsers(worker, &swept_root));
+    assert!(report.cleaned.is_empty(), "{report:?}");
+    assert!(
+        folder.is_dir(),
+        "the sweep deletes only what a record names"
+    );
+    let refused =
+        on_a_worker(move |worker| reserve_fresh(worker, &again_path, &again, &[], &mut || {}));
+    assert!(refused.is_err(), "the same id again is not a fresh folder");
+    assert!(
+        !crate::blank_record_path(&root, "cut").exists(),
+        "and no record was written for it"
+    );
+    std::fs::remove_dir_all(&root).expect("the test's own root");
+}
+
+/// RED (plant 18) — Codex second review of the branch, item 4:
+/// **an existing record is never replaced.** A record already there for the id is
+/// another owner's cleanup evidence: the reservation is refused, the record left
+/// byte for byte, and the folder made for it removed again.
+#[test]
+fn an_existing_record_is_another_owners_and_never_replaced() {
+    let root = bt_testpath::temp_path("bt-platform-blank-existing-record");
+    std::fs::create_dir_all(&root).expect("the root");
+    let (record, record_path) = record_under(&root, "taken");
+    let theirs = BlankRecord {
+        folio: ProcessIdentity {
+            pid: 4242,
+            created: 99,
+        },
+        ..record.clone()
+    }
+    .to_text()
+    .expect("writable");
+    std::fs::write(&record_path, &theirs).expect("another owner's record");
+    let path = record_path.clone();
+    let refused = on_a_worker(move |worker| reserve_fresh(worker, &path, &record, &[], &mut || {}));
+    let why = refused.expect_err("a record already there is refused");
+    assert!(why.contains("another id"), "{why}");
+    assert_eq!(
+        std::fs::read_to_string(&record_path).expect("their record"),
+        theirs,
+        "left as it was"
+    );
+    assert!(
+        !root.join("taken").exists(),
+        "the folder made for it went again"
+    );
+    std::fs::remove_dir_all(&root).expect("the test's own root");
+}
+
+/// RED (plant 13) — Codex second review of the branch, item 4: **a Blank root
+/// reached through a junction inside an occupied folder is refused** before
+/// anything is made. `link` is a directory junction to `named`, a named profile's
+/// folder; the Blank root `link\blanks` spells nothing like `named`, but resolved
+/// through the file system it is inside it. The same root beside an unrelated
+/// folder is reserved.
+#[test]
+fn a_blank_root_through_a_junction_into_another_profiles_folder_is_refused() {
+    let base = bt_testpath::temp_path("bt-platform-blank-alias");
+    let named = base.join("named");
+    std::fs::create_dir_all(&named).expect("the named profile's folder");
+    let link = base.join("link");
+    let made = bt_pty::test_shell::Hygiene::new()
+        .command(r"C:\Windows\System32\cmd.exe", crate::quiet_command)
+        .args(["/C", "mklink", "/J"])
+        .arg(&link)
+        .arg(&named)
+        .output()
+        .expect("cmd runs");
+    assert!(
+        made.status.success(),
+        "a junction needs no privilege: {}",
+        String::from_utf8_lossy(&made.stderr)
+    );
+    let root = link.join("blanks");
+    let (record, record_path) = record_under(&root, "aliased");
+    assert!(
+        !crate::FolderKey::of(&root.join("aliased"))
+            .expect("a key")
+            .overlaps(&crate::FolderKey::of(&named).expect("a key")),
+        "by spelling alone they do not overlap"
+    );
+    let beside = vec![named.clone()];
+    let (path, mine) = (record_path.clone(), record.clone());
+    let refused =
+        on_a_worker(move |worker| reserve_fresh(worker, &path, &mine, &beside, &mut || {}));
+    let why = refused.expect_err("an aliased root is refused");
+    assert!(why.contains("another profile"), "{why}");
+    assert!(!named.join("blanks").exists(), "nothing was made inside it");
+    assert!(!record_path.exists(), "and no record written");
+
+    let elsewhere = vec![base.join("other")];
+    let reserved = on_a_worker(move |worker| {
+        reserve_fresh(worker, &record_path, &record, &elsewhere, &mut || {})
+    });
+    assert_eq!(
+        reserved,
+        Ok(()),
+        "beside an unrelated folder it is reserved"
+    );
+    std::fs::remove_dir(&link).expect("the junction itself");
+    std::fs::remove_dir_all(&base).expect("the test's own folder");
 }
 
 /// RFC 6455's key suffix, which the server's accept key hashes with the client's.
