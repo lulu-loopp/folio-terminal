@@ -49,7 +49,7 @@ unsafe extern "C" {
     fn SecItemDelete(query: CfRef) -> OsStatus;
     fn SecAccessCreate(descriptor: CfRef, trusted: CfRef, access: *mut CfRef) -> OsStatus;
     fn SecCopyErrorMessageString(status: OsStatus, reserved: *mut c_void) -> CfRef;
-    #[cfg(test)]
+    #[cfg(any(test, feature = "trust-harness"))]
     fn SecKeychainCreate(
         path: *const c_char,
         password_length: u32,
@@ -58,7 +58,7 @@ unsafe extern "C" {
         initial_access: CfRef,
         keychain: *mut CfRef,
     ) -> OsStatus;
-    #[cfg(test)]
+    #[cfg(any(test, feature = "trust-harness"))]
     fn SecKeychainDelete(keychain: CfRef) -> OsStatus;
 }
 
@@ -198,7 +198,7 @@ impl Place {
 
     /// A store in a new keychain file at `path`, unlocked by a password of the test's own, so
     /// that a test never reads or writes the person's keychain.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "trust-harness"))]
     pub(super) fn throwaway_keychain(path: &Path) -> Self {
         let path = std::ffi::CString::new(path.as_os_str().as_encoded_bytes())
             .expect("a test keychain's path has no NUL");
@@ -469,7 +469,7 @@ impl Place {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "trust-harness"))]
 impl Drop for Place {
     fn drop(&mut self) {
         if let Some(keychain) = &self.throwaway {

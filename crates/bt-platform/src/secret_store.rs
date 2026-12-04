@@ -407,12 +407,16 @@ pub struct SecretStore {
     place: arm::Place,
 }
 
-#[cfg(test)]
+/// Tests only, as [`crate::loopback_server`] is: this crate's own and, through the
+/// `trust-harness` feature, a dependent's (`bt-app`'s mail connector, T-05-MAIL-CLIENTS).
+#[cfg(any(test, feature = "trust-harness"))]
 impl SecretStore {
     /// **A store no test shares with the person**: on Windows the blobs in `folder`'s
     /// [`SECRETS_FOLDER`], on macOS a new keychain file in `folder` (deleted with the store),
     /// elsewhere the refusing store.
-    pub(crate) fn throwaway(folder: &Path) -> Self {
+    #[doc(hidden)]
+    #[must_use]
+    pub fn throwaway(folder: &Path) -> Self {
         #[cfg(target_os = "macos")]
         let place = arm::Place::throwaway_keychain(&folder.join("secret-store-test.keychain"));
         #[cfg(not(target_os = "macos"))]

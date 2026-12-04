@@ -5,9 +5,12 @@
 //! message), an SMTP client that sends one frozen message per session, the plain mail
 //! model both speak, and the worker they run on. No window, no tool: the tools that call
 //! it (`mail_search`, `mail_read`, `mail_send`, `mail_reply`) are plan ticket 27's, the
-//! Settings row that pastes an app password is V9b's, and the store that keeps it is
-//! ticket 11's. The caller hands in a [`MailCredentials`] value and nothing here reads a
-//! secret from anywhere else.
+//! Settings row that pastes an app password is V9b's. The caller names an account
+//! ([`MailAccount`]) and the key its app password is kept under; the errand's worker
+//! fetches the password from the secret store (`bt_platform::secret_store`, ticket 11) and
+//! builds the [`MailCredentials`] it logs in with, and no caller ever holds them. The one
+//! errand that writes the store is [`MailErrand::KeepPassword`], the pasted password kept
+//! under the account's key.
 //!
 //! # What it promises
 //!
@@ -42,7 +45,8 @@
 //!
 //! [`MailErrands::begin_mail_errand`] is the door: it starts one `folio-mail` worker per
 //! errand (at most [`ERRANDS_CEILING`] at once) and returns at once; the worker opens its
-//! sockets with the `WorkerCtx` it is lent, runs the errand, writes one line to the
+//! sockets and the secret store with the `WorkerCtx` it is lent, runs the errand, writes one
+//! line to the
 //! diagnostics log, and hands the outcome to the caller's answer, once. The window waits
 //! on nothing here (`window_waits.tsv`, `# completions`).
 #![allow(
@@ -55,6 +59,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use bt_platform::admission::WorkerCtx;
+use bt_platform::secret_store::{SecretError, SecretKey, SecretStore, SecretValue};
 use bt_platform::tls::{TlsError, TlsTimeouts, TlsTrust};
 
 #[path = "mail_imap.rs"]
@@ -147,10 +152,21 @@ impl MailSecret {
         Self(text.into_bytes())
     }
 
+    /// **The password the secret store kept**, if it is text — as every pasted one is.
+    fn from_kept(value: &SecretValue) -> Option<Self> {
+        let text = std::str::from_utf8(value.bytes()).ok()?;
+        Some(Self(text.as_bytes().to_vec()))
+    }
+
     /// The password, for the one place it is sent: a login under TLS.
     pub(crate) fn reveal_for_login(&self) -> &str {
-        // Built from a `String` and never changed.
+        // Built from text and never changed.
         std::str::from_utf8(&self.0).unwrap_or_default()
+    }
+
+    /// The password as the secret store keeps it.
+    fn to_kept(&self) -> SecretValue {
+        SecretValue::new(self.0.clone())
     }
 }
 
@@ -171,8 +187,25 @@ impl Drop for MailSecret {
     }
 }
 
-/// **What the caller hands in**: the account, its login and app password, and its two
-/// servers. Where the password came from — the secret store, ticket 11 — is the caller's.
+/// **What the caller names**: the account, its login, the key its app password is kept
+/// under in the secret store, and its two servers. Nothing secret: the password itself is
+/// fetched on the errand's worker.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct MailAccount {
+    /// The account the card and the grant name.
+    pub account: MailAccountKey,
+    /// The login: the mail address, for every provider this road serves.
+    pub login: String,
+    /// Where the account's app password is kept.
+    pub password_key: SecretKey,
+    /// Where mail is read.
+    pub imap: MailServer,
+    /// Where mail is sent.
+    pub smtp: MailServer,
+}
+
+/// **What a session logs in with**: the account, and the app password the worker fetched
+/// for it. Made only on the errand's worker ([`MailCredentials::fetched_for`]).
 #[derive(Debug)]
 pub(crate) struct MailCredentials {
     /// The account the card and the grant name.
@@ -185,6 +218,34 @@ pub(crate) struct MailCredentials {
     pub imap: MailServer,
     /// Where mail is sent.
     pub smtp: MailServer,
+}
+
+impl MailCredentials {
+    /// **The credentials of `account`**, its app password fetched from `secrets` under the
+    /// account's key.
+    ///
+    /// # Errors
+    ///
+    /// [`MailError::NoPassword`] when none is kept, [`MailError::PasswordNotText`] when what is
+    /// kept is not text, or the store's own refusal ([`MailError::SecretStore`]).
+    fn fetched_for(
+        worker: &WorkerCtx,
+        secrets: &SecretStore,
+        account: &MailAccount,
+    ) -> Result<Self, MailError> {
+        let kept = secrets
+            .fetch_secret(worker, &account.password_key)
+            .map_err(MailError::SecretStore)?
+            .ok_or(MailError::NoPassword)?;
+        let password = MailSecret::from_kept(&kept).ok_or(MailError::PasswordNotText)?;
+        Ok(Self {
+            account: account.account.clone(),
+            login: account.login.clone(),
+            password,
+            imap: account.imap.clone(),
+            smtp: account.smtp.clone(),
+        })
+    }
 }
 
 /// **A search**, in fields rather than IMAP's grammar: each is a condition, and all of
@@ -248,6 +309,12 @@ pub(crate) enum MailErrand {
         /// The Sent mailbox to file a copy in, if any.
         sent_copy: Option<String>,
     },
+    /// **Keep `password` in the secret store under the account's key**, replacing what was
+    /// kept there: the pasted app password, before any other errand can log in with it.
+    KeepPassword {
+        /// The app password as it was pasted.
+        password: MailSecret,
+    },
 }
 
 impl MailErrand {
@@ -258,6 +325,7 @@ impl MailErrand {
             Self::Search { .. } => "search",
             Self::Read { .. } => "read",
             Self::Send { .. } => "send",
+            Self::KeepPassword { .. } => "keep-password",
         }
     }
 }
@@ -276,6 +344,8 @@ pub(crate) enum MailAnswer {
         /// What became of the Sent copy.
         sent_copy: SentCopy,
     },
+    /// The app password is kept.
+    PasswordKept,
 }
 
 /// **The Sent copy of a message the SMTP server accepted.** The send stands either way:
@@ -387,6 +457,12 @@ pub(crate) enum MailError {
         /// The UID asked for.
         uid: u32,
     },
+    /// **No app password is kept** under the account's key, so nothing was sent.
+    NoPassword,
+    /// What is kept under the account's key is not text, so it is no app password.
+    PasswordNotText,
+    /// **The secret store refused**: its error names the key and the step, never the value.
+    SecretStore(SecretError),
 }
 
 impl fmt::Display for MailError {
@@ -433,6 +509,11 @@ impl fmt::Display for MailError {
                 "the message was not sent: {what} is not what was shown when it was asked for"
             ),
             Self::NoSuchMessage { uid } => write!(f, "no message {uid} is in the mailbox"),
+            Self::NoPassword => f.write_str("no app password is kept for this account"),
+            Self::PasswordNotText => {
+                f.write_str("what is kept for this account is not an app password")
+            }
+            Self::SecretStore(error) => write!(f, "the secret store refused: {error}"),
         }
     }
 }
@@ -472,6 +553,9 @@ impl MailError {
             Self::Garbled { .. } => "garbled",
             Self::RecordMismatch { .. } => "record-mismatch",
             Self::NoSuchMessage { .. } => "no-such-message",
+            Self::NoPassword => "no-password",
+            Self::PasswordNotText => "password-not-text",
+            Self::SecretStore(_) => "secret-store-refused",
         }
     }
 }
@@ -498,9 +582,11 @@ pub(crate) struct MailRoad {
 /// **Where an errand's diagnostics line goes.**
 pub(crate) type MailNote = Arc<dyn Fn(&str) + Send + Sync>;
 
-/// **The door**: the road, the diagnostics line's sink, and the count of errands out.
+/// **The door**: the road, the secret store the app passwords are kept in, the diagnostics
+/// line's sink, and the count of errands out.
 pub(crate) struct MailErrands {
     road: MailRoad,
+    secrets: Arc<SecretStore>,
     note: MailNote,
     out: Arc<AtomicUsize>,
 }
@@ -515,29 +601,33 @@ impl Drop for ErrandPlace {
 }
 
 impl MailErrands {
-    /// **The product's door**: the system's trust, the standard deadlines, and the
-    /// diagnostics log.
-    pub(crate) fn for_the_product() -> Self {
+    /// **The product's door**: the system's trust, the standard deadlines, the secret store
+    /// of the account whose data folder is `data_folder`, and the diagnostics log.
+    pub(crate) fn for_the_product(data_folder: &std::path::Path) -> Self {
         Self::on_road(
             MailRoad {
                 trust: TlsTrust::System,
                 timeouts: TlsTimeouts::STANDARD,
             },
+            SecretStore::for_data_folder(data_folder),
             Arc::new(|line: &str| crate::diagnostics::note(line)),
         )
     }
 
-    /// A door on `road`, its lines to `note`.
-    pub(crate) fn on_road(road: MailRoad, note: MailNote) -> Self {
+    /// A door on `road`, its app passwords in `secrets`, its lines to `note`.
+    pub(crate) fn on_road(road: MailRoad, secrets: SecretStore, note: MailNote) -> Self {
         Self {
             road,
+            secrets: Arc::new(secrets),
             note,
             out: Arc::new(AtomicUsize::new(0)),
         }
     }
 
-    /// **Run `errand` with `credentials` on a worker of its own**, and hand its outcome to
-    /// `answer`, once, on that worker. Returns at once.
+    /// **Run `errand` for `account` on a worker of its own**, and hand its outcome to
+    /// `answer`, once, on that worker. Returns at once. The worker fetches the account's app
+    /// password from the secret store under [`MailAccount::password_key`] (or, for
+    /// [`MailErrand::KeepPassword`], keeps it there).
     ///
     /// # Errors
     ///
@@ -545,7 +635,7 @@ impl MailErrands {
     /// refusal of a thread; `answer` is then never called.
     pub(crate) fn begin_mail_errand(
         &self,
-        credentials: MailCredentials,
+        account: MailAccount,
         errand: MailErrand,
         answer: impl FnOnce(Result<MailAnswer, MailError>) + Send + 'static,
     ) -> Result<(), MailNotStarted> {
@@ -560,6 +650,7 @@ impl MailErrands {
         }
         let place = ErrandPlace(Arc::clone(&self.out));
         let road = self.road.clone();
+        let secrets = Arc::clone(&self.secrets);
         let note = Arc::clone(&self.note);
         bt_platform::spawn_at_priority(
             "folio-mail",
@@ -568,11 +659,15 @@ impl MailErrands {
                 let held = place;
                 let word = errand.errand_word();
                 let host = match errand {
-                    MailErrand::Send { .. } => credentials.smtp.host.clone(),
-                    _ => credentials.imap.host.clone(),
+                    MailErrand::Send { .. } => account.smtp.host.clone(),
+                    MailErrand::KeepPassword { .. } => "the secret store".to_owned(),
+                    _ => account.imap.host.clone(),
                 };
-                let outcome = run_mail_errand(worker, &road, &credentials, errand);
+                let outcome = run_mail_errand(worker, &road, &secrets, &account, errand);
                 note(&outcome_line(word, &host, &outcome));
+                // The store and the place go before the answer: an answered errand holds
+                // nothing of the door's.
+                drop(secrets);
                 drop(held);
                 answer(outcome);
             },
@@ -582,44 +677,61 @@ impl MailErrands {
     }
 }
 
-/// **The errand, on its worker.**
+/// **The errand, on its worker**: the password kept, or fetched and the errand run with it.
 fn run_mail_errand(
     worker: &WorkerCtx,
     road: &MailRoad,
-    credentials: &MailCredentials,
+    secrets: &SecretStore,
+    account: &MailAccount,
     errand: MailErrand,
 ) -> Result<MailAnswer, MailError> {
-    let redactor = wire::Redactor::for_credentials(credentials);
+    // The password is fetched for an errand that logs in, and for nothing else.
+    let session = || {
+        MailCredentials::fetched_for(worker, secrets, account).map(|credentials| {
+            let redactor = wire::Redactor::for_credentials(&credentials);
+            (credentials, redactor)
+        })
+    };
     match errand {
+        MailErrand::KeepPassword { password } => secrets
+            .store_secret(worker, &account.password_key, &password.to_kept())
+            .map(|()| MailAnswer::PasswordKept)
+            .map_err(MailError::SecretStore),
         MailErrand::Mailboxes => {
-            imap::list_mailboxes(worker, road, credentials, &redactor).map(MailAnswer::Mailboxes)
+            let (credentials, redactor) = session()?;
+            imap::list_mailboxes(worker, road, &credentials, &redactor).map(MailAnswer::Mailboxes)
         }
         MailErrand::Search {
             mailbox,
             query,
             limit,
-        } => imap::search_mailbox(
-            worker,
-            road,
-            credentials,
-            &redactor,
-            &mailbox,
-            &query,
-            limit,
-        )
-        .map(MailAnswer::Found),
+        } => {
+            let (credentials, redactor) = session()?;
+            imap::search_mailbox(
+                worker,
+                road,
+                &credentials,
+                &redactor,
+                &mailbox,
+                &query,
+                limit,
+            )
+            .map(MailAnswer::Found)
+        }
         MailErrand::Read { mailbox, uid } => {
-            imap::read_message(worker, road, credentials, &redactor, &mailbox, uid)
+            let (credentials, redactor) = session()?;
+            imap::read_message(worker, road, &credentials, &redactor, &mailbox, uid)
                 .map(|message| MailAnswer::Read(Box::new(message)))
         }
         MailErrand::Send { record, sent_copy } => {
-            smtp::send_frozen(worker, road, credentials, &redactor, &record)?;
+            let (credentials, redactor) = session()?;
+            smtp::send_frozen(worker, road, &credentials, &redactor, &record)?;
             let sent_copy = match sent_copy {
                 None => SentCopy::NotAsked,
                 Some(mailbox) => match imap::file_sent_copy(
                     worker,
                     road,
-                    credentials,
+                    &credentials,
                     &redactor,
                     &mailbox,
                     record.message_bytes(),
@@ -654,6 +766,7 @@ fn outcome_line(word: &str, host: &str, outcome: &Result<MailAnswer, MailError>)
                 format!("accepted, Sent copy not filed: {}", error.outcome_word())
             }
         },
+        Ok(MailAnswer::PasswordKept) => "kept".to_owned(),
         Err(error) => format!("failed: {}", error.outcome_word()),
     };
     format!("mail: {word} at {host}: {ended}")

@@ -7,5 +7,3 @@
 # this list only shrinks (side-effects contract 2026-10-11, S-1).
 body	ticket	reason
 bt-platform [windows] crate::elevated_pipe::shell_execute_runas	the admin terminal's parent side (design note admin-terminal-2026-10-04)	the elevated host's launch (`launch_elevated_host`) has no product caller yet
-bt-platform [windows] crate::secret_store::arm::Place::store	T-05-MAIL-CLIENTS (0.5.0 ticket 12) and T-05-AGENTS-PAGE (ticket 26)	`bt_platform::secret_store::SecretStore::store_secret` has no product caller until the connectors store an account (2026-12-03)
-bt-platform [windows] crate::secret_store::arm::write_new	T-05-MAIL-CLIENTS (0.5.0 ticket 12) and T-05-AGENTS-PAGE (ticket 26)	`bt_platform::secret_store::SecretStore::store_secret` has no product caller until the connectors store an account (2026-12-03)

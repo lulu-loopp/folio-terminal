@@ -1284,7 +1284,8 @@ libc = "0.2"
 # tests can verify a release signed here, and a build of the shipped program
 # never has it. It adds no package. The other test-only doors a dependent's tests
 # need ride on it too: `install_flip::hold_unshared` and the engine ledger's wait
-# (`video::engine::engines_outstanding_reaching`).
+# (`video::engine::engines_outstanding_reaching`), and the secret store's throwaway
+# (`secret_store::SecretStore::throwaway`, a keychain of the test's own on macOS).
 trust-harness = ["dep:bt-testpath"]
 
 [lints.clippy]

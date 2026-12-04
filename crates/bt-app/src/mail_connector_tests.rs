@@ -48,51 +48,108 @@ fn holds_none_of(text: &str, secrets: &[String]) {
     }
 }
 
-/// A door whose lines are kept for the test to read.
-fn door_on(road: MailRoad) -> (MailErrands, Arc<Mutex<Vec<String>>>) {
+/// **A door of the test's own**: its secret store a throwaway one in a scratch folder (a
+/// keychain of the test's own on macOS, never the person's), which the door goes before.
+struct TestDoor {
+    errands: MailErrands,
+    _folder: crate::test_support::ScratchFolder,
+}
+
+impl std::ops::Deref for TestDoor {
+    type Target = MailErrands;
+
+    fn deref(&self) -> &MailErrands {
+        &self.errands
+    }
+}
+
+/// A scratch folder of this module's own, for one door's secret store.
+fn store_folder() -> crate::test_support::ScratchFolder {
+    crate::test_support::ScratchFolder::create(
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/tb-tests")
+            .join(bt_testpath::unique_name("mail-secrets")),
+    )
+}
+
+/// **A door on `road` with `note` for its lines**, its store in a scratch folder of its own.
+fn door_noting(road: MailRoad, note: MailNote) -> TestDoor {
+    let folder = store_folder();
+    TestDoor {
+        errands: MailErrands::on_road(
+            road,
+            bt_platform::secret_store::SecretStore::throwaway(&folder),
+            note,
+        ),
+        _folder: folder,
+    }
+}
+
+/// **A door whose store keeps `password` for the test account**, kept through the door's
+/// own errand; its lines after that are kept for the test to read.
+fn door_keeping(road: MailRoad, password: &str) -> (TestDoor, Arc<Mutex<Vec<String>>>) {
     let lines = Arc::new(Mutex::new(Vec::new()));
     let kept = Arc::clone(&lines);
-    let errands = MailErrands::on_road(
+    let door = door_noting(
         road,
         Arc::new(move |line: &str| kept.lock().unwrap().push(line.to_owned())),
     );
-    (errands, lines)
+    keep_password(&door, password);
+    lines.lock().unwrap().clear();
+    (door, lines)
+}
+
+/// A door whose store keeps the test account's [`PASSWORD`].
+fn door_on(road: MailRoad) -> (TestDoor, Arc<Mutex<Vec<String>>>) {
+    door_keeping(road, PASSWORD)
+}
+
+/// **Keep `password` for the test account** through the door.
+fn keep_password(errands: &MailErrands, password: &str) {
+    let kept = run_errand(
+        errands,
+        account_on((1, MailSecurity::Implicit), (1, MailSecurity::Implicit)),
+        MailErrand::KeepPassword {
+            password: MailSecret::from_pasted(password.to_owned()),
+        },
+    );
+    assert!(matches!(kept, Ok(MailAnswer::PasswordKept)), "{kept:?}");
 }
 
 /// **Run one errand through the door** and wait for its answer, which its worker always
 /// gives (or drops, which fails the test).
 fn run_errand(
     errands: &MailErrands,
-    credentials: MailCredentials,
+    account: MailAccount,
     errand: MailErrand,
 ) -> Result<MailAnswer, MailError> {
     let (sent, answered) = mpsc::channel();
     errands
-        .begin_mail_errand(credentials, errand, move |outcome| {
+        .begin_mail_errand(account, errand, move |outcome| {
             let _ = sent.send(outcome);
         })
         .expect("the door starts the errand");
     answered.recv().expect("the worker answers")
 }
 
-/// The test account on `localhost`'s two ports.
-fn credentials(imap: (u16, MailSecurity), smtp: (u16, MailSecurity)) -> MailCredentials {
-    credentials_with(PASSWORD, imap, smtp)
+/// **The key the test account's app password is kept under.**
+fn test_password_key() -> bt_platform::secret_store::SecretKey {
+    bt_platform::secret_store::SecretKey::new(
+        bt_platform::secret_store::SecretKind::Mail,
+        "mail-test",
+    )
+    .expect("a key Folio would mint")
 }
 
-/// The test account with `password`, on `localhost`'s two ports.
-fn credentials_with(
-    password: &str,
-    imap: (u16, MailSecurity),
-    smtp: (u16, MailSecurity),
-) -> MailCredentials {
-    MailCredentials {
+/// The test account on `localhost`'s two ports.
+fn account_on(imap: (u16, MailSecurity), smtp: (u16, MailSecurity)) -> MailAccount {
+    MailAccount {
         account: MailAccountKey {
             id: "mail-test".to_owned(),
             generation: 1,
         },
         login: LOGIN.to_owned(),
-        password: MailSecret::from_pasted(password.to_owned()),
+        password_key: test_password_key(),
         imap: MailServer {
             host: "localhost".to_owned(),
             port: imap.0,
@@ -171,6 +228,10 @@ impl LineGate {
         *self.open.lock().unwrap() = true;
         self.opened.notify_all();
     }
+
+    fn close(&self) {
+        *self.open.lock().unwrap() = false;
+    }
 }
 
 /// RED — **the door's own cap**: one errand more than [`ERRANDS_CEILING`] is refused at
@@ -188,7 +249,7 @@ fn the_door_refuses_one_errand_past_its_ceiling() {
     let (written, lines_written) = mpsc::channel();
     let errands = {
         let gate = Arc::clone(&gate);
-        MailErrands::on_road(
+        door_noting(
             MailRoad {
                 trust: TlsTrust::System,
                 timeouts: TlsTimeouts::STANDARD,
@@ -199,8 +260,12 @@ fn the_door_refuses_one_errand_past_its_ceiling() {
             }),
         )
     };
+    gate.open();
+    keep_password(&errands, PASSWORD);
+    lines_written.recv().unwrap();
+    gate.close();
     let account = || {
-        credentials(
+        account_on(
             (port, MailSecurity::Implicit),
             (port, MailSecurity::Implicit),
         )
@@ -298,15 +363,23 @@ fn an_errors_printing_carries_no_server_words() {
     );
 }
 
-/// A secret's `Debug` says what it is and never what it holds.
+/// A secret's `Debug` says what it is and never what it holds: an errand that carries the
+/// pasted app password prints without it, and an account names only where it is kept.
 #[test]
-fn credentials_print_without_their_password() {
+fn an_errand_prints_without_its_password() {
     let printed = format!(
         "{:?}",
-        credentials((993, MailSecurity::Implicit), (465, MailSecurity::Implicit))
+        MailErrand::KeepPassword {
+            password: MailSecret::from_pasted(PASSWORD.to_owned()),
+        }
     );
     assert!(!printed.contains(PASSWORD), "{printed}");
     assert!(printed.contains("<app password>"));
+    let printed = format!(
+        "{:?}",
+        account_on((993, MailSecurity::Implicit), (465, MailSecurity::Implicit))
+    );
+    assert!(!printed.contains(PASSWORD), "{printed}");
 }
 
 mod against_loopback_servers {
@@ -849,7 +922,7 @@ mod against_loopback_servers {
         ];
         let (server, road) = imap_server(script);
         let port = server.port();
-        let account = || credentials((port, MailSecurity::Implicit), (1, MailSecurity::Implicit));
+        let account = || account_on((port, MailSecurity::Implicit), (1, MailSecurity::Implicit));
         let (errands, lines) = door_on(road);
 
         let Ok(MailAnswer::Mailboxes(mailboxes)) =
@@ -963,7 +1036,7 @@ mod against_loopback_servers {
         let (errands, _) = door_on(road);
         let found = run_errand(
             &errands,
-            credentials((port, MailSecurity::Implicit), (1, MailSecurity::Implicit)),
+            account_on((port, MailSecurity::Implicit), (1, MailSecurity::Implicit)),
             MailErrand::Search {
                 mailbox: "INBOX".to_owned(),
                 query: MailQuery::default(),
@@ -982,7 +1055,7 @@ mod against_loopback_servers {
         assert!(!found[2].cut, "the small one came whole");
         let read = run_errand(
             &errands,
-            credentials((port, MailSecurity::Implicit), (1, MailSecurity::Implicit)),
+            account_on((port, MailSecurity::Implicit), (1, MailSecurity::Implicit)),
             MailErrand::Read {
                 mailbox: "INBOX".to_owned(),
                 uid: 7,
@@ -1018,7 +1091,7 @@ mod against_loopback_servers {
         let (errands, _) = door_on(road);
         let listed = run_errand(
             &errands,
-            credentials((port, MailSecurity::StartTls), (1, MailSecurity::Implicit)),
+            account_on((port, MailSecurity::StartTls), (1, MailSecurity::Implicit)),
             MailErrand::Mailboxes,
         );
         assert!(matches!(listed, Ok(MailAnswer::Mailboxes(_))), "{listed:?}");
@@ -1046,7 +1119,7 @@ mod against_loopback_servers {
         let (errands, lines) = door_on(road);
         let outcome = run_errand(
             &errands,
-            credentials((port, MailSecurity::StartTls), (1, MailSecurity::Implicit)),
+            account_on((port, MailSecurity::StartTls), (1, MailSecurity::Implicit)),
             MailErrand::Mailboxes,
         );
         assert_eq!(
@@ -1083,7 +1156,7 @@ mod against_loopback_servers {
         let (errands, _) = door_on(road);
         let outcome = run_errand(
             &errands,
-            credentials((port, MailSecurity::StartTls), (1, MailSecurity::Implicit)),
+            account_on((port, MailSecurity::StartTls), (1, MailSecurity::Implicit)),
             MailErrand::Mailboxes,
         );
         assert_eq!(outcome.unwrap_err(), MailError::NoLoginOffered);
@@ -1111,7 +1184,7 @@ mod against_loopback_servers {
         let (errands, _) = door_on(road);
         let outcome = run_errand(
             &errands,
-            credentials((port, MailSecurity::StartTls), (1, MailSecurity::Implicit)),
+            account_on((port, MailSecurity::StartTls), (1, MailSecurity::Implicit)),
             MailErrand::Mailboxes,
         );
         assert_eq!(
@@ -1136,7 +1209,7 @@ mod against_loopback_servers {
         let (errands, lines) = door_on(road);
         let outcome = run_errand(
             &errands,
-            credentials((port, MailSecurity::Implicit), (1, MailSecurity::Implicit)),
+            account_on((port, MailSecurity::Implicit), (1, MailSecurity::Implicit)),
             MailErrand::Mailboxes,
         );
         let error = outcome.unwrap_err();
@@ -1179,14 +1252,10 @@ mod against_loopback_servers {
         ));
         let (server, road) = imap_server(script);
         let port = server.port();
-        let (errands, lines) = door_on(road);
+        let (errands, lines) = door_keeping(road, QUOTED_PASSWORD);
         let outcome = run_errand(
             &errands,
-            credentials_with(
-                QUOTED_PASSWORD,
-                (port, MailSecurity::Implicit),
-                (1, MailSecurity::Implicit),
-            ),
+            account_on((port, MailSecurity::Implicit), (1, MailSecurity::Implicit)),
             MailErrand::Mailboxes,
         );
         let error = outcome.unwrap_err();
@@ -1233,7 +1302,7 @@ mod against_loopback_servers {
         let (server, road) = imap_server(script);
         let port = server.port();
         let (errands, _) = door_on(road);
-        let account = || credentials((port, MailSecurity::Implicit), (1, MailSecurity::Implicit));
+        let account = || account_on((port, MailSecurity::Implicit), (1, MailSecurity::Implicit));
         let listed = run_errand(&errands, account(), MailErrand::Mailboxes);
         let Ok(MailAnswer::Mailboxes(mailboxes)) = listed else {
             panic!("the mailboxes are listed: {listed:?}");
@@ -1269,7 +1338,7 @@ mod against_loopback_servers {
         let (errands, _) = door_on(road);
         let outcome = run_errand(
             &errands,
-            credentials((port, MailSecurity::Implicit), (1, MailSecurity::Implicit)),
+            account_on((port, MailSecurity::Implicit), (1, MailSecurity::Implicit)),
             MailErrand::Mailboxes,
         );
         assert_eq!(
@@ -1288,7 +1357,7 @@ mod against_loopback_servers {
         let (errands, _) = door_on(road);
         let outcome = run_errand(
             &errands,
-            credentials((port, MailSecurity::Implicit), (1, MailSecurity::Implicit)),
+            account_on((port, MailSecurity::Implicit), (1, MailSecurity::Implicit)),
             MailErrand::Mailboxes,
         );
         assert!(
@@ -1311,7 +1380,7 @@ mod against_loopback_servers {
         let (server, road) = imap_server(script);
         let port = server.port();
         let (errands, _) = door_on(road);
-        let account = || credentials((port, MailSecurity::Implicit), (1, MailSecurity::Implicit));
+        let account = || account_on((port, MailSecurity::Implicit), (1, MailSecurity::Implicit));
         let read = run_errand(
             &errands,
             account(),
@@ -1363,7 +1432,7 @@ mod against_loopback_servers {
         let (errands, _) = door_on(road);
         let outcome = run_errand(
             &errands,
-            credentials((port, MailSecurity::Implicit), (1, MailSecurity::Implicit)),
+            account_on((port, MailSecurity::Implicit), (1, MailSecurity::Implicit)),
             MailErrand::Search {
                 mailbox: "INBOX".to_owned(),
                 query: MailQuery::default(),
@@ -1387,7 +1456,7 @@ mod against_loopback_servers {
         let (errands, _) = door_on(road);
         let outcome = run_errand(
             &errands,
-            credentials((port, MailSecurity::Implicit), (1, MailSecurity::Implicit)),
+            account_on((port, MailSecurity::Implicit), (1, MailSecurity::Implicit)),
             MailErrand::Read {
                 mailbox: "INBOX".to_owned(),
                 uid: 5,
@@ -1415,7 +1484,7 @@ mod against_loopback_servers {
         let (errands, _) = door_on(road);
         let outcome = run_errand(
             &errands,
-            credentials((port, MailSecurity::Implicit), (1, MailSecurity::Implicit)),
+            account_on((port, MailSecurity::Implicit), (1, MailSecurity::Implicit)),
             MailErrand::Read {
                 mailbox: "INBOX".to_owned(),
                 uid: 5,
@@ -1448,7 +1517,7 @@ mod against_loopback_servers {
         let record = frozen_send(1);
         let outcome = run_errand(
             &errands,
-            credentials(
+            account_on(
                 (imap.port(), MailSecurity::Implicit),
                 (smtp.port(), MailSecurity::Implicit),
             ),
@@ -1509,7 +1578,7 @@ mod against_loopback_servers {
         let (errands, _) = door_on(road);
         let outcome = run_errand(
             &errands,
-            credentials((1, MailSecurity::Implicit), (port, MailSecurity::StartTls)),
+            account_on((1, MailSecurity::Implicit), (port, MailSecurity::StartTls)),
             MailErrand::Send {
                 record: frozen_send(1),
                 sent_copy: None,
@@ -1544,7 +1613,7 @@ mod against_loopback_servers {
         let (errands, _) = door_on(road);
         let outcome = run_errand(
             &errands,
-            credentials((1, MailSecurity::Implicit), (port, MailSecurity::StartTls)),
+            account_on((1, MailSecurity::Implicit), (port, MailSecurity::StartTls)),
             MailErrand::Send {
                 record: frozen_send(1),
                 sent_copy: None,
@@ -1576,7 +1645,7 @@ mod against_loopback_servers {
         let (errands, _) = door_on(road);
         let outcome = run_errand(
             &errands,
-            credentials((1, MailSecurity::Implicit), (port, MailSecurity::StartTls)),
+            account_on((1, MailSecurity::Implicit), (port, MailSecurity::StartTls)),
             MailErrand::Send {
                 record: frozen_send(1),
                 sent_copy: None,
@@ -1600,7 +1669,7 @@ mod against_loopback_servers {
         let (errands, _) = door_on(road);
         let outcome = run_errand(
             &errands,
-            credentials((1, MailSecurity::Implicit), (port, MailSecurity::Implicit)),
+            account_on((1, MailSecurity::Implicit), (port, MailSecurity::Implicit)),
             MailErrand::Send {
                 record: frozen_send(1),
                 sent_copy: None,
@@ -1630,7 +1699,7 @@ mod against_loopback_servers {
         let (errands, lines) = door_on(road);
         let outcome = run_errand(
             &errands,
-            credentials((1, MailSecurity::Implicit), (port, MailSecurity::Implicit)),
+            account_on((1, MailSecurity::Implicit), (port, MailSecurity::Implicit)),
             MailErrand::Send {
                 record: frozen_send(1),
                 sent_copy: None,
@@ -1680,7 +1749,7 @@ mod against_loopback_servers {
             let (errands, _) = door_on(road);
             let outcome = run_errand(
                 &errands,
-                credentials((1, MailSecurity::Implicit), (port, MailSecurity::Implicit)),
+                account_on((1, MailSecurity::Implicit), (port, MailSecurity::Implicit)),
                 MailErrand::Send {
                     record: frozen_send(1),
                     sent_copy: Some("Sent".to_owned()),
@@ -1705,7 +1774,7 @@ mod against_loopback_servers {
         let (server, road) = smtp_server(SmtpScript::implicit());
         let port = server.port();
         let (errands, _) = door_on(road);
-        let mut account = credentials((1, MailSecurity::Implicit), (port, MailSecurity::Implicit));
+        let mut account = account_on((1, MailSecurity::Implicit), (port, MailSecurity::Implicit));
         account.account.generation = 2;
         let outcome = run_errand(
             &errands,
@@ -1752,7 +1821,7 @@ mod against_loopback_servers {
             let (errands, _) = door_on(road);
             let outcome = run_errand(
                 &errands,
-                credentials((1, MailSecurity::Implicit), (port, MailSecurity::Implicit)),
+                account_on((1, MailSecurity::Implicit), (port, MailSecurity::Implicit)),
                 MailErrand::Send {
                     record,
                     sent_copy: None,
@@ -1762,5 +1831,56 @@ mod against_loopback_servers {
             let heard = heard_by(server);
             assert!(heard.is_empty(), "no connection was made: {heard:?}");
         }
+    }
+
+    /// RED — **the worker logs in with the app password the store keeps under the account's
+    /// key, and with none kept it reaches no server**: before a password is kept the errand
+    /// fails as [`MailError::NoPassword`] and nothing connects; a password kept and then
+    /// replaced logs in as the replacement.
+    ///
+    /// MUTATION: keep the pasted password under another key than the account's — the fetch
+    /// finds none and this goes red.
+    #[test]
+    fn the_worker_logs_in_with_the_password_the_store_keeps() {
+        use base64::Engine as _;
+        let (server, road) = imap_server(ImapScript::implicit("IMAP4rev1 AUTH=PLAIN SASL-IR"));
+        let port = server.port();
+        let lines = Arc::new(Mutex::new(Vec::new()));
+        let kept = Arc::clone(&lines);
+        let errands = door_noting(
+            road,
+            Arc::new(move |line: &str| kept.lock().unwrap().push(line.to_owned())),
+        );
+        let account = || account_on((port, MailSecurity::Implicit), (1, MailSecurity::Implicit));
+        let outcome = run_errand(&errands, account(), MailErrand::Mailboxes);
+        assert_eq!(outcome.unwrap_err(), MailError::NoPassword);
+        keep_password(&errands, "first password");
+        keep_password(&errands, PASSWORD);
+        let listed = run_errand(&errands, account(), MailErrand::Mailboxes);
+        assert!(
+            matches!(&listed, Ok(MailAnswer::Mailboxes(found)) if found.len() == 2),
+            "{listed:?}"
+        );
+        assert_eq!(
+            lines.lock().unwrap().as_slice(),
+            [
+                "mail: mailboxes at localhost: failed: no-password",
+                "mail: keep-password at the secret store: kept",
+                "mail: keep-password at the secret store: kept",
+                "mail: mailboxes at localhost: 2 mailboxes",
+            ]
+        );
+        let heard = heard_by(server);
+        assert_eq!(heard.len(), 1, "only the errand with a password connected");
+        let plain =
+            base64::engine::general_purpose::STANDARD.encode(format!("\0{LOGIN}\0{PASSWORD}"));
+        assert!(
+            heard[0]
+                .secured
+                .iter()
+                .any(|line| line.contains(&format!("AUTHENTICATE PLAIN {plain}"))),
+            "{:?}",
+            heard[0].secured
+        );
     }
 }
