@@ -1081,8 +1081,10 @@ the cask stays installed, the door's lines say what stayed and why, and
 `brew uninstall --zap folio` runs again once that is put right. The two roads
 that run no code of Folio's — a plain `brew uninstall` and an app dragged to
 the Trash — leave the items; the store's documentation names the recovery
-(`security delete-generic-password -s io.github.lulu-loopp.folio.secrets`,
-once per item, or Keychain Access).
+(`security delete-generic-password -s io.github.lulu-loopp.folio.secrets "$HOME/Library/Keychains/login.keychain-db"`,
+naming the login keychain because the search list may leave it out, run again
+while it answers 0 until it answers 44, item not found — any other answer is an
+error and the items may remain — or Keychain Access).
 
 **The hooks run the door with `--uninstall-cleanup` and nothing else**: the
 door's grammar answers any other word with its usage line and exit 1, which a

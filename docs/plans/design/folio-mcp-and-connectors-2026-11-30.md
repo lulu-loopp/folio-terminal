@@ -427,9 +427,12 @@ after Codex's review of the ticket:
   recovery is the cleanup before the app goes
   (`Folio.app/Contents/MacOS/folio --uninstall-cleanup`, or
   `brew uninstall --zap folio`), or afterwards
-  `security delete-generic-password -s io.github.lulu-loopp.folio.secrets`
-  once per item until it answers that none is left, or Keychain Access (the
-  items labelled `Folio: `). §9's "every uninstall" is this narrower contract.
+  `security delete-generic-password -s io.github.lulu-loopp.folio.secrets "$HOME/Library/Keychains/login.keychain-db"`
+  (the login keychain named: without it `security` searches only the search
+  list, which may leave the login keychain out and then reports no item while
+  every one remains), run again while it answers 0 until it answers 44 (item
+  not found) — any other answer is an error and the items may remain — or
+  Keychain Access (the items labelled `Folio: `). §9's "every uninstall" is this narrower contract.
 
 ### 6.3 Hosted third-party servers
 

@@ -772,9 +772,10 @@ fn a_copy_elsewhere_reads_what_another_copy_stored() {
 }
 
 /// **The recovery after a road that runs no code of Folio's** (a plain `brew uninstall`, the app
-/// dragged to the Trash): `security delete-generic-password -s <the service>`, once per item until
-/// it answers that none is left, removes every item — the command the store's documentation
-/// names, run as written but against a test's keychain.
+/// dragged to the Trash): `security delete-generic-password -s <the service> <the keychain>`, run
+/// again while it answers 0 until it answers 44 (item not found), removes every item — the
+/// command the store's documentation publishes, in its shape, with a test's keychain where the
+/// published one names the login keychain. Any other answer fails the test.
 #[cfg(target_os = "macos")]
 #[test]
 fn the_recovery_command_removes_every_item() {
@@ -792,20 +793,21 @@ fn the_recovery_command_removes_every_item() {
             (store, path)
         }
     });
-    // Each run deletes one item and answers 0, then answers that none is left. The keychain is
+    // Each run deletes one item and answers 0, then answers 44, item not found. The keychain is
     // unlocked and the command names it, so nothing asks.
+    const ITEM_NOT_FOUND: i32 = 44;
     let mut runs = 0;
     loop {
-        let status = crate::quiet_command("/usr/bin/security")
+        let output = crate::quiet_command("/usr/bin/security")
             .args(["delete-generic-password", "-s", KEYCHAIN_SERVICE])
             .arg(&path)
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
+            .output()
             .unwrap();
         runs += 1;
-        if !status.success() || runs > 10 {
-            break;
+        match output.status.code() {
+            Some(0) if runs <= 10 => {}
+            Some(ITEM_NOT_FOUND) => break,
+            _ => panic!("run {runs} of the recovery answered other than 0 or 44: {output:?}"),
         }
     }
     let left = on_a_worker({
