@@ -45573,7 +45573,8 @@ mod quit_transaction_tests {
     /// `Runtime::open_window` — so the claim follows the door rather than this file.
     ///
     /// Red gate: delete the `record_window` call, or move it below `new_window_runtime`, and this
-    /// goes red. Move the snapshot after `show_new_window` and the last assertion does — a
+    /// goes red. Move the dressing (which takes the snapshot, `dress_new_window`) after
+    /// `show_new_window`, or take the snapshot out of the dressing, and the last assertions do — a
     /// maximized window photographed after `SW_MAXIMIZE` has no normal rectangle left to measure.
     #[test]
     fn a_window_is_in_the_vault_before_it_is_asked_what_it_looks_like() {
@@ -45584,9 +45585,18 @@ mod quit_transaction_tests {
         let built = door
             .find("new_window_runtime::<Native>(NewWindowParts {")
             .expect("and then builds the window runtime around it");
+        // The first full picture is taken by the dressing both doors take (review T-05-05C
+        // item 3), so the door's own step is the dressing, and the dressing takes the picture.
         let photographed = door
-            .find("runtime.mark_session_dirty(")
-            .expect("and takes this window's first full picture");
+            // Spelled in two halves so the doors' own count of dressings
+            // (`every_window_this_process_opens_wears_its_band_before_it_is_shown`) does not count
+            // this needle as a third door.
+            .find(concat!("runtime.dress_new_window", "()?;"))
+            .expect("and dresses the window, which takes its first full picture");
+        assert!(
+            method_body("Runtime", "dress_new_window").contains("self.mark_session_dirty("),
+            "the dressing no longer takes the window's first full picture"
+        );
         let shown = door
             .find("runtime.show_new_window(maximized)?;")
             .expect("and only then puts it on the glass");
