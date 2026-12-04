@@ -320,7 +320,11 @@ pub fn lay_out_record(
     // while a padded line still fits, unpadded after, and never fewer than one line.
     let lines_above = |rows: usize| -> (usize, f32) {
         let left = height - foot_row * rows as f32;
-        let pad = if left - 2.0 * pad_y >= line { pad_y } else { 0.0 };
+        let pad = if left - 2.0 * pad_y >= line {
+            pad_y
+        } else {
+            0.0
+        };
         let fit = ((left - 2.0 * pad) / line).floor().max(1.0) as usize;
         (fit.min(RECORD_PAGE_LINES), pad)
     };
@@ -369,7 +373,12 @@ pub fn lay_out_record(
         for &unit in row {
             if pager && unit == 0 {
                 let earlier = [left, row_top, left + tool, row_top + verb_height];
-                let label_box = [earlier[2], row_top, earlier[2] + label, row_top + verb_height];
+                let label_box = [
+                    earlier[2],
+                    row_top,
+                    earlier[2] + label,
+                    row_top + verb_height,
+                ];
                 let later = [
                     label_box[2],
                     row_top,
@@ -382,7 +391,10 @@ pub fn lay_out_record(
                 left = later[2] + gap;
             } else {
                 let (verb, box_width) = answers[if pager { unit - 1 } else { unit }];
-                verbs.push((verb, [left, row_top, left + box_width, row_top + verb_height]));
+                verbs.push((
+                    verb,
+                    [left, row_top, left + box_width, row_top + verb_height],
+                ));
                 left += box_width + gap;
             }
         }
@@ -1794,7 +1806,10 @@ mod tests {
         let sliver = lay_out_record(&bar, [0.0, 30.0, 400.0, 40.0], &wrapped, 0, &[], 1.0)
             .expect("a body with no room for a line still opens the panel");
         assert_eq!(sliver.lines.len(), 1, "one line, never none");
-        assert!(sliver.page_label.is_some(), "and the pager to reach the rest");
+        assert!(
+            sliver.page_label.is_some(),
+            "and the pager to reach the rest"
+        );
         assert!(
             lay_out_record(&bar, body, &[], 0, &[], 1.0).is_none(),
             "nothing to show is no panel"
@@ -1870,7 +1885,10 @@ mod tests {
         let first_fit = RECORD_LINE_LOGICAL_PX + RECORD_FOOT_ROW_LOGICAL_PX;
         let (body, fits) = at(first_fit);
         assert_eq!(fits.lines.len(), 1);
-        assert!(fits.frame[3] <= body[3], "the first height that fits holds the panel");
+        assert!(
+            fits.frame[3] <= body[3],
+            "the first height that fits holds the panel"
+        );
         assert_eq!(foot(&fits), foot(&eighty));
         let (body, short) = at(first_fit - 1.0);
         assert_eq!(short.lines.len(), 1, "one line all the same");
@@ -1883,7 +1901,11 @@ mod tests {
                 .into_iter()
                 .filter(|verb| matches!(verb, NoticeVerb::Grant(_)))
                 .collect::<Vec<_>>();
-            assert_eq!(answers, spill.map(|(verb, _)| verb), "{height} px: every answer");
+            assert_eq!(
+                answers,
+                spill.map(|(verb, _)| verb),
+                "{height} px: every answer"
+            );
             assert_eq!(
                 record.page_label.is_some(),
                 record.pages > 1,
