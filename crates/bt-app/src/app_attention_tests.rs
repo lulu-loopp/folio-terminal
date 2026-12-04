@@ -90,6 +90,8 @@ fn a_waits_ten_minutes_are_armed_on_arrival_forgotten_on_its_clear_and_spent_whe
         resume: None,
         another_client: false,
         ended: None,
+        command: None,
+        sent: None,
     };
     let mut places = attention::Places::default();
     let start = Instant::now();
@@ -379,6 +381,8 @@ fn hook(tabs: &mut [TabState], capability: &str, family: &str, event: &str, acti
             resume: None,
             another_client: false,
             ended: None,
+            command: None,
+            sent: None,
         }],
         &every_familys_rows(),
         Instant::now(),
@@ -736,6 +740,8 @@ fn every_hook_that_reaches_a_pane_writes_a_hear_line() {
                 resume: None,
                 another_client: false,
                 ended: None,
+                command: None,
+                sent: None,
             }],
             &every_familys_rows(),
             Instant::now(),

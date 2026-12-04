@@ -23,6 +23,8 @@ fn line(capability: AttentionCap, event: &str) -> attention_wire::Message {
         resume: None,
         another_client: false,
         ended: None,
+        command: None,
+        sent: None,
     }
 }
 

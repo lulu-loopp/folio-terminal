@@ -335,6 +335,8 @@ fn a_record_is_cleared_by_the_agents_own_exit_and_not_by_session_end() {
         resume,
         another_client: false,
         ended: None,
+        command: None,
+        sent: None,
     };
     let heard = Heard {
         id: SESSION.to_owned(),
@@ -1664,6 +1666,8 @@ fn a_resumed_shell_panes_clear_is_heard_through_the_attention_road() {
             resume: Some(cleared.clone()),
             another_client: false,
             ended: None,
+            command: None,
+            sent: None,
         }],
         &installed,
         Instant::now(),
@@ -2430,6 +2434,8 @@ fn a_headless_run_names_no_session() {
         }),
         another_client: false,
         ended: None,
+        command: None,
+        sent: None,
     };
     let sent = attention_wire::with_launch(message.clone(), claude, || {
         Some(agent_argv(&["claude", "-p", "summarise"]))

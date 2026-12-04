@@ -1134,6 +1134,10 @@ windows = { version = "0.62.2", features = [
     # `SafeArrayPutElement`: UI Automation's runtime ids, rectangles and range lists are
     # `SAFEARRAY`s (`src/uia_windows.rs`, T-UIA-SKELETON). A feature, not a package.
     "Win32_System_Ole",
+    # `QueryPerformanceCounter`: the machine's tick count a `folio attention` line
+    # is stamped with and the window stamps a command's start with, one clock every
+    # process reads alike (`src/system_ticks.rs`). A feature, not a package.
+    "Win32_System_Performance",
     # `CreateNamedPipeW` / `ConnectNamedPipe` / `DisconnectNamedPipe` /
     # `WaitNamedPipeW`: the attention endpoint and the `folio attention` verb's
     # two ends.

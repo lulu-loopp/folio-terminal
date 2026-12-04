@@ -9927,6 +9927,11 @@ mod launch_clock;
 /// wait (`install_txn::hold_by`), the macOS identity door's child poll and bt-app's git child.
 pub mod poll_clock;
 
+/// **One clock every process of the machine reads alike** — the tick count a `folio attention`
+/// line is stamped with when it is sent and the window stamps a command's start with when it
+/// parses one (C1; the session-identity note's §2.6). On every target.
+pub mod system_ticks;
+
 /// **The second launch's door into the first** — one well-known named pipe per data directory
 /// (`docs/DESIGN.md` §7.59).
 ///

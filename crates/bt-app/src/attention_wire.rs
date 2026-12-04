@@ -140,6 +140,20 @@ pub(crate) struct Message {
     /// ([`attention_map::Edge::End`]), crossing as `"ended": {"how": "left"|"moved", "id": …}`.
     /// `None` for every other line, an end for a reason nobody declared among them.
     pub ended: Option<EndedSession>,
+    /// **The shell command the call ran in** (C1; the session-identity note's §2.6): the number
+    /// the pane's shell integration exported to that command as [`COMMAND_VARIABLE`], which the
+    /// agent the command started and the agent's hooks inherited. The window places the line in
+    /// the command whose `C` mark carries the same number, whatever order this pipe and the
+    /// terminal's stream arrive in. `None` from a call no Folio shell numbered — an agent started
+    /// as the pane's own program, cmd, a shell without the integration — and from a verb of a build
+    /// before A3c.
+    pub command: Option<u64>,
+    /// **When the call sent the line**, on the machine's one tick count
+    /// ([`bt_platform::system_ticks::system_ticks`]), read as the last thing before the send.
+    /// The window orders one command's lines by it, since two hooks of one command are two
+    /// processes whose lines can reach the endpoint in either order. `None` from a verb of a build before A3c, and where
+    /// the machine answered no reading; such a line is one the window cannot order.
+    pub sent: Option<u64>,
 }
 
 /// **One session's end, as the verb read it** ([`Message::ended`]).
@@ -192,6 +206,12 @@ impl Message {
             session.insert("how".to_owned(), ended.how.word().into());
             session.insert("id".to_owned(), ended.id.clone().into());
             value.insert("ended".to_owned(), serde_json::Value::Object(session));
+        }
+        if let Some(command) = self.command {
+            value.insert("command".to_owned(), command.into());
+        }
+        if let Some(sent) = self.sent {
+            value.insert("sent".to_owned(), sent.into());
         }
         serde_json::Value::Object(value).to_string()
     }
@@ -300,6 +320,16 @@ impl Message {
                 })
             }
         };
+        // Absent from a line no Folio shell numbered and from a verb of a build before A3c. A
+        // command is numbered from 1 ([`command_number`]); anything else is no line the verb sends.
+        let command = match object.get("command") {
+            None => None,
+            Some(value) => Some(value.as_u64().filter(|number| *number != 0)?),
+        };
+        let sent = match object.get("sent") {
+            None => None,
+            Some(value) => Some(value.as_u64()?),
+        };
         Some(Self {
             capability: text("cap")?,
             family: text("family")?,
@@ -309,6 +339,8 @@ impl Message {
             resume,
             another_client,
             ended,
+            command,
+            sent,
         })
     }
 }
@@ -773,6 +805,11 @@ pub(crate) fn run_verb(call: Result<crate::cli::AttentionCall, crate::cli::Atten
             )
         });
     }
+    // **Which shell command this call ran in**, as the pane's shell integration numbered it, and
+    // **when it sent the line** — the stamp read last, as close to the send as this process can
+    // put it (C1; the note's §2.6).
+    message.command = variable(COMMAND_VARIABLE).and_then(|value| command_number(&value));
+    message.sent = bt_platform::system_ticks::system_ticks();
     match bt_platform::attention_pipe::send_line(&endpoint, &message.encode()) {
         Ok(()) => 0,
         // **In a pane whose window did not take the line**: a failure for every row, codex's
@@ -849,6 +886,8 @@ pub(crate) fn message_for(
     // session and its reason are, and the reason is one it declares (row 19).
     let ended =
         attention_map::session_edge(family, event).and_then(|row| session_ended(row.edge, payload));
+    // The command and the send stamp are read off this process's environment and clock, which
+    // this function does not touch: [`run_verb`] adds them.
     Message {
         capability,
         family: family.to_owned(),
@@ -858,6 +897,8 @@ pub(crate) fn message_for(
         resume,
         another_client,
         ended,
+        command: None,
+        sent: None,
     }
 }
 
@@ -1101,6 +1142,17 @@ fn variable(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|value| !value.is_empty())
 }
 
+/// **The command number a [`COMMAND_VARIABLE`] value says**, or `None`: plain decimal digits
+/// naming a number from 1, the only shape Folio's shell integration writes. A value anything else
+/// wrote — a sign, a space, a number past `u64` — names no command, and the line goes without one.
+#[must_use]
+fn command_number(value: &str) -> Option<u64> {
+    if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    value.parse::<u64>().ok().filter(|number| *number != 0)
+}
+
 /// The verb's own usage block, with the names the tables know.
 #[must_use]
 pub(crate) fn usage_text() -> String {
@@ -1160,6 +1212,79 @@ mod tests {
         installed_rows(attention_map::ROWS, family, |_| true)
     }
 
+    /// RED (C1; the session-identity note's §2.6) — **a line carries its command's number and
+    /// its send stamp across the wire, and only well-formed ones**: a command is numbered from 1,
+    /// and both are whole numbers. A line of a build before A3c, with neither key, still reads,
+    /// with neither.
+    ///
+    /// MUTATION: `encode` leaving `sent` out — the round trip goes red.
+    #[test]
+    fn a_line_carries_its_command_and_its_send_stamp() {
+        let message = Message {
+            capability: "0123456789abcdef0123456789abcdef".to_owned(),
+            family: CLAUDE_CODE.to_owned(),
+            event: "Stop".to_owned(),
+            id: None,
+            text: None,
+            resume: None,
+            another_client: false,
+            ended: None,
+            command: Some(3),
+            sent: Some(u64::MAX),
+        };
+        assert_eq!(Message::decode(&message.encode()), Some(message.clone()));
+        let older = Message {
+            command: None,
+            sent: None,
+            ..message
+        };
+        let line = older.encode();
+        assert!(
+            !line.contains("command") && !line.contains("sent"),
+            "{line}"
+        );
+        assert_eq!(Message::decode(&line), Some(older));
+        let with = |key: &str, value: &str| {
+            let base = r#"{"v":1,"cap":"c","family":"claude","event":"Stop""#;
+            format!("{base},\"{key}\":{value}}}")
+        };
+        assert!(Message::decode(&with("command", "1")).is_some());
+        for (key, value) in [
+            ("command", "0"),
+            ("command", "-1"),
+            ("command", "1.5"),
+            ("command", "\"2\""),
+            ("command", "18446744073709551616"),
+            ("sent", "-1"),
+            ("sent", "\"7\""),
+            ("sent", "null"),
+        ] {
+            assert_eq!(Message::decode(&with(key, value)), None, "{key}: {value}");
+        }
+    }
+
+    /// RED (C1; the note's §2.6) — **only the shape Folio's shell integration writes names a
+    /// command**: plain decimal digits, from 1.
+    ///
+    /// MUTATION: `command_number` accepting `0` — the second refusal goes red.
+    #[test]
+    fn a_command_variable_names_a_command_only_in_the_shape_the_shell_writes() {
+        assert_eq!(command_number("1"), Some(1));
+        assert_eq!(command_number("18446744073709551615"), Some(u64::MAX));
+        for refused in [
+            "",
+            "0",
+            "+1",
+            " 1",
+            "1 ",
+            "0x10",
+            "18446744073709551616",
+            "١",
+        ] {
+            assert_eq!(command_number(refused), None, "{refused:?}");
+        }
+    }
+
     /// A line goes out and comes back the same.
     #[test]
     fn a_message_survives_the_wire() {
@@ -1172,6 +1297,8 @@ mod tests {
             resume: None,
             another_client: false,
             ended: None,
+            command: None,
+            sent: None,
         };
         assert_eq!(Message::decode(&message.encode()), Some(message));
     }
@@ -1192,6 +1319,8 @@ mod tests {
             resume: None,
             another_client: false,
             ended: None,
+            command: None,
+            sent: None,
         }
         .encode();
         for coordinate in ["tab", "seat", "window", "pane", "leaf", "index"] {
@@ -1246,6 +1375,8 @@ mod tests {
             resume: None,
             another_client: false,
             ended: None,
+            command: None,
+            sent: None,
         };
         assert_eq!(Message::decode(&message.encode()), Some(message));
     }
@@ -1370,6 +1501,8 @@ mod tests {
             resume: None,
             another_client: false,
             ended: None,
+            command: None,
+            sent: None,
         };
         let stop = |payload: Option<&serde_json::Value>| {
             message_for("c".to_owned(), CLAUDE_CODE, "Stop", payload)
@@ -1432,6 +1565,8 @@ mod tests {
             resume: None,
             another_client: false,
             ended: None,
+            command: None,
+            sent: None,
         };
         assert_eq!(
             asks_of(&claude, &message("PermissionRequest")),
@@ -1458,6 +1593,8 @@ mod tests {
             resume: None,
             another_client: false,
             ended: None,
+            command: None,
+            sent: None,
         };
         assert_eq!(
             asks_of(&installed(PI), &settled),
@@ -1481,6 +1618,8 @@ mod tests {
                     resume: None,
                     another_client: false,
                     ended: None,
+                    command: None,
+                    sent: None,
                 }
             )
             .is_empty()
@@ -1567,6 +1706,8 @@ mod tests {
                 resume: None,
                 another_client: false,
                 ended: None,
+                command: None,
+                sent: None,
             }
             .encode();
             send_line(endpoint.name(), &line).expect("the endpoint took the line");
@@ -1945,6 +2086,8 @@ mod tests {
             }),
             another_client: false,
             ended: None,
+            command: None,
+            sent: None,
         };
         assert_eq!(Message::decode(&message.encode()), Some(message));
     }
@@ -2209,6 +2352,8 @@ mod tests {
             }),
             another_client: false,
             ended: None,
+            command: None,
+            sent: None,
         }
     }
 
