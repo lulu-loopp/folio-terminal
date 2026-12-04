@@ -236,6 +236,9 @@ fn a_second_agent_in_the_scope_is_foreign_and_its_end_ends_nothing() {
 
 /// **Case 8** — `/clear`: `Moved` then the new start, and the new start then `Moved`: one run,
 /// its conversation the new one.
+///
+/// MUTATION (plant-05-05b-P4): a `Moved` ends the run as a `Left` does, so the conversation a
+/// `/clear` or `/resume` moves to opens a new run — the run number goes red.
 #[test]
 fn a_clear_in_either_order_keeps_the_run_and_moves_the_record() {
     for order in [
@@ -566,8 +569,8 @@ fn an_osc_row_of_an_ended_command_opens_nothing() {
 /// it stays foreign; a `Moved` that never comes leaves the record on A; restatements open no span;
 /// a turn naming a conversation with no start heard opens its span.
 ///
-/// MUTATION (plant-05-05b-P4): open a new span for a restatement of the current conversation (a
-/// `/resume` of the same conversation) — the span count goes red.
+/// MUTATION: open a new span for a restatement of the current conversation (a `/resume` of the
+/// same conversation) — the span count goes red.
 #[test]
 fn the_fold_orders_a_crossed_clear_and_keeps_restatements_in_one_span() {
     let mut registry = registry();

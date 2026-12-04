@@ -847,11 +847,10 @@ const COMMAND_DONE: &[u8] = b"\x1b]133;D;0\x07\x1b]133;A\x07PS> ";
 /// folder; the person's `/exit` clears it while the shell's command is still running, before the
 /// shell's next prompt says the command ended.
 ///
-/// MUTATIONS: fold the run's log in arrival order instead of send-stamp order
-/// (`session::agent`'s `Fold::insert` appending), and the picked start delivered first is
-/// foreign for good: the start-first order goes red at the `/resume`'s assertion. Place a line
-/// by the shell's running command instead of its number, and the start outside a marked command
-/// opens the run: the first assertion goes red.
+/// MUTATIONS: plant P4 of T-05-05B (a `Moved` ends the run as a `Left` does), and the picked
+/// session opens a new run whose folder is its own: both orders go red at the `/resume`'s
+/// assertion. Insert each line at the end of the run's log instead of at its send stamp, and the
+/// picked start delivered first is foreign for good: the start-first order goes red there too.
 #[test]
 fn a_claude_typed_in_a_shell_is_recorded_at_its_start_moved_by_its_resume_and_ended_by_its_exit() {
     for start_first in [false, true] {
@@ -1007,9 +1006,8 @@ fn a_fork_is_no_move_and_a_resume_of_another_conversation_moves_the_record() {
 /// reaches the window late. It ends nothing — command 1 has ended, so the line is pane-level —
 /// and command 2's own `/exit` clears the record.
 ///
-/// MUTATION: plant P4 of T-05-05B (a `/resume` of the same conversation in command 2 folded into
-/// command 1's ended run instead of opening a new one), and the second run's start records
-/// nothing: the assertion after it goes red.
+/// MUTATION: plant P3 of T-05-05B (a conversation id banned once it has ended `Left`), and the
+/// second run's start records nothing: the assertion after it goes red.
 #[test]
 fn the_late_end_of_an_exited_run_leaves_the_same_sessions_next_run() {
     let (mut tabs, seat, capability) = a_shell_pane();
