@@ -484,7 +484,11 @@ impl JsonReader<'_> {
             self.at += 1;
             Ok(())
         } else {
-            self.fail(&format!("expected '{}'", char::from(byte)))
+            Err(format!(
+                "expected '{}' at byte {}",
+                char::from(byte),
+                self.at
+            ))
         }
     }
 

@@ -4799,11 +4799,12 @@ mod webview2_runtime_probe {
     use windows::Win32::Foundation::{E_ACCESSDENIED, HWND, LPARAM, LRESULT, RECT, WPARAM};
     use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONULL, MonitorFromRect};
     use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
+    use windows::Win32::System::Threading::GetCurrentThreadId;
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EnumWindows,
-        GetClassNameW, GetWindowRect, GetWindowThreadProcessId, IsWindowVisible, MSG, PM_REMOVE,
-        PeekMessageW, RegisterClassW, TranslateMessage, WNDCLASSW, WS_EX_NOACTIVATE,
-        WS_EX_TOOLWINDOW, WS_POPUP,
+        GetClassNameW, GetMessageW, GetWindowRect, GetWindowThreadProcessId, IsWindowVisible, MSG,
+        PM_REMOVE, PeekMessageW, PostThreadMessageW, RegisterClassW, TranslateMessage, WM_NULL,
+        WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
     };
     use windows::core::{BOOL, HSTRING, PCWSTR};
 
@@ -5433,23 +5434,35 @@ mod webview2_runtime_probe {
         );
     }
 
-    /// Turn the pump, read the keepers and drain the host until `done` answers or the
-    /// step's budget runs out (0.5.0 ticket 6).
-    fn pump_blank_until(host: &WebHost, seen: &mut Vec<WebEvent>, done: impl Fn(&WebHost) -> bool) {
-        let deadline = Instant::now() + STEP;
+    /// **Dispatch this thread's messages, blocking for the next one, until `done`
+    /// answers** (0.5.0 ticket 6). No clock: everything the Blank probe waits for
+    /// arrives as a message to this thread — the engine's callbacks, and each keeper
+    /// report, whose wake posts one here ([`wake_this_thread`]) — so a step that never
+    /// comes is a hang the suite's watchdog names, not a budget that guesses.
+    fn wait_on_messages(mut done: impl FnMut() -> bool) {
         loop {
             turn_the_pump();
             pump_web_environments();
-            seen.extend(host.drain());
-            if done(host) {
+            if done() {
                 return;
             }
-            assert!(
-                Instant::now() < deadline,
-                "nothing came for {STEP:?}; the engine had said {seen:#?}"
-            );
-            std::thread::sleep(Duration::from_millis(5));
+            let mut message = MSG::default();
+            let got = unsafe { GetMessageW(&mut message, None, 0, 0) };
+            assert_ne!(got.0, -1, "the thread's message queue refused a read");
+            if got.as_bool() {
+                let _ = unsafe { TranslateMessage(&message) };
+                unsafe { DispatchMessageW(&message) };
+            }
         }
+    }
+
+    /// A wake for the keepers that posts an empty message to this thread, so
+    /// [`wait_on_messages`] reads their reports when they come.
+    fn wake_this_thread() -> Box<dyn Fn() + Send + Sync> {
+        let thread = unsafe { GetCurrentThreadId() };
+        Box::new(move || {
+            let _ = unsafe { PostThreadMessageW(thread, WM_NULL, WPARAM(0), LPARAM(0)) };
+        })
     }
 
     /// Whether a watched process has exited, asked on a worker (the wait is a worker's).
@@ -5464,18 +5477,14 @@ mod webview2_runtime_probe {
         .expect("the worker did not panic")
     }
 
-    /// Turn the pump and read the keepers until `done` answers, with no host left.
-    fn pump_keepers_until(what: &str, done: impl Fn() -> bool) {
-        let deadline = Instant::now() + STEP;
-        while !done() {
-            assert!(
-                Instant::now() < deadline,
-                "{what} did not happen in {STEP:?}"
-            );
-            turn_the_pump();
-            pump_web_environments();
-            std::thread::sleep(Duration::from_millis(5));
-        }
+    /// Whether the Blank owner of `profile` has been told which browser it runs on.
+    fn browser_kept(profile: &BrowserProfile) -> bool {
+        ENVIRONMENTS.with(|cell| {
+            cell.borrow()
+                .blanks
+                .get(profile)
+                .is_some_and(|owner| owner.identity.is_some())
+        })
     }
 
     /// One Blank pane, opened and closed: answers the endpoint it was told while it
@@ -5489,6 +5498,7 @@ mod webview2_runtime_probe {
         use crate::admission::{admitted, doors};
         let folder = root.join(id);
         let record = crate::blank_record_path(root, id);
+        let profile = BrowserProfile::Blank(id.to_owned());
         let request = crate::EnvironmentRequest::blank(
             id.to_owned(),
             folder.clone(),
@@ -5499,26 +5509,29 @@ mod webview2_runtime_probe {
         let mut host = ClosingHost(WebHost::new(
             Box::new(|_| WebNavigationVerdict::Proceed),
             Box::new(|_| WebRequestVerdict::Allow),
-            Box::new(|| {}),
+            wake_this_thread(),
         ));
         let mut seen = Vec::new();
         admitted::<doors::WebEnvironment, _>(|token| host.request_environment(token, &request, 1))
             .expect("admitted on the window thread")
             .expect("the Blank environment was asked for");
-        pump_blank_until(&host, &mut seen, |_| record.exists());
-        pump_until(&host, &mut seen, |events| {
-            events
-                .iter()
+        wait_on_messages(|| {
+            seen.extend(host.drain());
+            seen.iter()
                 .any(|event| matches!(event, WebEvent::Environment { error: None, .. }))
         });
+        assert!(
+            record.exists(),
+            "the record was written before the creation"
+        );
         admitted::<doors::WebController, _>(|token| {
             host.request_controller(token, window.key(), 1)
         })
         .expect("admitted on the window thread")
         .expect("the controller was asked for");
-        pump_until(&host, &mut seen, |events| {
-            events
-                .iter()
+        wait_on_messages(|| {
+            seen.extend(host.drain());
+            seen.iter()
                 .any(|event| matches!(event, WebEvent::Controller { .. }))
         });
         let compositor =
@@ -5530,19 +5543,27 @@ mod webview2_runtime_probe {
         host.install(&compositor, page, 1)
             .expect("the controller was taken into service");
         host.navigate("about:blank").expect("a navigation");
-        pump_until(&host, &mut seen, |events| {
-            events
-                .iter()
+        wait_on_messages(|| {
+            seen.extend(host.drain());
+            seen.iter()
                 .any(|event| matches!(event, WebEvent::NavigationCompleted { .. }))
         });
         let pid = host.browser_process_id();
         assert_ne!(pid, 0, "the engine names its browser process");
         let watched = crate::KeptBrowser::opened(pid).expect("the browser opens to be watched");
         let told = if endpoint {
-            pump_blank_until(&host, &mut seen, |host| host.debugging_endpoint().is_some());
+            wait_on_messages(|| {
+                seen.extend(host.drain());
+                host.debugging_endpoint().is_some()
+            });
             host.debugging_endpoint()
         } else {
-            pump_for(&host, &mut seen, Duration::from_millis(500));
+            // The keeper of a Blank with no endpoint asked for does nothing past
+            // keeping its browser: once that is reported, nothing more could tell one.
+            wait_on_messages(|| {
+                seen.extend(host.drain());
+                browser_kept(&profile)
+            });
             assert_eq!(host.debugging_endpoint(), None, "no endpoint was asked for");
             None
         };
@@ -5581,12 +5602,16 @@ mod webview2_runtime_probe {
             .and_then(|record| record.browser)
             .is_some_and(|browser| browser == watched.identity());
         drop(host);
-        pump_keepers_until("the Blank folder's and record's removal", || {
-            !folder.exists() && !record.exists()
-        });
+        // The keeper reports `Cleaned` once the browser has exited, the folder is
+        // gone and the record after it; the owner is erased on that report.
+        wait_on_messages(|| ENVIRONMENTS.with(|cell| !cell.borrow().blanks.contains_key(&profile)));
+        assert!(
+            !folder.exists() && !record.exists(),
+            "the folder and then the record were deleted"
+        );
         drop(compositor);
         drop(window);
-        settle();
+        turn_the_pump();
         (told, watched, recorded)
     }
 
@@ -5647,7 +5672,7 @@ mod webview2_runtime_probe {
             "every place under the cap is free again"
         );
         drop(engine);
-        settle();
+        turn_the_pump();
     }
 
     /// RED — **an `<img>` and an `<iframe>` in a previewed local page reach the
