@@ -83,6 +83,35 @@ fn the_browser_is_ended_only_through_the_handle_kept_when_it_was_known() {
         finish.contains("&self.browser") && finish.contains("browser.terminate()"),
         "the keeper's close ends the browser it was handed"
     );
+    // A process is opened by its number in two places only: the window thread's
+    // keep, in the controller's completion, and the start-time sweep, which checks
+    // the creation time its record holds. The termination opens nothing.
+    let mut reopened: Vec<String> = [
+        Pattern::path("KeptBrowser::opened"),
+        Pattern::path("Self::opened"),
+    ]
+    .into_iter()
+    .flat_map(|pattern| {
+        source_test::found(Needle::new(pattern), View::Identifiers, Scope::Everything)
+            .in_the_product(source_test::index())
+            .owners(source_test::index())
+            .into_keys()
+            .map(|owner| {
+                format!(
+                    "{}::{}",
+                    owner.type_owner.as_deref().unwrap_or("-"),
+                    owner.name
+                )
+            })
+            .collect::<Vec<_>>()
+    })
+    .collect();
+    reopened.sort();
+    assert_eq!(
+        reopened,
+        ["KeptBrowser::open", "WindowsSweep::end_browser"],
+        "a process opened again by its number"
+    );
 }
 
 /// RED (plant 10) — Codex review of the branch, item 2: **the browser reaches the
@@ -469,10 +498,13 @@ fn a_fragmented_message_with_a_ping_between_its_pieces_is_read_whole() {
     );
 }
 
-/// RED (plant 12) — Codex review of the branch, item 8: **the socket's handles are
-/// closed only once its reader has let go** — the keeper's teardown asks the writer
-/// for the WebSocket's close and never closes the socket under a receive in flight;
-/// the far side's answer ends the reader, and the last holder closes it.
+/// Codex review of the branch, item 8: **the socket's handles are closed only once
+/// its reader has let go** — the keeper's teardown asks the writer for the
+/// WebSocket's close and never closes the socket under a receive in flight; the far
+/// side's answer ends the reader, and the last holder closes it. No plant: the old
+/// teardown (the keeper closing the handles while the reader received) cannot be
+/// written against a socket its threads own by `Arc` without `unsafe`, which is the
+/// fix; against the code before it this test does not compile.
 #[test]
 fn the_socket_is_closed_only_after_its_reader_let_go() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a loopback port");
