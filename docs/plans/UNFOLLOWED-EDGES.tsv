@@ -4,7 +4,7 @@
 # name) with the number of calls behind it. Held equal to the tree by bt-source's call_graph test;
 # shrink-only against the merge base by scripts/ci/check-unfollowed-edges.ps1 - a key added or grown
 # carries a reason 'YYYY-MM-DD: <why>'. Never edit a key or a count by hand.
-# Ambiguous calls with exactly one candidate, not listed by site above or below (bt_source::call_graph::Unresolved::sole_candidate; a guard naming a callee's callers counts each as a call of its one candidate): 1890. A call whose name is renamed to one only one item declares leaves the list and is counted here.
+# Ambiguous calls with exactly one candidate, not listed by site above or below (bt_source::call_graph::Unresolved::sole_candidate; a guard naming a callee's callers counts each as a call of its one candidate): 1895. A call whose name is renamed to one only one item declares leaves the list and is counted here.
 file	item	kind	name	sites	reason
 crates/bt-app/src/agent_hooks_step.rs	bt-app crate::agent_hooks_step::AgentHooksStep::say_changed	Ambiguous	as_deref	1	2026-11-08: T-UPDATE-CARRIES-EVERYTHING-FOLIO-WROTE (0.4.10 plan row 68a, R-D); a family's line compared with the last one said for it in this process, under the memory's lock (Option::as_deref, String::as_str, clone, iter_mut, zip, the lock's unwrap_or_else for a poisoned lock); in-memory, no wait
 crates/bt-app/src/agent_hooks_step.rs	bt-app crate::agent_hooks_step::AgentHooksStep::say_changed	Ambiguous	as_str	1	2026-11-08: T-UPDATE-CARRIES-EVERYTHING-FOLIO-WROTE (0.4.10 plan row 68a, R-D); a family's line compared with the last one said for it in this process, under the memory's lock (Option::as_deref, String::as_str, clone, iter_mut, zip, the lock's unwrap_or_else for a poisoned lock); in-memory, no wait
@@ -955,6 +955,36 @@ crates/bt-app/src/computation_lane.rs	bt-app crate::computation_lane::read_video
 crates/bt-app/src/computation_lane.rs	bt-app crate::computation_lane::read_video_glance	Ambiguous	ok	2	2026-10-26: T-SPLIT-2B batch 22; the same site, moved by K2 batch 22 with `read_video_glance` from main.rs into computation_lane.rs: K2 moves the item, not the call
 crates/bt-app/src/computation_lane.rs	bt-app crate::computation_lane::scale_door	Ambiguous	as_micros	1	2026-10-26: T-SPLIT-2B batch 22; the same site, moved by K2 batch 22 with `scale_door` from main.rs into computation_lane.rs: K2 moves the item, not the call
 crates/bt-app/src/computation_lane.rs	bt-app crate::computation_lane::scale_door	Ambiguous	elapsed	1	2026-10-26: T-SPLIT-2B batch 22; the same site, moved by K2 batch 22 with `scale_door` from main.rs into computation_lane.rs: K2 moves the item, not the call
+crates/bt-app/src/connector_accounts.rs	bt-app crate::connector_accounts::AccountNote::text	Ambiguous	text	3	2026-12-03: T-05-CONNECTOR-ACCOUNTS (0.5.0 plan ticket 11b); the i18n table's Text::text, a lookup in memory: no file, no wait
+crates/bt-app/src/connector_accounts.rs	bt-app crate::connector_accounts::ConnectorDoor::answer_now	Ambiguous	push	1	2026-12-03: T-05-CONNECTOR-ACCOUNTS (0.5.0 plan ticket 11b); std's push on a value in memory: no file, no wait
+crates/bt-app/src/connector_accounts.rs	bt-app crate::connector_accounts::ConnectorDoor::answer_now	Ambiguous	unwrap_or_else	1	2026-12-03: T-05-CONNECTOR-ACCOUNTS (0.5.0 plan ticket 11b); std's unwrap_or_else on a value in memory: no file, no wait
+crates/bt-app/src/connector_accounts.rs	bt-app crate::connector_accounts::ConnectorDoor::answer_now	Dynamic	(value)	1	2026-12-03: T-05-CONNECTOR-ACCOUNTS (0.5.0 plan ticket 11b); the door's wake, installed once at startup, which sends AppEvent::ConnectorAnswered to the event loop and returns
+crates/bt-app/src/connector_accounts.rs	bt-app crate::connector_accounts::ConnectorDoor::begin	Ambiguous	lock	1	2026-12-03: T-05-CONNECTOR-ACCOUNTS (0.5.0 plan ticket 11b); the Connectors door's answer list (a Mutex held only to push or take one Vec): no file, no other wait
+crates/bt-app/src/connector_accounts.rs	bt-app crate::connector_accounts::ConnectorDoor::begin	Ambiguous	push	1	2026-12-03: T-05-CONNECTOR-ACCOUNTS (0.5.0 plan ticket 11b); std's push on a value in memory: no file, no wait
+crates/bt-app/src/connector_accounts.rs	bt-app crate::connector_accounts::ConnectorDoor::begin	Ambiguous	unwrap_or_else	1	2026-12-03: T-05-CONNECTOR-ACCOUNTS (0.5.0 plan ticket 11b); std's unwrap_or_else on a value in memory: no file, no wait
+crates/bt-app/src/connector_accounts.rs	bt-app crate::connector_accounts::ConnectorDoor::begin	Dynamic	answer_of	1	2026-12-03: T-05-CONNECTOR-ACCOUNTS (0.5.0 plan ticket 11b); the door's local closure that turns the worker's answer into a ConnectorAnswer, in memory
+crates/bt-app/src/connector_accounts.rs	bt-app crate::connector_accounts::ConnectorDoor::begin	Dynamic	wake	1	2026-12-03: T-05-CONNECTOR-ACCOUNTS (0.5.0 plan ticket 11b); the door's wake, installed once at startup, which sends AppEvent::ConnectorAnswered to the event loop and returns
+crates/bt-app/src/connector_accounts.rs	bt-app crate::connector_accounts::ConnectorDoor::take_answers	Ambiguous	unwrap_or_else	1	2026-12-03: T-05-CONNECTOR-ACCOUNTS (0.5.0 plan ticket 11b); std's unwrap_or_else on a value in memory: no file, no wait
+crates/bt-app/src/connector_accounts.rs	bt-app crate::connector_accounts::DraftRefusal::text	Ambiguous	text	2	2026-12-03: T-05-CONNECTOR-ACCOUNTS (0.5.0 plan ticket 11b); the i18n table's Text::text, a lookup in memory: no file, no wait
+crates/bt-app/src/connector_accounts.rs	bt-app crate::connector_accounts::MailTestOutcome::text	Ambiguous	text	4	2026-12-03: T-05-CONNECTOR-ACCOUNTS (0.5.0 plan ticket 11b); the i18n table's Text::text, a lookup in memory: no file, no wait
+crates/bt-app/src/connector_accounts.rs	bt-app crate::connector_accounts::adopt_connector_answer	Ambiguous	and_then	1	2026-12-03: T-05-CONNECTOR-ACCOUNTS (0.5.0 plan ticket 11b); std's and_then on a value in memory: no file, no wait
+crates/bt-app/src/connector_accounts.rs	bt-app crate::connector_accounts::adopt_connector_answer	Ambiguous	ok	1	2026-12-03: T-05-CONNECTOR-ACCOUNTS (0.5.0 plan ticket 11b); std's ok on a value in memory: no file, no wait
+crates/bt-app/src/connector_accounts.rs	bt-app crate::connector_accounts::adopt_connector_answer	Ambiguous	parse	1	2026-12-03: T-05-CONNECTOR-ACCOUNTS (0.5.0 plan ticket 11b); std's parse on a value in memory: no file, no wait
+crates/bt-app/src/connector_accounts.rs	bt-app crate::connector_accounts::adopt_connector_answer	Ambiguous	unwrap_or	1	2026-12-03: T-05-CONNECTOR-ACCOUNTS (0.5.0 plan ticket 11b); std's unwrap_or on a value in memory: no file, no wait
+crates/bt-app/src/connector_accounts.rs	bt-app crate::connector_accounts::draft_record	Ambiguous	is_empty	3	2026-12-03: T-05-CONNECTOR-ACCOUNTS (0.5.0 plan ticket 11b); std's is_empty on a value in memory: no file, no wait
+crates/bt-app/src/connector_accounts.rs	bt-app crate::connector_accounts::draft_record	Ambiguous	to_owned	3	2026-12-03: T-05-CONNECTOR-ACCOUNTS (0.5.0 plan ticket 11b); std's to_owned on a value in memory: no file, no wait
+crates/bt-app/src/connector_accounts.rs	bt-app crate::connector_accounts::draft_record	Dynamic	or_address	2	2026-12-03: T-05-CONNECTOR-ACCOUNTS (0.5.0 plan ticket 11b); the form's local closures that trim a field or parse host:port, in memory
+crates/bt-app/src/connector_accounts.rs	bt-app crate::connector_accounts::draft_record	Dynamic	server	2	2026-12-03: T-05-CONNECTOR-ACCOUNTS (0.5.0 plan ticket 11b); the form's local closures that trim a field or parse host:port, in memory
+crates/bt-app/src/connector_accounts.rs	bt-app crate::connector_accounts::host_and_port	Ambiguous	and_then	1	2026-12-03: T-05-CONNECTOR-ACCOUNTS (0.5.0 plan ticket 11b); std's and_then on a value in memory: no file, no wait
+crates/bt-app/src/connector_accounts.rs	bt-app crate::connector_accounts::host_and_port	Ambiguous	contains	1	2026-12-03: T-05-CONNECTOR-ACCOUNTS (0.5.0 plan ticket 11b); std's contains on a value in memory: no file, no wait
+crates/bt-app/src/connector_accounts.rs	bt-app crate::connector_accounts::host_and_port	Ambiguous	is_empty	1	2026-12-03: T-05-CONNECTOR-ACCOUNTS (0.5.0 plan ticket 11b); std's is_empty on a value in memory: no file, no wait
+crates/bt-app/src/connector_accounts.rs	bt-app crate::connector_accounts::host_and_port	Ambiguous	ok	1	2026-12-03: T-05-CONNECTOR-ACCOUNTS (0.5.0 plan ticket 11b); std's ok on a value in memory: no file, no wait
+crates/bt-app/src/connector_accounts.rs	bt-app crate::connector_accounts::host_and_port	Ambiguous	parse	1	2026-12-03: T-05-CONNECTOR-ACCOUNTS (0.5.0 plan ticket 11b); std's parse on a value in memory: no file, no wait
+crates/bt-app/src/connector_accounts.rs	bt-app crate::connector_accounts::host_and_port	Ambiguous	rsplit_once	1	2026-12-03: T-05-CONNECTOR-ACCOUNTS (0.5.0 plan ticket 11b); std's rsplit_once on a value in memory: no file, no wait
+crates/bt-app/src/connector_accounts.rs	bt-app crate::connector_accounts::host_and_port	Ambiguous	strip_prefix	1	2026-12-03: T-05-CONNECTOR-ACCOUNTS (0.5.0 plan ticket 11b); std's strip_prefix on a value in memory: no file, no wait
+crates/bt-app/src/connector_accounts.rs	bt-app crate::connector_accounts::host_and_port	Ambiguous	strip_suffix	1	2026-12-03: T-05-CONNECTOR-ACCOUNTS (0.5.0 plan ticket 11b); std's strip_suffix on a value in memory: no file, no wait
+crates/bt-app/src/connector_accounts.rs	bt-app crate::connector_accounts::host_and_port	Ambiguous	to_owned	1	2026-12-03: T-05-CONNECTOR-ACCOUNTS (0.5.0 plan ticket 11b); std's to_owned on a value in memory: no file, no wait
+crates/bt-app/src/connector_accounts.rs	bt-app crate::connector_accounts::host_and_port	Ambiguous	unwrap_or	1	2026-12-03: T-05-CONNECTOR-ACCOUNTS (0.5.0 plan ticket 11b); std's unwrap_or on a value in memory: no file, no wait
 crates/bt-app/src/context_menu.rs	bt-app crate::context_menu::apply	Ambiguous	text	1	
 crates/bt-app/src/context_menu.rs	bt-app crate::context_menu::apply	Ambiguous	to_owned	1	
 crates/bt-app/src/context_menu.rs	bt-app crate::context_menu::apply	Ambiguous	transpose	1	
@@ -2282,8 +2312,8 @@ crates/bt-app/src/mail_connector.rs	bt-app crate::mail_connector::MailSecret::fr
 crates/bt-app/src/mail_connector.rs	bt-app crate::mail_connector::MailSecret::from_kept	Ambiguous	ok	1	2026-12-03: T-05-MAIL-CLIENTS (0.5.0 plan ticket 12); std's Option or Result ok, in memory: no file, no wait
 crates/bt-app/src/mail_connector.rs	bt-app crate::mail_connector::MailSecret::from_kept	Ambiguous	to_vec	1	2026-12-03: T-05-MAIL-CLIENTS (0.5.0 plan ticket 12); std's to_vec on a string, a byte slice or a vector, in memory: no file, no wait
 crates/bt-app/src/mail_connector.rs	bt-app crate::mail_connector::MailSecret::reveal_for_login	Ambiguous	unwrap_or_default	1	2026-12-03: T-05-MAIL-CLIENTS (0.5.0 plan ticket 12); std's Option or Result unwrap_or_default, in memory: no file, no wait
-crates/bt-app/src/mail_connector.rs	bt-app crate::mail_connector::run_mail_errand	Ambiguous	map_err	1	2026-12-03: T-05-MAIL-CLIENTS (0.5.0 plan ticket 12); std's Option or Result map_err, in memory: no file, no wait
-crates/bt-app/src/mail_connector.rs	bt-app crate::mail_connector::run_mail_errand	Dynamic	session	4	2026-12-03: T-05-MAIL-CLIENTS (0.5.0 plan ticket 12); the errand's local closure that fetches the account's app password from the secret store (SecretStore::fetch_secret, on this worker's WorkerCtx: a file read on Windows, the Keychain on macOS) and builds the credentials and the redactor: on the folio-mail worker, never the window
+crates/bt-app/src/mail_connector.rs	bt-app crate::mail_connector::run_mail_errand	Ambiguous	map_err	2	2026-12-03: T-05-CONNECTOR-ACCOUNTS (0.5.0 plan ticket 11b); std's map_err on a value in memory: no file, no wait
+crates/bt-app/src/mail_connector.rs	bt-app crate::mail_connector::run_mail_errand	Dynamic	session	5	2026-12-03: T-05-CONNECTOR-ACCOUNTS (0.5.0 plan ticket 11b); the errand's local closure that fetches the account's app password, now also on the Connect road (the Test press), on the folio-mail worker
 crates/bt-app/src/mail_imap.rs	bt-app crate::mail_connector::imap::Fetched::body_bytes	Ambiguous	unwrap_or_default	1	2026-12-03: T-05-MAIL-CLIENTS (0.5.0 plan ticket 12); std's Option or Result unwrap_or_default, in memory: no file, no wait
 crates/bt-app/src/mail_imap.rs	bt-app crate::mail_connector::imap::ImapSession::fetch_uids	Ambiguous	join	1	2026-12-03: T-05-MAIL-CLIENTS (0.5.0 plan ticket 12); std's join on a string, a byte slice or a vector, in memory: no file, no wait
 crates/bt-app/src/mail_imap.rs	bt-app crate::mail_connector::imap::ImapSession::fetch_uids	Ambiguous	saturating_mul	1	2026-12-03: T-05-MAIL-CLIENTS (0.5.0 plan ticket 12); std's saturating_mul on a number or a Duration, in memory: no file, no wait
@@ -2448,6 +2478,7 @@ crates/bt-app/src/mail_model.rs	bt-app crate::mail_connector::model::walk_part	A
 crates/bt-app/src/mail_model.rs	bt-app crate::mail_connector::model::walk_part	Ambiguous	unwrap_or_else	2	2026-12-03: T-05-MAIL-CLIENTS (0.5.0 plan ticket 12); std's Option or Result unwrap_or_else, in memory: no file, no wait
 crates/bt-app/src/mail_smtp.rs	bt-app crate::mail_connector::smtp::Reply::reply_words	Ambiguous	extend_from_slice	1	2026-12-03: T-05-MAIL-CLIENTS (0.5.0 plan ticket 12); std's extend_from_slice on a string, a byte slice or a vector, in memory: no file, no wait
 crates/bt-app/src/mail_smtp.rs	bt-app crate::mail_connector::smtp::dot_stuffed	Ambiguous	starts_with	1	2026-12-03: T-05-MAIL-CLIENTS (0.5.0 plan ticket 12); std's starts_with on a string, a byte slice or a vector, in memory: no file, no wait
+crates/bt-app/src/mail_smtp.rs	bt-app crate::mail_connector::smtp::open_smtp_session	Ambiguous	unwrap_or	1	2026-12-03: T-05-CONNECTOR-ACCOUNTS (0.5.0 plan ticket 11b); std's unwrap_or on a value in memory: no file, no wait
 crates/bt-app/src/mail_smtp.rs	bt-app crate::mail_connector::smtp::read_reply	Ambiguous	all	1	2026-12-03: T-05-MAIL-CLIENTS (0.5.0 plan ticket 12); std's iterator all, in memory: no file, no wait
 crates/bt-app/src/mail_smtp.rs	bt-app crate::mail_connector::smtp::read_reply	Ambiguous	and_then	1	2026-12-03: T-05-MAIL-CLIENTS (0.5.0 plan ticket 12); std's Option or Result and_then, in memory: no file, no wait
 crates/bt-app/src/mail_smtp.rs	bt-app crate::mail_connector::smtp::read_reply	Ambiguous	get_or_insert	1	2026-12-03: T-05-MAIL-CLIENTS (0.5.0 plan ticket 12); std's Option or Result get_or_insert, in memory: no file, no wait
@@ -2457,7 +2488,6 @@ crates/bt-app/src/mail_smtp.rs	bt-app crate::mail_connector::smtp::read_reply	Am
 crates/bt-app/src/mail_smtp.rs	bt-app crate::mail_connector::smtp::say_hello	Ambiguous	as_bytes	1	2026-12-03: T-05-MAIL-CLIENTS (0.5.0 plan ticket 12); std's as_bytes on a string, a byte slice or a vector, in memory: no file, no wait
 crates/bt-app/src/mail_smtp.rs	bt-app crate::mail_connector::smtp::say_hello	Ambiguous	to_ascii_uppercase	1	2026-12-03: T-05-MAIL-CLIENTS (0.5.0 plan ticket 12); std's to_ascii_uppercase on a string, a byte slice or a vector, in memory: no file, no wait
 crates/bt-app/src/mail_smtp.rs	bt-app crate::mail_connector::smtp::send_frozen	Ambiguous	as_bytes	2	2026-12-03: T-05-MAIL-CLIENTS (0.5.0 plan ticket 12); std's as_bytes on a string, a byte slice or a vector, in memory: no file, no wait
-crates/bt-app/src/mail_smtp.rs	bt-app crate::mail_connector::smtp::send_frozen	Ambiguous	unwrap_or	1	2026-12-03: T-05-MAIL-CLIENTS (0.5.0 plan ticket 12); std's Option or Result unwrap_or, in memory: no file, no wait
 crates/bt-app/src/mail_smtp.rs	bt-app crate::mail_connector::smtp::smtp_authenticate	Ambiguous	as_bytes	3	2026-12-03: T-05-MAIL-CLIENTS (0.5.0 plan ticket 12); std's as_bytes on a string, a byte slice or a vector, in memory: no file, no wait
 crates/bt-app/src/mail_smtp.rs	bt-app crate::mail_connector::smtp::smtp_authenticate	Ambiguous	encode	3	2026-12-03: T-05-MAIL-CLIENTS (0.5.0 plan ticket 12); the base64 crate's Engine::encode (SASL responses, encoded words, the redactor's needles), in memory: no file, no wait
 crates/bt-app/src/mail_smtp.rs	bt-app crate::mail_connector::smtp::smtp_authenticate	Ambiguous	len	2	2026-12-03: T-05-MAIL-CLIENTS (0.5.0 plan ticket 12); std's len on a string, a byte slice or a vector, in memory: no file, no wait
@@ -2762,7 +2792,7 @@ crates/bt-app/src/main.rs	bt-app crate::Runtime::create	Ambiguous	ok	1
 crates/bt-app/src/main.rs	bt-app crate::Runtime::create	Ambiguous	platform_chrome	1	
 crates/bt-app/src/main.rs	bt-app crate::Runtime::create	Ambiguous	presentation_geometry	3	
 crates/bt-app/src/main.rs	bt-app crate::Runtime::create	Ambiguous	scale_factor	1	
-crates/bt-app/src/main.rs	bt-app crate::Runtime::create	Ambiguous	send_event	24	2026-11-11: T-START-AT-LOGON-SWITCH (0.4.10 plan row 22a); one more wake installed at startup, the sign-in press's (start_at_sign_in::install_sign_in_wake: EventLoopProxy::send_event of AppEvent::SignInPressed, which does not wait). Before: 2026-11-08: T-UPDATE-CARRIES-EVERYTHING-FOLIO-WROTE (0.4.10 plan row 68a, the review's N9): the wake installed at startup is the carry pass's (carry_pass::install_carry_wake: EventLoopProxy::send_event of AppEvent::CarryPassAnswered, which does not wait), where it was the hooks step's; the count is unchanged. Before: 2026-11-05: T-AGENT-HOOKS-STALE-OWNER-SAID-AND-REPAIRED (0.4.10 plan row 67b); the hooks wake installed at startup: EventLoopProxy::send_event of AppEvent::AgentHooksScanned, which does not wait
+crates/bt-app/src/main.rs	bt-app crate::Runtime::create	Ambiguous	send_event	25	2026-12-03: T-05-CONNECTOR-ACCOUNTS (0.5.0 plan ticket 11b); one more wake installed at startup, the Connectors door's (connector_accounts::install_connector_door), which sends AppEvent::ConnectorAnswered
 crates/bt-app/src/main.rs	bt-app crate::Runtime::create	Ambiguous	set_ime_allowed	1	
 crates/bt-app/src/main.rs	bt-app crate::Runtime::create	Ambiguous	set_seat_viewport	1	
 crates/bt-app/src/main.rs	bt-app crate::Runtime::create	Ambiguous	take	1	
@@ -4721,7 +4751,9 @@ crates/bt-app/src/runtime/math.rs	bt-app crate::runtime::math::Runtime::refresh_
 crates/bt-app/src/runtime/math.rs	bt-app crate::runtime::math::Runtime::refresh_overlay_with_formula	Ambiguous	as_deref	1	
 crates/bt-app/src/runtime/math.rs	bt-app crate::runtime::math::Runtime::refresh_overlay_with_formula	Ambiguous	as_slice	1	
 crates/bt-app/src/runtime/math.rs	bt-app crate::runtime::math::Runtime::refresh_overlay_with_formula	Ambiguous	clone	2	
-crates/bt-app/src/runtime/math.rs	bt-app crate::runtime::math::Runtime::refresh_overlay_with_formula	Ambiguous	map	5	2026-10-30: T-SETTINGS-FIELDS-IME-POSITION (plan row 98); grown 3 -> 4: the painter now hands EditorInk the fields' composed text (TextField::composed, the pre-edit spliced at the caret) where it handed the stored text, and the summon command is read through text_field(QuakeCommand).map(composed).unwrap_or_default(): Cow and Option reads on the window's own thread, no new door; grown 4 -> 5 by 2026-11-02: T-CHROME-FIELDS-CARET-BY-POINTER (0.4.9 plan row 180): the editor's caret mapped into a settings::FieldCaret carrying the settled scroll
+crates/bt-app/src/runtime/math.rs	bt-app crate::runtime::math::Runtime::refresh_overlay_with_formula	Ambiguous	collect	1	2026-12-03: T-05-CONNECTOR-ACCOUNTS (0.5.0 plan ticket 11b); std's collect on a value in memory: no file, no wait
+crates/bt-app/src/runtime/math.rs	bt-app crate::runtime::math::Runtime::refresh_overlay_with_formula	Ambiguous	filter_map	1	2026-12-03: T-05-CONNECTOR-ACCOUNTS (0.5.0 plan ticket 11b); std's filter_map on a value in memory: no file, no wait
+crates/bt-app/src/runtime/math.rs	bt-app crate::runtime::math::Runtime::refresh_overlay_with_formula	Ambiguous	map	6	2026-12-03: T-05-CONNECTOR-ACCOUNTS (0.5.0 plan ticket 11b); std's map on a value in memory: no file, no wait
 crates/bt-app/src/runtime/math.rs	bt-app crate::runtime::math::Runtime::refresh_overlay_with_formula	Ambiguous	to_vec	1	
 crates/bt-app/src/runtime/math.rs	bt-app crate::runtime::math::Runtime::refresh_overlay_with_formula	Ambiguous	unwrap_or	1	2026-12-01: T-VIDEO-SPEED-LIST (0.4.11 plan row 23); the speed list's arm of the modal chain reads the speed in force and the lit row: a standard-library method (Option, Iterator, f32, str) on a receiver the grammar does not type, which reaches no door
 crates/bt-app/src/runtime/math.rs	bt-app crate::runtime::math::Runtime::refresh_overlay_with_formula	Ambiguous	unwrap_or_default	5	2026-10-30: T-SETTINGS-FIELDS-IME-POSITION (plan row 98); grown 4 -> 5: the painter now hands EditorInk the fields' composed text (TextField::composed, the pre-edit spliced at the caret) where it handed the stored text, and the summon command is read through text_field(QuakeCommand).map(composed).unwrap_or_default(): Cow and Option reads on the window's own thread, no new door
@@ -5325,6 +5357,7 @@ crates/bt-app/src/runtime/search.rs	bt-app crate::runtime::search::Runtime::sear
 crates/bt-app/src/runtime/search.rs	bt-app crate::runtime::search::rescan_leaf_for_search	Ambiguous	as_micros	1	2026-10-24: T-SPLIT-2B batch 1; the same site, moved with `rescan_leaf_for_search` from main.rs into runtime/search.rs: K2 moves the item, not the call
 crates/bt-app/src/runtime/search.rs	bt-app crate::runtime::search::rescan_leaf_for_search	Ambiguous	elapsed	1	2026-10-24: T-SPLIT-2B batch 1; the same site, moved with `rescan_leaf_for_search` from main.rs into runtime/search.rs: K2 moves the item, not the call
 crates/bt-app/src/runtime/search.rs	bt-app crate::runtime::search::rescan_leaf_for_search	Ambiguous	map_or	1	2026-10-24: T-SPLIT-2B batch 1; the same site, moved with `rescan_leaf_for_search` from main.rs into runtime/search.rs: K2 moves the item, not the call
+crates/bt-app/src/runtime/settings.rs	bt-app crate::runtime::settings::Runtime::add_mail_account	Ambiguous	then_some	1	2026-12-03: T-05-CONNECTOR-ACCOUNTS (0.5.0 plan ticket 11b); std's then_some on a value in memory: no file, no wait
 crates/bt-app/src/runtime/settings.rs	bt-app crate::runtime::settings::Runtime::add_scheme	Ambiguous	text	1	2026-11-02: T-SPLIT-2B batch 27; the same site, moved by K2 batch 27 with `add_scheme` from main.rs into runtime/settings.rs: K2 moves the item, not the call
 crates/bt-app/src/runtime/settings.rs	bt-app crate::runtime::settings::Runtime::add_scheme	Ambiguous	to_owned	1	2026-11-02: T-SPLIT-2B batch 27; the same site, moved by K2 batch 27 with `add_scheme` from main.rs into runtime/settings.rs: K2 moves the item, not the call
 crates/bt-app/src/runtime/settings.rs	bt-app crate::runtime::settings::Runtime::apply_editor_choice	Ambiguous	and_then	1	2026-10-27: T-SPLIT-2B batch 23; the same site, moved by K2 batch 23 with `apply_editor_choice` from main.rs into runtime/settings.rs: K2 moves the item, not the call
@@ -5896,6 +5929,9 @@ crates/bt-app/src/settings.rs	bt-app crate::settings::AdvancedOpen::keys	Ambiguo
 crates/bt-app/src/settings.rs	bt-app crate::settings::CjkFamilySlot::adopted	Ambiguous	unwrap_or_else	1	
 crates/bt-app/src/settings.rs	bt-app crate::settings::CjkFamilySlot::publish	Ambiguous	unwrap_or_else	1	
 crates/bt-app/src/settings.rs	bt-app crate::settings::CjkFamilySlot::scanned	Ambiguous	unwrap_or_else	1	
+crates/bt-app/src/settings.rs	bt-app crate::settings::ConnectorsPage::password_line	Ambiguous	text	3	2026-12-03: T-05-CONNECTOR-ACCOUNTS (0.5.0 plan ticket 11b); the i18n table's Text::text, a lookup in memory: no file, no wait
+crates/bt-app/src/settings.rs	bt-app crate::settings::ConnectorsPage::refusal_of	Ambiguous	field	1	2026-12-03: T-05-CONNECTOR-ACCOUNTS (0.5.0 plan ticket 11b); std's Formatter::debug_struct field or DraftRefusal::field, in memory: no file, no wait
+crates/bt-app/src/settings.rs	bt-app crate::settings::ConnectorsPage::refusal_of	Ambiguous	map	1	2026-12-03: T-05-CONNECTOR-ACCOUNTS (0.5.0 plan ticket 11b); std's map on a value in memory: no file, no wait
 crates/bt-app/src/settings.rs	bt-app crate::settings::EnvGhost::shown	Ambiguous	text	1	
 crates/bt-app/src/settings.rs	bt-app crate::settings::FONT_LANE	Dynamic	wake	1	
 crates/bt-app/src/settings.rs	bt-app crate::settings::FontLane::adopt	Ambiguous	fold	1	
@@ -5918,16 +5954,14 @@ crates/bt-app/src/settings.rs	bt-app crate::settings::SettingsCategory::from_key
 crates/bt-app/src/settings.rs	bt-app crate::settings::SettingsCategory::index	Ambiguous	expect	1	
 crates/bt-app/src/settings.rs	bt-app crate::settings::SettingsCategory::index	Ambiguous	iter	1	
 crates/bt-app/src/settings.rs	bt-app crate::settings::SettingsCategory::index	Ambiguous	position	1	
-crates/bt-app/src/settings.rs	bt-app crate::settings::SettingsCategory::label	Ambiguous	text	9	
-crates/bt-app/src/settings.rs	bt-app crate::settings::SettingsCategory::nav_label	Ambiguous	text	9	
-crates/bt-app/src/settings.rs	bt-app crate::settings::SettingsContent::advanced_rows	Ambiguous	category	1	
+crates/bt-app/src/settings.rs	bt-app crate::settings::SettingsCategory::label	Ambiguous	text	10	2026-12-03: T-05-CONNECTOR-ACCOUNTS (0.5.0 plan ticket 11b); the i18n table's Text::text, a lookup in memory: no file, no wait
+crates/bt-app/src/settings.rs	bt-app crate::settings::SettingsCategory::nav_label	Ambiguous	text	10	2026-12-03: T-05-CONNECTOR-ACCOUNTS (0.5.0 plan ticket 11b); the i18n table's Text::text, a lookup in memory: no file, no wait
 crates/bt-app/src/settings.rs	bt-app crate::settings::SettingsContent::advanced_rows	Ambiguous	collect	1	
 crates/bt-app/src/settings.rs	bt-app crate::settings::SettingsContent::category_rows	Ambiguous	category	1	
 crates/bt-app/src/settings.rs	bt-app crate::settings::SettingsContent::category_rows	Ambiguous	collect	1	
 crates/bt-app/src/settings.rs	bt-app crate::settings::SettingsContent::editor_rows	Ambiguous	collect	1	
 crates/bt-app/src/settings.rs	bt-app crate::settings::SettingsContent::nav_items	Ambiguous	collect	1	
 crates/bt-app/src/settings.rs	bt-app crate::settings::SettingsContent::nav_items	Ambiguous	into_iter	1	
-crates/bt-app/src/settings.rs	bt-app crate::settings::SettingsContent::page_rows	Ambiguous	category	1	
 crates/bt-app/src/settings.rs	bt-app crate::settings::SettingsContent::page_rows	Ambiguous	collect	1	
 crates/bt-app/src/settings.rs	bt-app crate::settings::SettingsLayout::move_menu_to	Ambiguous	is_some	1	
 crates/bt-app/src/settings.rs	bt-app crate::settings::SettingsLayout::text_field_box	Ambiguous	map	2	2026-10-30: T-SETTINGS-FIELDS-IME-POSITION (plan row 98); added: the field's box on the laid-out dialog for the caret: the env row closure (the profile editor's laid-out env lines, a local closure over the layout) and Option::map over its lines, pure reads of the layout, no new door
@@ -5943,7 +5977,7 @@ crates/bt-app/src/settings.rs	bt-app crate::settings::SettingsPanel::step_in	Amb
 crates/bt-app/src/settings.rs	bt-app crate::settings::SettingsPanel::step_nav	Ambiguous	unwrap_or	1	
 crates/bt-app/src/settings.rs	bt-app crate::settings::SettingsPanel::toggle	Ambiguous	flatten	1	
 crates/bt-app/src/settings.rs	bt-app crate::settings::SettingsRow::control	Ambiguous	unwrap_or	1	
-crates/bt-app/src/settings.rs	bt-app crate::settings::SettingsRow::literal_description	Ambiguous	text	76	2026-11-19: T-TRAY-87D-SETTINGS-AND-TEXTS (0.4.10 plan row 87, part 87d); Keep running when closed's sentence is one more row's line read from the i18n table (Text::text); in-memory, no wait
+crates/bt-app/src/settings.rs	bt-app crate::settings::SettingsRow::literal_description	Ambiguous	text	83	2026-12-03: T-05-CONNECTOR-ACCOUNTS (0.5.0 plan ticket 11b); the i18n table's Text::text, a lookup in memory: no file, no wait
 crates/bt-app/src/settings.rs	bt-app crate::settings::SettingsRow::literal_description	Ambiguous	unwrap_or_default	1	
 crates/bt-app/src/settings.rs	bt-app crate::settings::SettingsRow::literal_description	Ambiguous	unwrap_or_else	2	
 crates/bt-app/src/settings.rs	bt-app crate::settings::SettingsRow::menu_action	Ambiguous	text	3	
@@ -5959,8 +5993,8 @@ crates/bt-app/src/settings.rs	bt-app crate::settings::SettingsRow::selected_inde
 crates/bt-app/src/settings.rs	bt-app crate::settings::SettingsRow::selected_index	Ambiguous	flatten	1	
 crates/bt-app/src/settings.rs	bt-app crate::settings::SettingsRow::selected_index	Ambiguous	then	1	
 crates/bt-app/src/settings.rs	bt-app crate::settings::SettingsRow::slider_value	Ambiguous	unwrap_or	1	
-crates/bt-app/src/settings.rs	bt-app crate::settings::SettingsRow::stated_value	Ambiguous	text	7	2026-10-20: T-INTEGRATION-INJECT-2-BUILD (Folio's PSReadLine per pane, the 5.1 language question, the earlier copy's removal row), written before the call graph landed: standard, collection and string methods and same-named methods of this branch's own types the grammar does not resolve by receiver; none is a door, and every worker door body they sit beside is reached from its completions row
-crates/bt-app/src/settings.rs	bt-app crate::settings::SettingsRow::title	Ambiguous	text	75	2026-11-19: T-TRAY-87D-SETTINGS-AND-TEXTS (0.4.10 plan row 87, part 87d); Keep running when closed's title, one more row of the General page read from the i18n table (Text::text); in-memory, no wait
+crates/bt-app/src/settings.rs	bt-app crate::settings::SettingsRow::stated_value	Ambiguous	text	8	2026-12-03: T-05-CONNECTOR-ACCOUNTS (0.5.0 plan ticket 11b); the i18n table's Text::text, a lookup in memory: no file, no wait
+crates/bt-app/src/settings.rs	bt-app crate::settings::SettingsRow::title	Ambiguous	text	84	2026-12-03: T-05-CONNECTOR-ACCOUNTS (0.5.0 plan ticket 11b); the i18n table's Text::text, a lookup in memory: no file, no wait
 crates/bt-app/src/settings.rs	bt-app crate::settings::SettingsRow::value_text	Ambiguous	text	2	
 crates/bt-app/src/settings.rs	bt-app crate::settings::SettingsRow::value_text	Ambiguous	then	1	
 crates/bt-app/src/settings.rs	bt-app crate::settings::StackMetrics::control_stack_height	Dynamic	px	1	
@@ -6012,7 +6046,7 @@ crates/bt-app/src/settings.rs	bt-app crate::settings::ellipsized_middle	Ambiguou
 crates/bt-app/src/settings.rs	bt-app crate::settings::ellipsized_middle	Ambiguous	map	1	
 crates/bt-app/src/settings.rs	bt-app crate::settings::ellipsized_middle	Dynamic	kept	2	
 crates/bt-app/src/settings.rs	bt-app crate::settings::ellipsized_middle	Dynamic	measure	2	
-crates/bt-app/src/settings.rs	bt-app crate::settings::every_row_of_the_dialog	Ambiguous	push	56	2026-11-19: T-TRAY-87D-SETTINGS-AND-TEXTS (0.4.10 plan row 87, part 87d); the close switch is one more row the dialog lists (Vec::push); in-memory, no wait
+crates/bt-app/src/settings.rs	bt-app crate::settings::every_row_of_the_dialog	Ambiguous	push	57	2026-12-03: T-05-CONNECTOR-ACCOUNTS (0.5.0 plan ticket 11b); std's push on a value in memory: no file, no wait
 crates/bt-app/src/settings.rs	bt-app crate::settings::everyday_cap	Ambiguous	fold	1	
 crates/bt-app/src/settings.rs	bt-app crate::settings::everyday_cap	Ambiguous	into_iter	1	
 crates/bt-app/src/settings.rs	bt-app crate::settings::everyday_cap	Ambiguous	map	1	
@@ -6050,17 +6084,19 @@ crates/bt-app/src/settings.rs	bt-app crate::settings::layout_for_menus	Ambiguous
 crates/bt-app/src/settings.rs	bt-app crate::settings::layout_for_menus	Ambiguous	is_some	3	
 crates/bt-app/src/settings.rs	bt-app crate::settings::layout_for_menus	Ambiguous	is_some_and	1	
 crates/bt-app/src/settings.rs	bt-app crate::settings::layout_for_menus	Ambiguous	map	7	
-crates/bt-app/src/settings.rs	bt-app crate::settings::layout_for_menus	Ambiguous	map_or	4	
+crates/bt-app/src/settings.rs	bt-app crate::settings::layout_for_menus	Ambiguous	map_or	5	2026-12-03: T-05-CONNECTOR-ACCOUNTS (0.5.0 plan ticket 11b); std's map_or on a value in memory: no file, no wait
 crates/bt-app/src/settings.rs	bt-app crate::settings::layout_for_menus	Ambiguous	map_or_else	1	
 crates/bt-app/src/settings.rs	bt-app crate::settings::layout_for_menus	Ambiguous	round	2	
-crates/bt-app/src/settings.rs	bt-app crate::settings::layout_for_menus	Ambiguous	text	1	
+crates/bt-app/src/settings.rs	bt-app crate::settings::layout_for_menus	Ambiguous	text	2	2026-12-03: T-05-CONNECTOR-ACCOUNTS (0.5.0 plan ticket 11b); the i18n table's Text::text, a lookup in memory: no file, no wait
 crates/bt-app/src/settings.rs	bt-app crate::settings::layout_for_menus	Ambiguous	then_some	1	
 crates/bt-app/src/settings.rs	bt-app crate::settings::layout_for_menus	Ambiguous	zip	1	
 crates/bt-app/src/settings.rs	bt-app crate::settings::layout_for_menus	Dynamic	line_of	2	
-crates/bt-app/src/settings.rs	bt-app crate::settings::layout_for_menus	Dynamic	measure	9	
-crates/bt-app/src/settings.rs	bt-app crate::settings::layout_for_menus	Dynamic	px	126	
+crates/bt-app/src/settings.rs	bt-app crate::settings::layout_for_menus	Dynamic	measure	10	2026-12-03: T-05-CONNECTOR-ACCOUNTS (0.5.0 plan ticket 11b); the settings layout's local closures that scale or measure a label, now also for the Connectors page's account lines and their verbs, in memory
+crates/bt-app/src/settings.rs	bt-app crate::settings::layout_for_menus	Dynamic	px	137	2026-12-03: T-05-CONNECTOR-ACCOUNTS (0.5.0 plan ticket 11b); the settings layout's local closures that scale or measure a label, now also for the Connectors page's account lines and their verbs, in memory
 crates/bt-app/src/settings.rs	bt-app crate::settings::layout_for_menus	Dynamic	run	4	
 crates/bt-app/src/settings.rs	bt-app crate::settings::layout_for_menus	Dynamic	tracked	2	
+crates/bt-app/src/settings.rs	bt-app crate::settings::layout_for_menus	Dynamic	verb	2	2026-12-03: T-05-CONNECTOR-ACCOUNTS (0.5.0 plan ticket 11b); the settings layout's local closures that scale or measure a label, now also for the Connectors page's account lines and their verbs, in memory
+crates/bt-app/src/settings.rs	bt-app crate::settings::mail_security_label	Ambiguous	text	2	2026-12-03: T-05-CONNECTOR-ACCOUNTS (0.5.0 plan ticket 11b); the i18n table's Text::text, a lookup in memory: no file, no wait
 crates/bt-app/src/settings.rs	bt-app crate::settings::menu_layout	Dynamic	px	19	
 crates/bt-app/src/settings.rs	bt-app crate::settings::monospace_family_files	Ambiguous	map	1	
 crates/bt-app/src/settings.rs	bt-app crate::settings::monospace_family_files	Ambiguous	unwrap_or_default	2	
@@ -6084,14 +6120,16 @@ crates/bt-app/src/settings.rs	bt-app crate::settings::push_caps	Dynamic	measure	
 crates/bt-app/src/settings.rs	bt-app crate::settings::push_caps	Dynamic	px	6	
 crates/bt-app/src/settings.rs	bt-app crate::settings::push_combo	Ambiguous	round	3	
 crates/bt-app/src/settings.rs	bt-app crate::settings::push_combo	Dynamic	px	10	
+crates/bt-app/src/settings.rs	bt-app crate::settings::push_connector_page	Ambiguous	text	4	2026-12-03: T-05-CONNECTOR-ACCOUNTS (0.5.0 plan ticket 11b); the i18n table's Text::text, a lookup in memory: no file, no wait
+crates/bt-app/src/settings.rs	bt-app crate::settings::push_connector_page	Ambiguous	to_owned	1	2026-12-03: T-05-CONNECTOR-ACCOUNTS (0.5.0 plan ticket 11b); std's to_owned on a value in memory: no file, no wait
+crates/bt-app/src/settings.rs	bt-app crate::settings::push_connector_page	Dynamic	px	2	2026-12-03: T-05-CONNECTOR-ACCOUNTS (0.5.0 plan ticket 11b); the settings layout's local closures that scale or measure a label, now also for the Connectors page's account lines and their verbs, in memory
 crates/bt-app/src/settings.rs	bt-app crate::settings::push_door_button	Dynamic	measure	1	
 crates/bt-app/src/settings.rs	bt-app crate::settings::push_door_button	Dynamic	px	6	
 crates/bt-app/src/settings.rs	bt-app crate::settings::push_editor_page	Ambiguous	and_then	1	
 crates/bt-app/src/settings.rs	bt-app crate::settings::push_editor_page	Ambiguous	is_some_and	1	
 crates/bt-app/src/settings.rs	bt-app crate::settings::push_editor_page	Ambiguous	map	3	
-crates/bt-app/src/settings.rs	bt-app crate::settings::push_editor_page	Ambiguous	text	7	
+crates/bt-app/src/settings.rs	bt-app crate::settings::push_editor_page	Ambiguous	text	6	
 crates/bt-app/src/settings.rs	bt-app crate::settings::push_editor_page	Ambiguous	unwrap_or_default	2	
-crates/bt-app/src/settings.rs	bt-app crate::settings::push_editor_page	Dynamic	px	1	
 crates/bt-app/src/settings.rs	bt-app crate::settings::push_field	Dynamic	measure	2	
 crates/bt-app/src/settings.rs	bt-app crate::settings::push_field	Dynamic	px	1	
 crates/bt-app/src/settings.rs	bt-app crate::settings::push_glyph_verb	Dynamic	px	2	
@@ -6770,10 +6808,20 @@ crates/bt-app/src/taskbar_lane.rs	bt-app crate::taskbar_lane::run_taskbar_lane	D
 crates/bt-app/src/termscroll.rs	bt-app crate::termscroll::fade_is_moving	Ambiguous	contains	1	
 crates/bt-app/src/termscroll.rs	bt-app crate::termscroll::visibility	Ambiguous	as_secs_f32	1	
 crates/bt-app/src/termscroll.rs	bt-app crate::termscroll::visibility	Dynamic	curve	1	
+crates/bt-app/src/text_field.rs	bt-app crate::text_field::<TextField as std::fmt::Debug>::fmt	Ambiguous	count	1	2026-12-03: T-05-CONNECTOR-ACCOUNTS (0.5.0 plan ticket 11b); std's count on a value in memory: no file, no wait
+crates/bt-app/src/text_field.rs	bt-app crate::text_field::<TextField as std::fmt::Debug>::fmt	Ambiguous	field	6	2026-12-03: T-05-CONNECTOR-ACCOUNTS (0.5.0 plan ticket 11b); std's Formatter::debug_struct field or DraftRefusal::field, in memory: no file, no wait
+crates/bt-app/src/text_field.rs	bt-app crate::text_field::<TextField as std::fmt::Debug>::fmt	Ambiguous	finish	1	2026-12-03: T-05-CONNECTOR-ACCOUNTS (0.5.0 plan ticket 11b); std's finish on a value in memory: no file, no wait
+crates/bt-app/src/text_field.rs	bt-app crate::text_field::TextField::composed	Ambiguous	collect	1	2026-12-03: T-05-CONNECTOR-ACCOUNTS (0.5.0 plan ticket 11b); std's collect on a value in memory: no file, no wait
+crates/bt-app/src/text_field.rs	bt-app crate::text_field::TextField::composed	Ambiguous	count	2	2026-12-03: T-05-CONNECTOR-ACCOUNTS (0.5.0 plan ticket 11b); std's count on a value in memory: no file, no wait
+crates/bt-app/src/text_field.rs	bt-app crate::text_field::TextField::masked_offset	Ambiguous	chars	1	2026-12-03: T-05-CONNECTOR-ACCOUNTS (0.5.0 plan ticket 11b); std's chars on a value in memory: no file, no wait
+crates/bt-app/src/text_field.rs	bt-app crate::text_field::TextField::masked_offset	Ambiguous	count	1	2026-12-03: T-05-CONNECTOR-ACCOUNTS (0.5.0 plan ticket 11b); std's count on a value in memory: no file, no wait
 crates/bt-app/src/text_field.rs	bt-app crate::text_field::TextField::next_boundary	Ambiguous	chars	1	
 crates/bt-app/src/text_field.rs	bt-app crate::text_field::TextField::next_boundary	Ambiguous	len_utf8	1	
 crates/bt-app/src/text_field.rs	bt-app crate::text_field::TextField::next_boundary	Ambiguous	map	1	
 crates/bt-app/src/text_field.rs	bt-app crate::text_field::TextField::next_boundary	Ambiguous	next	1	
+crates/bt-app/src/text_field.rs	bt-app crate::text_field::TextField::place	Ambiguous	map	1	2026-12-03: T-05-CONNECTOR-ACCOUNTS (0.5.0 plan ticket 11b); std's map on a value in memory: no file, no wait
+crates/bt-app/src/text_field.rs	bt-app crate::text_field::TextField::place	Ambiguous	nth	1	2026-12-03: T-05-CONNECTOR-ACCOUNTS (0.5.0 plan ticket 11b); std's nth on a value in memory: no file, no wait
+crates/bt-app/src/text_field.rs	bt-app crate::text_field::TextField::place	Ambiguous	unwrap_or	1	2026-12-03: T-05-CONNECTOR-ACCOUNTS (0.5.0 plan ticket 11b); std's unwrap_or on a value in memory: no file, no wait
 crates/bt-app/src/text_field.rs	bt-app crate::text_field::TextField::previous_boundary	Ambiguous	char_indices	1	
 crates/bt-app/src/text_field.rs	bt-app crate::text_field::TextField::previous_boundary	Ambiguous	map	1	
 crates/bt-app/src/text_field.rs	bt-app crate::text_field::TextField::previous_boundary	Ambiguous	next_back	1	
@@ -8489,6 +8537,8 @@ crates/bt-persist/src/migrate.rs	bt-persist crate::migrate::migrate_settings_v3_
 crates/bt-persist/src/migrate.rs	bt-persist crate::migrate::migrate_settings_v40_to_v41	Ambiguous	insert	2	2026-11-18: T-TRAY-87A-WINDOWS-PUT-AWAY (0.4.10 plan row 87, part 87a); serde_json's Map::insert of the version and close_keeps_running, as every settings step writes its key; no wait
 crates/bt-persist/src/migrate.rs	bt-persist crate::migrate::migrate_settings_v41_to_v42	Ambiguous	expect	1	2026-11-19: T-TRAY-87D-SETTINGS-AND-TEXTS (0.4.10 plan row 87, part 87d); the v41-to-v42 step serialises a unit variant (Result::expect on serde_json::to_value); in-memory, no wait
 crates/bt-persist/src/migrate.rs	bt-persist crate::migrate::migrate_settings_v41_to_v42	Ambiguous	insert	2	2026-11-19: T-TRAY-87D-SETTINGS-AND-TEXTS (0.4.10 plan row 87, part 87d); the v41-to-v42 step writes two keys into the document's object (serde_json Map::insert); in-memory, no wait
+crates/bt-persist/src/migrate.rs	bt-persist crate::migrate::migrate_settings_v42_to_v43	Ambiguous	expect	1	2026-12-03: T-05-CONNECTOR-ACCOUNTS (0.5.0 plan ticket 11b); the v42-to-v43 settings migration's serde_json map calls, in memory: no file, no wait
+crates/bt-persist/src/migrate.rs	bt-persist crate::migrate::migrate_settings_v42_to_v43	Ambiguous	insert	2	2026-12-03: T-05-CONNECTOR-ACCOUNTS (0.5.0 plan ticket 11b); the v42-to-v43 settings migration's serde_json map calls, in memory: no file, no wait
 crates/bt-persist/src/migrate.rs	bt-persist crate::migrate::migrate_settings_v4_to_v5	Ambiguous	insert	2	
 crates/bt-persist/src/migrate.rs	bt-persist crate::migrate::migrate_settings_v5_to_v6	Ambiguous	insert	2	
 crates/bt-persist/src/migrate.rs	bt-persist crate::migrate::migrate_settings_v6_to_v7	Ambiguous	insert	2	
@@ -11006,6 +11056,7 @@ crates/bt-platform/src/secret_store.rs	bt-platform crate::secret_store::SecretKi
 crates/bt-platform/src/secret_store_windows.rs	bt-platform crate::secret_store::arm::Place::clear	Ambiguous	kind	1	2026-12-03: T-05-SECRET-STORE (0.5.0 plan ticket 11); the uninstall's clearing names each removed item by its key or file name and keeps each refusal (Result::map_err, io::Error::kind, ToString)
 crates/bt-platform/src/secret_store_windows.rs	bt-platform crate::secret_store::arm::Place::clear	Ambiguous	map_err	1	2026-12-03: T-05-SECRET-STORE (0.5.0 plan ticket 11); the uninstall's clearing names each removed item by its key or file name and keeps each refusal (Result::map_err, io::Error::kind, ToString)
 crates/bt-platform/src/secret_store_windows.rs	bt-platform crate::secret_store::arm::Place::clear	Ambiguous	to_string	1	2026-12-03: T-05-SECRET-STORE (0.5.0 plan ticket 11); the uninstall's clearing names each removed item by its key or file name and keeps each refusal (Result::map_err, io::Error::kind, ToString)
+crates/bt-platform/src/secret_store_windows.rs	bt-platform crate::secret_store::arm::Place::delete	Ambiguous	kind	1	2026-12-03: T-05-CONNECTOR-ACCOUNTS (0.5.0 plan ticket 11b); io::Error::kind on the secret store's delete, reached now by the Connectors page's Remove through the forget errand on the folio-mail worker
 crates/bt-platform/src/secret_store_windows.rs	bt-platform crate::secret_store::arm::Place::entries	Ambiguous	file_name	1	2026-12-03: T-05-SECRET-STORE (0.5.0 plan ticket 11); the Windows arm reads its folder's entries, each with its name, path and whether it is a plain file (DirEntry, OsStr and Result calls; the refusal built by the local closure `refused`)
 crates/bt-platform/src/secret_store_windows.rs	bt-platform crate::secret_store::arm::Place::entries	Ambiguous	into_owned	1	2026-12-03: T-05-SECRET-STORE (0.5.0 plan ticket 11); the Windows arm reads its folder's entries, each with its name, path and whether it is a plain file (DirEntry, OsStr and Result calls; the refusal built by the local closure `refused`)
 crates/bt-platform/src/secret_store_windows.rs	bt-platform crate::secret_store::arm::Place::entries	Ambiguous	map_err	3	2026-12-03: T-05-SECRET-STORE (0.5.0 plan ticket 11); the Windows arm reads its folder's entries, each with its name, path and whether it is a plain file (DirEntry, OsStr and Result calls; the refusal built by the local closure `refused`)
