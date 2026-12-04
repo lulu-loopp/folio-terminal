@@ -55,7 +55,7 @@ pub mod tool_names;
 use std::collections::HashMap;
 use std::fmt;
 
-use action_log::{ActionLog, ActionOutcome, ActionRecord, ActionWho, LogSlot};
+use action_log::{ActionLog, ActionOutcome, ActionRecord, ActionWho, ReservedAction};
 use source_envelope::{
     ContentBlock, INVALID_PARAMS, RpcError, ToolReply, ToolResult, WireValue, bounded_text,
     folio_source_reply,
@@ -375,6 +375,9 @@ pub enum CancelCause {
     TimedOut,
     /// The connection went before the answer.
     Disconnected,
+    /// Its holder went without settling it — a host callback that panicked, the face dropped with
+    /// it waiting (the action log's note).
+    Abandoned,
 }
 
 impl CancelCause {
@@ -385,6 +388,7 @@ impl CancelCause {
             Self::Withdrawn => "withdrawn",
             Self::TimedOut => "timed_out",
             Self::Disconnected => "disconnected",
+            Self::Abandoned => "abandoned",
         }
     }
 }
@@ -517,7 +521,8 @@ enum ReadCall {
 }
 
 /// **A call that arrived and is not yet admitted**: its caller, its read arguments and its reserved
-/// log line. Spent by exactly one [`ToolFace::admit`] or [`ToolFace::withdraw_before_admission`].
+/// log line. Spent by exactly one [`ToolFace::admit`] or [`ToolFace::withdraw_before_admission`];
+/// one dropped instead settles its line `refused:cancelled_before_admission` (nothing ran).
 #[derive(Debug)]
 #[must_use = "an arrived call is admitted or withdrawn"]
 pub struct CallArrival {
@@ -525,8 +530,7 @@ pub struct CallArrival {
     caller: ToolCaller,
     credential: ToolVerifier,
     call: ReadCall,
-    record: ActionRecord,
-    slot: LogSlot,
+    reserved: ReservedAction,
 }
 
 impl CallArrival {
@@ -551,19 +555,12 @@ pub enum CallProgress {
     Waiting(OperationId),
 }
 
-/// A call admitted and waiting on a person.
-#[derive(Debug)]
-struct WaitingCall {
-    record: ActionRecord,
-    slot: LogSlot,
-}
-
 /// **The face**: the operation ids it minted and the calls waiting on a person. One per process,
 /// beside the session registry.
 #[derive(Debug, Default)]
 pub struct ToolFace {
     last_operation: u64,
-    waiting: HashMap<OperationId, WaitingCall>,
+    waiting: HashMap<OperationId, ReservedAction>,
 }
 
 impl ToolFace {
@@ -658,8 +655,7 @@ impl ToolFace {
             caller,
             credential: request.credential,
             call,
-            record,
-            slot,
+            reserved: ReservedAction::new(record, slot),
         })
     }
 
@@ -676,89 +672,88 @@ impl ToolFace {
             caller,
             credential,
             call,
-            record,
-            slot,
+            mut reserved,
         } = arrival;
         if let Err(refusal) = still_admitted(registry, &caller, credential) {
-            return CallProgress::Replied(settle_refused(host, &record, slot, refusal));
+            return CallProgress::Replied(settle_refused(reserved, refusal));
         }
+        // From here the effect may run: a callback that unwinds drops `reserved`, which settles
+        // the line `outcome_unknown:abandoned`.
+        reserved.admit();
         let answered = match call {
             ReadCall::PaneList => list_panes(host, &caller),
             ReadCall::PaneRead { pane } => read_pane(host, &caller, pane),
             ReadCall::RecentFiles => recent_files(host, &caller),
             ReadCall::CardAsk(question) => {
                 host.raise_card(&caller, operation, question);
-                self.waiting.insert(operation, WaitingCall { record, slot });
+                self.waiting.insert(operation, reserved);
                 return CallProgress::Waiting(operation);
             }
         };
         CallProgress::Replied(match answered {
             Ok(source) => {
-                host.settle_action(slot, record.line(ActionOutcome::Ok));
-                folio_source_reply(record.tool.unwrap_or_default(), &source)
+                let tool = reserved.record().tool.unwrap_or_default();
+                reserved.settle(ActionOutcome::Ok);
+                folio_source_reply(tool, &source)
             }
-            Err(refusal) => settle_refused(host, &record, slot, refusal),
+            Err(refusal) => settle_refused(reserved, refusal),
         })
     }
 
     /// **A call cancelled before it was admitted** (a card of the door between arrival and
     /// admission withdrawn, its connection gone): atomically `not_executed`, the only outcome that
     /// promises nothing happened.
-    pub fn withdraw_before_admission<H: ToolHost>(
-        &mut self,
-        host: &mut H,
-        arrival: CallArrival,
-    ) -> ToolReply {
-        let CallArrival { record, slot, .. } = arrival;
-        settle_refused(host, &record, slot, CallRefusal::CancelledBeforeAdmission)
+    pub fn withdraw_before_admission(&mut self, arrival: CallArrival) -> ToolReply {
+        settle_refused(arrival.reserved, CallRefusal::CancelledBeforeAdmission)
     }
 
     /// **The card of a waiting `card_ask` came back**: its answer, or `gone` when its asker's
-    /// session, child or run ended first. `None` for an operation that is not waiting.
-    pub fn card_answered<H: ToolHost>(
+    /// session, child or run ended first — in the common envelope, under `source` with the
+    /// untrusted notice before it, since a typed answer is the person's text and a chosen one
+    /// names the agent's own choice. A typed answer past [`CARD_TEXT_BOUND`] is cut and says so.
+    /// `None` for an operation that is not waiting.
+    pub fn card_answered(
         &mut self,
-        host: &mut H,
         operation: OperationId,
         answer: CardAnswer,
     ) -> Option<ToolReply> {
-        let WaitingCall { record, slot } = self.waiting.remove(&operation)?;
-        host.settle_action(slot, record.line(ActionOutcome::Ok));
-        let mut members = vec![("folio_card".to_owned(), WireValue::Integer(1))];
+        let reserved = self.waiting.remove(&operation)?;
+        let tool = reserved.record().tool.unwrap_or_default();
+        reserved.settle(ActionOutcome::Ok);
+        let mut source = vec![("operation".to_owned(), operation_value(operation))];
         match answer {
             CardAnswer::Chosen(choice) => {
-                members.push(("answer".to_owned(), WireValue::text("answered")));
-                members.push((
+                source.push(("answer".to_owned(), WireValue::text("answered")));
+                source.push((
                     "choice".to_owned(),
                     WireValue::Integer(i64::try_from(choice).unwrap_or(i64::MAX)),
                 ));
             }
             CardAnswer::Typed(text) => {
-                let (text, _) = bounded_text(&text, CARD_TEXT_BOUND, false);
-                members.push(("answer".to_owned(), WireValue::text("answered")));
-                members.push(("text".to_owned(), WireValue::Text(text)));
+                let (text, cut) = bounded_text(&text, CARD_TEXT_BOUND, false);
+                source.push(("answer".to_owned(), WireValue::text("answered")));
+                source.push(("text".to_owned(), WireValue::Text(text)));
+                source.push(("truncated".to_owned(), WireValue::Bool(cut)));
             }
-            CardAnswer::Gone => members.push(("answer".to_owned(), WireValue::text("gone"))),
+            CardAnswer::Gone => source.push(("answer".to_owned(), WireValue::text("gone"))),
         }
-        members.push(("operation".to_owned(), operation_value(operation)));
-        Some(ToolReply::Result(ToolResult {
-            content: vec![ContentBlock::Text(WireValue::Object(members).to_line())],
-            is_error: false,
-        }))
+        Some(folio_source_reply(tool, &WireValue::Object(source)))
     }
 
     /// **An admitted call ended without its answer** — withdrawn by the agent, its caller's wait
-    /// run out, its connection gone: its card is taken away and it is `outcome_unknown`, never
-    /// `not_executed` (the card was raised; whether it was seen is not known). `None` for an
-    /// operation that is not waiting.
+    /// run out, its connection gone: it is `outcome_unknown`, never `not_executed` (the card was
+    /// raised; whether it was seen is not known), and its card is taken away. The line is settled
+    /// before the host is asked, so a withdrawal that unwinds leaves it settled with its cause.
+    /// `None` for an operation that is not waiting.
     pub fn cancel<H: ToolHost>(
         &mut self,
         host: &mut H,
         operation: OperationId,
         cause: CancelCause,
     ) -> Option<ToolReply> {
-        let WaitingCall { record, slot } = self.waiting.remove(&operation)?;
+        let reserved = self.waiting.remove(&operation)?;
+        reserved.settle(ActionOutcome::OutcomeUnknown(cause));
         host.withdraw_card(operation);
-        host.settle_action(slot, record.line(ActionOutcome::OutcomeUnknown(cause)));
         Some(status_reply(operation, "outcome_unknown", cause.word()))
     }
 
@@ -1074,20 +1069,16 @@ fn refusal_reply(operation: OperationId, refusal: CallRefusal) -> ToolReply {
 /// that cannot take it changes nothing — the call is refused either way), and its reply.
 fn refuse_now<H: ToolHost>(host: &mut H, record: &ActionRecord, refusal: CallRefusal) -> ToolReply {
     if let Ok(slot) = host.reserve_action(record) {
-        host.settle_action(slot, record.line(ActionOutcome::Refused(refusal)));
+        ReservedAction::new(record.clone(), slot).settle(ActionOutcome::Refused(refusal));
     }
     refusal_reply(record.operation, refusal)
 }
 
 /// **A refusal of a call whose line is reserved**: the line completed, and the reply.
-fn settle_refused<H: ToolHost>(
-    host: &mut H,
-    record: &ActionRecord,
-    slot: LogSlot,
-    refusal: CallRefusal,
-) -> ToolReply {
-    host.settle_action(slot, record.line(ActionOutcome::Refused(refusal)));
-    refusal_reply(record.operation, refusal)
+fn settle_refused(reserved: ReservedAction, refusal: CallRefusal) -> ToolReply {
+    let operation = reserved.record().operation;
+    reserved.settle(ActionOutcome::Refused(refusal));
+    refusal_reply(operation, refusal)
 }
 
 #[cfg(test)]

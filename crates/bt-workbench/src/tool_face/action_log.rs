@@ -3,6 +3,13 @@
 //! written in. The store itself (the file, its byte budget, oldest-first eviction, `--purge`) is
 //! the log's own owner (T-05-ROUTE-ENVELOPE-LOG), behind [`ActionLog`].
 //!
+//! **Exactly one settlement, whatever unwinds** (the T-05-17 review, item 1): a reserved line is
+//! held by a [`ReservedAction`] from the moment it is reserved, and the guard is the only owner of
+//! its [`LogSlot`]. Settling consumes the guard; a guard dropped unsettled — a host callback that
+//! panicked, an arrival abandoned, the face dropped with calls waiting — settles itself on drop:
+//! `refused:cancelled_before_admission` when the call was never admitted (nothing ran), and
+//! `outcome_unknown:abandoned` once it was (the effect may have happened). No line stays reserved.
+//!
 //! **The order** (the owner's packet Q11, *assumed*: its recommendation is the tickets' default):
 //! before a call is admitted the face **reserves** its record; when the reservation fails — the
 //! disk full, the file held, the bound reached with nothing evictable — the call is refused with
@@ -99,22 +106,42 @@ impl ActionRecord {
     }
 }
 
-/// **A reserved line**, spent by exactly one [`ActionLog::settle_action`]. Neither `Clone` nor
-/// `Copy`; the store mints it.
-#[derive(Debug, Eq, PartialEq)]
+/// **A reserved line**: the store's number for it and the store's own way to complete it, spent
+/// by exactly one completion. Neither `Clone` nor `Copy`; the store mints it.
 #[must_use = "a reserved line is completed with the call's outcome"]
-pub struct LogSlot(u64);
+pub struct LogSlot {
+    number: u64,
+    complete: Box<dyn FnOnce(String) + Send>,
+}
 
 impl LogSlot {
-    /// The store's slot number `number`.
-    pub const fn new(number: u64) -> Self {
-        Self(number)
+    /// **The store's slot number `number`**, completed by `complete` with the record's line (at
+    /// most [`ACTION_RECORD_BOUND`] bytes). `complete` may run while a panic unwinds, so it must
+    /// not panic itself.
+    pub fn new(number: u64, complete: impl FnOnce(String) + Send + 'static) -> Self {
+        Self {
+            number,
+            complete: Box::new(complete),
+        }
     }
 
     /// The store's number for it.
     #[must_use]
     pub const fn number(&self) -> u64 {
-        self.0
+        self.number
+    }
+
+    fn complete(self, line: String) {
+        (self.complete)(line);
+    }
+}
+
+impl fmt::Debug for LogSlot {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("LogSlot")
+            .field("number", &self.number)
+            .finish_non_exhaustive()
     }
 }
 
@@ -124,10 +151,59 @@ pub struct LogUnavailable;
 
 /// **The action log's store, as the face writes to it** (the store is T-05-ROUTE-ENVELOPE-LOG's).
 pub trait ActionLog {
-    /// **Reserve room for `record`'s line**, or refuse.
+    /// **Reserve room for `record`'s line**, or refuse. The slot answered completes the line.
     fn reserve_action(&mut self, record: &ActionRecord) -> Result<LogSlot, LogUnavailable>;
+}
 
-    /// **Complete a reserved line** with its outcome: `line` is the record's
-    /// [`ActionRecord::line`], at most [`ACTION_RECORD_BOUND`] bytes.
-    fn settle_action(&mut self, slot: LogSlot, line: String);
+/// **A call's reserved line, from its reservation to its one settlement**: the record, its slot,
+/// and whether the call was admitted. [`Self::settle`] completes it with the call's outcome; a
+/// guard dropped unsettled completes it with the outcome its stage allows (the module's note).
+#[derive(Debug)]
+pub(super) struct ReservedAction {
+    record: ActionRecord,
+    slot: Option<LogSlot>,
+    admitted: bool,
+}
+
+impl ReservedAction {
+    pub(super) const fn new(record: ActionRecord, slot: LogSlot) -> Self {
+        Self {
+            record,
+            slot: Some(slot),
+            admitted: false,
+        }
+    }
+
+    /// The record reserved.
+    pub(super) const fn record(&self) -> &ActionRecord {
+        &self.record
+    }
+
+    /// **The call is admitted**: from here its effect may run, so an unsettled end is
+    /// `outcome_unknown`, never `not_executed`.
+    pub(super) const fn admit(&mut self) {
+        self.admitted = true;
+    }
+
+    /// **Complete the line with `outcome`**: the one settlement.
+    pub(super) fn settle(mut self, outcome: ActionOutcome) {
+        self.complete(outcome);
+    }
+
+    fn complete(&mut self, outcome: ActionOutcome) {
+        if let Some(slot) = self.slot.take() {
+            slot.complete(self.record.line(outcome));
+        }
+    }
+}
+
+impl Drop for ReservedAction {
+    fn drop(&mut self) {
+        let outcome = if self.admitted {
+            ActionOutcome::OutcomeUnknown(CancelCause::Abandoned)
+        } else {
+            ActionOutcome::Refused(CallRefusal::CancelledBeforeAdmission)
+        };
+        self.complete(outcome);
+    }
 }

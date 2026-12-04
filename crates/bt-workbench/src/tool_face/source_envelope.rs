@@ -355,7 +355,8 @@ pub const IMAGE_DATA_BOUND: usize = 2 * 1024 * 1024;
 /// **How deep `structuredContent` is re-serialised**; a deeper value becomes `null`.
 pub const STRUCTURED_DEPTH_BOUND: usize = 16;
 
-/// **How many values `structuredContent` keeps**; past it, arrays and objects stop growing.
+/// **How many values and keys `structuredContent` emits**, each counted once; past it, arrays and
+/// objects stop growing.
 pub const STRUCTURED_VALUE_BOUND: usize = 4_096;
 
 /// **One content item of a hosted server's result**, as the wire decoded it — without `_meta` and
@@ -474,7 +475,10 @@ const fn decoded_length(length: usize) -> usize {
 }
 
 /// **`structuredContent` re-serialised by Folio**: every string bounded, depth and size bounded.
-/// Answers the value and whether anything was cut.
+/// Every value Folio emits — a container, a scalar, a `null` put in place of a value past
+/// [`STRUCTURED_DEPTH_BOUND`] — and every object key costs one of [`STRUCTURED_VALUE_BOUND`], so
+/// no answer emits more than that many, however wide it is at any depth. Answers the value and
+/// whether anything was cut.
 fn bounded_structure(value: &WireValue) -> (WireValue, bool) {
     let mut budget = STRUCTURED_VALUE_BOUND;
     let mut cut = false;
@@ -482,12 +486,13 @@ fn bounded_structure(value: &WireValue) -> (WireValue, bool) {
     (value, cut)
 }
 
+/// One emitted value, charged before anything is kept: its caller holds at least one unit.
 fn bound_value(value: &WireValue, depth: usize, budget: &mut usize, cut: &mut bool) -> WireValue {
-    if depth >= STRUCTURED_DEPTH_BOUND || *budget == 0 {
+    *budget -= 1;
+    if depth >= STRUCTURED_DEPTH_BOUND {
         *cut = true;
         return WireValue::Null;
     }
-    *budget -= 1;
     match value {
         WireValue::Text(text) => {
             let (kept, was_cut) = source_text(text);
@@ -508,10 +513,12 @@ fn bound_value(value: &WireValue, depth: usize, budget: &mut usize, cut: &mut bo
         WireValue::Object(members) => {
             let mut kept = Vec::new();
             for (key, item) in members {
-                if *budget == 0 {
+                // A member is its key and its value: two units, or none of it.
+                if *budget < 2 {
                     *cut = true;
                     break;
                 }
+                *budget -= 1;
                 let (key, key_cut) = bounded_text(key, SOURCE_TEXT_BOUND, false);
                 *cut |= key_cut;
                 kept.push((key, bound_value(item, depth + 1, budget, cut)));

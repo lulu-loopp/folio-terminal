@@ -698,3 +698,78 @@ fn a_credential_is_read_only_in_its_own_spelling() {
         Some(SessionId(1))
     );
 }
+
+/// **The verifier comparison reads every byte** (the T-05-17 review, item 4; structural, not
+/// timing): the fold behind [`ToolVerifier::matches`] consumes all 32 pairs whether the digests
+/// differ at the first byte, the last, or nowhere, and answers a difference wherever it is.
+#[test]
+fn a_verifier_comparison_reads_every_byte_whatever_the_first_difference() {
+    let held = [0x5a_u8; 32];
+    for differs_at in [Some(0), Some(15), Some(31), None] {
+        let mut presented = held;
+        if let Some(at) = differs_at {
+            presented[at] ^= 0x01;
+        }
+        let mut read = 0;
+        let difference =
+            digest_difference(held.iter().zip(presented.iter()).inspect(|_| read += 1));
+        assert_eq!(read, 32, "{differs_at:?}");
+        assert_eq!(difference == 0, differs_at.is_none(), "{differs_at:?}");
+        assert_eq!(
+            ToolVerifier::from_digest(held).matches(&ToolVerifier::from_digest(presented)),
+            differs_at.is_none()
+        );
+    }
+}
+
+/// **Two verifiers that share the index are both found, each only by itself**: the index is the
+/// digest's first eight bytes, and the whole digest decides. Removing one leaves the other.
+#[test]
+fn verifiers_that_share_an_index_are_told_apart_by_the_whole_digest() {
+    let mut registry = registry();
+    let first = registry.create(1).expect("fresh");
+    let second = registry.create(2).expect("fresh");
+    let mut digest = [7_u8; 32];
+    let one = ToolVerifier::from_digest(digest);
+    digest[31] = 8;
+    let other = ToolVerifier::from_digest(digest);
+    digest[0] = 9;
+    let stranger = ToolVerifier::from_digest(digest);
+    assert_eq!(one.index(), other.index());
+    for (session, verifier, attention) in [(first, one, 0xb001), (second, other, 0xb002)] {
+        let token = registry
+            .reserve_child(
+                session,
+                ChildPurpose::Spawn,
+                FreshCredentials {
+                    attention,
+                    tool: Some(verifier),
+                },
+                ChildProgram::Shell,
+                None,
+            )
+            .expect("reserved");
+        registry
+            .commit_child(token, ChildLanding::Running)
+            .expect("committed");
+    }
+    assert_eq!(
+        registry.by_tool(one).map(|found| found.session),
+        Some(first)
+    );
+    assert_eq!(
+        registry.by_tool(other).map(|found| found.session),
+        Some(second)
+    );
+    assert_eq!(registry.by_tool(stranger), None);
+    assert!(registry.end(first));
+    assert_eq!(
+        registry.by_tool(one),
+        None,
+        "the ended session's verifier names nothing"
+    );
+    assert_eq!(
+        registry.by_tool(other).map(|found| found.session),
+        Some(second)
+    );
+}

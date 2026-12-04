@@ -230,3 +230,55 @@ fn the_bounds_cut_and_say_so() {
     assert!(line.contains("null"));
     assert!(line.ends_with(",\"structured_truncated\":true}}"));
 }
+
+/// Every value and every key a re-serialised structure emits.
+fn emitted(value: &WireValue) -> usize {
+    1 + match value {
+        WireValue::Array(items) => items.iter().map(emitted).sum(),
+        WireValue::Object(members) => members.iter().map(|(_, item)| 1 + emitted(item)).sum(),
+        _ => 0,
+    }
+}
+
+/// `levels` arrays around `inner`.
+fn wrapped(inner: WireValue, levels: usize) -> WireValue {
+    (0..levels).fold(inner, |value, _| WireValue::Array(vec![value]))
+}
+
+/// **The value budget holds at the depth limit** (the T-05-17 review, item 2): a wide array or
+/// object whose members sit past [`STRUCTURED_DEPTH_BOUND`] pays for each `null` put in their place
+/// and each key, so the structure emits at most [`STRUCTURED_VALUE_BOUND`], and says it was cut.
+#[test]
+fn a_wide_structure_at_the_depth_limit_stays_within_the_value_bound() {
+    let depth = STRUCTURED_DEPTH_BOUND - 1;
+    let wide_array = WireValue::Array(vec![WireValue::Integer(1); 5_000]);
+    let wide_object = WireValue::Object(
+        (0..5_000)
+            .map(|n| (format!("k{n}"), WireValue::Integer(n)))
+            .collect(),
+    );
+    for (name, inner) in [("array", wide_array), ("object", wide_object)] {
+        let (kept, cut) = bounded_structure(&wrapped(inner, depth));
+        assert!(cut, "{name}");
+        let count = emitted(&kept);
+        assert!(count <= STRUCTURED_VALUE_BOUND, "{name}: {count}");
+        // The budget is spent, not left over: the wide level kept as much as it could.
+        assert!(count >= STRUCTURED_VALUE_BOUND - 1, "{name}: {count}");
+    }
+}
+
+/// The same bound above the depth limit, and a structure within both bounds kept whole.
+#[test]
+fn a_wide_structure_is_cut_at_the_value_bound_and_a_small_one_kept_whole() {
+    let (kept, cut) = bounded_structure(&WireValue::Array(vec![WireValue::Null; 5_000]));
+    assert!(cut);
+    assert_eq!(emitted(&kept), STRUCTURED_VALUE_BOUND);
+    let small = WireValue::Object(vec![(
+        "a".to_owned(),
+        WireValue::Array(vec![WireValue::Integer(1), WireValue::text("b")]),
+    )]);
+    assert_eq!(bounded_structure(&small), (small.clone(), false));
+    let (kept, cut) = bounded_structure(&wrapped(WireValue::Integer(1), STRUCTURED_DEPTH_BOUND));
+    assert!(cut, "the value past the depth became null");
+    assert_eq!(emitted(&kept), STRUCTURED_DEPTH_BOUND + 1);
+}
