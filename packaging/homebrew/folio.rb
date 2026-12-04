@@ -53,15 +53,19 @@ cask "folio" do
   # `brew uninstall --zap`: Folio's cleanup, then the update home beside the
   # app and Folio's data. Since Homebrew 7.0.10 the `script:` runs before the
   # app is removed (earlier, after): the path is the Caskroom's link to the
-  # installed app, and a refusal (exit 2, a Folio is running) cannot keep the
-  # app either way, so the zap goes on. With the app still in place, the
-  # cleanup leaves the update home an update made beside it, as the home of a
-  # copy that exists; `trash:` runs after the app is removed in both orders,
-  # so it names that home itself, beside the app this cask installed.
+  # installed app. The cleanup must succeed: it is the one step that removes
+  # the connector secrets from the login keychain, which no `trash:` reaches,
+  # so a refusal (exit 2, a Folio is running; exit 1, a removal refused) stops
+  # the zap with Homebrew's error and the door's lines, before the app and the
+  # data go on 7.0.10 and later, and the cask stays installed to zap again.
+  # With the app still in place, the cleanup leaves the update home an update
+  # made beside it, as the home of a copy that exists; `trash:` runs after the
+  # app is removed in both orders, so it names that home itself, beside the
+  # app this cask installed.
   zap script: {
         executable:   "Folio.app/Contents/MacOS/folio",
         args:         ["--uninstall-cleanup"],
-        must_succeed: false,
+        must_succeed: true,
       },
       trash:  [
         "#{appdir}/.Folio.app.folio-update",

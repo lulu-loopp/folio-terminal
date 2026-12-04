@@ -468,7 +468,9 @@ impl<B: Backend> Runtime<'_, B> {
         };
         match event {
             Ime::Preedit(text, _) => state.field_mut().set_preedit(text),
-            Ime::Commit(text) => state.field_mut().insert(text),
+            Ime::Commit(text) => {
+                state.field_mut().insert(text);
+            }
             Ime::Enabled | Ime::Disabled => return Ok(()),
         }
         self.requery_palette()

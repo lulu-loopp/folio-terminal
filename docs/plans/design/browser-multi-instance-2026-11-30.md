@@ -45,6 +45,19 @@ removes, what it checks and what it refuses, the policy decision open as Q4
 §5, §6, §7); the loopback HTTP and WebSocket path (§8); the record (§9); the
 tests (§10); the questions (§11).
 
+**Revised 2026-12-04 with spike S-8 and the rule for downloads** (plan
+revision (m), *downloads under a CDP client*). Spike S-8 ran on 2026-12-03
+(`trace/tickets-05/spikes/SPIKE-S8-DOWNLOADS-2026-12-03.md`, the
+coordinator's records) and answered no: the profile's download folder does not
+hold against a client's `Browser.setDownloadBehavior`, and nothing on the host
+side does. What does hold is Folio's own CDP connection, which is told of every
+download and can cancel it. On those facts the coordinator ruled on 2026-12-03
+(rule A): **an agent's Blank pane allows no downloads at all in 0.5.0**; every
+other pane keeps today's handler; the per-pane download folder becomes a later
+rule B, open. What changes: the downloads under a CDP client and the rule (§3),
+the focus (§3), whether a page can read `/json/list` (§7, answered), the
+held CDP session (§8, §9), the spike and the tests (§10), the questions (§11).
+
 ## 1. What is asked, and what exists today
 
 **The ask.** The owner, 2026-11-30: each browser pane is its own isolated
@@ -274,8 +287,10 @@ the measured behaviour: **a WebSocket that carries an `Origin` is refused**, so
 a page in a browser cannot open the protocol's connection. It is **not
 authentication**: any local program that sends no `Origin` connects (§7). And
 it is narrower than "a web page cannot reach the endpoint": a plain
-`GET /json/list` that carries an `Origin` still answers 200, and whether a page
-could read that answer (its CORS headers) is an open item for the ticket.
+`GET /json/list` that carries an `Origin` still answers 200. A page cannot
+read that answer: the endpoint sends no `Access-Control-Allow-Origin`, so a
+page's `fetch` of `/json/list` or `/json/version` fails and a `no-cors` one is
+opaque (spike S-8, 2026-12-03).
 
 **Overrides from outside Folio** (spike S-1; the complete list, revision (l),
 findings 6 and 8). Microsoft's *Globals* reference for the WebView2 Win32 API
@@ -476,7 +491,8 @@ What the pane's host does not see (S-2):
   `DownloadStarting`, so Folio's cancel never runs: the file is saved into
   Playwright's own artifacts folder, and the runtime shows its downloads bubble
   as a window of its own. Connected with `noDefaults: true`, Folio's cancel
-  holds; that option is the agent's choice, not Folio's.
+  holds; that option is the agent's choice, not Folio's. Spike S-8 measured
+  why, and what Folio does about it (*Downloads under a CDP client*, below).
 - `browser.close()` on a CDP connection only disconnects: the pane's page, the
   endpoint and the pages `newPage` opened stay up.
 
@@ -497,18 +513,12 @@ its guarantees for what it hosts, and names the rest as the agent's:
   claim it can never hold a credential.
 - **Folio ends them all with the browser** when the pane closes, or at the
   next start after a Folio crash (the lifetime above).
-- **Downloads.** A download Folio sees is still cancelled, as every download is
-  today. For the ones it does not see, WebView2's control over where a
-  download lands is the profile's `DefaultDownloadFolderPath`
-  (`ICoreWebView2Profile`, in the `webview2-com` 0.39.1 the workspace pins);
-  Folio sets it to a folder inside the pane's user data folder. Whether it
-  holds against a client's `Browser.setDownloadBehavior`, which Playwright's
-  default connection sends, and whether the downloads bubble can be kept off
-  the desktop, is spike **S-8** (§10). **Until S-8 answers, B1b promises no
-  more than this**: what the agent's own client saves is the agent's, as for
-  any program it runs. Once S-8 shows the folder holds, B1b promises that
-  files saved **into that folder** go with the pane — only those, never a
-  file the agent's client wrote elsewhere.
+- **No downloads in an agent's Blank pane** (rule A, the coordinator's ruling
+  of 2026-12-03, on spike S-8; revision (m)). Whatever the agent's client sets,
+  no download in that browser completes: no file is written anywhere, no
+  downloads bubble opens, and the client sees each download cancelled. How,
+  and why no weaker rule holds, is *Downloads under a CDP client* below. The
+  per-pane download folder is not offered in 0.5.0 (rule B, open).
 - **The wording.** Settings ▸ Agents (V9b) and the `browser_open` reply say
   what the gate covers: the pane's own navigations are checked by Folio;
   windows an agent opens itself through Playwright are the agent's own
@@ -516,17 +526,103 @@ its guarantees for what it hosts, and names the rest as the agent's:
 - **If the owner refuses the recommendation**, raw CDP cannot stay exposed
   under stronger words. The alternative the evidence note names — Folio
   holding its own CDP session and closing every target that is not its pane —
-  is untested and reactive: it would not prevent a navigation, a download or a
-  focus change before it acts, and it would take from the agent the windows
+  is untested and reactive: it would not prevent a navigation or a focus
+  change before it acts (a download is the one action such a session was
+  measured to stop first, S-8 below), and it would take from the agent the windows
   Playwright's own calls open. It would need its own design, review and
   evidence first; until then no endpoint is offered, and on Windows an agent
   drives its Blank pane through Folio's browser tools only.
 
+**Downloads under a CDP client** (spike S-8, 2026-12-03, runtime
+158.0.4370.45, Playwright 1.65.1; revision (m)). Three triggers were measured,
+each from a user gesture in the pane: a navigation to an attachment, an
+`<a download>`, and a `fetch` turned into a blob and saved through
+`<a download>`. What was observed:
+
+- **Folio's handler today cancels every download, but is not always raised.**
+  `DownloadStarting` is added on every web view and calls `SetCancel(true)`
+  unconditionally (`webview.rs:2738`); raised, it stops all three triggers at
+  0 bytes. It is **not raised at all** while any CDP client has set a download
+  behaviour other than the default through `Browser.setDownloadBehavior` —
+  which Playwright's default connection does on connect (`allowAndName` into
+  its own artifacts folder). The file is then written where that client says.
+- **The setting is one per browser, and the last caller wins.** It is not per
+  connection and has no lock: a client that connects after Folio set a
+  behaviour replaces Folio's, and Folio's next call replaces the client's;
+  the client can always undo Folio's setting. When the connection that made
+  the current setting closes, the browser returns to the default (the
+  handler), not to an earlier caller's value. `Page.setDownloadBehavior`
+  (deprecated upstream) shares the same slot and offers nothing more.
+- **The host itself cannot set it.** The host's own DevTools call
+  (`CallDevToolsProtocolMethod`) is refused both methods with "Not allowed".
+  The profile's `DefaultDownloadFolderPath` is ignored once a client has set
+  a behaviour, so it does not hold against one.
+- **Folio's own connection is told of every download, and can stop it.** A
+  CDP connection of Folio's to the endpoint, opened with
+  `Browser.setDownloadBehavior { behavior: "default", eventsEnabled: true }`,
+  receives `Browser.downloadWillBegin` for every download in that browser,
+  whoever set the behaviour since and after such a client disconnects; in the
+  default state the event arrives before the host's `DownloadStarting`.
+  `Browser.cancelDownload` sent from that event stopped all three triggers at
+  0 bytes, with no bubble and no change of foreground, while a Playwright
+  client with its default connection held the behaviour — a 64 MiB file
+  included; Playwright reported the download as cancelled. Since the session
+  asks for `default`, it leaves the handler in charge whenever no client has
+  set anything.
+- **The downloads bubble takes the foreground.** A download no one handles
+  opens the runtime's downloads bubble, which becomes the foreground window;
+  closing it from the host 4–11 ms later does not give the focus back, which
+  then lands on the host's own never-activated window. Only `SetHandled(true)`
+  in a raised `DownloadStarting`, or a cancel over CDP before the download
+  starts, keeps the bubble from opening.
+- **Where a file lands when nothing decides.** With no handler and no
+  behaviour set, a download is saved in the account's Downloads folder, or in
+  the profile's `DefaultDownloadFolderPath` when that is set; no save-as
+  prompt opens, only the bubble.
+- **A page in the pane cannot read `/json/list`** or `/json/version`: the
+  endpoint sends no `Access-Control-Allow-Origin`, so a page's `fetch` fails
+  and a `no-cors` one is opaque.
+
+**The rule for 0.5.0** (rule A; the coordinator's ruling of 2026-12-03). The
+tickets named are the 0.5.0 ticket plan's
+(`trace/tickets-05/00-PLAN-05-TICKETS.md`, the coordinator's records): 6, the
+web environments; 20, the agent's Blank endpoint; 25, Folio's browser tools.
+
+- **An agent's Blank pane allows no downloads at all.** Its handler cancels,
+  as today. Folio also holds its own CDP connection to that browser, opened
+  with `{ behavior: "default", eventsEnabled: true }` once the endpoint
+  answers and **before the endpoint is told to anyone**, kept until
+  `BrowserProcessExited`, and it sends `Browser.cancelDownload` for every
+  `downloadWillBegin` it is told of. So a client that sets `allow` or
+  `allowAndName` still gets nothing: no file, no bubble, the download
+  cancelled. Folio never sets `allow` or `allowAndName` itself (that switches
+  the handler off and brings the bubble back). It is the same connection that
+  sends `Browser.close` at the pane's close (§8).
+- **If a download completes anyway** — the cancel racing a tiny file over a
+  slow round trip, which the spike could not provoke on loopback — Folio sees
+  `downloadProgress` `completed` with its `filePath`, deletes that file and
+  reports it in the action log.
+- **If Folio's connection is lost** while the browser runs, the rule no longer
+  holds, so the pane is closed as above (the whole browser ended) and the
+  agent is told why. This is the note's choice, for ticket 6's review.
+- **Every other pane keeps today's behaviour**: Folio's own panes, a person's
+  browser pane, and a named profile an agent drives through Folio's own
+  browser tools (ticket 25) have no endpoint and so no client; the handler
+  governs alone and cancels. Ticket 25 may later offer a download through
+  `SetResultFilePath` and `SetHandled(true)`, never by leaving one unhandled.
+- **The per-pane download folder** (ticket 20's) becomes **rule B, a later
+  rule, open (2026-12-03)**: downloads into a folder inside the pane's user
+  data folder, deleted with it. It waits until a filtering proxy in front of
+  the endpoint or an engine change lets Folio keep that folder authoritative;
+  on S-8's facts a client's own setting always wins over it.
+
 **Focus.** The pane does not take the keyboard focus from the person, whatever
 the page or the protocol asks. A focus change inside the page stays inside the
-page; Folio's window focus moves only for a person's press. The agent's own
-windows above are outside this rule; whether they take the foreground when
-they open is checked at the ticket.
+page; Folio's window focus moves only for a person's press. The downloads
+bubble is the one runtime window S-8 saw take the foreground; rule A keeps it
+from opening in an agent's Blank pane, and the handler's cancel keeps it from
+opening elsewhere. The agent's own windows above are outside this rule;
+whether they take the foreground when they open is checked at the ticket.
 
 ## 4. macOS: isolation without a debugging protocol
 
@@ -682,8 +778,15 @@ The door is C5's (the MCP note, §5). For the browser:
   WebSocket with any `Origin`, loopback and `null` included, is refused with
   403, and a foreign `Host` gets 500 (spike S-1, §3). That is the measured
   behaviour and no more: it is not authentication, a local program sending no
-  `Origin` is let in, and whether a page can read `/json/list`'s answer over
-  plain HTTP is open.
+  `Origin` is let in. A page's plain HTTP read of `/json/list` or
+  `/json/version` fails too: the endpoint sends no
+  `Access-Control-Allow-Origin` (spike S-8, 2026-12-03).
+- **Downloads in an agent's Blank pane are refused** (rule A, §3): the
+  handler cancels and Folio's own CDP connection cancels every download it is
+  told of, so a client's `Browser.setDownloadBehavior` writes nothing.
+  Whether a client can stop Folio's connection from receiving events was not
+  tested; CDP gives one session no command over another's attachment (read,
+  not measured). A lost connection closes the pane (§3).
 - **Overrides from outside**: Folio removes the six WebView2 environment
   variables at its process entry, so an inherited variable cannot open an
   endpoint on Folio's own environments. A registry policy that adds arguments
@@ -716,10 +819,15 @@ The door is C5's (the MCP note, §5). For the browser:
 
 ## 8. The zero-dependency rule
 
-Nothing is added to `Cargo.lock`. WebView2's calls are the crate already used,
-`DefaultDownloadFolderPath` included; reading `DevToolsActivePort` is a file
-read; the port check is a GET and `Browser.close` one WebSocket message, both
-through WinHTTP. **The features are already on** (revision (l), finding 10):
+Nothing is added to `Cargo.lock`. WebView2's calls are the crate already used;
+reading `DevToolsActivePort` is a file read; the port check is a GET, both
+through WinHTTP. **Folio's own CDP connection** to an agent's Blank browser
+(§3, revision (m)) is one WinHTTP WebSocket held from before the endpoint is
+told to anyone until `BrowserProcessExited`: it sends
+`Browser.setDownloadBehavior` once, receives `Browser.downloadWillBegin` and
+`Browser.downloadProgress`, sends `Browser.cancelDownload` for each, and at
+the pane's close sends `Browser.close`; its receive loop runs off the COM
+thread, bounded per message. **The features are already on** (revision (l), finding 10):
 `Win32_Networking_WinHttp`, `Win32_Foundation` and `Win32_System_Threading`
 (`crates/bt-platform/Cargo.toml:1029`, `:1040`, `:1168`), and the `windows`
 0.62.2 bindings in the lock file carry WinHTTP's WebSocket upgrade, send,
@@ -728,9 +836,9 @@ today's `https_get`**, which uses the automatic proxy, port 443 and TLS
 (`crates/bt-platform/src/http.rs:194`–`240`): a loopback path of its own, to
 the literal `127.0.0.1` and the checked port and path, no proxy, no redirects,
 every step bounded and cancellable, its handles closed on every outcome. The
-close performs WinHTTP's upgrade
+connection performs WinHTTP's upgrade
 (<https://learn.microsoft.com/en-us/windows/win32/api/winhttp/nf-winhttp-winhttpwebsocketcompleteupgrade>)
-and then sends the CDP command `Browser.close`; closing the WebSocket alone
+when it opens, and the close sends the CDP command `Browser.close` over it; closing the WebSocket alone
 does not close the browser. The blocking calls run off the thread that pumps
 COM messages. Ending the browser is `TerminateProcess` through the kept handle
 (§3). WebKit's data-store and snapshot calls are bindings the macOS
@@ -746,8 +854,9 @@ browser Playwright launches are the agent's, never Folio's.
   subscription, the browser's kept process handle with its id and creation
   time, the state (*creating*, *live*, *closing*, *exited*, *cleaned*), the
   endpoint's port and browser path if any (from the file, checked live, and
-  withdrawn from replies when closing starts, §3), the download folder of an
-  agent's Blank pane, and the cleanup it owes; the overrides' entry-time
+  withdrawn from replies when closing starts, §3), Folio's own CDP connection
+  to an agent's Blank browser with its download rule (§3, rule A; no download
+  folder in 0.5.0), and the cleanup it owes; the overrides' entry-time
   removal and the policy read (§3); the loopback HTTP and WebSocket path (§8);
   the macOS data store per profile, by its UUID; the page tools' platform
   calls. `ControllerSlots` stays per host.
@@ -783,12 +892,18 @@ numbers are used everywhere now, and the old ones are given in brackets.
   macOS: its profile and browser options, two hosted instances with folders of
   their own not sharing a cookie, its browser installation, and its exit with
   the agent's session (Q33).
-- **S-8** (new, owed) WebView2's download control against a CDP client: whether
-  the profile's `DefaultDownloadFolderPath` holds when a client sends
-  `Browser.setDownloadBehavior` (Playwright's default connection does); where a
-  `noDefaults` client's downloads land once Folio lets them through to that
-  folder rather than cancelling them; and whether the downloads bubble can be
-  kept off the desktop. On the runtime S-1 used.
+- **S-8** WebView2's download control against a CDP client — **done**
+  (2026-12-03, runtime 158.0.4370.45, Playwright 1.65.1;
+  `trace/tickets-05/spikes/SPIKE-S8-DOWNLOADS-2026-12-03.md`, the
+  coordinator's records): the handler bypassed under any client's download
+  behaviour; one browser-wide setting, last caller wins; the host's own calls
+  refused; the profile's folder not holding; Folio's own connection told of
+  every download and able to cancel it at 0 bytes; the bubble taking the
+  foreground; where files land by default; `/json/list` unreadable from a page
+  (§3, §7). Not measured, and so tested at the ticket: an older runtime, a
+  download Chromium marks dangerous, `data:` URLs, downloads from a popup or a
+  `newPage` window, service-worker downloads, the multiple-downloads prompt,
+  and the cancel racing a tiny file over a slow connection.
 
 **The ticket's tests:**
 
@@ -837,8 +952,28 @@ numbers are used everywhere now, and the old ones are given in brackets.
   `HKCU` for Folio's executable name, the behaviour Q4 rules (by default: an
   agent's Blank refused with its reason for added arguments; no profile
   opened, and no folder deleted, for a folder override).
-- Downloads in an agent's Blank pane land in its own folder and go with the
-  pane (written once S-8 answers).
+- Downloads (rule A, §3; revision (m)). In an agent's Blank pane, with a
+  Playwright client connected through `connectOverCDP` that calls
+  `Browser.setDownloadBehavior` with `allow` (and again with Playwright's
+  default connection, which sends `allowAndName`), and that triggers in the
+  pane a navigation to an attachment, an `<a download>`, and a `fetch` turned
+  into a blob and saved through `<a download>`: **no file anywhere** — not in
+  the client's `downloadPath` or artifacts folder, not in the account's
+  Downloads folder, not in the pane's user data folder; **no downloads
+  bubble** and no change of foreground; **the client sees each download
+  cancelled** (Playwright's `download` event with `failure` `canceled`).
+  Ticket 6: Folio's connection is open with `{ behavior: "default",
+  eventsEnabled: true }` before the endpoint is told to anyone, and Folio
+  never sends `allow` or `allowAndName`. Ticket 20: the same three triggers
+  with the client calling `setDownloadBehavior` after Folio's connection
+  opened, after the client reconnects, and from a page CDP session through
+  `Page.setDownloadBehavior`; the same from a popup and from a `newPage`
+  window; a download that completes before its cancel deleted and logged;
+  Folio's connection dropped while the browser runs closes the pane; the
+  focus test includes a download under a default Playwright connection.
+  Ticket 25 (no endpoint): with no client, the three triggers raise
+  `DownloadStarting` and are cancelled, with no file in the account's
+  Downloads folder and no bubble; a person's browser pane the same.
 - macOS: the profile's UUID round trip; removal with a view open refused with
   its reason; a removed UUID forgotten; the sweep removing an orphaned
   identifier; `localStorage` isolation between two profiles, in the app.
@@ -876,8 +1011,8 @@ tickets assume each recommended answer until he rules:
   navigations and mediates no other CDP action; windows the agent opens itself
   are its own, on a profile that starts with none of the person's sign-ins,
   and end with the browser at pane close (or at the next start after a Folio
-  crash); the per-pane download folder is promised only once S-8 shows it
-  holds, and only for files saved into it; the wording says what the gate
+  crash); no download completes in an agent's Blank pane (rule A, ruled by
+  the coordinator on 2026-12-03 after S-8); the wording says what the gate
   covers. If refused: no endpoint until a separately designed, reviewed and
   evidenced enforcement exists (§3).
 - **Q4 — a policy from outside is not changed, but checked** (§3, spike S-1,
@@ -892,8 +1027,18 @@ tickets assume each recommended answer until he rules:
   with four Playwright-driven Blank environments at once; **2**, the one case
   measured, if that measurement fails. Refusal at the count, never eviction.
 
+**Open: rule B, downloads into a per-pane folder** (open since 2026-12-03;
+revision (m)). Ticket 20's per-pane download folder — a folder inside the
+pane's user data folder, set as the profile's `DefaultDownloadFolderPath`,
+the handler redirecting into it with `SetHandled(true)`, deleted with the
+pane — is a later rule, for when a filtering proxy in front of the endpoint
+(refusing `*.setDownloadBehavior`) or an engine change lets Folio keep that
+folder authoritative. On S-8's facts a client's own setting always wins over
+it, so until then rule A stands (§3). Widening to B is the owner's to rule.
+
 **Open items, answered at the tickets or by the owed spikes:** the oldest
-runtime B1b accepts (S-1 ran on 158 only); whether a page can read
-`/json/list`'s answer; `bringToFront` and the agent's own windows against
-Folio's window and its foreground; S-7; S-8; the macOS API on macOS 14, and
-`localStorage` isolation in the app (S-3).
+runtime B1b accepts (S-1 and S-8 ran on 158 only; S-8 is re-run on that
+floor); `bringToFront` and the agent's own windows against Folio's window and
+its foreground; S-7; the macOS API on macOS 14, and `localStorage` isolation
+in the app (S-3). Whether a page can read `/json/list`'s answer is answered:
+no (S-8, §7).

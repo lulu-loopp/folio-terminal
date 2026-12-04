@@ -486,7 +486,7 @@ impl<B: Backend> Runtime<'_, B> {
         }
         let line = Ime::Commit(text_field::one_line(text));
         match field {
-            TextFieldSeat::FindBar => self.search_ime(line),
+            TextFieldSeat::FindBar => self.search_ime(&line),
             TextFieldSeat::GraphSearch => self.graph_search_ime(&line),
             TextFieldSeat::GitPrompt => self.git_prompt_ime(&line),
             TextFieldSeat::Palette => self.palette_ime(&line),
@@ -870,12 +870,14 @@ impl<B: Backend> Runtime<'_, B> {
                 | Terminal::Cancelled
                 | Terminal::Joined { .. } => Ok(()),
             },
+            // The clipboard's text overwrites itself wherever the reply goes (`ClipText`): the
+            // field may be the mail form's password (0.5.0 T-05-CONNECTOR-ACCOUNTS).
             PasteInto::Field(field) => match ended {
                 Terminal::Done(Reply::Text(text))
                     if menubar::paste_seat(self.clipboard_focus())
                         == menubar::ClipboardSeat::Field(field) =>
                 {
-                    self.apply_clipboard_text_to_field(field, &text)
+                    self.apply_clipboard_text_to_field(field, text.clip_str())
                 }
                 _ => Ok(()),
             },
@@ -883,7 +885,7 @@ impl<B: Backend> Runtime<'_, B> {
                 Terminal::Done(Reply::Text(text))
                     if self.preview_keyboard_surface() == Some(surface) =>
                 {
-                    self.apply_clipboard_text_to_preview(&text)
+                    self.apply_clipboard_text_to_preview(text.clip_str())
                 }
                 _ => Ok(()),
             },

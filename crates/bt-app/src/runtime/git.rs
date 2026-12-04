@@ -3388,7 +3388,9 @@ impl<B: Backend> Runtime<'_, B> {
         };
         match event {
             Ime::Preedit(text, _) => prompt.field.set_preedit(text),
-            Ime::Commit(text) => prompt.field.insert(text),
+            Ime::Commit(text) => {
+                prompt.field.insert(text);
+            }
             Ime::Enabled | Ime::Disabled => return Ok(()),
         }
         if self.refresh_chrome() {
@@ -3582,7 +3584,9 @@ impl<B: Backend> Runtime<'_, B> {
         };
         match event {
             Ime::Preedit(text, _) => view.search.set_preedit(text),
-            Ime::Commit(text) => view.search.insert(text),
+            Ime::Commit(text) => {
+                view.search.insert(text);
+            }
             Ime::Enabled | Ime::Disabled => return Ok(()),
         }
         if self.refresh_chrome() {

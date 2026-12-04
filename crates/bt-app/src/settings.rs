@@ -43,6 +43,7 @@ use bt_render::{
     rounded_overlay_fill, rounded_overlay_shadow,
 };
 
+use crate::connector_accounts::{AddRefusal, DraftRefusal, MailField};
 use crate::explorer_menu::ExplorerPlace;
 use crate::first_run::Capability;
 use crate::i18n::Text;
@@ -984,6 +985,9 @@ const ROW_MENU_MIN_WIDTH_LOGICAL_PX: f32 = 150.0;
 const DELETE_PROFILE_WIDTH_LOGICAL_PX: f32 = 124.0;
 /// `+ New profile`, the list's own foot verb.
 const NEW_PROFILE_WIDTH_LOGICAL_PX: f32 = 116.0;
+/// `Add`, the mail form's foot verb (0.5.0 T-05-CONNECTOR-ACCOUNTS): a short word, on the
+/// profile list's foot's width so the two second views' feet stand alike.
+const MAIL_ADD_WIDTH_LOGICAL_PX: f32 = 116.0;
 // What takes one of the reader's own environment rows out is
 // `icons::ActionIcon::RemoveEnvironmentRow` — the bin, because a row that goes
 // away is destroyed and not closed. It was `✕` U+2715 in the dialog's own type
@@ -2731,6 +2735,9 @@ pub enum SettingsCategory {
     /// it: the pages narrow from the product to the window to the session to the
     /// pane, and the program inside the pane is one step in from the pane.
     Agents,
+    /// **The services Folio reaches for the agents** (0.5.0 T-05-CONNECTOR-ACCOUNTS): the mail
+    /// accounts, each with its app password in the system's secret store.
+    Connectors,
     RenderedBlocks,
     /// The profile table, one row per profile (§7.1.6c-6).
     ///
@@ -2802,7 +2809,7 @@ impl SettingsCategory {
     /// `nav_items`, `first_category`, the arrow walk and Home/End all read it;
     /// nothing on disk does ([`Self::key`] says why), so a reorder is this
     /// literal and the two pins that quote it.
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::General,
         Self::Appearance,
         // — the one window a key calls up, which is a window and so stands in the
@@ -2812,6 +2819,8 @@ impl SettingsCategory {
         Self::Terminal,
         // — the program running inside that pane, which is one step in from it
         Self::Agents,
+        // Under the agents, whose tools the accounts serve.
+        Self::Connectors,
         Self::RenderedBlocks,
         Self::Shortcuts,
         // — and which Folio all of the above belongs to, which is the one page
@@ -2856,6 +2865,7 @@ impl SettingsCategory {
             Self::SummonedTerminal => "summoned-terminal",
             Self::Terminal => "terminal",
             Self::Agents => "agents",
+            Self::Connectors => "connectors",
             Self::RenderedBlocks => "rendered-blocks",
             Self::Shortcuts => "shortcuts",
             Self::About => "about",
@@ -2890,6 +2900,7 @@ impl SettingsCategory {
             Self::SummonedTerminal => Text::CategorySummonedTerminal.text(),
             Self::Terminal => Text::CategoryTerminal.text(),
             Self::Agents => Text::CategoryAgents.text(),
+            Self::Connectors => Text::CategoryConnectors.text(),
             Self::RenderedBlocks => Text::CategoryRenderedBlocks.text(),
             Self::Shortcuts => Text::CategoryShortcuts.text(),
             Self::About => Text::CategoryAbout.text(),
@@ -2914,6 +2925,7 @@ impl SettingsCategory {
             Self::SummonedTerminal => Text::NavSummonedTerminal.text(),
             Self::Terminal => Text::NavTerminal.text(),
             Self::Agents => Text::NavAgents.text(),
+            Self::Connectors => Text::NavConnectors.text(),
             Self::RenderedBlocks => Text::NavRenderedBlocks.text(),
             Self::Shortcuts => Text::NavShortcuts.text(),
             Self::About => Text::NavAbout.text(),
@@ -4004,6 +4016,20 @@ pub enum SettingsRow {
     /// Its description is the capability sentence, so the choice and what the
     /// choice costs stand together (§7.1.6c-6c).
     ProfileIntegration,
+    /// **Settings ▸ Connectors ▸ Mail accounts** (0.5.0 T-05-CONNECTOR-ACCOUNTS): the row the
+    /// accounts stand under, its door the form that adds one.
+    MailAccounts,
+    /// The add form's rows ([`MAIL_FORM_ROWS`]), the Connectors page's second view: the name the
+    /// list shows, the address, the user name, the two servers and their TLS, and the app
+    /// password.
+    MailName,
+    MailAddress,
+    MailLogin,
+    MailIncoming,
+    MailIncomingTls,
+    MailOutgoing,
+    MailOutgoingTls,
+    MailPassword,
 }
 
 impl SettingsRow {
@@ -4020,6 +4046,15 @@ impl SettingsRow {
     #[must_use]
     pub fn category(self) -> SettingsCategory {
         match self {
+            Self::MailAccounts
+            | Self::MailName
+            | Self::MailAddress
+            | Self::MailLogin
+            | Self::MailIncoming
+            | Self::MailIncomingTls
+            | Self::MailOutgoing
+            | Self::MailOutgoingTls
+            | Self::MailPassword => SettingsCategory::Connectors,
             Self::Theme
             | Self::LightScheme
             | Self::DarkScheme
@@ -4225,6 +4260,15 @@ impl SettingsRow {
     #[must_use]
     pub fn title(self) -> &'static str {
         match self {
+            Self::MailAccounts => Text::RowMailAccounts.text(),
+            Self::MailName => Text::RowMailName.text(),
+            Self::MailAddress => Text::RowMailAddress.text(),
+            Self::MailLogin => Text::RowMailLogin.text(),
+            Self::MailIncoming => Text::RowMailIncoming.text(),
+            Self::MailIncomingTls => Text::RowMailIncomingTls.text(),
+            Self::MailOutgoing => Text::RowMailOutgoing.text(),
+            Self::MailOutgoingTls => Text::RowMailOutgoingTls.text(),
+            Self::MailPassword => Text::RowMailPassword.text(),
             Self::Theme => Text::RowTheme.text(),
             Self::Cursor => Text::RowCursor.text(),
             Self::Formulas => Text::RowFormulas.text(),
@@ -4356,6 +4400,26 @@ impl SettingsRow {
     #[must_use]
     pub fn literal_description(self, values: &SettingsValues) -> Option<&'static str> {
         Some(match self {
+            // **A row the form refused says why in place of its own sentence** — the profile
+            // name's idiom: the reader is standing in the refusal, it is not an error they
+            // submitted.
+            Self::MailAccounts => Text::DescMailAccounts.text(),
+            Self::MailName => Text::DescMailName.text(),
+            Self::MailAddress => values
+                .connectors
+                .refusal_of(MailField::Address)
+                .unwrap_or(Text::DescMailAddress.text()),
+            Self::MailLogin => Text::DescMailLogin.text(),
+            Self::MailIncoming => values
+                .connectors
+                .refusal_of(MailField::Incoming)
+                .unwrap_or(Text::DescMailIncoming.text()),
+            Self::MailOutgoing => values
+                .connectors
+                .refusal_of(MailField::Outgoing)
+                .unwrap_or(Text::DescMailOutgoing.text()),
+            Self::MailIncomingTls | Self::MailOutgoingTls => Text::DescMailTls.text(),
+            Self::MailPassword => values.connectors.password_line(),
             // Mock-up 2496, word for word. It used to read "Light or dark" with
             // a note claiming the mock-up's line named a third option this build
             // did not have; System shipped, and the note outlived the fact —
@@ -4667,6 +4731,15 @@ impl SettingsRow {
     #[must_use]
     pub fn control(self) -> SettingsControl {
         match self {
+            // A door, on the configuration doors' terms: a button with its verb.
+            Self::MailAccounts => SettingsControl::Link,
+            Self::MailName
+            | Self::MailAddress
+            | Self::MailLogin
+            | Self::MailIncoming
+            | Self::MailOutgoing
+            | Self::MailPassword => SettingsControl::Field,
+            Self::MailIncomingTls | Self::MailOutgoingTls => SettingsControl::Combo,
             Self::ImageOpacity => SettingsControl::Slider(SliderRange {
                 // A picture can be turned all the way off without being
                 // forgotten, which is what distinguishes this floor from the
@@ -4762,6 +4835,15 @@ impl SettingsRow {
     #[must_use]
     pub fn advanced(self) -> bool {
         match self {
+            Self::MailAccounts
+            | Self::MailName
+            | Self::MailAddress
+            | Self::MailLogin
+            | Self::MailIncoming
+            | Self::MailIncomingTls
+            | Self::MailOutgoing
+            | Self::MailOutgoingTls
+            | Self::MailPassword => false,
             // The window's ground, its blur, its posture — §7.1.6c-4b's six.
             Self::BackgroundImage
             | Self::ImageFit
@@ -4975,6 +5057,14 @@ impl SettingsRow {
     #[must_use]
     pub fn option_count(self) -> usize {
         match self {
+            Self::MailIncomingTls | Self::MailOutgoingTls => MAIL_SECURITY_OPTIONS.len(),
+            Self::MailAccounts
+            | Self::MailName
+            | Self::MailAddress
+            | Self::MailLogin
+            | Self::MailIncoming
+            | Self::MailOutgoing
+            | Self::MailPassword => 0,
             Self::Theme => THEME_OPTIONS.len(),
             Self::Cursor => CURSOR_OPTIONS.len(),
             Self::Formulas
@@ -5082,6 +5172,17 @@ impl SettingsRow {
     /// The word an item wears, or `None` past the end of the row's options.
     fn option_label(self, index: usize) -> Option<&'static str> {
         match self {
+            Self::MailIncomingTls | Self::MailOutgoingTls => MAIL_SECURITY_OPTIONS
+                .get(index)
+                .copied()
+                .map(mail_security_label),
+            Self::MailAccounts
+            | Self::MailName
+            | Self::MailAddress
+            | Self::MailLogin
+            | Self::MailIncoming
+            | Self::MailOutgoing
+            | Self::MailPassword => None,
             Self::Theme => THEME_OPTIONS.get(index).copied().map(theme_label),
             Self::Cursor => CURSOR_OPTIONS.get(index).copied().map(cursor_label),
             Self::Formulas
@@ -5492,6 +5593,23 @@ impl SettingsRow {
     #[must_use]
     pub fn selected_index(self, values: &SettingsValues) -> Option<usize> {
         match self {
+            Self::MailIncomingTls => values.connectors.form.and_then(|form| {
+                MAIL_SECURITY_OPTIONS
+                    .iter()
+                    .position(|it| *it == form.incoming)
+            }),
+            Self::MailOutgoingTls => values.connectors.form.and_then(|form| {
+                MAIL_SECURITY_OPTIONS
+                    .iter()
+                    .position(|it| *it == form.outgoing)
+            }),
+            Self::MailAccounts
+            | Self::MailName
+            | Self::MailAddress
+            | Self::MailLogin
+            | Self::MailIncoming
+            | Self::MailOutgoing
+            | Self::MailPassword => None,
             Self::Theme => THEME_OPTIONS.iter().position(|it| *it == values.theme),
             Self::Cursor => CURSOR_OPTIONS.iter().position(|it| *it == values.cursor),
             Self::Formulas => FORMULA_OPTIONS
@@ -5719,6 +5837,7 @@ impl SettingsRow {
     #[must_use]
     pub fn stated_value(self) -> Option<&'static str> {
         match self {
+            Self::MailAccounts => Some(Text::MailAddAccount.text()),
             Self::AboutPlatform => Some(about_platform_line()),
             Self::AboutIssues | Self::AboutLicences => Some(Text::AboutOpen.text()),
             Self::ExportSettings => Some(Text::ExportVerb.text()),
@@ -5764,7 +5883,10 @@ impl SettingsRow {
     pub const fn opens_a_dialog(self) -> bool {
         matches!(
             self,
-            Self::ExportSettings
+            // And the door that opens the add form in place (0.5.0 T-05-CONNECTOR-ACCOUNTS): its
+            // verb ends in `…` and nothing leaves the window.
+            Self::MailAccounts
+                | Self::ExportSettings
                 | Self::ImportSettings
                 | Self::Uninstall
                 | Self::PowerShellProfileLine
@@ -6348,6 +6470,10 @@ fn every_row_of_the_dialog(tab_layout: TabLayoutMode) -> Vec<SettingsRow> {
     // And under it what a restart does with the agents those rows hear from (row 195): the
     // session a turn's end names is the one a restart resumes.
     rows.push(SettingsRow::ResumeAgents);
+    // ── Connectors (0.5.0 T-05-CONNECTOR-ACCOUNTS) ──
+    //
+    // One row: the accounts stand under it, and its door opens the form that adds one.
+    rows.push(SettingsRow::MailAccounts);
     // ── About (GitHub issue #3) ──
     //
     // **What this is, then where to go about it.** The two facts first, in the
@@ -6475,6 +6601,239 @@ pub struct SettingsContent<'a> {
     pub values: &'a SettingsValues,
 }
 
+/// **The add form's rows, top to bottom** (0.5.0 T-05-CONNECTOR-ACCOUNTS): the Connectors page's
+/// second view, on [`EDITOR_ROWS`]' terms — the form replaces the list, it does not open inside
+/// it. Who the account is, then where its two servers are, then the password last, which is the
+/// one thing a reader fetches from somewhere else.
+pub const MAIL_FORM_ROWS: [SettingsRow; 8] = [
+    SettingsRow::MailName,
+    SettingsRow::MailAddress,
+    SettingsRow::MailLogin,
+    SettingsRow::MailIncoming,
+    SettingsRow::MailIncomingTls,
+    SettingsRow::MailOutgoing,
+    SettingsRow::MailOutgoingTls,
+    SettingsRow::MailPassword,
+];
+
+/// The two TLS pickers' items: TLS from the first byte, then STARTTLS after the greeting.
+pub const MAIL_SECURITY_OPTIONS: [bt_persist::MailSecurityV1; 2] = [
+    bt_persist::MailSecurityV1::Implicit,
+    bt_persist::MailSecurityV1::StartTls,
+];
+
+/// The word a TLS picker's item wears.
+fn mail_security_label(security: bt_persist::MailSecurityV1) -> &'static str {
+    match security {
+        bt_persist::MailSecurityV1::Implicit => Text::MailOptionTls.text(),
+        bt_persist::MailSecurityV1::StartTls => Text::MailOptionStartTls.text(),
+    }
+}
+
+/// **What the Connectors page shows this frame** (0.5.0 T-05-CONNECTOR-ACCOUNTS): the accounts'
+/// lines, and the add form's facts while it is the view that is up. Nothing secret: the password
+/// field's text is the panel's and is drawn as bullets, never read here.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ConnectorsPage {
+    /// One line per account, in the order `settings.json` keeps them.
+    pub accounts: Vec<MailAccountLine>,
+    /// The add form's facts, while the form is up.
+    pub form: Option<MailFormFacts>,
+}
+
+/// **One account's line**: its name, and under it the address and what the page last heard about
+/// the account.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MailAccountLine {
+    /// The name the account is listed by.
+    pub name: String,
+    /// The address, and the account's note after it when there is one.
+    pub detail: String,
+    /// Whether an errand of this account's is out: its verbs answer nothing until it is back.
+    pub busy: bool,
+}
+
+/// **The add form's facts**: the two pickers' answers and what the form's rows say.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MailFormFacts {
+    /// The incoming server's TLS.
+    pub incoming: bt_persist::MailSecurityV1,
+    /// The outgoing server's TLS.
+    pub outgoing: bt_persist::MailSecurityV1,
+    /// The field the last press of `Add` refused, and why.
+    pub refusal: Option<DraftRefusal>,
+    /// An add is out: the store has not answered.
+    pub keeping: bool,
+    /// Why the last add ended without an account.
+    pub add_refused: Option<AddRefusal>,
+}
+
+impl ConnectorsPage {
+    /// The refusal `field`'s row says in place of its own sentence, if the form refused it.
+    fn refusal_of(&self, field: MailField) -> Option<&'static str> {
+        self.form
+            .and_then(|form| form.refusal)
+            .filter(|refusal| refusal.field() == field)
+            .map(DraftRefusal::text)
+    }
+
+    /// The password row's sentence: what the add is doing, or why it did not, or what the row is.
+    fn password_line(&self) -> &'static str {
+        match self.form {
+            Some(form) if form.keeping => Text::MailNoteAdding.text(),
+            Some(MailFormFacts {
+                add_refused: Some(refused),
+                ..
+            }) => refused.text(),
+            _ => self
+                .refusal_of(MailField::Password)
+                .unwrap_or(Text::DescMailPassword.text()),
+        }
+    }
+}
+
+/// **The form's row a refusal names** (0.5.0 T-05-CONNECTOR-ACCOUNTS).
+#[must_use]
+pub fn refused_row(refusal: DraftRefusal) -> SettingsRow {
+    match refusal.field() {
+        MailField::Address => SettingsRow::MailAddress,
+        MailField::Incoming => SettingsRow::MailIncoming,
+        MailField::Outgoing => SettingsRow::MailOutgoing,
+        MailField::Password => SettingsRow::MailPassword,
+    }
+}
+
+/// **The add form's state** (0.5.0 T-05-CONNECTOR-ACCOUNTS): what its six fields hold, its two
+/// pickers' answers, and the field its last `Add` refused.
+///
+/// The password is a masked [`TextField`]: drawn as bullets, withheld from `Debug`, never
+/// selected out, and overwritten when it is taken ([`Self::take_password`]) or dropped. The
+/// form's `Clone` and `Debug` are its fields': a clone of the form holds an empty password field
+/// (a masked field clones empty) and its `Debug` says how long the password is and nothing else
+/// (Codex review of T-05-11b, P1).
+#[derive(Clone, Debug, PartialEq)]
+pub struct MailAccountForm {
+    name: TextField,
+    address: TextField,
+    login: TextField,
+    incoming: TextField,
+    outgoing: TextField,
+    password: TextField,
+    /// The incoming server's TLS.
+    pub incoming_security: bt_persist::MailSecurityV1,
+    /// The outgoing server's TLS.
+    pub outgoing_security: bt_persist::MailSecurityV1,
+    /// The field the last `Add` refused.
+    pub refusal: Option<DraftRefusal>,
+}
+
+impl Default for MailAccountForm {
+    fn default() -> Self {
+        Self {
+            name: TextField::default(),
+            address: TextField::default(),
+            login: TextField::default(),
+            incoming: TextField::default(),
+            outgoing: TextField::default(),
+            password: TextField::masked(),
+            // TLS from the first byte on both, which is what the providers' own pages give first.
+            incoming_security: bt_persist::MailSecurityV1::Implicit,
+            outgoing_security: bt_persist::MailSecurityV1::Implicit,
+            refusal: None,
+        }
+    }
+}
+
+impl MailAccountForm {
+    /// The field one target names, if it is one of the form's.
+    #[must_use]
+    pub fn field_of(&self, target: SettingsTarget) -> Option<&TextField> {
+        match target {
+            SettingsTarget::Field(SettingsRow::MailName) => Some(&self.name),
+            SettingsTarget::Field(SettingsRow::MailAddress) => Some(&self.address),
+            SettingsTarget::Field(SettingsRow::MailLogin) => Some(&self.login),
+            SettingsTarget::Field(SettingsRow::MailIncoming) => Some(&self.incoming),
+            SettingsTarget::Field(SettingsRow::MailOutgoing) => Some(&self.outgoing),
+            SettingsTarget::Field(SettingsRow::MailPassword) => Some(&self.password),
+            _ => None,
+        }
+    }
+
+    /// The same field, to type into.
+    #[must_use]
+    pub fn field_mut(&mut self, target: SettingsTarget) -> Option<&mut TextField> {
+        match target {
+            SettingsTarget::Field(SettingsRow::MailName) => Some(&mut self.name),
+            SettingsTarget::Field(SettingsRow::MailAddress) => Some(&mut self.address),
+            SettingsTarget::Field(SettingsRow::MailLogin) => Some(&mut self.login),
+            SettingsTarget::Field(SettingsRow::MailIncoming) => Some(&mut self.incoming),
+            SettingsTarget::Field(SettingsRow::MailOutgoing) => Some(&mut self.outgoing),
+            SettingsTarget::Field(SettingsRow::MailPassword) => Some(&mut self.password),
+            _ => None,
+        }
+    }
+
+    /// Every field, for a pass that touches them all.
+    fn fields_mut(&mut self) -> [&mut TextField; 6] {
+        [
+            &mut self.name,
+            &mut self.address,
+            &mut self.login,
+            &mut self.incoming,
+            &mut self.outgoing,
+            &mut self.password,
+        ]
+    }
+
+    /// **The record the form makes** under the number `number`, or the first field that refuses
+    /// ([`crate::connector_accounts::draft_record`]). Reads whether the password field holds
+    /// anything, never what.
+    ///
+    /// # Errors
+    ///
+    /// The first [`DraftRefusal`].
+    pub fn draft(&self, number: u64) -> Result<bt_persist::MailAccountV1, DraftRefusal> {
+        crate::connector_accounts::draft_record(
+            &crate::connector_accounts::MailForm {
+                name: self.name.text(),
+                address: self.address.text(),
+                login: self.login.text(),
+                incoming: self.incoming.text(),
+                incoming_security: self.incoming_security,
+                outgoing: self.outgoing.text(),
+                outgoing_security: self.outgoing_security,
+                has_password: !self.password.is_empty(),
+            },
+            number,
+        )
+    }
+
+    /// **The password, moved out of its field** into the secret that overwrites itself when the
+    /// store is done with it: the `String` the field held is the one handed over, not a copy.
+    pub fn take_password(&mut self) -> crate::mail_connector::MailSecret {
+        crate::mail_connector::MailSecret::from_pasted(self.password.take_text())
+    }
+
+    /// The facts the page's rows read, with the application's word on the add.
+    #[must_use]
+    pub fn facts(&self, keeping: bool, add_refused: Option<AddRefusal>) -> MailFormFacts {
+        MailFormFacts {
+            incoming: self.incoming_security,
+            outgoing: self.outgoing_security,
+            refusal: self.refusal,
+            keeping,
+            add_refused,
+        }
+    }
+
+    /// What the six fields show, for the draw: the password as its bullets.
+    #[must_use]
+    pub fn shown(&self, row: SettingsRow) -> Option<String> {
+        self.field_of(SettingsTarget::Field(row))
+            .map(|field| field.composed().into_owned())
+    }
+}
+
 /// The editor sub-page's rows, top to bottom — its whole page, since it has
 /// nothing but rows.
 ///
@@ -6509,6 +6868,9 @@ impl SettingsContent<'_> {
     /// the profile being edited between the profiles that are not, in one
     /// scroll, with an environment table in the middle of it.
     fn editor_rows(&self, category: SettingsCategory) -> Vec<SettingsRow> {
+        if category == SettingsCategory::Connectors && self.values.connectors.form.is_some() {
+            return MAIL_FORM_ROWS.to_vec();
+        }
         let Some(editor) = self
             .editor
             .filter(|_| category == SettingsCategory::Profiles)
@@ -6534,11 +6896,21 @@ impl SettingsContent<'_> {
     #[must_use]
     pub fn page_rows(&self, category: SettingsCategory) -> Vec<SettingsRow> {
         let open = self.advanced.is_open(category);
-        self.editor_rows(category)
+        self.category_rows(category)
             .into_iter()
-            .chain(self.rows.iter().copied())
-            .filter(|row| row.category() == category && (open || !row.advanced()))
+            .filter(|row| open || !row.advanced())
             .collect()
+    }
+
+    /// **Whether a page's second view is up** — the profile editor on Profiles, the add form on
+    /// Connectors: the view that replaces the page's list and is headed by the way back.
+    #[must_use]
+    pub fn sub_view(&self, category: SettingsCategory) -> bool {
+        match category {
+            SettingsCategory::Profiles => self.editor.is_some(),
+            SettingsCategory::Connectors => self.values.connectors.form.is_some(),
+            _ => false,
+        }
     }
 
     /// Every row of one page, showing or folded.
@@ -6548,9 +6920,17 @@ impl SettingsContent<'_> {
     /// opening the disclosure moves no button above it.
     #[must_use]
     pub fn category_rows(&self, category: SettingsCategory) -> Vec<SettingsRow> {
+        // The add form replaces the list's row as well as its lines: the door that opened the
+        // form is not on the form.
+        let form = category == SettingsCategory::Connectors && self.sub_view(category);
         self.editor_rows(category)
             .into_iter()
-            .chain(self.rows.iter().copied())
+            .chain(
+                self.rows
+                    .iter()
+                    .copied()
+                    .filter(|row| !(form && *row == SettingsRow::MailAccounts)),
+            )
             .filter(|row| row.category() == category)
             .collect()
     }
@@ -6564,10 +6944,9 @@ impl SettingsContent<'_> {
     /// derivation must not produce.
     #[must_use]
     pub fn advanced_rows(&self, category: SettingsCategory) -> Vec<SettingsRow> {
-        self.editor_rows(category)
+        self.category_rows(category)
             .into_iter()
-            .chain(self.rows.iter().copied())
-            .filter(|row| row.category() == category && row.advanced())
+            .filter(|row| row.advanced())
             .collect()
     }
 
@@ -7007,6 +7386,9 @@ pub struct SettingsValues {
     /// shows what will actually happen, so an id this machine no longer has ticks the first item —
     /// which is where a summoned terminal on an unknown profile really does open.
     pub quake_profile: usize,
+    /// **The Connectors page** (0.5.0 T-05-CONNECTOR-ACCOUNTS): the accounts' lines and, while it
+    /// is up, the add form's facts.
+    pub connectors: ConnectorsPage,
 }
 
 #[cfg(test)]
@@ -7112,6 +7494,8 @@ impl SettingsValues {
             scheme_in_force_is_user_file: false,
             // The list, which is where the Profiles page opens.
             editor: None,
+            // No account, and the list up.
+            connectors: ConnectorsPage::default(),
         }
     }
 }
@@ -7326,6 +7710,10 @@ pub struct SettingsPanel {
     /// any other. Seeded from `settings.json` when the dialog opens and pushed back to it on every
     /// keystroke, which is this dialog's own rule — there is no commit and nothing to save.
     quake_command: TextField,
+    /// **The Connectors page's add form**, while it is the view that is up (0.5.0
+    /// T-05-CONNECTOR-ACCOUNTS): [`Self::editor`]'s kind of state, a second view the page steps
+    /// into and Esc steps out of.
+    mail_form: Option<MailAccountForm>,
     /// **How far the focused field's text is pushed left inside its box**, and which field that
     /// is (0.4.9 plan row 180, ruling 2): kept from frame to frame and moved only as far as the
     /// caret needs ([`settle_field_scroll`]), so a press that puts the caret on a letter in a
@@ -7504,6 +7892,13 @@ impl SettingsPanel {
         if target == SettingsTarget::Field(SettingsRow::QuakeCommand) {
             return Some(&self.quake_command);
         }
+        if let Some(field) = self
+            .mail_form
+            .as_ref()
+            .and_then(|form| form.field_of(target))
+        {
+            return Some(field);
+        }
         self.editor.as_ref()?.field_of(target)
     }
 
@@ -7528,6 +7923,13 @@ impl SettingsPanel {
     pub fn text_field_mut(&mut self, target: SettingsTarget) -> Option<&mut TextField> {
         if target == SettingsTarget::Field(SettingsRow::QuakeCommand) {
             return Some(&mut self.quake_command);
+        }
+        if self
+            .mail_form
+            .as_ref()
+            .is_some_and(|form| form.field_of(target).is_some())
+        {
+            return self.mail_form.as_mut()?.field_mut(target);
         }
         self.editor.as_mut()?.field_mut(target)
     }
@@ -7572,6 +7974,11 @@ impl SettingsPanel {
     /// not leave its letters drawn in the field it left.
     pub fn clear_preedits(&mut self) {
         self.quake_command.set_preedit("");
+        if let Some(form) = self.mail_form.as_mut() {
+            for field in form.fields_mut() {
+                field.set_preedit("");
+            }
+        }
         if let Some(editor) = self.editor.as_mut() {
             for field in [&mut editor.name, &mut editor.program, &mut editor.args] {
                 field.set_preedit("");
@@ -7720,6 +8127,7 @@ impl SettingsPanel {
         // nothing to save and nothing to ask.
         self.editor = None;
         self.row_menu = None;
+        self.mail_form = None;
         self.focus = Some(SettingsTarget::Nav(category));
         true
     }
@@ -7753,6 +8161,7 @@ impl SettingsPanel {
         self.recording = None;
         self.focus_visible = false;
         self.editor = None;
+        self.mail_form = None;
         self.row_menu = None;
         self.category = content.first_category();
         self.focus = self
@@ -7812,6 +8221,13 @@ impl SettingsPanel {
             self.focus = Some(SettingsTarget::ProfileRow(editor.index));
             return true;
         }
+        // And the add form, on the editor's terms: Esc leaves it for the list, and what was typed
+        // into it goes with it — the password overwritten as its field drops.
+        if self.mail_form.take().is_some() {
+            self.hover = None;
+            self.focus = Some(SettingsTarget::Link(SettingsRow::MailAccounts));
+            return true;
+        }
         if self.open {
             self.close();
             return true;
@@ -7836,6 +8252,7 @@ impl SettingsPanel {
         self.focus = None;
         self.focus_visible = false;
         self.editor = None;
+        self.mail_form = None;
         self.row_menu = None;
     }
 
@@ -7921,6 +8338,38 @@ impl SettingsPanel {
         self.menu_scroll = 0.0;
         self.focus = Some(SettingsTarget::Field(SettingsRow::ProfileName));
         self.editor = Some(editor);
+    }
+
+    /// **The add form**, while it is up (0.5.0 T-05-CONNECTOR-ACCOUNTS).
+    #[must_use]
+    pub fn mail_form(&self) -> Option<&MailAccountForm> {
+        self.mail_form.as_ref()
+    }
+
+    /// The same form, to choose a TLS in, to refuse, or to take the password out of.
+    #[must_use]
+    pub fn mail_form_mut(&mut self) -> Option<&mut MailAccountForm> {
+        self.mail_form.as_mut()
+    }
+
+    /// **Open the add form, empty**, the keyboard on its first field — `Add account…`.
+    pub fn open_mail_form(&mut self) {
+        self.row_menu = None;
+        self.menu = None;
+        self.menu_scroll = 0.0;
+        self.focus = Some(SettingsTarget::Field(SettingsRow::MailName));
+        self.mail_form = Some(MailAccountForm::default());
+    }
+
+    /// **Leave the add form for the list**, the keyboard back on the door that opened it —
+    /// `‹ Connectors`, and what an account that was added ends in. What the form held goes with
+    /// it; the password is overwritten as its field drops.
+    pub fn close_mail_form(&mut self) {
+        self.menu = None;
+        self.menu_scroll = 0.0;
+        if self.mail_form.take().is_some() {
+            self.focus = Some(SettingsTarget::Link(SettingsRow::MailAccounts));
+        }
     }
 
     /// Leave the editor for the list, putting the keyboard back on the row that
@@ -8072,6 +8521,10 @@ impl SettingsPanel {
             // key can go — which is the whole test for whether the ring belongs
             // on it.
             | SettingsTarget::EditorBack
+            | SettingsTarget::MailBack
+            | SettingsTarget::MailAdd
+            | SettingsTarget::MailTest(_)
+            | SettingsTarget::MailRemove(_)
             | SettingsTarget::Field(_)
             | SettingsTarget::EditorBrowse
             | SettingsTarget::EnvName(_)
@@ -8716,6 +9169,10 @@ impl SettingsPanel {
                 | SettingsTarget::ProfileCopyPolicyCommand(_)
                 | SettingsTarget::ProfileNew
                 | SettingsTarget::EditorBack
+                | SettingsTarget::MailBack
+                | SettingsTarget::MailAdd
+                | SettingsTarget::MailTest(_)
+                | SettingsTarget::MailRemove(_)
                 | SettingsTarget::EditorBrowse
                 | SettingsTarget::EnvRemove(_)
                 | SettingsTarget::EnvAdd
@@ -8851,6 +9308,10 @@ impl SettingsPanel {
             | SettingsTarget::ProfileMoreItem(..)
             | SettingsTarget::ProfileNew
             | SettingsTarget::EditorBack
+            | SettingsTarget::MailBack
+            | SettingsTarget::MailAdd
+            | SettingsTarget::MailTest(_)
+            | SettingsTarget::MailRemove(_)
             | SettingsTarget::EditorBrowse
             | SettingsTarget::EnvRemove(_)
             | SettingsTarget::EnvGhost(_)
@@ -9429,15 +9890,61 @@ pub fn page_order(
             // `‹ Profiles` opens the editor's Tab order, which is plan §3.5's
             // own: the way back first, then the fields, then the disclosure and
             // what it holds, then the foot.
-            PageItem::Crumb => vec![SettingsTarget::EditorBack],
-            PageItem::EditorFoot => vec![if content.editor.is_some_and(|editor| editor.user) {
-                SettingsTarget::EditorDelete
-            } else {
-                SettingsTarget::EditorRestore
-            }],
+            PageItem::Crumb => vec![crumb_target(category)],
+            PageItem::EditorFoot => vec![foot_target(content.values, category)],
             PageItem::Heading(_) => Vec::new(),
         })
+        // **The accounts' verbs after the row they stand under** (0.5.0
+        // T-05-CONNECTOR-ACCOUNTS), in the order the eye reads a line: `Test`, then `Remove`. A
+        // line whose errand is out has no verbs drawn, so no stops.
+        .chain(
+            mail_lines_showing(content, category)
+                .iter()
+                .enumerate()
+                .filter(|(_, line)| !line.busy)
+                .flat_map(|(index, _)| {
+                    [
+                        SettingsTarget::MailTest(index),
+                        SettingsTarget::MailRemove(index),
+                    ]
+                }),
+        )
         .collect()
+}
+
+/// **The way back on a page's crumb**: `‹ Profiles` closes the editor, `‹ Connectors` the add
+/// form.
+fn crumb_target(category: SettingsCategory) -> SettingsTarget {
+    if category == SettingsCategory::Connectors {
+        SettingsTarget::MailBack
+    } else {
+        SettingsTarget::EditorBack
+    }
+}
+
+/// **The verb at the foot of a page's second view**: the add form's `Add`, or the editor's
+/// delete or restore.
+fn foot_target(values: &SettingsValues, category: SettingsCategory) -> SettingsTarget {
+    if category == SettingsCategory::Connectors {
+        SettingsTarget::MailAdd
+    } else if values.editor.is_some_and(|editor| editor.user) {
+        SettingsTarget::EditorDelete
+    } else {
+        SettingsTarget::EditorRestore
+    }
+}
+
+/// **The account lines a page shows**: the Connectors list's, and nobody else's — the form
+/// replaces them.
+fn mail_lines_showing<'a>(
+    content: SettingsContent<'a>,
+    category: SettingsCategory,
+) -> &'a [MailAccountLine] {
+    if category == SettingsCategory::Connectors && !content.sub_view(category) {
+        &content.values.connectors.accounts
+    } else {
+        &[]
+    }
 }
 
 impl SettingsTarget {
@@ -9695,6 +10202,15 @@ pub enum SettingsTarget {
     /// The × on an open picker's item — send that scheme's file to the Recycle
     /// Bin. [`Self::MenuItemEdit`]'s twin in every respect but the verb.
     MenuItemDelete(SettingsRow, usize),
+    /// `‹ Connectors` on the add form's crumb: back to the list, the form dropped (0.5.0
+    /// T-05-CONNECTOR-ACCOUNTS).
+    MailBack,
+    /// The add form's foot verb: keep the password, then write the account.
+    MailAdd,
+    /// One account's `Test`, by its place in the list.
+    MailTest(usize),
+    /// One account's `Remove`, by its place in the list.
+    MailRemove(usize),
 }
 
 /// **Every popup this dialog raises over its own page** — the window's `Popup`
@@ -9778,6 +10294,10 @@ pub fn target_popup(target: SettingsTarget) -> Option<DialogPopup> {
         | SettingsTarget::ProfileEdit(_)
         | SettingsTarget::ProfileNew
         | SettingsTarget::EditorBack
+        | SettingsTarget::MailBack
+        | SettingsTarget::MailAdd
+        | SettingsTarget::MailTest(_)
+        | SettingsTarget::MailRemove(_)
         | SettingsTarget::Field(_)
         | SettingsTarget::EditorBrowse
         | SettingsTarget::EnvName(_)
@@ -9862,6 +10382,10 @@ pub fn target_is_ground(target: SettingsTarget) -> bool {
         | SettingsTarget::ProfileMoreItem(..)
         | SettingsTarget::ProfileNew
         | SettingsTarget::EditorBack
+        | SettingsTarget::MailBack
+        | SettingsTarget::MailAdd
+        | SettingsTarget::MailTest(_)
+        | SettingsTarget::MailRemove(_)
         | SettingsTarget::Field(_)
         | SettingsTarget::EditorBrowse
         | SettingsTarget::EnvName(_)
@@ -10283,6 +10807,8 @@ pub struct SettingsLayout {
     /// Not a focus stop and not a hit target. It is a statement, and this
     /// dialog's ring only ever lands on things that answer a press.
     agent_note: Option<[f32; 4]>,
+    /// **The Connectors list's account lines** (0.5.0 T-05-CONNECTOR-ACCOUNTS), top to bottom.
+    pub(crate) mail_lines: Vec<MailLineLayout>,
     /// The open row menu, or `None`. At most one, for the reason at most one
     /// picker is open: this dialog unwinds one layer per `Esc`.
     row_menu: Option<RowMenuLayout>,
@@ -10647,7 +11173,15 @@ impl SettingsLayout {
             | SettingsTarget::EnvRemove(_)
             | SettingsTarget::EnvGhost(_)
             | SettingsTarget::EnvAdd => self.row(SettingsRow::ProfileEnv).map(|placed| placed.band),
-            SettingsTarget::EditorBack => self.crumb.map(|crumb| crumb.band),
+            SettingsTarget::EditorBack | SettingsTarget::MailBack => {
+                self.crumb.map(|crumb| crumb.band)
+            }
+            SettingsTarget::MailAdd => self.editor_foot,
+            SettingsTarget::MailTest(index) | SettingsTarget::MailRemove(index) => self
+                .mail_lines
+                .iter()
+                .find(|line| line.index == index)
+                .map(|line| line.band),
             SettingsTarget::EditorRestore | SettingsTarget::EditorDelete => self.editor_foot,
             SettingsTarget::Advanced(_) => self.advanced.map(|group| group.band),
             SettingsTarget::ResetAdvanced(_) => self.reset_advanced,
@@ -12493,7 +13027,7 @@ pub fn layout_for_menus(
                 // `‹ Profiles` is one phrase in one run, so it is one string
                 // handed to one measurement, which is also what stops the arrow
                 // and the word drifting apart at a scale factor.
-                let back_word = format!("{CRUMB_BACK_PREFIX}{}", Text::CategoryProfiles.text());
+                let back_word = format!("{CRUMB_BACK_PREFIX}{}", category.label());
                 let tracked = |text: &str, measure: &mut dyn FnMut(&str, f32) -> f32| {
                     measure(text, font)
                         + font * GROUP_LABEL_TRACKING_EM * text.chars().count() as f32
@@ -12529,7 +13063,9 @@ pub fn layout_for_menus(
             PageItem::EditorFoot => {
                 cursor += px(FOOT_MARGIN_TOP_LOGICAL_PX);
                 let width = foot_verb_width(
-                    if content_of.editor.is_some_and(|editor| editor.user) {
+                    if category == SettingsCategory::Connectors {
+                        px(MAIL_ADD_WIDTH_LOGICAL_PX)
+                    } else if content_of.editor.is_some_and(|editor| editor.user) {
                         px(DELETE_PROFILE_WIDTH_LOGICAL_PX)
                     } else {
                         px(RESTORE_ALL_WIDTH_LOGICAL_PX)
@@ -12860,6 +13396,61 @@ pub fn layout_for_menus(
             cursor + px(BUTTON_HEIGHT_LOGICAL_PX),
         ]);
     }
+    // **The account lines** (0.5.0 T-05-CONNECTOR-ACCOUNTS): under the row they stand under, a
+    // title and one line each, their two verbs against the right edge — the shortcut table's
+    // arrangement, right to left. A line whose errand is out draws no verbs: its line says what
+    // is out, and a verb that answered nothing would look pressable.
+    let mut placed_mail: Vec<MailLineLayout> = Vec::new();
+    for (index, line) in mail_lines_showing(content_of, category).iter().enumerate() {
+        let band = [row_left, cursor, row_right, cursor + metrics.row_height];
+        let top = cursor + px(ROW_PADDING_Y_LOGICAL_PX);
+        cursor += metrics.row_height;
+        let middle = (band[1] + band[3]) / 2.0;
+        let verb = |label: &str, right: f32, measure: &mut dyn FnMut(&str, f32) -> f32| {
+            let width = (2.0 * border
+                + 2.0 * px(BUTTON_PADDING_X_LOGICAL_PX)
+                + measure(label, px(BUTTON_FONT_LOGICAL_PX)))
+            .ceil();
+            [
+                right - width,
+                middle - px(BUTTON_HEIGHT_LOGICAL_PX) / 2.0,
+                right,
+                middle + px(BUTTON_HEIGHT_LOGICAL_PX) / 2.0,
+            ]
+        };
+        let (test, remove) = if line.busy {
+            (None, None)
+        } else {
+            let remove = verb(Text::MailRemove.text(), row_right, measure);
+            let test = verb(
+                Text::MailTest.text(),
+                remove[0] - px(SHORTCUT_CONTROL_GAP_LOGICAL_PX),
+                measure,
+            );
+            (Some(test), Some(remove))
+        };
+        let text_right = test.map_or(row_right, |test| test[0] - px(ROW_GAP_LOGICAL_PX));
+        let title = [
+            row_left,
+            top,
+            text_right,
+            top + px(ROW_TITLE_LINE_LOGICAL_PX),
+        ];
+        let desc = [
+            row_left,
+            title[3] + px(ROW_DESC_MARGIN_TOP_LOGICAL_PX),
+            text_right,
+            title[3] + px(ROW_DESC_MARGIN_TOP_LOGICAL_PX + ROW_DESC_LINE_LOGICAL_PX),
+        ];
+        placed_mail.push(MailLineLayout {
+            index,
+            band,
+            title,
+            desc,
+            test,
+            remove,
+        });
+    }
     // A picker hangs off a row's button, so a picker named for a row this page
     // is not holding has nothing to hang from and is not open. That is not a
     // guard against the impossible: switching Tab layout to Horizontal takes the
@@ -13010,6 +13601,7 @@ pub fn layout_for_menus(
         profiles: placed_profiles,
         new_profile,
         agent_note,
+        mail_lines: placed_mail,
         row_menu,
         crumb: placed_crumb,
         browse: placed_browse,
@@ -13107,7 +13699,7 @@ fn page_items(content: SettingsContent<'_>, category: SettingsCategory) -> Vec<P
     // The editor's breadcrumb takes that slot rather than standing above it (see
     // [`PageItem::Crumb`]), which is why `previous` is seeded here: the walk
     // below then finds the category already named and emits no second heading.
-    let editing = content.editor.is_some() && category == SettingsCategory::Profiles;
+    let editing = content.sub_view(category);
     let mut previous: Option<SettingsCategory> = None;
     if editing {
         items.push(PageItem::Crumb);
@@ -13161,6 +13753,23 @@ fn page_items(content: SettingsContent<'_>, category: SettingsCategory) -> Vec<P
         items.push(PageItem::EditorFoot);
     }
     items
+}
+
+/// **One account line of the Connectors list, placed** (0.5.0 T-05-CONNECTOR-ACCOUNTS).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct MailLineLayout {
+    /// The account's place in the list.
+    pub index: usize,
+    /// The whole line.
+    pub band: [f32; 4],
+    /// The name.
+    pub title: [f32; 4],
+    /// The address and the note.
+    pub desc: [f32; 4],
+    /// `Test`, unless an errand of the account's is out.
+    pub test: Option<[f32; 4]>,
+    /// `Remove`, on the same terms.
+    pub remove: Option<[f32; 4]>,
 }
 
 /// What every band in the scrolling stack costs, at one scale.
@@ -13496,6 +14105,8 @@ impl StackMetrics {
                 stack += agent_note_band(span, self.scale, measure);
             }
         }
+        // The account lines, under the row they stand under: a title and one line each.
+        stack += mail_lines_showing(content, category).len() as f32 * self.row_height;
         px(CONTENT_PADDING_TOP_LOGICAL_PX) + stack + px(CONTENT_PADDING_BOTTOM_LOGICAL_PX)
     }
 }
@@ -13542,6 +14153,13 @@ fn everyday_cap(
     measure: &mut dyn FnMut(&str, f32) -> f32,
 ) -> f32 {
     let rows = visible_rows(TabLayoutMode::Vertical);
+    // **And without the accounts** (0.5.0 T-05-CONNECTOR-ACCOUNTS), for the profile list's
+    // reason: how many there are is a fact about somebody's own file, and the form is a second
+    // view, as the editor is.
+    let values = &SettingsValues {
+        connectors: ConnectorsPage::default(),
+        ..values.clone()
+    };
     let everyday = SettingsContent {
         rows: &rows,
         shortcuts: &[],
@@ -14212,7 +14830,17 @@ fn content_presses(
         presses.push((new_profile, SettingsTarget::ProfileNew));
     }
     if let Some(crumb) = layout.crumb {
-        presses.push((crumb.back, SettingsTarget::EditorBack));
+        presses.push((crumb.back, crumb_target(layout.category)));
+    }
+    for line in &layout.mail_lines {
+        for (verb, target) in [
+            (line.test, SettingsTarget::MailTest(line.index)),
+            (line.remove, SettingsTarget::MailRemove(line.index)),
+        ] {
+            if let Some(verb) = verb {
+                presses.push((verb, target));
+            }
+        }
     }
     if let Some(browse) = layout.browse {
         presses.push((browse, SettingsTarget::EditorBrowse));
@@ -14265,14 +14893,7 @@ fn content_presses(
         presses.push((add, SettingsTarget::EnvAdd));
     }
     if let Some(foot) = layout.editor_foot {
-        presses.push((
-            foot,
-            if values.editor.is_some_and(|editor| editor.user) {
-                SettingsTarget::EditorDelete
-            } else {
-                SettingsTarget::EditorRestore
-            },
-        ));
+        presses.push((foot, foot_target(values, layout.category)));
     }
     for placed in &layout.rows {
         // **A row the reveal has not finished uncovering answers nothing.** It is
@@ -14366,6 +14987,9 @@ pub fn build(
     // `String`s owned by the panel and by the shortcut table, and
     // [`SettingsValues`] holds none.
     summon: SummonInk<'_>,
+    // And what the mail form's fields show (0.5.0 T-05-CONNECTOR-ACCOUNTS), beside `editor` and
+    // for its reason: strings the reader is typing, the password's as its bullets.
+    mail: MailInk<'_>,
     measure: &mut dyn FnMut(&str, f32) -> f32,
 ) -> Vec<OverlayLayer> {
     // The same memo the layout runs on, for the same reason one step later: this
@@ -14795,6 +15419,8 @@ pub fn build(
                     placed.combo,
                     if placed.row == SettingsRow::QuakeCommand {
                         summon.command
+                    } else if let Some(shown) = mail.text_of(placed.row) {
+                        shown
                     } else {
                         editor.map_or("", |ink| ink.text_of(placed.row))
                     },
@@ -14807,6 +15433,8 @@ pub fn build(
                     hover == Some(target),
                     if placed.row == SettingsRow::QuakeCommand {
                         summon.command_caret
+                    } else if mail.text_of(placed.row).is_some() {
+                        mail.caret_in(target)
                     } else {
                         editor.and_then(|ink| ink.caret_in(target))
                     },
@@ -14955,6 +15583,17 @@ pub fn build(
         &mut content_stack,
         layout,
         profiles,
+        hover,
+        focus,
+        scale,
+        border,
+        palette,
+        measure,
+    );
+    push_connector_page(
+        &mut content_stack,
+        layout,
+        values,
         hover,
         focus,
         scale,
@@ -15911,6 +16550,201 @@ impl<'a> EditorInk<'a> {
     }
 }
 
+/// **A second view's crumb**: `‹ PAGE`, the way back, in the ink a control wears under the
+/// pointer; the `›` and the view's name after it report and stay muted.
+///
+/// **Three runs of type and no marks** (裁3, 2026-08-26). The guillemets were a pair of house
+/// chevrons drawn as sprites from P1 until the acceptance; they are punctuation in this line's
+/// own face again, which is why the first of the three carries the arrow inside its own string
+/// rather than beside it.
+#[allow(clippy::too_many_arguments)]
+fn push_crumb(
+    stack: &mut OverlayLayer,
+    layout: &SettingsLayout,
+    name: String,
+    hover: Option<SettingsTarget>,
+    focus: Option<SettingsTarget>,
+    scale: f32,
+    palette: bt_render::ChromePalette,
+    measure: &mut dyn FnMut(&str, f32) -> f32,
+) {
+    let Some(crumb) = layout.crumb else { return };
+    let font = GROUP_LABEL_FONT_LOGICAL_PX * scale;
+    let back = crumb_target(layout.category);
+    let lit = hover == Some(back);
+    for (rect, text, muted) in [
+        (
+            crumb.back,
+            format!("{CRUMB_BACK_PREFIX}{}", layout.category.label()),
+            !lit,
+        ),
+        (crumb.separator, CRUMB_SEPARATOR.to_owned(), true),
+        (crumb.name, name, false),
+    ] {
+        stack.labels.push(ChromeLabel {
+            mono: false,
+            text: ellipsized(&text, rect[2] - rect[0], font, measure),
+            rect,
+            font_size_px: font,
+            color: if muted {
+                palette.dialog_muted_text
+            } else {
+                palette.dialog_title_text
+            },
+            align_right: false,
+            align_center: false,
+            letter_spacing_em: GROUP_LABEL_TRACKING_EM,
+            weight: ChromeLabelWeight::Medium,
+            tabular_numerals: false,
+            clip: None,
+        });
+    }
+    if focus == Some(back) {
+        stack
+            .quads
+            .extend(focus_ring(crumb.back, scale, palette.accent));
+    }
+}
+
+/// **The Connectors page's own ink** (0.5.0 T-05-CONNECTOR-ACCOUNTS): the account lines while
+/// the list is up — the name, under it the address and the note, and the two verbs — and while
+/// the form is up its crumb and its foot. The form's rows are ordinary rows and draw themselves.
+#[allow(clippy::too_many_arguments)]
+fn push_connector_page(
+    stack: &mut OverlayLayer,
+    layout: &SettingsLayout,
+    values: &SettingsValues,
+    hover: Option<SettingsTarget>,
+    focus: Option<SettingsTarget>,
+    scale: f32,
+    border: f32,
+    palette: bt_render::ChromePalette,
+    measure: &mut dyn FnMut(&str, f32) -> f32,
+) {
+    if layout.category != SettingsCategory::Connectors {
+        return;
+    }
+    let px = |value: f32| value * scale;
+    for placed in &layout.mail_lines {
+        let Some(line) = values.connectors.accounts.get(placed.index) else {
+            continue;
+        };
+        for (rect, text, size, color) in [
+            (
+                placed.title,
+                &line.name,
+                px(ROW_TITLE_FONT_LOGICAL_PX),
+                palette.dialog_title_text,
+            ),
+            (
+                placed.desc,
+                &line.detail,
+                px(ROW_DESC_FONT_LOGICAL_PX),
+                palette.dialog_muted_text,
+            ),
+        ] {
+            stack.labels.push(ChromeLabel {
+                mono: false,
+                text: ellipsized(text, rect[2] - rect[0], size, measure),
+                rect,
+                font_size_px: size,
+                color,
+                align_right: false,
+                align_center: false,
+                letter_spacing_em: 0.0,
+                weight: ChromeLabelWeight::Regular,
+                tabular_numerals: false,
+                clip: None,
+            });
+        }
+        for (verb, text, target) in [
+            (
+                placed.test,
+                Text::MailTest.text(),
+                SettingsTarget::MailTest(placed.index),
+            ),
+            (
+                placed.remove,
+                Text::MailRemove.text(),
+                SettingsTarget::MailRemove(placed.index),
+            ),
+        ] {
+            let Some(verb) = verb else { continue };
+            push_button(
+                &mut stack.quads,
+                &mut stack.labels,
+                verb,
+                text,
+                hover == Some(target),
+                scale,
+                border,
+                palette,
+                measure,
+            );
+            if focus == Some(target) {
+                stack.quads.extend(focus_ring(verb, scale, palette.accent));
+            }
+        }
+    }
+    if values.connectors.form.is_none() {
+        return;
+    }
+    push_crumb(
+        stack,
+        layout,
+        Text::MailAddAccount.text().to_owned(),
+        hover,
+        focus,
+        scale,
+        palette,
+        measure,
+    );
+    if let Some(foot) = layout.editor_foot {
+        push_button(
+            &mut stack.quads,
+            &mut stack.labels,
+            foot,
+            Text::MailAddVerb.text(),
+            hover == Some(SettingsTarget::MailAdd),
+            scale,
+            border,
+            palette,
+            measure,
+        );
+        if focus == Some(SettingsTarget::MailAdd) {
+            stack.quads.extend(focus_ring(foot, scale, palette.accent));
+        }
+    }
+}
+
+/// **What the mail form's fields show this frame** (0.5.0 T-05-CONNECTOR-ACCOUNTS): each field
+/// row's text — the password's as its bullets — and the caret of the one holding the keyboard.
+/// Empty while the form is not up.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MailInk<'a> {
+    /// Each field row and what it shows.
+    pub shown: &'a [(SettingsRow, String)],
+    /// The focused field's caret, when it is one of the form's.
+    pub caret: Option<(SettingsTarget, FieldCaret)>,
+}
+
+impl<'a> MailInk<'a> {
+    /// What `row` shows, if it is one of the form's fields.
+    fn text_of(self, row: SettingsRow) -> Option<&'a str> {
+        self.shown
+            .iter()
+            .find(|(shown, _)| *shown == row)
+            .map(|(_, text)| text.as_str())
+    }
+
+    /// The caret in `target`, if it is the focused one.
+    fn caret_in(self, target: SettingsTarget) -> Option<FieldCaret> {
+        self.caret
+            .filter(|(held, _)| *held == target)
+            .map(|(_, caret)| caret)
+    }
+}
+
 /// The editor sub-page's own furniture: the breadcrumb, the `Browse…` beside the
 /// program, the environment table with its ghosts, and the one foot verb.
 ///
@@ -15930,60 +16764,19 @@ fn push_editor_page(
     palette: bt_render::ChromePalette,
     measure: &mut dyn FnMut(&str, f32) -> f32,
 ) {
-    let px = |value: f32| value * scale;
     let Some(ink) = editor else { return };
-    if let Some(crumb) = layout.crumb {
-        let font = px(GROUP_LABEL_FONT_LOGICAL_PX);
-        // `‹ Profiles` is the way back and wears the ink a control wears under
-        // the pointer; the `›` and the name after it report and stay muted.
-        //
-        // **Three runs of type and no marks** (裁3, 2026-08-26). The guillemets
-        // were a pair of house chevrons drawn as sprites from P1 until the
-        // acceptance; they are punctuation in this line's own face again, which
-        // is why the first of the three carries the arrow inside its own string
-        // rather than beside it.
-        let lit = hover == Some(SettingsTarget::EditorBack);
-        for (rect, text, muted, align_right) in [
-            (
-                crumb.back,
-                format!("{CRUMB_BACK_PREFIX}{}", Text::CategoryProfiles.text()),
-                !lit,
-                false,
-            ),
-            (crumb.separator, CRUMB_SEPARATOR.to_owned(), true, false),
-            (
-                crumb.name,
-                values
-                    .editor
-                    .map_or_else(String::new, |subject| subject.title.to_owned()),
-                false,
-                false,
-            ),
-        ] {
-            stack.labels.push(ChromeLabel {
-                mono: false,
-                text: ellipsized(&text, rect[2] - rect[0], font, measure),
-                rect,
-                font_size_px: font,
-                color: if muted {
-                    palette.dialog_muted_text
-                } else {
-                    palette.dialog_title_text
-                },
-                align_right,
-                align_center: false,
-                letter_spacing_em: GROUP_LABEL_TRACKING_EM,
-                weight: ChromeLabelWeight::Medium,
-                tabular_numerals: false,
-                clip: None,
-            });
-        }
-        if focus == Some(SettingsTarget::EditorBack) {
-            stack
-                .quads
-                .extend(focus_ring(crumb.back, scale, palette.accent));
-        }
-    }
+    push_crumb(
+        stack,
+        layout,
+        values
+            .editor
+            .map_or_else(String::new, |subject| subject.title.to_owned()),
+        hover,
+        focus,
+        scale,
+        palette,
+        measure,
+    );
     if let Some(browse) = layout.browse {
         push_button(
             &mut stack.quads,
@@ -16142,7 +16935,16 @@ fn push_editor_page(
 /// character by character, which is what the mock-up's `.field.mono` says, and a name — a
 /// word — is not. One answer for the painter and for [`SettingsLayout::text_field_box`].
 const fn field_row_is_mono(row: SettingsRow) -> bool {
-    !matches!(row, SettingsRow::ProfileName)
+    // The mail form's servers are `host:port`, read the way a path is; its name, address, user
+    // name and password's bullets are words.
+    !matches!(
+        row,
+        SettingsRow::ProfileName
+            | SettingsRow::MailName
+            | SettingsRow::MailAddress
+            | SettingsRow::MailLogin
+            | SettingsRow::MailPassword
+    )
 }
 
 /// The dialog's hairline at `scale` — the one every face, field and card of it is
@@ -23656,6 +24458,10 @@ mod tests {
             | SettingsTarget::ProfileMoreItem(..)
             | SettingsTarget::ProfileNew
             | SettingsTarget::EditorBack
+            | SettingsTarget::MailBack
+            | SettingsTarget::MailAdd
+            | SettingsTarget::MailTest(_)
+            | SettingsTarget::MailRemove(_)
             | SettingsTarget::EditorBrowse
             | SettingsTarget::EnvGhost(_)
             | SettingsTarget::EnvRemove(_)
@@ -25228,6 +26034,7 @@ mod tests {
                 command: "",
                 command_caret: None,
             },
+            MailInk::default(),
             &mut measure,
         )
     }
@@ -26448,6 +27255,7 @@ mod tests {
                     SettingsCategory::SummonedTerminal,
                     SettingsCategory::Terminal,
                     SettingsCategory::Agents,
+                    SettingsCategory::Connectors,
                     // Last, and last in `SettingsCategory::ALL` too: the one
                     // page in the rail that holds no setting at all
                     // (T-SETTINGS-ABOUT).
@@ -26511,6 +27319,7 @@ mod tests {
                     SettingsCategory::SummonedTerminal,
                     SettingsCategory::Terminal,
                     SettingsCategory::Agents,
+                    SettingsCategory::Connectors,
                     SettingsCategory::RenderedBlocks,
                     SettingsCategory::Shortcuts,
                     SettingsCategory::About,
@@ -28997,6 +29806,7 @@ mod tests {
                 command: "",
                 command_caret: None,
             },
+            MailInk::default(),
             &mut measure,
         )
         .into_iter()
@@ -29958,6 +30768,8 @@ mod tests {
                 SettingsRow::CopilotHooks,
                 SettingsRow::TurnEndNotifications,
                 SettingsRow::ResumeAgents,
+                // ── Connectors (0.5.0 T-05-CONNECTOR-ACCOUNTS) ──
+                SettingsRow::MailAccounts,
                 // ── About (GitHub issue #3) ──
                 //
                 // Last, because its page is last in the rail: the two facts a
@@ -30039,6 +30851,7 @@ mod tests {
                 SettingsRow::CopilotHooks,
                 SettingsRow::TurnEndNotifications,
                 SettingsRow::ResumeAgents,
+                SettingsRow::MailAccounts,
                 SettingsRow::AboutVersion,
                 SettingsRow::AutoCheck,
                 SettingsRow::AboutPlatform,
@@ -32117,6 +32930,7 @@ mod tests {
                     command: "",
                     command_caret: None,
                 },
+                MailInk::default(),
                 &mut measure,
             )
             .iter()
@@ -32613,6 +33427,7 @@ mod tests {
                 command: "",
                 command_caret: None,
             },
+            MailInk::default(),
             &mut measure,
         );
         let labels: Vec<ChromeLabel> = drawn
@@ -32660,6 +33475,7 @@ mod tests {
                 command: "",
                 command_caret: None,
             },
+            MailInk::default(),
             &mut measure,
         );
         let hint = refused
@@ -32689,6 +33505,7 @@ mod tests {
                 command: "",
                 command_caret: None,
             },
+            MailInk::default(),
             &mut measure,
         );
         assert!(
@@ -32814,6 +33631,7 @@ mod tests {
                     command: "",
                     command_caret: None,
                 },
+                MailInk::default(),
                 &mut measure,
             )
             .iter()
@@ -33185,6 +34003,7 @@ mod tests {
                 command: "",
                 command_caret: None,
             },
+            MailInk::default(),
             &mut measure,
         )
     }
@@ -33224,6 +34043,7 @@ mod tests {
                 SettingsCategory::Profiles,
                 SettingsCategory::Terminal,
                 SettingsCategory::Agents,
+                SettingsCategory::Connectors,
                 SettingsCategory::RenderedBlocks,
                 SettingsCategory::Shortcuts,
                 SettingsCategory::About,
@@ -36051,6 +36871,228 @@ mod tests {
         assert!(
             (shrunk - (500.0 - width).max(0.0)).abs() < 0.01,
             "text that shrinks under the box gives the slack back: {shrunk}"
+        );
+    }
+
+    // ── Settings ▸ Connectors (0.5.0 T-05-CONNECTOR-ACCOUNTS) ─────────────────────────────
+
+    /// The Connectors page over `connectors`, laid out at the fixture's size and face.
+    fn connectors_layout(connectors: ConnectorsPage) -> (SettingsLayout, &'static SettingsValues) {
+        let rows: &'static [SettingsRow] =
+            Box::leak(visible_rows(TabLayoutMode::Vertical).into_boxed_slice());
+        let values: &'static SettingsValues = Box::leak(Box::new(SettingsValues {
+            connectors,
+            ..values()
+        }));
+        let content = SettingsContent {
+            rows,
+            shortcuts: &[],
+            profiles: &[],
+            scheme_files: &[],
+            advanced: AdvancedOpen::default(),
+            advanced_reveal: None,
+            editor: None,
+            values,
+        };
+        let layout = layout_for_menu(
+            SURFACE.0,
+            SURFACE.1,
+            1.0,
+            None,
+            None,
+            content,
+            SettingsCategory::Connectors,
+            UNSCROLLED,
+            MENU_UNSCROLLED,
+            &mut measure,
+        )
+        .expect("the settings dialog fits");
+        (layout, values)
+    }
+
+    fn connectors_content(values: &'static SettingsValues) -> SettingsContent<'static> {
+        SettingsContent {
+            rows: Box::leak(visible_rows(TabLayoutMode::Vertical).into_boxed_slice()),
+            shortcuts: &[],
+            profiles: &[],
+            scheme_files: &[],
+            advanced: AdvancedOpen::default(),
+            advanced_reveal: None,
+            editor: None,
+            values,
+        }
+    }
+
+    fn middle(rect: [f32; 4]) -> (f64, f64) {
+        (
+            f64::from((rect[0] + rect[2]) / 2.0),
+            f64::from((rect[1] + rect[3]) / 2.0),
+        )
+    }
+
+    fn account_line(name: &str, busy: bool) -> MailAccountLine {
+        MailAccountLine {
+            name: name.to_owned(),
+            detail: format!("{name}@example.com"),
+            busy,
+        }
+    }
+
+    /// PIN — **the Connectors list is its row and the accounts under it**: each line its name and
+    /// its two verbs, pressable and on the Tab walk in reading order; a line whose errand is out
+    /// draws no verbs and holds no stop.
+    #[test]
+    fn the_connectors_list_is_its_row_and_the_accounts_under_it() {
+        let (layout, values) = connectors_layout(ConnectorsPage {
+            accounts: vec![account_line("work", false), account_line("home", true)],
+            form: None,
+        });
+        assert!(
+            layout
+                .rows
+                .iter()
+                .any(|placed| placed.row == SettingsRow::MailAccounts),
+            "the row the accounts stand under"
+        );
+        assert_eq!(layout.mail_lines.len(), 2);
+        let row_bottom = layout
+            .rows
+            .iter()
+            .find(|placed| placed.row == SettingsRow::MailAccounts)
+            .map(|placed| placed.band[3])
+            .unwrap();
+        assert!(layout.mail_lines[0].band[1] >= row_bottom, "under the row");
+        let (test, remove) = (
+            layout.mail_lines[0].test.expect("an idle line has Test"),
+            layout.mail_lines[0].remove.expect("and Remove"),
+        );
+        assert!(test[2] <= remove[0], "Test, then Remove");
+        let (x, y) = middle(test);
+        assert_eq!(hit(&layout, values, x, y), SettingsTarget::MailTest(0));
+        let (x, y) = middle(remove);
+        assert_eq!(hit(&layout, values, x, y), SettingsTarget::MailRemove(0));
+        assert_eq!(
+            layout.mail_lines[1].test, None,
+            "a busy line draws no verbs"
+        );
+        let order = page_order(
+            connectors_content(values),
+            SettingsCategory::Connectors,
+            &[],
+        );
+        assert_eq!(
+            order,
+            vec![
+                SettingsTarget::Link(SettingsRow::MailAccounts),
+                SettingsTarget::MailTest(0),
+                SettingsTarget::MailRemove(0),
+            ]
+        );
+        assert!(
+            connectors_content(values)
+                .nav_items()
+                .contains(&SettingsCategory::Connectors),
+            "the page has a word in the rail"
+        );
+    }
+
+    /// PIN — **the add form replaces the list**: the crumb is its heading, its eight rows are
+    /// the page, the row whose door opened it and the account lines are gone, and its foot is
+    /// `Add`. The Tab walk starts on the way back and ends on the foot.
+    #[test]
+    fn the_add_form_replaces_the_list() {
+        let facts = MailFormFacts {
+            incoming: bt_persist::MailSecurityV1::Implicit,
+            outgoing: bt_persist::MailSecurityV1::StartTls,
+            refusal: None,
+            keeping: false,
+            add_refused: None,
+        };
+        let (layout, values) = connectors_layout(ConnectorsPage {
+            accounts: vec![account_line("work", false)],
+            form: Some(facts),
+        });
+        assert!(
+            layout.mail_lines.is_empty(),
+            "no account line under the form"
+        );
+        let placed: Vec<SettingsRow> = layout.rows.iter().map(|placed| placed.row).collect();
+        assert_eq!(placed, MAIL_FORM_ROWS.to_vec());
+        let crumb = layout.crumb.expect("the crumb heads the form");
+        let (x, y) = middle(crumb.back);
+        assert_eq!(hit(&layout, values, x, y), SettingsTarget::MailBack);
+        let foot = layout.editor_foot.expect("the form ends in its verb");
+        let (x, y) = middle(foot);
+        assert_eq!(hit(&layout, values, x, y), SettingsTarget::MailAdd);
+        let order = page_order(
+            connectors_content(values),
+            SettingsCategory::Connectors,
+            &[],
+        );
+        assert_eq!(order.first(), Some(&SettingsTarget::MailBack));
+        assert_eq!(order.last(), Some(&SettingsTarget::MailAdd));
+        assert_eq!(
+            SettingsRow::MailOutgoingTls.selected_index(values),
+            Some(1),
+            "the picker ticks STARTTLS"
+        );
+    }
+
+    /// PIN — **a refused field says why on its own row**, and the password row says what the
+    /// add is doing or why it did not.
+    #[test]
+    fn a_refused_field_says_why_on_its_own_row() {
+        let facts = |refusal, keeping, add_refused| MailFormFacts {
+            incoming: bt_persist::MailSecurityV1::Implicit,
+            outgoing: bt_persist::MailSecurityV1::Implicit,
+            refusal,
+            keeping,
+            add_refused,
+        };
+        let with = |facts: MailFormFacts| SettingsValues {
+            connectors: ConnectorsPage {
+                accounts: Vec::new(),
+                form: Some(facts),
+            },
+            ..values()
+        };
+        let refused = with(facts(
+            Some(DraftRefusal::NotHostAndPort(MailField::Incoming)),
+            false,
+            None,
+        ));
+        assert_eq!(
+            SettingsRow::MailIncoming.description(&refused),
+            Text::MailRefusalHostPort.text()
+        );
+        assert_eq!(
+            SettingsRow::MailOutgoing.description(&refused),
+            Text::DescMailOutgoing.text(),
+            "only the refused row says it"
+        );
+        assert_eq!(
+            SettingsRow::MailPassword.description(&with(facts(None, true, None))),
+            Text::MailNoteAdding.text()
+        );
+        assert_eq!(
+            SettingsRow::MailPassword.description(&with(facts(
+                None,
+                false,
+                Some(AddRefusal::NotKept)
+            ))),
+            Text::MailKeepRefused.text()
+        );
+        assert_eq!(
+            SettingsRow::MailPassword.description(&with(facts(
+                None,
+                false,
+                Some(AddRefusal::NotWritten)
+            ))),
+            Text::MailAddNotWritten.text()
+        );
+        assert_eq!(
+            refused_row(DraftRefusal::Missing(MailField::Password)),
+            SettingsRow::MailPassword
         );
     }
 }

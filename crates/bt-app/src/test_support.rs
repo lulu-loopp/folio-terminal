@@ -4725,3 +4725,40 @@ pub(crate) fn link_folder_to(link: &Path, target: &Path) {
         String::from_utf8_lossy(&made.stderr)
     );
 }
+
+// ── the wiping owners' record (Codex second pass of T-05-11b, P1)
+
+// **Every allocation a wiping owner overwrote on this thread**, as its address and its
+// capacity, in the order the wipes ran — what a test asks to know that a buffer which held a
+// secret was overwritten before it went back. Only the address and the size: never a byte. One
+// record per thread, and libtest runs each test on a thread of its own, so a test reads only the
+// wipes its own thread ran.
+thread_local! {
+    /// The record (see above).
+    static WIPED: std::cell::RefCell<Vec<(usize, usize)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Record the wipe of the allocation at `address`, `capacity` bytes (`text_field::wipe_string`,
+/// `text_field::wipe_bytes`).
+pub(crate) fn note_wiped(address: *const u8, capacity: usize) {
+    if capacity > 0 {
+        WIPED.with(|wiped| wiped.borrow_mut().push((address as usize, capacity)));
+    }
+}
+
+/// How many wipes this thread has recorded so far: the mark [`wiped_since`] reads from.
+pub(crate) fn wipes_so_far() -> usize {
+    WIPED.with(|wiped| wiped.borrow().len())
+}
+
+/// **Whether this thread overwrote the allocation at `address` after `mark`.** Sound when
+/// `address` was alive at the mark: no other allocation could stand there until it went back,
+/// and it was overwritten before it went.
+pub(crate) fn wiped_since(mark: usize, address: *const u8) -> bool {
+    WIPED.with(|wiped| {
+        wiped.borrow()[mark..]
+            .iter()
+            .any(|(at, _)| *at == address as usize)
+    })
+}

@@ -2324,15 +2324,28 @@ impl<B: Backend> Runtime<'_, B> {
     /// state they set has to stay consistent for whoever owns the keyboard when
     /// the composition next starts. `Preedit` and `Commit` are text, and text
     /// goes exactly where [`Self::keyboard_owner`] says the keyboard is.
-    pub(crate) fn ime_input(&mut self, event: Ime) -> Result<()> {
-        let kind = match &event {
+    pub(crate) fn ime_input(&mut self, mut event: Ime) -> Result<()> {
+        let answered = self.route_ime_input(&event);
+        // **The event's text is overwritten on every way out** (Codex second pass of T-05-11b,
+        // P1): delivered, discarded as a composition the keyboard has left, or answered by no
+        // surface — a pre-edit or a commit may be a password typed into the mail form. A
+        // surface that keeps the text keeps a copy of its own.
+        if let Ime::Preedit(text, _) | Ime::Commit(text) = &mut event {
+            text_field::wipe_string(text);
+        }
+        answered
+    }
+
+    /// [`Self::ime_input`]'s routing, over the event it owns.
+    fn route_ime_input(&mut self, event: &Ime) -> Result<()> {
+        let kind = match event {
             Ime::Enabled => ime_report::ImeKind::Enabled,
             Ime::Preedit(..) => ime_report::ImeKind::Preedit,
             Ime::Commit(_) => ime_report::ImeKind::Commit,
             Ime::Disabled => ime_report::ImeKind::Disabled,
         };
         self.window.ime_report.ime(kind, ime_report::now_ms());
-        let preedit_bytes = match &event {
+        let preedit_bytes = match event {
             Ime::Preedit(text, _) => text.len(),
             _ => 0,
         };
@@ -2353,7 +2366,7 @@ impl<B: Backend> Runtime<'_, B> {
         // be answered from what the IME actually said. Written before any
         // routing so a swallowed event is still on the record.
         hang_watch::during(hang_watch::Station::ImeTrace, || {
-            self.trace_ime_input(&event);
+            self.trace_ime_input(event);
         });
         let composing = matches!(event, Ime::Preedit(..) | Ime::Commit(_));
         // **Which rung this composition was started in**, written above every
@@ -2374,7 +2387,7 @@ impl<B: Backend> Runtime<'_, B> {
             // next pre-edit (bound ① on [`composition_ruling`]).
             let carried_over = self.settle_composition_owner_as("ime_input")?;
             if !carried_over {
-                self.window.composing = match &event {
+                self.window.composing = match event {
                     Ime::Preedit(text, _) if !text.is_empty() => {
                         Some(ime_owner(self.keyboard_owner()))
                     }
@@ -2390,7 +2403,7 @@ impl<B: Backend> Runtime<'_, B> {
             // to a terminal, a palette to anything — so one rule stands in front
             // of all of them. See [`composition_ruling`].
             let here = self.composition_origin_now();
-            if let Some(what) = composing_event_of(&event) {
+            if let Some(what) = composing_event_of(event) {
                 let ruling = composition_ruling(&self.window.composing_in, &here, what);
                 // An event that found its composition outlived is discarded
                 // whatever the ruling would have said, and the trace records
@@ -2410,7 +2423,7 @@ impl<B: Backend> Runtime<'_, B> {
                 } else {
                     ruling
                 };
-                self.trace_ime_ruling(&event, &here, ruling);
+                self.trace_ime_ruling(event, &here, ruling);
                 let held = std::mem::take(&mut self.window.composing_in);
                 self.window.composing_in = held.after(ruling.next, &here);
                 if !ruling.deliver {
@@ -2433,7 +2446,7 @@ impl<B: Backend> Runtime<'_, B> {
                 // makes drawing it safe — an Escape that cancels a composition
                 // leaves the name exactly as it was, with nothing to un-type.
                 ImeOwner::Rename => {
-                    self.rename_ime(&event)?;
+                    self.rename_ime(event)?;
                     return Ok(());
                 }
                 // With a modal or a popup up the terminal is not who is being
@@ -2448,14 +2461,14 @@ impl<B: Backend> Runtime<'_, B> {
                 // a pre-edit is drawn at its caret and is not in the text, and a
                 // commit is an ordinary insert that replaces the selection.
                 ImeOwner::GraphSearch => {
-                    self.graph_search_ime(&event)?;
+                    self.graph_search_ime(event)?;
                     return Ok(());
                 }
                 // The branch prompt inside a git context menu, through the same
                 // two doors: a pre-edit is drawn at its caret and is not in the
                 // text, and a commit is an ordinary insert.
                 ImeOwner::GitPrompt => {
-                    self.git_prompt_ime(&event)?;
+                    self.git_prompt_ime(event)?;
                     return Ok(());
                 }
                 ImeOwner::Preview => {
@@ -2474,7 +2487,7 @@ impl<B: Backend> Runtime<'_, B> {
                 // is drawn at its caret and is **not** in the query, and a
                 // commit is an ordinary insert that asks the list again.
                 ImeOwner::Palette => {
-                    self.palette_ime(&event)?;
+                    self.palette_ime(event)?;
                     return Ok(());
                 }
                 // A text field of the settings dialog, through the same two doors: a
@@ -2482,7 +2495,7 @@ impl<B: Backend> Runtime<'_, B> {
                 // an ordinary insert, written through as a typed character is
                 // (T-SETTINGS-FIELDS-IME-POSITION).
                 ImeOwner::SettingsField => {
-                    self.settings_field_ime(&event)?;
+                    self.settings_field_ime(event)?;
                     return Ok(());
                 }
                 ImeOwner::Shell => {}
@@ -2519,9 +2532,9 @@ impl<B: Backend> Runtime<'_, B> {
                 // target clause and not a caret at all — see
                 // [`preedit_caret_byte`]. Target-clause styling is still
                 // outside scope; the caret simply stops standing on it.
-                self.window.preedit = (!text.is_empty()).then_some(Preedit {
-                    text,
-                    cursor_byte: preedit_caret_byte(cursor_range),
+                self.window.preedit = (!text.is_empty()).then(|| Preedit {
+                    text: text.clone(),
+                    cursor_byte: preedit_caret_byte(*cursor_range),
                 });
                 self.publish_frame(FrameTrigger {
                     occurred_at: Instant::now(),
@@ -2543,7 +2556,7 @@ impl<B: Backend> Runtime<'_, B> {
                 write_pty_input(
                     self.focused()
                         .map_or(PtyTarget::Nowhere, |leaf| leaf.person_input_target()),
-                    &ime_commit_bytes(&text),
+                    &ime_commit_bytes(text),
                     "write IME UTF-8 commit to PTY",
                 )?;
                 self.publish_frame(FrameTrigger {
@@ -2743,12 +2756,14 @@ impl<B: Backend> Runtime<'_, B> {
                 let Some(text) = event.text.as_ref() else {
                     return Ok(false);
                 };
-                let text: String = text.chars().filter(|glyph| !glyph.is_control()).collect();
+                // Overwritten once the field has it: the field may be the mail form's password
+                // (0.5.0 T-05-CONNECTOR-ACCOUNTS).
+                let mut text: String = text.chars().filter(|glyph| !glyph.is_control()).collect();
                 if text.is_empty() {
                     return Ok(false);
                 }
-                field.insert(&text);
-                edited = true;
+                edited = field.insert(&text);
+                text_field::wipe_string(&mut text);
             }
             // A chord this field has no verb for. Swallowed, as every key is
             // while the caret is in a field of this dialog.

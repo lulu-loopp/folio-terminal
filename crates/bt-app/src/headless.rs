@@ -998,7 +998,7 @@ impl crate::clipboard_lane::ClipboardDoor for HeadlessClipboard {
         match ask {
             Ask::Text => locked(&self.0.held)
                 .clone()
-                .map(Reply::Text)
+                .map(|text| Reply::Text(crate::clipboard_lane::ClipText::of_clipboard(text)))
                 .ok_or_else(|| "the headless clipboard holds no text".to_owned()),
             Ask::Payload => {
                 let sequence = Some(bt_platform::ClipboardSequence(*locked(&self.0.sequence)));

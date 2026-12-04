@@ -10041,7 +10041,8 @@ pub mod video;
 pub mod video;
 
 /// One `GET`, over the operating system's own HTTP stack — the update check's
-/// only call, and the only socket this program opens (DESIGN §7.51).
+/// only call, and one of the two sockets this program opens (DESIGN §7.51; the
+/// other is [`tls`]).
 #[cfg(windows)]
 pub mod http;
 
@@ -10060,6 +10061,12 @@ pub mod http;
 #[cfg(all(not(windows), not(target_os = "macos")))]
 #[path = "http_portable.rs"]
 pub mod http;
+
+/// **A TLS client socket over the system's own TLS** (0.5.0 T-05-TLS-SOCKET): Schannel on
+/// Windows, Network.framework on macOS, refused by name elsewhere — implicit TLS and an
+/// upgrade after a plaintext dialogue, the system's certificate check, direct and never
+/// through a proxy. The mail connectors' socket (MCN §6.1).
+pub mod tls;
 
 /// **What a download is, apart from the stack that carries it** (U-7) — the
 /// ceiling, the temporary file and its rename, the deadlines, the stage
@@ -10104,6 +10111,12 @@ pub mod explorer_command;
 /// is a function of a path.
 pub mod cleanup;
 pub mod instance;
+
+/// **The secret store** — a connector account's app password, ICS address and tokens, a hosted
+/// server's secret values, one record per typed key: DPAPI blobs on Windows, Keychain items on
+/// macOS (0.5.0 ticket T-05-SECRET-STORE). A broker's store, not an OS boundary: the system
+/// protects it per OS user.
+pub mod secret_store;
 
 /// **Who owns an install folder, and the macOS install marker attribute** — the
 /// two reads of `bt-app`'s `install_channel` that are not file content (ticket
@@ -30603,3 +30616,8 @@ mod full_screen_failure_notice_tests {
         }
     }
 }
+
+/// **Text in GBK, GB2312 or GB18030, decoded by the system** (0.5.0 T-05-MAIL-CLIENTS): the
+/// mail model's one charset the workspace has no table for, read by `MultiByteToWideChar` on
+/// Windows and `NSString` on macOS, strictly, and refused elsewhere.
+pub mod legacy_charsets;

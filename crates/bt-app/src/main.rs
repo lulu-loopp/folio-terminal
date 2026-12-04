@@ -65,6 +65,7 @@ mod clipboard_picture;
 mod cmdrail;
 mod coalesce;
 mod computation_lane;
+mod connector_accounts;
 mod context_menu;
 mod copy_back;
 mod diagnostics;
@@ -129,6 +130,7 @@ mod launch_wire;
 mod layout_tables;
 mod linebreak;
 mod locale_declaration;
+mod mail_connector;
 mod marks;
 mod menubar;
 mod mouse_trace;
@@ -766,6 +768,12 @@ enum AppEvent {
     /// entry starts this copy moved. Owed a wake for [`Self::ExplorerPackageChanged`]'s reason:
     /// the row lives behind a modal, and nothing else asks for the frame that shows the answer.
     SignInPressed,
+    /// **An errand of the Connectors page was answered** (0.5.0 T-05-CONNECTOR-ACCOUNTS): a mail
+    /// account's password kept or deleted, or its test ended. The answers wait in
+    /// `connector_accounts::ConnectorDoor`'s queue; the handler adopts them into the records and
+    /// the rows, writes `settings.json` when a record came or went, and redraws every window.
+    /// Owed a wake for [`Self::SignInPressed`]'s reason: the page lives behind a modal.
+    ConnectorAnswered,
     /// **The machine listed its monospaced families** (GitHub issue #3).
     ///
     /// The tenth of the same family, and it is owed a wake for
@@ -1108,6 +1116,7 @@ impl AppEvent {
             | Self::ExplorerPackageChanged
             | Self::CarryPassAnswered
             | Self::SignInPressed
+            | Self::ConnectorAnswered
             | Self::FontsScanned
             | Self::TaskbarAnswered
             | Self::ProgramsAnswered
@@ -9422,6 +9431,10 @@ struct App<B: Backend = Native> {
     /// **Which window pressed the sign-in switch, and how it asked to be told**, until the
     /// press's worker answers: [`Self::explorer_package_asked_by`]'s reason.
     sign_in_asked_by: Option<(WindowId, Announce)>,
+    /// **The Connectors page's state between a press and its answer** (0.5.0
+    /// T-05-CONNECTOR-ACCOUNTS): each account's note, whether an add is out and which window asked for it. On `App`, as the
+    /// records are: every window's page shows the same accounts.
+    connector_rows: connector_accounts::ConnectorRows,
     /// **Which place that press asked for**, carried beside the address for the
     /// address's own reason (user ruling 2026-09-07).
     ///
@@ -10074,6 +10087,7 @@ impl<B: Backend> App<B> {
             explorer_package_asked_by: None,
             start_at_sign_in: start_at_sign_in::SignInRow::Unknown,
             sign_in_asked_by: None,
+            connector_rows: connector_accounts::ConnectorRows::default(),
             explorer_package_asked_place: explorer_menu::ExplorerPlace::default(),
             explorer_package_announce: Announce::Everything,
             agent_takeovers: Default::default(),
@@ -36515,6 +36529,21 @@ impl Runtime<'_, Native> {
                 let _ = proxy.send_event(AppEvent::SignInPressed);
             });
         }
+        // **And the Connectors page's door** (0.5.0 T-05-CONNECTOR-ACCOUNTS): the mail door over
+        // this account's secret store, its answers woken onto the loop. The product's alone — a
+        // window built for a test has no door, so no test reaches the person's secret store. The
+        // store is the account's whose data folder this is and whose home the environment names
+        // (on macOS its login keychain); with no home named there is no store to name, so no
+        // door, and the page's verbs answer nothing.
+        if let Some(home) = profiles::home_directory(&bt_pty::SystemShellEnvironment) {
+            let proxy = proxy.clone();
+            connector_accounts::install_connector_door(connector_accounts::ConnectorDoor::new(
+                mail_connector::MailErrands::for_the_product(&persist::storage_dir(), &home),
+                move || {
+                    let _ = proxy.send_event(AppEvent::ConnectorAnswered);
+                },
+            ));
+        }
         // **And the sixth's** (GitHub issue #3), which is the only one of them
         // that is started by a *press* rather than by startup or by a pane: the
         // gear asks the machine for its monospaced families, and the picker is
@@ -51095,7 +51124,10 @@ impl<B: Backend> FolioApp<B> {
             app.session_store.take_receipts();
         }
         self.answer_storage().1?;
-        self.take_the_documents_answers()
+        self.take_the_documents_answers()?;
+        // A write of `settings.json` answered: the Connectors page's accounts move on what the
+        // file now holds (0.5.0 T-05-CONNECTOR-ACCOUNTS, Codex review P1).
+        self.answer_connectors()
     }
 
     /// **What the storage worker answered the four documents, said by the first standing
@@ -51383,6 +51415,34 @@ impl<B: Backend> FolioApp<B> {
                     None,
                     text.clone(),
                 )?;
+            }
+            if runtime.refresh_chrome() {
+                runtime.present_chrome_change()
+            } else {
+                Ok(())
+            }
+        })
+    }
+
+    /// **A turn of the Connectors page** (0.5.0 T-05-CONNECTOR-ACCOUNTS,
+    /// `connector_accounts::connectors_turn`): every queued answer adopted into the records and
+    /// the rows, every account moved on what `settings.json` is known to hold, the records stored
+    /// when they changed, the form whose add ended in an account the file holds closed, and the
+    /// windows redrawn when the page shows anything new. Run when an errand answers, when the
+    /// storage worker answers a write, and once at the start. Reads nothing of the machine: the
+    /// answers are the workers', the file's state the store's.
+    fn answer_connectors(&mut self) -> Result<()> {
+        let Some(app) = self.app.as_mut() else {
+            return Ok(());
+        };
+        let turned =
+            connector_accounts::connectors_turn(&mut app.settings_store, &mut app.connector_rows);
+        if !turned.redraw {
+            return Ok(());
+        }
+        self.for_each_window(|runtime| {
+            if turned.form_done == Some(runtime.window_id()) {
+                runtime.window.settings.close_mail_form();
             }
             if runtime.refresh_chrome() {
                 runtime.present_chrome_change()
@@ -54244,6 +54304,10 @@ impl ApplicationHandler<AppEvent> for FolioApp {
                 let id = window.window.id();
                 self.app = Some(app);
                 self.windows.insert(id, window);
+                // **And the Connectors page's accounts settled once** (0.5.0
+                // T-05-CONNECTOR-ACCOUNTS, Codex review P1): an add or a removal a run before did
+                // not finish is moved on from what the start read, on the loop's next turn.
+                let _ = self.proxy.send_event(AppEvent::ConnectorAnswered);
                 // **And the close witness keeps its closes for it from now on** (0.4.10 plan row 103,
                 // review P2-3 and N9): after the constructor's last fallible step and after the insert,
                 // so a window that never joined the registry is never watched, and no close is kept for
@@ -54625,6 +54689,9 @@ impl ApplicationHandler<AppEvent> for FolioApp {
             // **A press of the sign-in switch, answered by its worker** (row 22a): the row, the
             // card on the window that pressed, every window redrawn.
             AppEvent::SignInPressed => self.answer_sign_in_press(event_loop),
+            // **The Connectors page's errands, answered by their workers** (0.5.0
+            // T-05-CONNECTOR-ACCOUNTS): the records, `settings.json`, every window redrawn.
+            AppEvent::ConnectorAnswered => self.answer_connectors(),
             // **The one place the family list moves onto the screen.** The walk
             // finished on a worker and left its answer in `settings`' mailbox;
             // this is between two frames, which is the whole reason the worker
@@ -63453,8 +63520,17 @@ mod palette_wiring_tests {
             text.contains("Ime::Preedit(text, _) => state.field_mut().set_preedit(text)"),
             "a pre-edit is set, never inserted"
         );
+        // The arm is a block since `insert` answers whether a masked field had room
+        // (T-05-CONNECTOR-ACCOUNTS); the palette's field is never masked, so the answer is
+        // dropped and the commit is still an ordinary insert.
+        let commit = text
+            .find("Ime::Commit(text) => {")
+            .expect("and a commit has its arm");
         assert!(
-            text.contains("Ime::Commit(text) => state.field_mut().insert(text)"),
+            text[commit..]
+                .trim_start_matches("Ime::Commit(text) => {")
+                .trim_start()
+                .starts_with("state.field_mut().insert(text);"),
             "and a commit is an ordinary insert"
         );
         // **The re-query is unconditional and below the whole `match`.** Asked
@@ -63580,7 +63656,7 @@ mod palette_wiring_tests {
         // And the composition ladder, which is a second function and the same
         // rule: the palette's arm returns, so no pre-edit and no commit reaches
         // the `write_pty_input` at the bottom of `ime_input`.
-        let ime = method_body("Runtime", "ime_input");
+        let ime = method_body("Runtime", "route_ime_input");
         let palette = ime
             .find("ImeOwner::Palette => {")
             .expect("a composition has a palette arm");
@@ -63595,7 +63671,7 @@ mod palette_wiring_tests {
             "the palette answers before the shell does, and returns"
         );
         assert!(
-            ime[palette..shell].contains("self.palette_ime(&event)?;")
+            ime[palette..shell].contains("self.palette_ime(event)?;")
                 && ime[palette..shell].contains("return Ok(());"),
             "and it returns rather than falling through"
         );
@@ -66899,7 +66975,7 @@ mod clipboard_path_tests {
                 "{notice:?} reached the ruling, which is one way to lose the origin"
             );
         }
-        let door = method_body("Runtime", "ime_input");
+        let door = method_body("Runtime", "route_ime_input");
         assert_eq!(
             door.matches("self.window.composing_in = ").count(),
             1,
@@ -67011,7 +67087,7 @@ mod clipboard_path_tests {
         }
         // **And the rule stands in front of the ladder, not inside one of its
         // arms**, which is the placement every row above depends on.
-        let door = method_body("Runtime", "ime_input");
+        let door = method_body("Runtime", "route_ime_input");
         let (ruled, routed) = (
             door.find("composition_ruling(&self.window.composing_in"),
             door.find("match ime_owner(self.keyboard_owner())"),

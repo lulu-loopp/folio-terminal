@@ -117,7 +117,7 @@ try {
         }
     }
     foreach ($stanza in @('^cask "folio" do$', '^  version "', '^  sha256 "', '^  url "', '^  app "Folio\.app"$',
-            '^  depends_on macos: :sonoma$', '^  postflight_steps do$', '^  zap script: \{$', '^        must_succeed: false,$')) {
+            '^  depends_on macos: :sonoma$', '^  postflight_steps do$', '^  zap script: \{$', '^        must_succeed: true,$')) {
         Check ([regex]::IsMatch($caskText, "(?m)$stanza")) "the cask has /$stanza/"
     }
     $caskMarker = Get-QuotedMarker $caskText

@@ -7550,21 +7550,21 @@ impl<B: Backend> Runtime<'_, B> {
     /// typed character uses — so the dirty bit, the caret reveal, the notice and
     /// the read-only refusal all answer exactly as they do for the keyboard.
     /// One insert path per surface, not one per input method.
-    pub(in crate::runtime) fn preview_ime(&mut self, event: Ime) -> Result<()> {
+    pub(in crate::runtime) fn preview_ime(&mut self, event: &Ime) -> Result<()> {
         match event {
             Ime::Preedit(text, cursor_range) => {
                 // A collapsed range is the caret; an open one is the IME's
                 // target clause and not a caret at all — see
                 // [`preedit_caret_byte`].
-                self.window.preedit = (!text.is_empty()).then_some(Preedit {
-                    text,
-                    cursor_byte: preedit_caret_byte(cursor_range),
+                self.window.preedit = (!text.is_empty()).then(|| Preedit {
+                    text: text.clone(),
+                    cursor_byte: preedit_caret_byte(*cursor_range),
                 });
                 self.repaint_preview()
             }
             Ime::Commit(text) => {
                 self.window.preedit = None;
-                self.insert_into_preview(&text)
+                self.insert_into_preview(text)
             }
             // Reached only for `Preedit`/`Commit`; the window's own bookkeeping
             // is nobody's surface and stays in `ime_input`.

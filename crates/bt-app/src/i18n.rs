@@ -431,6 +431,7 @@ text_entries! {
     CleanupMarkServicesEntry,
     CleanupMarkNotificationPermission,
     CleanupMarkUpdateJournal,
+    CleanupMarkSecrets,
     CleanupKindPerCopy,
     CleanupKindPerAccount,
     CleanupKindData,
@@ -3516,6 +3517,96 @@ text_entries! {
     AgentHooksRepairRefused,
     /// A press's refusal while the start-time repair of the same file is writing (review N2).
     AgentHooksBeingRepaired,
+    // ── Settings ▸ Connectors (0.5.0 T-05-CONNECTOR-ACCOUNTS) ─────────────────
+    //
+    // The owner's packet Q14 drafted the page's words with their Chinese; the Chinese pass
+    // wrote the rest.
+    /// Settings ▸ Connectors: the page heading.
+    CategoryConnectors,
+    /// The word in the rail.
+    NavConnectors,
+    /// The row the accounts stand under.
+    RowMailAccounts,
+    /// Its sentence: what the accounts are for and where their passwords are kept.
+    DescMailAccounts,
+    /// The row's door, which opens the form.
+    MailAddAccount,
+    /// An account's verb that deletes its password and then its record.
+    MailRemove,
+    /// An account's verb that logs in to its two servers.
+    MailTest,
+    /// What Test says: both servers took the login.
+    MailOutcomeConnected,
+    /// What Test says: a server refused.
+    MailOutcomeRefused,
+    /// What Test says: a server had no TLS, or its TLS failed.
+    MailOutcomeNoTls,
+    /// What Test says: a server could not be reached.
+    MailOutcomeUnreachable,
+    /// An account's line while its test is out.
+    MailNoteTesting,
+    /// An account's line while its removal is out.
+    MailNoteRemoving,
+    /// An account's line when the store refused to delete its password.
+    MailNoteNotRemoved,
+    /// The form's name row.
+    RowMailName,
+    /// Its sentence.
+    DescMailName,
+    /// The form's address row.
+    RowMailAddress,
+    /// Its sentence.
+    DescMailAddress,
+    /// The form's user-name row.
+    RowMailLogin,
+    /// Its sentence.
+    DescMailLogin,
+    /// The form's incoming server.
+    RowMailIncoming,
+    /// Its sentence.
+    DescMailIncoming,
+    /// The incoming server's TLS.
+    RowMailIncomingTls,
+    /// The form's outgoing server.
+    RowMailOutgoing,
+    /// Its sentence.
+    DescMailOutgoing,
+    /// The outgoing server's TLS.
+    RowMailOutgoingTls,
+    /// The two TLS rows' sentence.
+    DescMailTls,
+    /// The form's password row.
+    RowMailPassword,
+    /// Its sentence.
+    DescMailPassword,
+    /// The form's foot verb.
+    MailAddVerb,
+    /// The password row's line while the add is out.
+    MailNoteAdding,
+    /// The password row's line when the store did not keep the password.
+    MailKeepRefused,
+    /// A required row's line while it is empty.
+    MailRefusalMissing,
+    /// A server row's line while it is not host:port.
+    MailRefusalHostPort,
+    /// The address row's line while it is not a mail address.
+    MailRefusalAddress,
+    /// The password row's line when settings.json could not take the new account.
+    MailAddNotWritten,
+    /// The password row's line when every account number has been handed out.
+    MailAddNoNumber,
+    /// An account's line while the secret store is asked about an add a start found unfinished.
+    MailNoteChecking,
+    /// An account's line when an unfinished add turned out to have kept no password.
+    MailNoteNotKept,
+    /// An account's line, or the password row's, when an errand's worker panicked.
+    MailNoteUnfinished,
+    /// The uninstall line under a mail account: its app password outlives Folio at the provider.
+    CleanupMailRevoke,
+    /// The TLS picker: TLS from the first byte. A protocol name, the same in both columns.
+    MailOptionTls,
+    /// The TLS picker: STARTTLS after the greeting. A protocol name, the same in both columns.
+    MailOptionStartTls,
 }
 
 impl Text {
@@ -5811,6 +5902,9 @@ impl Text {
                 pick(lang, "Notification permission", "通知权限")
             }
             Self::CleanupMarkUpdateJournal => pick(lang, "Update journal", "更新事务记录"),
+            // The uninstall inventory's row for the connectors' secrets (0.5.0 ticket
+            // T-05-SECRET-STORE).
+            Self::CleanupMarkSecrets => pick(lang, "Connector secrets", "连接器凭据"),
             Self::CleanupKindPerCopy => pick(lang, "per-copy", "按副本"),
             Self::CleanupKindPerAccount => pick(lang, "per-account", "按账户"),
             Self::CleanupKindData => pick(lang, "data", "数据"),
@@ -6977,6 +7071,111 @@ impl Text {
                 "Folio is updating this file. Try again.",
                 "Folio 正在更新此文件，请稍后再试。",
             ),
+            Self::CategoryConnectors => pick(lang, "CONNECTORS", "连接器"),
+            Self::NavConnectors => pick(lang, "Connectors", "连接器"),
+            Self::RowMailAccounts => pick(lang, "Mail accounts", "邮件账户"),
+            Self::DescMailAccounts => pick(
+                lang,
+                "The accounts Folio reads and sends mail with. Their app passwords are kept in the system's secret store.",
+                "收发邮件所用的账户。应用密码保存在系统的凭据存储中。",
+            ),
+            Self::MailAddAccount => pick(lang, "Add account…", "添加账户…"),
+            Self::MailRemove => pick(lang, "Remove", "移除"),
+            Self::MailTest => pick(lang, "Test", "测试"),
+            Self::MailOutcomeConnected => pick(lang, "Connected", "已连接"),
+            Self::MailOutcomeRefused => pick(lang, "Refused", "被拒绝"),
+            Self::MailOutcomeNoTls => pick(lang, "No TLS", "无 TLS"),
+            Self::MailOutcomeUnreachable => pick(lang, "Unreachable", "无法连接"),
+            Self::MailNoteTesting => pick(lang, "Testing…", "正在测试…"),
+            Self::MailNoteRemoving => pick(lang, "Removing…", "正在移除…"),
+            Self::MailNoteNotRemoved => pick(
+                lang,
+                "The app password could not be removed, so the account stays.",
+                "应用密码无法移除，账户保留。",
+            ),
+            Self::RowMailName => pick(lang, "Name", "名称"),
+            Self::DescMailName => pick(
+                lang,
+                "Shown in the list. The address when empty.",
+                "显示在账户列表中。留空时显示邮件地址。",
+            ),
+            Self::RowMailAddress => pick(lang, "Address", "邮件地址"),
+            Self::DescMailAddress => {
+                pick(lang, "The account's mail address.", "此账户的邮件地址。")
+            }
+            Self::RowMailLogin => pick(lang, "User name", "用户名"),
+            Self::DescMailLogin => pick(
+                lang,
+                "The name both servers log in with. The address when empty.",
+                "登录收信与发信服务器时使用的名称。留空时使用邮件地址。",
+            ),
+            Self::RowMailIncoming => pick(lang, "Incoming (IMAP)", "收信 (IMAP)"),
+            Self::DescMailIncoming => pick(
+                lang,
+                "Host and port, such as imap.example.com:993.",
+                "主机名和端口，例如 imap.example.com:993。",
+            ),
+            Self::RowMailIncomingTls => pick(lang, "Incoming TLS", "收信 TLS"),
+            Self::RowMailOutgoing => pick(lang, "Outgoing (SMTP)", "发信 (SMTP)"),
+            Self::DescMailOutgoing => pick(
+                lang,
+                "Host and port, such as smtp.example.com:465.",
+                "主机名和端口，例如 smtp.example.com:465。",
+            ),
+            Self::RowMailOutgoingTls => pick(lang, "Outgoing TLS", "发信 TLS"),
+            Self::DescMailTls => pick(
+                lang,
+                "TLS from the first byte, or STARTTLS after the greeting.",
+                "选 TLS 时连接一开始就加密；选 STARTTLS 时在服务器问候后加密。",
+            ),
+            Self::RowMailPassword => pick(lang, "App password", "应用密码"),
+            Self::DescMailPassword => pick(
+                lang,
+                "Issued by the provider for mail programs. Never shown.",
+                "由邮件服务商为邮件程序生成。始终不显示。",
+            ),
+            Self::MailAddVerb => pick(lang, "Add", "添加"),
+            Self::MailNoteAdding => pick(lang, "Adding…", "正在添加…"),
+            Self::MailKeepRefused => pick(
+                lang,
+                "The app password could not be kept. Nothing was added.",
+                "应用密码无法保存，账户未添加。",
+            ),
+            Self::MailRefusalMissing => pick(lang, "Required.", "此项必填。"),
+            Self::MailRefusalHostPort => {
+                pick(lang, "Write it as host:port.", "按 host:port 格式填写。")
+            }
+            Self::MailRefusalAddress => pick(
+                lang,
+                "Write it as name@domain.",
+                "按 name@domain 格式填写。",
+            ),
+            Self::MailAddNotWritten => pick(
+                lang,
+                "Settings could not be saved. Nothing was added.",
+                "设置无法保存，账户未添加。",
+            ),
+            Self::MailAddNoNumber => {
+                pick(lang, "No more accounts can be added.", "无法再添加账户。")
+            }
+            Self::MailNoteChecking => pick(lang, "Checking…", "正在检查…"),
+            Self::MailNoteNotKept => pick(
+                lang,
+                "No app password is kept. Remove the account and add it again.",
+                "未保存应用密码。移除此账户后重新添加。",
+            ),
+            Self::MailNoteUnfinished => pick(
+                lang,
+                "Did not finish. Folio checks again at its next start.",
+                "未完成。Folio 下次启动时重新检查。",
+            ),
+            Self::CleanupMailRevoke => pick(
+                lang,
+                "Its app password still works at the provider until you revoke it there.",
+                "应用密码在邮件服务商处撤销前仍然有效。",
+            ),
+            Self::MailOptionTls => pick(lang, "TLS", "TLS"),
+            Self::MailOptionStartTls => pick(lang, "STARTTLS", "STARTTLS"),
             Self::UpdateCardRestartMissed => {
                 pick(lang, "The restart did not happen.", "未能重启。")
             }
@@ -7054,7 +7253,7 @@ impl Text {
     /// program is not called. Every entry not on this list must differ between
     /// the columns and must carry Chinese in the Chinese one.
     #[cfg(test)]
-    const UNTRANSLATED: [Self; 10] = [
+    const UNTRANSLATED: [Self; 12] = [
         // The class of program the page is about, and the word every one of them
         // calls itself — Claude Code, codex — in Chinese prose as much as in
         // English. A page named 「代理」 would be naming a proxy server (user
@@ -7082,6 +7281,10 @@ impl Text {
         Self::CleanupMarkHttpStorages,
         Self::CleanupMarkPreferences,
         Self::CleanupMarkSavedState,
+        // The mail form's TLS picker (0.5.0 T-05-CONNECTOR-ACCOUNTS): the two protocols by the
+        // names a provider's help page gives them, in a Chinese page as much as an English one.
+        Self::MailOptionTls,
+        Self::MailOptionStartTls,
     ];
 
     /// **The entries whose Chinese column holds no word**: placeholders and
