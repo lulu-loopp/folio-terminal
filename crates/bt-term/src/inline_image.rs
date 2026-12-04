@@ -1624,13 +1624,43 @@ pub(crate) enum InlineImageStreamAction {
 
 /// FinalTerm Command Status markers used by PowerShell shell integration. Parameters after the
 /// command letter do not affect region ownership; `D` retains a numeric exit status for session
-/// attention facts.
+/// attention facts, and `C` the number Folio's own shell integration gave the command.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ShellIntegrationMarker {
     PromptStart,
     CommandStart,
-    CommandExecuted,
-    CommandFinished { exit_code: Option<i32> },
+    /// `C`. `number` is the command's number when the mark carries Folio's `folio=<n>` option
+    /// (C1; the session-identity note's §2.6): the number the shell integration also exported to
+    /// the command as `FOLIO_COMMAND`, so a hook line that names it can be placed in this
+    /// command whatever order its pipe and this stream arrive in. `None` from every other shell
+    /// integration, which writes no such option, and for an option that is not one decimal
+    /// number from 1.
+    CommandExecuted {
+        number: Option<u64>,
+    },
+    CommandFinished {
+        exit_code: Option<i32>,
+    },
+}
+
+/// **The `folio=<n>` option of a `C` mark's parameters**, or `None`. Options are `;`-separated
+/// `key=value` pairs, the shape other terminals give `133` options; one this build does not know
+/// is read past. Only one such option, of plain decimal digits, names a number, and only one from
+/// 1: a sign, a space, a number past `u64` or a second `folio=` is no mark this build's scripts
+/// wrote.
+fn folio_command_number(parameters: &[u8]) -> Option<u64> {
+    let mut options = parameters
+        .split(|byte| *byte == b';')
+        .filter_map(|option| option.strip_prefix(b"folio="));
+    let digits = options.next()?;
+    if options.next().is_some() || digits.is_empty() || !digits.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    std::str::from_utf8(digits)
+        .ok()?
+        .parse::<u64>()
+        .ok()
+        .filter(|number| *number != 0)
 }
 
 /// The OSC sequences whose payload this scanner keeps whole and reads at the terminator.
@@ -2159,7 +2189,9 @@ fn finish_shell_integration(
     let marker = match command {
         b'A' => ShellIntegrationMarker::PromptStart,
         b'B' => ShellIntegrationMarker::CommandStart,
-        b'C' => ShellIntegrationMarker::CommandExecuted,
+        b'C' => ShellIntegrationMarker::CommandExecuted {
+            number: folio_command_number(parameters),
+        },
         b'D' => ShellIntegrationMarker::CommandFinished {
             exit_code: parameters
                 .strip_prefix(b";")
@@ -2313,6 +2345,9 @@ fn push_notification(
             title: title.map(str::to_owned),
             body: body.to_owned(),
             source,
+            // The scanner sees no marks; the session says which command was running when it
+            // takes the notification off the stream.
+            command: None,
         },
     ));
 }
@@ -3036,6 +3071,7 @@ mod tests {
                     title: Some("hi".to_owned()),
                     body: "there".to_owned(),
                     source: crate::session::NotificationSource::Osc777,
+                    command: None,
                 }),
                 InlineImageStreamAction::Bytes(b"x".to_vec()),
             ]
@@ -4227,7 +4263,9 @@ mod tests {
                 InlineImageStreamAction::ShellIntegration(ShellIntegrationMarker::PromptStart),
                 InlineImageStreamAction::ShellIntegration(ShellIntegrationMarker::CommandStart),
                 InlineImageStreamAction::Bytes(b"command".to_vec()),
-                InlineImageStreamAction::ShellIntegration(ShellIntegrationMarker::CommandExecuted),
+                InlineImageStreamAction::ShellIntegration(
+                    ShellIntegrationMarker::CommandExecuted { number: None }
+                ),
                 InlineImageStreamAction::Bytes(b"output".to_vec()),
                 InlineImageStreamAction::ShellIntegration(
                     ShellIntegrationMarker::CommandFinished {
@@ -4247,10 +4285,57 @@ mod tests {
             vec![
                 InlineImageStreamAction::Bytes(b"x".to_vec()),
                 InlineImageStreamAction::Bytes(b"y".to_vec()),
-                InlineImageStreamAction::ShellIntegration(ShellIntegrationMarker::CommandExecuted),
+                InlineImageStreamAction::ShellIntegration(
+                    ShellIntegrationMarker::CommandExecuted { number: None }
+                ),
                 InlineImageStreamAction::Bytes(b"z".to_vec()),
             ]
         );
+    }
+
+    /// RED (C1; the session-identity note's §2.6) — **a `C` carries the number Folio's shell
+    /// integration gave its command**, in its `folio=` option among any others, and only a
+    /// number its scripts write: one option, plain decimal digits, from 1. Anything else is a
+    /// `C` with no number, which still opens the command's region.
+    ///
+    /// MUTATION: `folio_command_number` answering `None` always — the first case goes red.
+    #[test]
+    fn a_command_marks_folio_option_names_its_number() {
+        let number = |stream: &[u8]| {
+            Osc1337Scanner::default()
+                .scan(stream)
+                .into_iter()
+                .find_map(|action| match action {
+                    InlineImageStreamAction::ShellIntegration(
+                        ShellIntegrationMarker::CommandExecuted { number },
+                    ) => Some(number),
+                    _ => None,
+                })
+                .expect("the C is a command mark whatever its options say")
+        };
+        assert_eq!(number(b"\x1b]133;C;folio=7\x07"), Some(7));
+        assert_eq!(number(b"\x1b]133;C;cmdline=ls;folio=12\x1b\\"), Some(12));
+        assert_eq!(
+            number(b"\x1b]133;C;folio=18446744073709551615\x07"),
+            Some(u64::MAX)
+        );
+        for refused in [
+            b"\x1b]133;C\x07".as_slice(),
+            b"\x1b]133;C;folio=\x07",
+            b"\x1b]133;C;folio=0\x07",
+            b"\x1b]133;C;folio=+3\x07",
+            b"\x1b]133;C;folio= 3\x07",
+            b"\x1b]133;C;folio=3x\x07",
+            b"\x1b]133;C;folio=18446744073709551616\x07",
+            b"\x1b]133;C;folio=3;folio=4\x07",
+        ] {
+            assert_eq!(
+                number(refused),
+                None,
+                "{}",
+                String::from_utf8_lossy(refused)
+            );
+        }
     }
 
     #[test]

@@ -4399,6 +4399,17 @@ impl WebSeat {
         seat
     }
 
+    /// **The same seat, wearing the card of an engine that would not come up** — a test's pane
+    /// that holds a seat but no page, without a machine that has to fail to start one.
+    #[cfg(test)]
+    pub(crate) fn shown_whose_engine_did_not_start(bounds: WebBounds) -> Self {
+        let mut seat = Self::shown_without_an_engine(bounds);
+        seat.fault = Some(WebFault::EngineDidNotStart {
+            detail: "a test's engine that did not start".to_owned(),
+        });
+        seat
+    }
+
     /// Forward one mouse event. `window_point` is in the window's client area,
     /// in physical pixels; the translation into the page's own space happens
     /// here and nowhere else.

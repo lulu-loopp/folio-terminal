@@ -343,7 +343,7 @@ fn shell(runtime: &Runtime<'_, Headless>, index: usize) -> PasteTarget {
     PasteTarget {
         tab: runtime.id,
         seat: *seat,
-        incarnation: leaf.session.incarnation,
+        child: leaf.child_key(),
     }
 }
 
@@ -962,6 +962,7 @@ fn a_shell_being_born() -> TerminalPane {
         typed: std::cell::RefCell::default(),
         waiting: crate::BirthWait::Programs {
             _waits: crate::programs_lane::pane_waits(),
+            purpose: bt_workbench::session::ChildPurpose::Spawn,
         },
     });
     leaf

@@ -161,8 +161,23 @@ pub struct TermLeafV1 {
     /// and every pane without an agent writes exactly the bytes it used to. A record whose id is
     /// not UUID-shaped is dropped on the way in ([`LayoutNodeV1::degrade_in_place`]) and the pane
     /// is kept.
+    ///
+    /// Boxed: most panes have none, and a record held in place would make every layout leaf as
+    /// large as one that has (the leaf is a variant of [`LayoutNodeV1`]). The box changes nothing
+    /// on disk.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub agent: Option<AgentRecordV1>,
+    pub agent: Option<Box<AgentRecordV1>>,
+    /// **The pane's session id** — session schema v18 (C1; the session-identity note's §2.7):
+    /// thirty-two lowercase hex digits, the id the application's session registry issued the pane
+    /// and will be asked to readmit at a restore.
+    ///
+    /// An identity and nothing else: it names no process, no folder and no account, and it opens
+    /// nothing; the attention capability a child is told is never written. Additive and absent
+    /// when there is none, so every document written before v18 still reads and a pane read
+    /// without one is a new session. An id that is not thirty-two lowercase hex digits is dropped
+    /// on the way in ([`LayoutNodeV1::degrade_in_place`]) and the pane is kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
 }
 
 /// `agent { "vendor": ..., "resume_id": ..., "cwd": ..., "home"?: ..., "launch"?: ... }` — see
@@ -249,6 +264,17 @@ impl AgentLaunchV1 {
         (!self.unread || (self.args.is_empty() && self.dropped.is_empty()))
             && self.dropped.iter().all(|flag| !flag.is_empty())
     }
+}
+
+/// **Whether `id` is spelled as a session file spells a pane's session id** — thirty-two
+/// lowercase hex digits ([`TermLeafV1::session`]), the spelling the application's session registry
+/// writes and reads back.
+#[must_use]
+pub fn session_id_is_well_formed(id: &str) -> bool {
+    id.len() == 32
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
 /// **Whether `id` is shaped like the UUID both resuming vendors file sessions under** —
@@ -391,6 +417,16 @@ impl LayoutNodeV1 {
                     **launch = AgentLaunchV1::unread();
                     report.unread_launches += 1;
                 }
+                // **Dropped and the pane kept** (schema 18): an id no build could have written is
+                // no session the registry issued, and the pane comes back as a new one.
+                if leaf
+                    .session
+                    .as_deref()
+                    .is_some_and(|id| !session_id_is_well_formed(id))
+                {
+                    leaf.session = None;
+                    report.dropped_sessions += 1;
+                }
             }
             LayoutNodeV1::Leaf(_) => {}
         }
@@ -482,6 +518,7 @@ mod tests {
             card_skip: 0,
             last_command: String::new(),
             agent: None,
+            session: None,
         })
     }
 

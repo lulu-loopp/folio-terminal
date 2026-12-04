@@ -9561,6 +9561,7 @@ mod tests {
             crate::attention_wire::PANE_VARIABLE,
             crate::attention_wire::ENDPOINT_VARIABLE,
             crate::attention_wire::CAPABILITY_VARIABLE,
+            crate::attention_wire::COMMAND_VARIABLE,
         ] {
             assert!(
                 stripped.contains(&announced),
@@ -10522,8 +10523,9 @@ mod tests {
     /// The stand-in's pid is the pty child's (the shell `exec`ed it), and the child's exit code is
     /// the stand-in's. With no stand-in, the shell's `exec` says the vendor was not found — zsh
     /// `command not found: claude`, bash `exec: claude: not found` (review N1) — and the child
-    /// exits 127 before anything could have spoken from it, which is a failed resume
-    /// (`AgentAccount::child_ended`): the pane's shell, in the session's folder, with the line.
+    /// exits 127 before anything could have spoken from it, which is a failed resume (the
+    /// registry's answer to the child's own end, `Registry::take_effect`): the pane's shell, in the
+    /// session's folder, with the line.
     /// Each wait names its case, so a red first wait of `bash (vendor present)` is the finding that
     /// bash did not read its init file under `-c`, and nothing else.
     ///
@@ -10692,17 +10694,48 @@ mod tests {
                         "{case}: the shell names the vendor it did not find: {seen:?}"
                     );
                     assert_eq!(code, 127, "{id}: the shell found no vendor");
-                    let mut account = crate::agent_resume::AgentAccount::born(&seed.agent, true);
-                    let crate::agent_resume::Ended::HandBack {
+                    // The child as the registry holds it: reserved as the seed's resume, landed,
+                    // and ended with the code it exited with.
+                    let mut registry = crate::test_support::fixture_registry();
+                    let pane_session = registry
+                        .create(bt_platform::attention_pipe::unguessable_bits())
+                        .expect("fresh bits are no issued id");
+                    let crate::agent_resume::SeedAgent::Resume(resume) = &seed.agent else {
+                        panic!("{id}: the seed is a resume");
+                    };
+                    let token = registry
+                        .reserve_child(
+                            pane_session,
+                            bt_workbench::session::ChildPurpose::Spawn,
+                            crate::fresh_child_credentials(),
+                            crate::agent_resume::child_program(std::path::Path::new(id)),
+                            Some(crate::agent_resume::resume_as_seed(resume)),
+                        )
+                        .expect("a new session takes its first child");
+                    let incarnation = registry
+                        .commit_child(token, bt_workbench::session::ChildLanding::Running)
+                        .expect("the token is the reservation")
+                        .incarnation;
+                    registry.child_exited(
+                        pane_session,
+                        incarnation,
+                        crate::runtime::tabs::exit_cause(Some(code)),
+                    );
+                    let Some(bt_workbench::session::ChildEnd::HandBack {
                         profile,
                         cwd,
                         failed: Some(could),
-                    } = account.child_ended()
+                    }) = registry.take_effect(pane_session, incarnation)
                     else {
                         panic!("{id}: an exit before any hook is a failed resume");
                     };
                     assert_eq!(profile.as_deref(), Some(id), "the pane's own shell");
-                    assert_eq!(cwd, folder, "in the session's folder");
+                    assert_eq!(
+                        std::path::Path::new(&cwd),
+                        folder.as_path(),
+                        "in the session's folder"
+                    );
+                    let could = crate::agent_resume::CouldNotResume::of(could);
                     assert!(
                         could.text().contains("Claude Code session 0b9c7e1a"),
                         "{}",

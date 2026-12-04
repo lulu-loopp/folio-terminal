@@ -696,7 +696,7 @@ impl<B: Backend> Runtime<'_, B> {
         // carried into the tab, it is born with again.
         let seed = born_in_tab(
             restart_seed(
-                leaf.session.own_profile(),
+                leaf.own_profile(&self.app.session_registry),
                 leaf.session.seed_place_for_a_new_shell(),
             ),
             self.window.tabs[self.window.active_tab]
@@ -708,7 +708,13 @@ impl<B: Backend> Runtime<'_, B> {
         // than the new leaf being repaired to it afterwards. Nothing else of the old view is
         // carried — its selection, its frames and its resize debt belong to a transcript that
         // is about to end. A spawn that fails leaves the old leaf exactly as it was.
-        let Some(spawned) = self.bear_successor(self.window.active_tab, seat, &seed)? else {
+        let Some(spawned) = self.bear_successor(
+            self.window.active_tab,
+            seat,
+            &seed,
+            bt_workbench::session::ChildPurpose::Spawn,
+        )?
+        else {
             return Ok(());
         };
         // **A replacement still being born waits beside the shell it replaces** (T-BIRTH-OFF-WINDOW):
@@ -735,12 +741,16 @@ impl<B: Backend> Runtime<'_, B> {
         tab_index: usize,
         seat: SeatId,
         seed: &crate::LeafSeed,
+        purpose: bt_workbench::session::ChildPurpose,
     ) -> Result<Option<crate::TerminalPane>> {
         let tab = &self.window.tabs[tab_index];
         let Some(leaf) = tab.sessions.get(&seat) else {
             return Ok(None);
         };
         let text_scale = leaf.view.text_scale;
+        // **The same session's next child** (C1): a restart and a hand-back replace the child,
+        // never the session.
+        let session = leaf.identity;
         let scale = self.window.renderer.scale_factor() as f32;
         let Some(body) = seats::pane_body_viewport(&tab.seats, &tab.seat_layout, seat, scale)
         else {
@@ -750,10 +760,26 @@ impl<B: Backend> Runtime<'_, B> {
         let formulas = FormulaSwitches::from_settings(self.app.settings_store.loaded());
         let scrollback = scrollback_quota(self.app.settings_store.loaded().scrollback_lines);
         let view = LeafView::at(&mut self.app.gpu, &self.window.renderer, text_scale)?;
+        // **A restart borne over a birth still pending abandons it** (O-4b's rule; the note's
+        // §2.3, one reservation per session): the pane's own reservation — its first shell, or a
+        // last resort being started — is given up here, so the successor is the session's next
+        // child. The abandoned birth, if it answers, is retired and never installed
+        // (`land_shell_birth`, `land_birth_death_fallback`).
+        // Only a reservation is given up: a committed predecessor stays the pane's child — its
+        // attention still reaches it, the reaper reports its exit, and `take_the_seat` retires it
+        // when the successor takes the seat.
+        if let Some(pane) = self.window.tabs[tab_index].sessions.get_mut(&seat)
+            && matches!(pane.child, crate::PaneChild::Reserved(_))
+            && let crate::PaneChild::Reserved(token) = std::mem::take(&mut pane.child)
+        {
+            let _ = self.app.session_registry.abort_child(token);
+        }
         create_leaf_session(
             view,
             body,
             LeafId { tab: tab_id, seat },
+            crate::Construction::Successor { session, purpose },
+            &mut self.app.session_registry,
             &self.window.pty_wake,
             None,
             seed,
@@ -775,7 +801,12 @@ impl<B: Backend> Runtime<'_, B> {
         seat: SeatId,
         spawned: crate::TerminalPane,
     ) -> Result<()> {
-        take_the_seat(&mut self.sessions, seat, spawned);
+        take_the_seat(
+            &mut self.window.tabs[self.window.active_tab].sessions,
+            &mut self.app.session_registry,
+            seat,
+            spawned,
+        );
         // **The window's frame slot held the pane that is gone.** `focus_pane_at`
         // empties it for the same reason when the keyboard moves: leaving a
         // frame there would let the next present assert a grid belonging to a
@@ -799,15 +830,16 @@ impl<B: Backend> Runtime<'_, B> {
     }
 
     /// **A pane whose resumed agent ended gets its shell back, in the same folder** (0.4.9 plan
-    /// row 195; [`crate::agent_resume::Ended::HandBack`]) — in tab `tab_index`, which need not be
-    /// the one in view.
+    /// row 195; `bt_workbench::session::ChildEnd::HandBack`) — in tab `tab_index`, which need not
+    /// be the one in view.
     ///
     /// *Restart shell*'s road with the reaper's address: the shell is born beside the agent pane
     /// that ended (`TerminalPane::successor`) and takes its place when it lands
-    /// ([`Self::land_restart`]); the pane holds its tab meanwhile
-    /// ([`crate::agent_resume::AgentAccount::handing_back`]). `failed` is the line a resume that
-    /// never ran opens the shell with. A shell that cannot be asked for leaves the pane to end the
-    /// way an exited pane ends.
+    /// ([`Self::land_restart`]); the pane holds its tab meanwhile, as its successor — the hand-back
+    /// is the `HandBack` reservation its shell is born under (the note's §2.3), carried through a
+    /// wait on its rows (`BirthWait::Programs`). `failed` is the line a resume that never ran opens
+    /// the shell with. A shell that cannot be asked for leaves the pane to end the way an exited
+    /// pane ends.
     pub(in crate::runtime) fn hand_back_shell(
         &mut self,
         tab_index: usize,
@@ -832,13 +864,18 @@ impl<B: Backend> Runtime<'_, B> {
             },
             tab.carried_environment.as_ref(),
         );
-        let Some(spawned) = self.bear_successor(tab_index, seat, &seed)? else {
+        let Some(spawned) = self.bear_successor(
+            tab_index,
+            seat,
+            &seed,
+            bt_workbench::session::ChildPurpose::HandBack,
+        )?
+        else {
             return Ok(());
         };
         self.mark_session_dirty(Instant::now());
         if spawned.session.life.birth().is_some() {
             if let Some(leaf) = self.window.tabs[tab_index].sessions.get_mut(&seat) {
-                leaf.session.agent.begin_hand_back();
                 leaf.await_successor(Box::new(spawned));
             }
             return Ok(());
@@ -846,7 +883,12 @@ impl<B: Backend> Runtime<'_, B> {
         if tab_index == self.window.active_tab {
             return self.replace_restarted_shell(seat, spawned);
         }
-        take_the_seat(&mut self.window.tabs[tab_index].sessions, seat, spawned);
+        take_the_seat(
+            &mut self.window.tabs[tab_index].sessions,
+            &mut self.app.session_registry,
+            seat,
+            spawned,
+        );
         Ok(())
     }
 
@@ -1140,8 +1182,20 @@ impl<B: Backend> Runtime<'_, B> {
             self.app.web_warmup.stir(now);
             self.app.put_away_activity.heard_output(now);
         }
+        // **What the registry hands back from being told** (C1; the note's §2.6): lines it held for
+        // a command its shell had not marked, now placed, and whether a record moved.
+        let mut released = Vec::new();
+        let mut records_moved = false;
         for (index, tab) in self.window.tabs.iter_mut().enumerate() {
             let outcome = &mut outcomes[index];
+            // **The registry is told what this turn's bytes said** before the OSC lane reads
+            // them: the command marks the shells wrote, and the OSC rows their terminals parsed.
+            records_moved |= tell_the_registry(
+                tab,
+                &mut self.app.session_registry,
+                &outcome.notifications,
+                &mut released,
+            );
             // **The OSC lane's turn, on the turn the bytes arrived.** A standing request a program
             // wrote down its own tty becomes an episode here, a message it wrote beside one lends
             // that request its words, and a message on a pane with nothing standing is an event of
@@ -1198,6 +1252,15 @@ impl<B: Backend> Runtime<'_, B> {
         // a pane's picture too, and two copies of "is this card on screen?" is how
         // two roads start disagreeing.
         self.panes_spoke(&spoke, now);
+        // **A command's end ended its agent's run, or a held line opened one**: the layout says so.
+        if records_moved {
+            self.mark_session_dirty(now);
+        }
+        // **And the lines a mark released are delivered now**, through the one door every arrival
+        // takes, as if they had arrived on this turn.
+        if !released.is_empty() {
+            self.deliver_arrivals(&released, &crate::installed_attention_rows(), now)?;
+        }
         // **A ring that still holds bytes is a turn this window owes itself.**
         //
         // [`drain_leaf_pty`] takes one slice from a pane and returns, and the
@@ -2789,6 +2852,68 @@ fn drain_tab_pty(
     })
 }
 
+/// **Tell the registry what one tab's shells said on this turn** (C1; the note's §2.6, adapters 2
+/// and 8), for the child each pane shows:
+///
+/// * **the command marks**, again only when they moved since the registry was last told
+///   (`ShellSession::marks_told`): a command that ended ends its agent's run, and a line held for a
+///   command its shell had not marked yet is placed now and pushed onto `released` to be
+///   delivered;
+/// * **each OSC row the attention lane delivers** (`attention_map::osc_credential`), with the
+///   command that was running when its terminal parsed it ([`bt_term::TerminalNotification`]'s
+///   `command`): in a live scope with no run it opens an anonymous one, which the first
+///   conversation heard there adopts.
+///
+/// Answers whether a pane's agent record moved, which owes the layout a write.
+pub(crate) fn tell_the_registry(
+    tab: &mut crate::TabState,
+    registry: &mut crate::SessionRegistry,
+    notifications: &[(SeatId, bt_term::TerminalNotification)],
+    released: &mut Vec<crate::AttentionArrival>,
+) -> bool {
+    let mut recorded = false;
+    for (_, pane) in tab.panes_mut() {
+        let crate::PaneChild::Committed(incarnation) = &pane.child else {
+            continue;
+        };
+        let incarnation = *incarnation;
+        let revision = pane.session.session.command_marks_revision();
+        if revision == pane.session.marks_told {
+            continue;
+        }
+        pane.session.marks_told = revision;
+        let marks = crate::agent_resume::observed_marks(pane.session.session.command_marks());
+        let heard = registry.observe_commands(pane.identity, incarnation, &marks);
+        recorded |= heard.record_changed;
+        released.extend(crate::heard_arrivals(
+            registry,
+            pane.identity,
+            incarnation,
+            heard,
+        ));
+    }
+    for (seat, notification) in notifications {
+        if crate::attention_map::osc_credential(crate::attention_map::OscArrival::Notification(
+            notification.source,
+        )) != Some(crate::attention::Credential::Announced)
+        {
+            continue;
+        }
+        let Some(pane) = tab.sessions.get(seat) else {
+            continue;
+        };
+        let crate::PaneChild::Committed(incarnation) = &pane.child else {
+            continue;
+        };
+        registry.osc_row(
+            pane.identity,
+            *incarnation,
+            notification.command.map(|command| command.mark.0),
+        );
+    }
+    recorded
+}
+
 /// **A successor takes a pane's place, and the shell it replaces goes through the door every
 /// ended pane's shell goes through** (`bt_pty::retire_session`; 0.4.11 plan row 19): *Restart
 /// shell*'s replacement, and the shell an ended agent's pane is handed back
@@ -2796,14 +2921,34 @@ fn drain_tab_pty(
 /// shell dropped without its door kills its child without a reap and leaves its pseudoconsole and
 /// recording to the end of the process, saying so in `diagnostics.log` at every hand-back. A
 /// replaced leaf with no shell — one still in birth — has nothing to retire.
+///
+/// **The registry already knows** when the successor has a child: its commit superseded the
+/// replaced child (the note's §2.3, step 4 of a commit's order is this retirement). A successor
+/// with no child — a restart on a machine where the profile's program is gone, which is a banner —
+/// supersedes nothing, so the replaced child's end is reported here, where it is retired: its
+/// credentials are refused from now on, and its end asks nothing of a pane that is no longer
+/// there.
 pub(in crate::runtime) fn take_the_seat(
     sessions: &mut std::collections::BTreeMap<SeatId, crate::TerminalPane>,
+    registry: &mut crate::SessionRegistry,
     seat: SeatId,
     successor: crate::TerminalPane,
 ) {
-    if let Some(mut replaced) = sessions.insert(seat, successor)
-        && let Some(pty) = replaced.session.life.retire()
-    {
+    let childless = matches!(successor.child, crate::PaneChild::None);
+    let Some(mut replaced) = sessions.insert(seat, successor) else {
+        return;
+    };
+    if childless && let crate::PaneChild::Committed(incarnation) = replaced.child {
+        // Retired, not ended by itself or by the system: what its end would ask of the pane is
+        // discarded with the pane, and its runs and connections end with it.
+        registry.child_exited(
+            replaced.identity,
+            incarnation,
+            bt_workbench::session::ExitCause::Own,
+        );
+        let _ = registry.take_effect(replaced.identity, incarnation);
+    }
+    if let Some(pty) = replaced.session.life.retire() {
         bt_pty::retire_session(pty);
     }
 }

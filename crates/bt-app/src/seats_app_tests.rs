@@ -1803,6 +1803,7 @@ fn a_restored_split_tree_reaches_zero_pty_resize_requests_after_a_matching_dpi_s
                     card_skip: 0,
                     last_command: String::new(),
                     agent: None,
+                    session: None,
                 }),
             )),
             Box::new(bt_persist::LayoutNodeV1::Leaf(
@@ -4178,8 +4179,16 @@ fn a_pane_carries_its_profile_by_id_so_a_table_move_cannot_move_it() {
 
     // And the save writes each pane's own id rather than resolving a
     // position against the table as it stands at save time.
-    assert_eq!(tab.term_leaf(left, false).profile_id, left_id);
-    assert_eq!(tab.term_leaf(right, false).profile_id, right_id);
+    assert_eq!(
+        tab.term_leaf(&crate::test_support::fixture_registry(), left, false)
+            .profile_id,
+        left_id
+    );
+    assert_eq!(
+        tab.term_leaf(&crate::test_support::fixture_registry(), right, false)
+            .profile_id,
+        right_id
+    );
 
     // **A row that is really gone**, which is the case a position could not
     // even express. The pane goes on running the shell it started, the save
@@ -4193,14 +4202,17 @@ fn a_pane_carries_its_profile_by_id_so_a_table_move_cannot_move_it() {
         .launch
         .profile = "a-row-nobody-has".to_owned();
     assert!(!profiles::has_id("a-row-nobody-has"));
-    assert_eq!(tab.term_leaf(left, false).profile_id, "a-row-nobody-has");
+    assert_eq!(
+        tab.term_leaf(&crate::test_support::fixture_registry(), left, false)
+            .profile_id,
+        "a-row-nobody-has"
+    );
 
     let saved = TabV1 {
-        root: tab
-            .seats
-            .to_persisted(&|seat| tab.term_leaf(seat, false), &|seat| {
-                tab.files_state(seat)
-            }),
+        root: tab.seats.to_persisted(
+            &|seat| tab.term_leaf(&crate::test_support::fixture_registry(), seat, false),
+            &|seat| tab.files_state(seat),
+        ),
         pinned: false,
         focused_leaf: "leaf-0".to_owned(),
         preview: None,

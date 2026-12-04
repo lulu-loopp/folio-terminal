@@ -8,7 +8,9 @@
 
 use std::num::NonZeroU32;
 
-use bt_term::{DualPlaneSession, NotificationSource, ProgressState, TerminalNotification};
+use bt_term::{
+    DualPlaneSession, NotificationSource, ProgressState, RunningCommand, TerminalNotification,
+};
 
 fn nz(value: u32) -> NonZeroU32 {
     NonZeroU32::new(value).unwrap()
@@ -29,6 +31,45 @@ fn notified(reports: &[&[u8]]) -> Vec<TerminalNotification> {
     session.take_notifications()
 }
 
+/// RED (C1; the session-identity note's §2.6, case 19's terminal half) — **a notification names
+/// the command that was running when it was parsed**, not the one running when it is taken: a
+/// row, its command's end and the next command's start in one read leave the row naming the
+/// first command; a row at the prompt names none.
+///
+/// MUTATION: the session taking `command` off the ledger at `take_notifications` instead of at
+/// the directive — the first notification names the second command, and the assertion goes red.
+#[test]
+fn a_notification_names_the_command_it_was_parsed_in() {
+    let mut session = session();
+    session
+        .feed(
+            b"\x1b]133;A\x07$ \x1b]133;B\x07agent\r\n\x1b]133;C;folio=1\x07\
+              \x1b]9;turn ended\x07\x1b]133;D;0\x07\x1b]133;A\x07$ \x1b]133;B\x07next\r\n\
+              \x1b]133;C;folio=2\x07",
+        )
+        .unwrap();
+    let first = session.command_marks()[0].id;
+    let taken = session.take_notifications();
+    assert_eq!(taken.len(), 1);
+    assert_eq!(
+        taken[0].command,
+        Some(RunningCommand {
+            mark: first,
+            shell_number: Some(1),
+        }),
+        "the row belongs to the command that printed it"
+    );
+    session
+        .feed(b"\x1b]133;D;0\x07\x1b]133;A\x07$ \x1b]9;at the prompt\x07")
+        .unwrap();
+    let taken = session.take_notifications();
+    assert_eq!(taken.len(), 1);
+    assert_eq!(
+        taken[0].command, None,
+        "a row at the prompt names no command"
+    );
+}
+
 fn one(report: &[u8]) -> Option<TerminalNotification> {
     let mut all = notified(&[report]);
     assert!(all.len() <= 1, "expected at most one notification: {all:?}");
@@ -41,6 +82,7 @@ fn osc9(body: &str) -> Option<TerminalNotification> {
         title: None,
         body: body.to_owned(),
         source: NotificationSource::Osc9,
+        command: None,
     })
 }
 
@@ -56,6 +98,7 @@ fn osc777(title: Option<&str>, body: &str) -> Option<TerminalNotification> {
         title: title.map(str::to_owned),
         body: body.to_owned(),
         source: NotificationSource::Osc777,
+        command: None,
     })
 }
 
@@ -178,6 +221,7 @@ fn osc_7_and_osc_777_do_not_take_each_others_bytes() {
             title: Some("t".to_owned()),
             body: "b".to_owned(),
             source: NotificationSource::Osc777,
+            command: None,
         }]
     );
     assert_eq!(

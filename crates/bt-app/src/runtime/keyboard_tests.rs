@@ -1460,6 +1460,7 @@ fn a_shell_that_records(text: &str) -> crate::TerminalPane {
         typed: std::cell::RefCell::default(),
         waiting: crate::BirthWait::Programs {
             _waits: crate::programs_lane::pane_waits(),
+            purpose: bt_workbench::session::ChildPurpose::Spawn,
         },
     });
     leaf

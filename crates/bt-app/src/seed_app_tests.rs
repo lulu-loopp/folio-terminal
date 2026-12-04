@@ -28,7 +28,10 @@ use crate::test_support::{
 fn a_tab_is_seeded_by_the_pane_it_would_be_reopened_as() {
     let split = tab_with_a_files_column(1, "D:\\work\\folio");
     assert!(
-        matches!(split.seed(), Some(seed::Seed::Term { .. })),
+        matches!(
+            split.seed(&crate::test_support::fixture_registry()),
+            Some(seed::Seed::Term { .. })
+        ),
         "a tab holding a shell beside a column is still reopened as the shell"
     );
 
@@ -45,7 +48,7 @@ fn a_tab_is_seeded_by_the_pane_it_would_be_reopened_as() {
     )
     .expect("a files column may become a tab of its own");
     assert_eq!(
-        folder.seed(),
+        folder.seed(&crate::test_support::fixture_registry()),
         Some(seed::Seed::Files {
             root: "D:\\work\\folio".to_owned()
         }),
@@ -67,7 +70,7 @@ fn a_tab_is_seeded_by_the_pane_it_would_be_reopened_as() {
     )
     .expect("a preview may become a tab of its own");
     assert_eq!(
-        file.seed(),
+        file.seed(&crate::test_support::fixture_registry()),
         Some(seed::Seed::Preview {
             path: "D:\\work\\notes.md".to_owned(),
             source: bt_persist::PreviewSourceV1::File,

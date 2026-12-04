@@ -3700,7 +3700,7 @@ fn a_forwarded_gesture_is_delivered_to_the_shell_it_was_handed_to() {
     let owner = PasteTarget {
         tab: TabId(7),
         seat: SeatId(2),
-        incarnation: 41,
+        child: crate::test_support::child_key(1, 41),
     };
     let mut route = None;
     route_forwarded_mouse_button(
@@ -3721,7 +3721,7 @@ fn a_forwarded_gesture_is_delivered_to_the_shell_it_was_handed_to() {
         "the press records the shell it was handed to"
     );
     assert!(
-        paste_target_is_live(TabId(7), Some(41), owner),
+        paste_target_is_live(TabId(7), Some(crate::test_support::child_key(1, 41)), owner),
         "while it stands, it is owed"
     );
     assert!(
@@ -3729,7 +3729,7 @@ fn a_forwarded_gesture_is_delivered_to_the_shell_it_was_handed_to() {
         "a closed pane is owed nothing"
     );
     assert!(
-        !paste_target_is_live(TabId(7), Some(42), owner),
+        !paste_target_is_live(TabId(7), Some(crate::test_support::child_key(1, 42)), owner),
         "nor a shell restarted in the same seat"
     );
     // A tab no longer on top is not a live address — but since T-POINTER-CAPTURE cut 5 (R-9,
@@ -3739,7 +3739,7 @@ fn a_forwarded_gesture_is_delivered_to_the_shell_it_was_handed_to() {
     // a_forwarded_press_is_told_its_button_came_up_from_its_last_report`). What was "dropped,
     // nothing sent" for a switched tab is now "released from the last report".
     assert!(
-        !paste_target_is_live(TabId(8), Some(41), owner),
+        !paste_target_is_live(TabId(8), Some(crate::test_support::child_key(1, 41)), owner),
         "nor a pane whose tab is no longer on top"
     );
 

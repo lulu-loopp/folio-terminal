@@ -1,5 +1,7 @@
 //! **The attention domain: the ledger that decides whether a pane is asking, and nothing that
-//! draws, carries or delivers that answer** (`docs/ARCHITECTURE.md` §12.1, D-57).
+//! draws, carries or delivers that answer** (`docs/ARCHITECTURE.md` §12.1, D-57) — **and the
+//! session registry beside it** ([`session`]: which session a pane is, which child of it is
+//! running, and the credentials each child was given; C1, `docs/plans/design/session-identity-2026-12-03.md`).
 //!
 //! This is where a caller stops (`docs/ARCHITECTURE.md` §1). Everything here is a pure function of
 //! what is handed in; nothing reads a window, a clock, a file or the environment.
@@ -35,3 +37,4 @@
 #![deny(clippy::print_stdout)]
 
 pub mod attention;
+pub mod session;

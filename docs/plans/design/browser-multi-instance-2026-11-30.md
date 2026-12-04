@@ -2,9 +2,10 @@
 
 Design note, 2026-11-30. Docs only; no product code changes with it. It writes
 the plan's row **B1b** and its contract **C4** (`docs/plans/roadmap-0.5-2026-09-27.md`,
-revision (h)), and the browser half of **C5**'s door. A Codex review is owed
-before B1b is built, because C4 changes an owner (CONVENTIONS rule 11): the one
-web environment per process becomes one per open profile.
+revision (h)), and the browser half of **C5**'s door. C4 changes an owner
+(CONVENTIONS rule 11): the one web environment per process becomes one per open
+profile, so Codex reviewed it before B1b is built — on 2026-12-03, verdict
+*rework*; revision (l) below folds that review.
 
 **Revised 2026-11-30 after the owner's rulings on Q33–Q35** (plan revision (i),
 after Codex's review): a raw debugging endpoint opens only for a Blank profile
@@ -22,6 +23,40 @@ key), §3 (where the port is read, the stale file, arguments from outside, a
 close that ends the whole browser, what Playwright gets), §4 (the macOS store),
 §7, §8, §9, §10 (the spikes done, and two new ones, S-7 and S-8) and §11 (two
 open decisions).
+
+**Revised 2026-12-03 after Codex's review of C4** (plan revision (l), *the
+contracts after Codex's reviews*; the review is
+`trace/tickets-05/reviews/CODEX-REVIEW-C4-2026-12-03.md`, the coordinator's
+records, verdict *rework*, twelve findings). Every finding is adopted; the
+three that are product choices are written as open questions of the owner's
+packet for 0.5.0 (`trace/tickets-05/00-OWNER-PACKET-0.5.0.md`, the
+coordinator's records), each with the answer the tickets assume until he
+rules. What changes: the cap is a count with admission refusal, not a memory
+bound, its N open as the packet's Q5 (§2); one creation request per key is
+stated exactly, and C4's platform slice may precede A4 (§3); **one owner per
+environment** holds its exit subscription, its shutdown and its cleanup (§3);
+the delayed kill goes through **a process handle kept from the start**, never
+a bare process id (§3); **Folio's own crash** is recovered at the next start
+(§3); the endpoint is published only for the current environment (§3); the
+**complete list of overrides from outside** — four environment variables, two
+script-debugger variables and the registry's policy values — with what Folio
+removes, what it checks and what it refuses, the policy decision open as Q4
+(§3, §7); narrower safety wording throughout, the CDP road's open as Q3 (§3,
+§5, §6, §7); the loopback HTTP and WebSocket path (§8); the record (§9); the
+tests (§10); the questions (§11).
+
+**Revised 2026-12-04 with spike S-8 and the rule for downloads** (plan
+revision (m), *downloads under a CDP client*). Spike S-8 ran on 2026-12-03
+(`trace/tickets-05/spikes/SPIKE-S8-DOWNLOADS-2026-12-03.md`, the
+coordinator's records) and answered no: the profile's download folder does not
+hold against a client's `Browser.setDownloadBehavior`, and nothing on the host
+side does. What does hold is Folio's own CDP connection, which is told of every
+download and can cancel it. On those facts the coordinator ruled on 2026-12-03
+(rule A): **an agent's Blank pane allows no downloads at all in 0.5.0**; every
+other pane keeps today's handler; the per-pane download folder becomes a later
+rule B, open. What changes: the downloads under a CDP client and the rule (§3),
+the focus (§3), whether a page can read `/json/list` (§7, answered), the
+held CDP session (§8, §9), the spike and the tests (§10), the questions (§11).
 
 ## 1. What is asked, and what exists today
 
@@ -109,9 +144,22 @@ and disk space". A blank environment on `about:blank` is six processes, about
 **145 MB private and 290 MB working set**; one an agent had driven with
 Playwright stood at 426 MB working set. Its first controller takes
 **0.15–0.4 s**, and about 0.8 s on the first launch after the machine was idle.
-A cap bounds the count: at most N blank environments live at once, N set at
-B1b's ticket from these figures, and an agent that asks for one more is
-refused with the reason rather than having another agent's pane closed for it.
+**A cap on the count, with refusal at admission** (revision (l), the review's
+finding 11). At most N Blank environments exist at once, counted across every
+window and every agent: an environment being created and one closing whose
+browser has not yet exited both count, so concurrent opens and slow closes
+cannot pass N. A place is freed only once a failed creation has left no
+browser or the browser's exit is established. An agent that asks for one more
+is refused at once, with the count, the limit and the remedy (close one of its
+own panes); no other agent's pane is closed for it, and nothing idle is
+evicted. **The cap bounds a count, not memory**: S-1 measured idle cost and one
+driven browser, not a maximum, and the targets an agent opens inside one
+environment grow it. **N is open: the owner's packet Q5.** The default the
+tickets assume is **N = 4**, measured before release with four Blank
+environments each driven by its own Playwright at once (idle, about 1.2 GB of
+working set summed); the evidence alone supports N = 2, the one concurrent case
+S-1 exercised (about 290 MB private, 580 MB working set summed), which is the
+value if that measurement fails.
 The spare stays with Folio's own environment, where it answers the 2.3 s first
 page of a run from cold (`web_spare.rs:4`); an agent's pane opens without one,
 since its own environment's first controller costs 0.15–0.4 s.
@@ -120,10 +168,70 @@ since its own environment's first controller costs 0.15–0.4 s.
 
 **The slot becomes a map.** The thread-local slot of `webview.rs:823` becomes a
 map from profile id to an `EnvironmentSlot` (`crates/bt-platform/src/web_environment.rs:95`),
-the same lifecycle type, one per key, so each environment keeps "one creation
-call in flight at most" (`webview.rs:819`–`822`). `request_environment` takes
-the profile id with the folder. `forget_web_environment` forgets one key on a
-crash of that environment and all keys on a runtime update.
+the same lifecycle type, one per key, on the one owner thread.
+`request_environment` takes the profile id with the folder.
+
+**One creation request per key, stated exactly** (revision (l), finding 1).
+What the slot guarantees is **one current, adoptable request per key**: the
+spare, the warm-up and a second pane on one named profile all join it
+(`ask()` joins a request already made, `warm()` does nothing once one is made
+or ready, `web_environment.rs:160`). It does **not** guarantee that no two
+native creation calls overlap: `forget()` empties a requested slot without
+cancelling its call, and a retry then starts another while the first is still
+outstanding (`web_environment.rs:235`, the test at `:1008`). The contract:
+
+- a late completion is matched by **the entry's lifetime as well as its
+  ticket**: removing a key and inserting it again starts a new lifetime, and a
+  callback from an earlier lifetime is dropped (a fresh entry resets
+  `next_ticket` and `epoch`, `web_environment.rs:123`–`128`, so the ticket
+  alone could match);
+- a new creation for a key whose earlier call is still outstanding is
+  **refused** until that call completes, with its reason, rather than run beside
+  it: the native call cannot be cancelled, and a timeout is not a cancellation;
+- the tests take ordinary joins, a forget and retry, an erase and reinsert,
+  and a late completion each separately (§10).
+
+`forget_web_environment` forgets one key on a crash of that environment and
+all keys on a runtime update — each **once per environment lifetime**, through
+the environment's owner below, however many panes report it.
+
+**C4's platform slice may precede A4** (finding 9, answering the plan's A4
+edge). `ControllerSlots` stores a controller generation it is given and checks
+it; it does not mint one (`web_environment.rs:277`, `:332`–`360`). `WebMachine`
+mints them (`crates/bt-app/src/webhost.rs:318`, `:402`, `:445`) and
+`request_controller()` receives the value (`webview.rs:1863`–`1881`); the
+environment's request tickets and epochs are separate facts
+(`web_environment.rs:95`–`111`). So keying environment lookup, adoption,
+invalidation and the spare's epoch check by profile moves, re-keys and
+duplicates no controller generation. Conditions: `ControllerSlots` stays per
+host, not per shared profile; no environment epoch is ever read as a controller
+generation; if the work starts minting session or controller generations,
+moving their authority or deriving them from a profile entry, it waits for
+A4's contract. This repays nothing of D-54 and relaxes none of Q37's
+prerequisites for pane operations an agent can call.
+
+**One owner per environment** (finding 2). Each environment has one record,
+apart from every pane on it, and that record — not a pane, not a `WebHost` —
+holds:
+
+- the environment's COM reference and its `BrowserProcessExited`
+  subscription, installed once when the environment is created (today the
+  handlers are installed per host and a host's `close()` removes them with its
+  cached environment, `webview.rs:2968`–`2998`, `:3535`);
+- the browser's identity: its process handle (below), its process id and
+  creation time;
+- its state: *creating*, *live*, *closing*, *exited*, *cleaned*;
+- the cleanup it owes: for a Blank profile, the folder's deletion.
+
+Closing one of two panes on a named profile leaves the other running; the
+environment's own close starts only when its last pane has gone. A crash
+(`ProcessFailed`) invalidates the environment once, whichever pane reports it
+first; the others' reports find it already invalidated, so no pane runs a
+second `forget_web_environment` and restart (today each affected seat can,
+`webhost.rs:3549`–`3556`). A runtime update is coalesced the same way:
+the environments it affects are quiesced, then replaced. An exit notification
+from an earlier environment never invalidates the one that replaced it: each
+notification carries the lifetime it was subscribed under.
 
 **The options are fixed per folder.** Because two environments over one folder
 must have equal options (`webview.rs:816`), an environment's options are decided
@@ -150,10 +258,23 @@ the dead port in it, after a clean exit and after a crash (S-1). So:
 - Folio reads the port from `<folder>\EBWebView\DevToolsActivePort` after the
   pane's controller exists, never before.
 - **A stale file is no endpoint.** Before the port is told to the agent, Folio
-  checks that it answers: `/json/version`, through the house's own HTTP stack,
+  checks that it answers: `/json/version`, through the loopback path of §8,
   must reply with the browser path the file's second line names. The endpoint
   record is dropped on `BrowserProcessExited`, and the start's sweep never
   counts a file it finds as a live port.
+- **Published only for the current environment** (revision (l), finding 5).
+  The file-and-answer match shows that two observations agree, not that they
+  belong to the current environment: an earlier browser still running, or a
+  check that completes late, would pass it. So the read and the check are
+  made for one profile entry, one environment lifetime and the browser
+  identity that record holds, and when the result comes back Folio checks
+  again that the entry, the lifetime and the identity are still current, that
+  the pane's controller is live, and that the pane is not closing; otherwise
+  the result is dropped. The file's parse and the check's retries are bounded;
+  a malformed port, path or answer is no endpoint. A start never makes an
+  endpoint record from a file it finds, even one whose port answers. "Live"
+  names what was observed when it was checked; it does not promise that the
+  browser cannot exit a moment later.
 
 **The address** (spike S-1). The port listens on `127.0.0.1` only: no `[::1]`
 and no `0.0.0.0` listener. Folio never passes `--remote-allow-origins`, and
@@ -161,32 +282,83 @@ without it the browser refuses with 403 every WebSocket that carries an
 `Origin` header — web origins, loopback origins, `null`, `file://` and an
 extension's origin alike. A `Host` header that is not an IP address or
 `localhost` gets 500, the DNS-rebinding guard. A connection with no `Origin` is
-let in, which is how Playwright connects. This is the reason a page in a
-browser, or any other browser-based client, cannot reach the endpoint. It is
-**not authentication**: any local program that sends no `Origin` connects
-(§7). One thing was not checked: a plain `GET /json/list` that carries an
-`Origin` still answers 200, and whether a page could read that answer (its
-CORS headers) is an open item for the ticket.
+let in, which is how Playwright connects. What this establishes is exactly
+the measured behaviour: **a WebSocket that carries an `Origin` is refused**, so
+a page in a browser cannot open the protocol's connection. It is **not
+authentication**: any local program that sends no `Origin` connects (§7). And
+it is narrower than "a web page cannot reach the endpoint": a plain
+`GET /json/list` that carries an `Origin` still answers 200. A page cannot
+read that answer: the endpoint sends no `Access-Control-Allow-Origin`, so a
+page's `fetch` of `/json/list` or `/json/version` fails and a `no-cors` one is
+opaque (spike S-8, 2026-12-03).
 
-**Arguments from outside Folio** (spike S-1, from Microsoft's reference for
-`CreateCoreWebView2EnvironmentWithOptions`, read 2026-11-30). The environment
-variable `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` and the machine policy
-`Software\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments` are
-**appended** to the arguments Folio passes; DESIGN §7.10 already measured the
-variable reaching the browser's command line in this product. Either could add
-`--remote-debugging-port` or `--remote-allow-origins=*` to an environment Folio
-means to have no endpoint. So:
+**Overrides from outside Folio** (spike S-1; the complete list, revision (l),
+findings 6 and 8). Microsoft's *Globals* reference for the WebView2 Win32 API
+(<https://learn.microsoft.com/en-us/microsoft-edge/webview2/reference/win32/webview2-idl>,
+documenting SDK 1.0.4314.35, read 2026-12-03) says that the options of
+`CreateCoreWebView2EnvironmentWithOptions` "may be overridden by values either
+specified in environment variables or in the registry", the environment
+variables first: "If none of those environment variables exist, then the
+registry is examined next." Its list:
 
-- **Folio's own environments are created with that variable removed** from the
-  process environment Folio hands to WebView2, before Folio's first environment
-  call. The runtime reads the variable from Folio's process, so the agents'
-  Blank environments are created without it too, and get exactly the one
-  argument above. DESIGN §7.10 used the variable to try browser switches in a
-  test; that use ends with B1b.
-- **The registry policy cannot be cleared by Folio.** It is the
-  administrator's, set for every WebView2 program on the machine.
-  Recommended: document it (a machine policy that adds browser arguments
-  applies to Folio's panes too) and change nothing else (open decision, §11).
+| override | environment variable | registry value | what it does to the call |
+|---|---|---|---|
+| additional browser arguments | `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` | `AdditionalBrowserArguments` | **appended** to Folio's arguments |
+| user data folder | `WEBVIEW2_USER_DATA_FOLDER` | `UserDataFolder` | **replaces** the folder Folio passes |
+| browser executable folder | `WEBVIEW2_BROWSER_EXECUTABLE_FOLDER` | `BrowserExecutableFolder` | **replaces** the runtime Folio would use |
+| release channels | `WEBVIEW2_RELEASE_CHANNELS` | `ReleaseChannels` | which channels of the runtime are searched |
+| channel search order | `WEBVIEW2_CHANNEL_SEARCH_KIND` | `ChannelSearchKind` | reverses the search order |
+| a script debugger | `WEBVIEW2_WAIT_FOR_SCRIPT_DEBUGGER`, `WEBVIEW2_PIPE_FOR_SCRIPT_DEBUGGER` | none | pauses each WebView for a debugger; opens a named pipe to one |
+
+The registry values live under `Software\Policies\Microsoft\Edge\WebView2\<name>`,
+read first under `HKLM` and then `HKCU`, each a value named for the program:
+first its Application User Model ID, then its executable's name, then `*`,
+which applies to every WebView2 program and "cannot be used for the
+`userDataFolder` option" (the same page). So a policy may be machine-wide or
+the current user's own, and may name Folio alone — not necessarily the
+administrator's. The page also warns that the debugger pipe together with
+additional arguments may expose a program's WebViews "to 3rd party apps such as
+debuggers". (The coordinator's brief named a channel-preference variable; the
+page's names are the two in the table, and no other.) DESIGN §7.10 already
+measured the arguments' variable reaching the browser's command line in this
+product. An argument could add `--remote-debugging-port` or
+`--remote-allow-origins=*` to an environment Folio means to have no endpoint;
+a folder override defeats "each profile its own folder", and a Blank pane's
+folder deletion would then delete the folder the override names. So:
+
+- **The six environment variables are removed once, at process entry**, before
+  anything can create an environment: the spare, the warm-up, a preview, a
+  page and the test hosts that call the platform directly
+  (`webview.rs:4499`). Every creation route requires that state, so a route
+  reached before it is an error, not a silent success. No temporary removal
+  and restoration around one call. The runtime reads them from Folio's
+  process, so the agents' Blank environments are created without them too and
+  get exactly the one argument above. DESIGN §7.10 used the arguments'
+  variable to try browser switches in a test; that use ends with B1b. This is
+  an entry-time change of Folio's own environment, consistent with
+  `docs/plans/ENV-DOORS.tsv`, which governs reads: it adds no reader, no
+  enumeration, no ledger row and no grammar exception
+  (`docs/ARCHITECTURE-GUARDS.md`, *Environment doors*).
+- **The registry's values are not Folio's to change**: Folio does not modify
+  policy someone else owns. Before an environment is created, Folio reads the
+  five values the page lists, under both roots and the three value names, and
+  after creation it compares the environment's effective user data folder with
+  the one it passed. **What it does with what it finds is open: the owner's
+  packet Q4.** The default the tickets assume (the packet's recommendation):
+  - **additional arguments** present: an agent's Blank environment is not
+    created, and `browser_open` is refused with the reason; Folio's own
+    panes and the person's open as before, and Settings ▸ Agents says that a
+    policy on this machine adds browser arguments;
+  - **a user data folder override**, or an effective folder that is not the
+    one Folio passed: no Blank and no named profile opens (each depends on a
+    folder of its own), with the reason; Folio deletes no folder it has not
+    verified as its own;
+  - **a runtime or channel override**: reported in Settings, not refused; the
+    minimum runtime the ticket names (below) is checked against the runtime
+    actually started, by its version string.
+  If the owner refuses (document only, no check), every sentence of this note
+  that says Folio's own environments have no endpoint, or that each profile has
+  a folder of its own, gains "unless a policy on this machine says otherwise".
 
 **Which environments have one** (Q34, ruled 2026-11-30, as Codex's review
 changed it). **Only the environment of a Blank profile whose pane an agent
@@ -219,24 +391,77 @@ Windows an agent opened through the endpoint — Playwright's `newPage` or
 `newContext`, an unhandled popup, the downloads bubble — keep the browser and
 its port alive after Folio's last controller is closed: in one run for over two
 minutes, the agent's page still listed, until a CDP `Browser.close` ended it
-(spike S-1, 2026-12-01). So when an agent's Blank pane closes, Folio:
+(spike S-1, 2026-12-01).
 
-1. sends `Browser.close` over the endpoint it opened (Folio knows the port);
-2. if the browser process has not exited within a bound set at the ticket (a
-   clean exit took 170–220 ms in S-1), ends it by its process id
-   (`BrowserProcessId`);
-3. keeps the environment referenced until `BrowserProcessExited` fires — when
+**The browser's identity is a process handle, kept from the start**
+(revision (l), finding 3). A process id alone is no authority to end a
+process later: once the browser has exited, the number can name another
+program. So when the environment's browser starts, its owner opens a handle to
+the process `BrowserProcessId` names, with the rights to wait on it and end it,
+and checks it before keeping it: the process is alive, its executable is the
+runtime's browser, and its creation time is recorded. That handle is kept until
+the environment is cleaned. The kill goes **only through that handle**, never
+through a later lookup of the saved number; if the identity could not be
+established, there is no kill, and the close waits for the exit or reports the
+browser as left running. A process identity carried across a restart (below)
+is checked again before anything acts on it.
+
+**The close, step by step.** When an agent's Blank pane closes, its
+environment's owner:
+
+1. **withdraws the endpoint** at once: no tool reply names it from this point,
+   though the owner keeps the port and path privately until cleanup;
+2. sends `Browser.close` over the endpoint (§8's WebSocket path), its
+   connection and send counted inside the bound;
+3. if the browser has not exited within a bound set at the ticket (a clean exit
+   took 170–220 ms in S-1), ends it through the kept handle with
+   `TerminateProcess` — which only **starts** the termination
+   (<https://learn.microsoft.com/windows/win32/api/processthreadsapi/nf-processthreadsapi-terminateprocess>):
+   neither its return nor the handle becoming signalled stands in for the next
+   step;
+4. keeps the environment referenced until `BrowserProcessExited` fires — when
    the spike's host released it earlier, the event never arrived, as
    Microsoft's sample warns ("Release the environment only after the handler
    is invoked") — then drops the endpoint record and deletes the folder, which
-   the user data folder page allows only after the session ends.
+   the user data folder page allows only after the session ends; a deletion
+   that fails is retried, bounded, and then left to the next start's cleanup.
+
+Each step is idempotent and records that it ran, so a close that fails or is
+repeated at any step — before the CDP message, during it, before or after the
+kill, after the exit, during the deletion — resumes from where it stopped.
+`ProcessFailed` and `BrowserProcessExited` are not interchangeable: only the
+exit authorises the folder's deletion.
 
 An environment with no endpoint (Folio's own, a named profile's) closes as
-before: its last controller closed, `BrowserProcessExited` awaited (already
-handled, `webview.rs:205`). A crash raises `ProcessFailed` and then
-`BrowserProcessExited` about 70 ms later; the port stops answering and the
-folder can be deleted at once (S-1). A start sweeps blank folders a crash left
-behind, and a `DevToolsActivePort` found in one is no endpoint.
+before: its last controller closed, `BrowserProcessExited` awaited
+(`webview.rs:205`), now through the environment's owner rather than a host. A
+crash raises `ProcessFailed` and then `BrowserProcessExited` about 70 ms
+later; the port stops answering and the folder can be deleted once the exit
+has fired (S-1).
+
+**After Folio's own crash** (finding 4). S-1 measured the browser's close and
+crash, not Folio being killed at each step of a close, so nothing here claims
+that a Blank browser ends the moment Folio dies: an in-process timer cannot
+promise that, and an operating-system mechanism that would (a job the runtime's
+browser stays inside) is not established for WebView2 — a test at the ticket,
+not a promise. What C4 promises is **cleanup at the next start**:
+
+- before an agent's Blank environment is created, its owner writes a small
+  **cleanup record** in Folio's data folder: the profile id, the folder, and,
+  once the browser has started, its process id and creation time; the record
+  is removed only when the folder is gone;
+- at the next start, for each record whose Folio instance is no longer
+  running: a browser still running is ended only if a handle opened then shows
+  the same process id, the same creation time and the runtime's browser
+  executable; then the folder is deleted, retried and reported if it cannot
+  be; the record goes last;
+- a folder of a Blank pane is deleted **only through its record**: the sweep
+  never deletes a folder no record names, never one another running Folio
+  instance owns, and never a named profile's;
+- a `DevToolsActivePort` found during this is never an endpoint.
+
+So "the endpoint does not outlive its pane" holds while Folio runs; after a
+Folio crash it is **ended at the next start**, and the plan's wording says so.
 
 **What Playwright gets** (spike S-2, 2026-12-01, Playwright 1.65.1). The
 documented route (Playwright's WebView2 page, read 2026-11-30) is
@@ -266,41 +491,138 @@ What the pane's host does not see (S-2):
   `DownloadStarting`, so Folio's cancel never runs: the file is saved into
   Playwright's own artifacts folder, and the runtime shows its downloads bubble
   as a window of its own. Connected with `noDefaults: true`, Folio's cancel
-  holds; that option is the agent's choice, not Folio's.
+  holds; that option is the agent's choice, not Folio's. Spike S-8 measured
+  why, and what Folio does about it (*Downloads under a CDP client*, below).
 - `browser.close()` on a CDP connection only disconnects: the pane's page, the
   endpoint and the pages `newPage` opened stay up.
 
 **The CDP road is the agent's own disposable browser** (recommended in
-revision (j); open decision, §11). Folio states its guarantees for what it
-hosts, and names the rest as the agent's:
+revision (j), with revision (l)'s narrower guarantees, finding 7; **open: the
+owner's packet Q3**, and the tickets assume this recommendation). Folio states
+its guarantees for what it hosts, and names the rest as the agent's:
 
-- **Folio's navigation gate, focus rule and window ownership apply to the
-  pane's own view.** Windows the agent opens itself through the endpoint are
-  the agent's own. They run on the Blank profile, signed into nothing of the
-  person's (a `newContext` is emptier still), so what they expose is the
-  agent's own session, not the person's.
-- **Folio ends them all with the browser** when the pane closes (the lifetime
-  above).
-- **Downloads go to a per-pane folder that is deleted with the pane.** A
-  download Folio sees is still cancelled, as every download is today. For the
-  ones it does not see, WebView2's control over where a download lands is the
-  profile's `DefaultDownloadFolderPath` (`ICoreWebView2Profile`, in the
-  `webview2-com` 0.39.1 the workspace pins); Folio sets it to a folder inside
-  the pane's user data folder. Whether it holds against a client's
-  `Browser.setDownloadBehavior`, which Playwright's default connection sends,
-  and whether the downloads bubble can be kept off the desktop, is spike
-  **S-8** (§10). Until S-8 answers, B1b promises no more than this: what the
-  agent's own client saves is the agent's, as for any program it runs.
+- **Folio gates the pane's own navigations**: the `NavigationStarting` events
+  of the pane's own view, which is what S-2 showed every CDP-started
+  navigation of the pane raising. It does not mediate the protocol's other
+  actions — `setContent`, script, input — nor anything in windows the agent
+  opens itself through the endpoint, which are the agent's own. Folio's focus
+  rule and window ownership likewise reach the pane's view only.
+- **The Blank profile starts with none of the person's sign-ins** (a
+  `newContext` is emptier still). That is how it is created, not a lock: what
+  the agent signs into there afterwards is its own doing, and Folio does not
+  claim it can never hold a credential.
+- **Folio ends them all with the browser** when the pane closes, or at the
+  next start after a Folio crash (the lifetime above).
+- **No downloads in an agent's Blank pane** (rule A, the coordinator's ruling
+  of 2026-12-03, on spike S-8; revision (m)). Whatever the agent's client sets,
+  no download in that browser completes: no file is written anywhere, no
+  downloads bubble opens, and the client sees each download cancelled. How,
+  and why no weaker rule holds, is *Downloads under a CDP client* below. The
+  per-pane download folder is not offered in 0.5.0 (rule B, open).
 - **The wording.** Settings ▸ Agents (V9b) and the `browser_open` reply say
-  what the gate covers: the pane's own page is checked by Folio; windows an
-  agent opens itself through Playwright are the agent's own browser, not
-  checked, and closed with its pane.
+  what the gate covers: the pane's own navigations are checked by Folio;
+  windows an agent opens itself through Playwright are the agent's own
+  browser, not checked, and closed with its pane.
+- **If the owner refuses the recommendation**, raw CDP cannot stay exposed
+  under stronger words. The alternative the evidence note names — Folio
+  holding its own CDP session and closing every target that is not its pane —
+  is untested and reactive: it would not prevent a navigation or a focus
+  change before it acts (a download is the one action such a session was
+  measured to stop first, S-8 below), and it would take from the agent the windows
+  Playwright's own calls open. It would need its own design, review and
+  evidence first; until then no endpoint is offered, and on Windows an agent
+  drives its Blank pane through Folio's browser tools only.
+
+**Downloads under a CDP client** (spike S-8, 2026-12-03, runtime
+158.0.4370.45, Playwright 1.65.1; revision (m)). Three triggers were measured,
+each from a user gesture in the pane: a navigation to an attachment, an
+`<a download>`, and a `fetch` turned into a blob and saved through
+`<a download>`. What was observed:
+
+- **Folio's handler today cancels every download, but is not always raised.**
+  `DownloadStarting` is added on every web view and calls `SetCancel(true)`
+  unconditionally (`webview.rs:2738`); raised, it stops all three triggers at
+  0 bytes. It is **not raised at all** while any CDP client has set a download
+  behaviour other than the default through `Browser.setDownloadBehavior` —
+  which Playwright's default connection does on connect (`allowAndName` into
+  its own artifacts folder). The file is then written where that client says.
+- **The setting is one per browser, and the last caller wins.** It is not per
+  connection and has no lock: a client that connects after Folio set a
+  behaviour replaces Folio's, and Folio's next call replaces the client's;
+  the client can always undo Folio's setting. When the connection that made
+  the current setting closes, the browser returns to the default (the
+  handler), not to an earlier caller's value. `Page.setDownloadBehavior`
+  (deprecated upstream) shares the same slot and offers nothing more.
+- **The host itself cannot set it.** The host's own DevTools call
+  (`CallDevToolsProtocolMethod`) is refused both methods with "Not allowed".
+  The profile's `DefaultDownloadFolderPath` is ignored once a client has set
+  a behaviour, so it does not hold against one.
+- **Folio's own connection is told of every download, and can stop it.** A
+  CDP connection of Folio's to the endpoint, opened with
+  `Browser.setDownloadBehavior { behavior: "default", eventsEnabled: true }`,
+  receives `Browser.downloadWillBegin` for every download in that browser,
+  whoever set the behaviour since and after such a client disconnects; in the
+  default state the event arrives before the host's `DownloadStarting`.
+  `Browser.cancelDownload` sent from that event stopped all three triggers at
+  0 bytes, with no bubble and no change of foreground, while a Playwright
+  client with its default connection held the behaviour — a 64 MiB file
+  included; Playwright reported the download as cancelled. Since the session
+  asks for `default`, it leaves the handler in charge whenever no client has
+  set anything.
+- **The downloads bubble takes the foreground.** A download no one handles
+  opens the runtime's downloads bubble, which becomes the foreground window;
+  closing it from the host 4–11 ms later does not give the focus back, which
+  then lands on the host's own never-activated window. Only `SetHandled(true)`
+  in a raised `DownloadStarting`, or a cancel over CDP before the download
+  starts, keeps the bubble from opening.
+- **Where a file lands when nothing decides.** With no handler and no
+  behaviour set, a download is saved in the account's Downloads folder, or in
+  the profile's `DefaultDownloadFolderPath` when that is set; no save-as
+  prompt opens, only the bubble.
+- **A page in the pane cannot read `/json/list`** or `/json/version`: the
+  endpoint sends no `Access-Control-Allow-Origin`, so a page's `fetch` fails
+  and a `no-cors` one is opaque.
+
+**The rule for 0.5.0** (rule A; the coordinator's ruling of 2026-12-03). The
+tickets named are the 0.5.0 ticket plan's
+(`trace/tickets-05/00-PLAN-05-TICKETS.md`, the coordinator's records): 6, the
+web environments; 20, the agent's Blank endpoint; 25, Folio's browser tools.
+
+- **An agent's Blank pane allows no downloads at all.** Its handler cancels,
+  as today. Folio also holds its own CDP connection to that browser, opened
+  with `{ behavior: "default", eventsEnabled: true }` once the endpoint
+  answers and **before the endpoint is told to anyone**, kept until
+  `BrowserProcessExited`, and it sends `Browser.cancelDownload` for every
+  `downloadWillBegin` it is told of. So a client that sets `allow` or
+  `allowAndName` still gets nothing: no file, no bubble, the download
+  cancelled. Folio never sets `allow` or `allowAndName` itself (that switches
+  the handler off and brings the bubble back). It is the same connection that
+  sends `Browser.close` at the pane's close (§8).
+- **If a download completes anyway** — the cancel racing a tiny file over a
+  slow round trip, which the spike could not provoke on loopback — Folio sees
+  `downloadProgress` `completed` with its `filePath`, deletes that file and
+  reports it in the action log.
+- **If Folio's connection is lost** while the browser runs, the rule no longer
+  holds, so the pane is closed as above (the whole browser ended) and the
+  agent is told why. This is the note's choice, for ticket 6's review.
+- **Every other pane keeps today's behaviour**: Folio's own panes, a person's
+  browser pane, and a named profile an agent drives through Folio's own
+  browser tools (ticket 25) have no endpoint and so no client; the handler
+  governs alone and cancels. Ticket 25 may later offer a download through
+  `SetResultFilePath` and `SetHandled(true)`, never by leaving one unhandled.
+- **The per-pane download folder** (ticket 20's) becomes **rule B, a later
+  rule, open (2026-12-03)**: downloads into a folder inside the pane's user
+  data folder, deleted with it. It waits until a filtering proxy in front of
+  the endpoint or an engine change lets Folio keep that folder authoritative;
+  on S-8's facts a client's own setting always wins over it.
 
 **Focus.** The pane does not take the keyboard focus from the person, whatever
 the page or the protocol asks. A focus change inside the page stays inside the
-page; Folio's window focus moves only for a person's press. The agent's own
-windows above are outside this rule; whether they take the foreground when
-they open is checked at the ticket.
+page; Folio's window focus moves only for a person's press. The downloads
+bubble is the one runtime window S-8 saw take the foreground; rule A keeps it
+from opening in an agent's Blank pane, and the handler's cancel keeps it from
+opening elsewhere. The agent's own windows above are outside this rule;
+whether they take the foreground when they open is checked at the ticket.
 
 ## 4. macOS: isolation without a debugging protocol
 
@@ -356,8 +678,10 @@ WKWebView has no protocol Playwright can attach to. What macOS gets:
 
 Both are adapters of one domain API (T1). A call from a pane carries that
 pane's tool credential (T2), which names the caller (C6). The endpoint is handed
-**only** to the agent that asked for the pane, in the reply to its call; it is
-never put in an environment variable, a file or a log line.
+**only** to the agent that asked for the pane, in the reply to its call. Folio
+puts it in no environment variable, writes it into no file of its own and logs
+it in no line; the runtime's own `DevToolsActivePort` (§3) is the one file
+that holds it, and Folio does not copy it anywhere.
 
 | tool (MCP) | CLI | what it does | card (C5) |
 |---|---|---|---|
@@ -387,8 +711,9 @@ The door is C5's (the MCP note, §5). For the browser:
   recorded under the key of Q35 (the agent program, its canonical configuration
   root, the profile's stable id and the operation class), listed in Settings ▸
   Agents ▸ *Authorised*, and ends with Revoke there; a revoke ends the access in
-  flight: the profile's panes that the grant opened for that agent close, and
-  its calls under way are refused.
+  flight: the profile's panes that the grant opened for that agent close, its
+  calls not yet sent are cancelled, and one already sent is reported as
+  cancelled with its effect possibly done (below).
 - **A later opt-in, not 0.5.0.** If a named profile's endpoint is ever offered,
   its card is this design, marked so: *… It will have full control of that
   browser, its sign-ins included, and so will any program on this computer
@@ -409,14 +734,25 @@ The door is C5's (the MCP note, §5). For the browser:
   each `browser_act`: on a site the person has listed as social, on any named
   profile, `browser_act` is refused with *use `browser_propose`*. The same rule
   binds a hosted server's tools (the MCP note §5), and neither the master
-  switch, a grant nor a server's `readOnlyHint` lifts it. A Blank profile is
-  signed into nothing of the person's, so nothing is posted as the person
-  there. That is the owner's rule of 2026-11-03, enforced where Folio performs
-  the action, and said where it cannot be.
-- **Frozen on the card.** A `browser_propose` card shows the action, the
-  element and a picture; what it shows is what runs. If the page has moved on
-  when the answer comes (another address, the element gone or changed), the
-  action is refused and the agent proposes again.
+  switch, a grant nor a server's `readOnlyHint` lifts it. A Blank profile
+  starts with none of the person's sign-ins, which is the premise for leaving
+  it out of this rule — not a promise that it can never hold one (§3). That is
+  the owner's rule of 2026-11-03, enforced where Folio performs the action, and
+  said where it cannot be: in an agent's own windows on a Blank browser (§3)
+  and inside a hosted server's own code (the MCP note §5), Folio cannot tell a
+  post from a scroll.
+- **Frozen on the card.** A `browser_propose` card is rendered from the
+  proposal's execution record (the MCP note §5, revision (l)): the profile, the
+  pane and its page's address and frame, the element, the action and its text,
+  and the picture. What runs is that record. If the page has moved on when the
+  answer comes (another address or frame, the element gone or changed), the
+  action is refused and the agent proposes again. The picture shows the page;
+  it cannot prove what the site does with the action afterwards.
+- **The grant's lifetime and revoke** follow the MCP note §5: Allow on a named
+  profile holds for the pane it opens (open: the owner's packet Q9), and a
+  revoke stops new calls, cancels those not yet sent and closes the panes the
+  grant opened for that agent, wherever they have moved; an action already
+  sent to the page is reported as possibly done (open: Q10).
 
 ## 7. Security notes
 
@@ -438,23 +774,37 @@ The door is C5's (the MCP note, §5). For the browser:
   profile; a card cannot authorise the other local processes. The "full
   control … its sign-ins included" card (§6) is kept as the design of a later
   opt-in, not offered in 0.5.0.
-- **Web pages cannot use it**: no `--remote-allow-origins`, so a WebSocket
-  with any `Origin`, loopback and `null` included, is refused with 403, and a
-  foreign `Host` gets 500 (spike S-1, §3). That keeps browser-based clients
-  out; it is not authentication, and a local program sending no `Origin` is let
-  in.
-- **Arguments from outside cannot open it on Folio's own environments**: Folio
-  removes `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` from the environment it hands
-  to WebView2. A machine policy that adds arguments is the administrator's and
-  is documented, not overridden (§3, §11).
-- **It does not outlive its pane.** Windows an agent opened through it keep
-  the browser and the port alive after the pane's controller closes (S-1), so
-  the pane's close ends the whole browser: `Browser.close`, then the process
-  ended if it has not exited within the bound (§3).
+- **A page's WebSocket is refused**: no `--remote-allow-origins`, so a
+  WebSocket with any `Origin`, loopback and `null` included, is refused with
+  403, and a foreign `Host` gets 500 (spike S-1, §3). That is the measured
+  behaviour and no more: it is not authentication, a local program sending no
+  `Origin` is let in. A page's plain HTTP read of `/json/list` or
+  `/json/version` fails too: the endpoint sends no
+  `Access-Control-Allow-Origin` (spike S-8, 2026-12-03).
+- **Downloads in an agent's Blank pane are refused** (rule A, §3): the
+  handler cancels and Folio's own CDP connection cancels every download it is
+  told of, so a client's `Browser.setDownloadBehavior` writes nothing.
+  Whether a client can stop Folio's connection from receiving events was not
+  tested; CDP gives one session no command over another's attachment (read,
+  not measured). A lost connection closes the pane (§3).
+- **Overrides from outside**: Folio removes the six WebView2 environment
+  variables at its process entry, so an inherited variable cannot open an
+  endpoint on Folio's own environments. A registry policy that adds arguments
+  or moves the folder is not Folio's to change; Folio detects it and (the
+  owner's packet Q4's default) refuses the profiles it would defeat, with the
+  reason (§3). Without that check, the guarantee would read "unless a policy
+  on this machine says otherwise".
+- **It does not outlive its pane while Folio runs.** Windows an agent opened
+  through it keep the browser and the port alive after the pane's controller
+  closes (S-1), so the pane's close ends the whole browser: `Browser.close`,
+  then the process ended through its kept handle if it has not exited within
+  the bound. After a crash of Folio itself, it is ended at the next start
+  (§3).
 - **What the gate covers.** Folio's navigation gate covers the pane's own
-  view. Windows an agent opens itself through the endpoint are not gated
-  (spike S-2); they are the agent's own disposable browser on a profile signed
-  into nothing of the person's, and the wording says so (§3).
+  navigations. It does not mediate every CDP action, and windows an agent
+  opens itself through the endpoint are not gated (spike S-2); they are the
+  agent's own disposable browser on a profile that starts with none of the
+  person's sign-ins, and the wording says so (§3).
 - **Chrome's 2025 change** (`--remote-debugging-port` refused for Chrome's
   default data directory, to stop cookie theft after app-bound encryption;
   Chrome's note of 2025-03-17) concerns Chrome's own default profile. WebView2
@@ -469,13 +819,29 @@ The door is C5's (the MCP note, §5). For the browser:
 
 ## 8. The zero-dependency rule
 
-Nothing is added to `Cargo.lock`. WebView2's calls are the crate already used,
-`DefaultDownloadFolderPath` included; reading `DevToolsActivePort` is a file
-read; the port check is a GET through the house's HTTP stack; `Browser.close`
-is one WebSocket message, through WinHTTP's own WebSocket calls (Windows only,
-where an endpoint exists; whether the `windows` features already on cover them
-is checked at the ticket); ending the browser is `TerminateProcess` on its
-process id. WebKit's data-store and snapshot calls are bindings the macOS
+Nothing is added to `Cargo.lock`. WebView2's calls are the crate already used;
+reading `DevToolsActivePort` is a file read; the port check is a GET, both
+through WinHTTP. **Folio's own CDP connection** to an agent's Blank browser
+(§3, revision (m)) is one WinHTTP WebSocket held from before the endpoint is
+told to anyone until `BrowserProcessExited`: it sends
+`Browser.setDownloadBehavior` once, receives `Browser.downloadWillBegin` and
+`Browser.downloadProgress`, sends `Browser.cancelDownload` for each, and at
+the pane's close sends `Browser.close`; its receive loop runs off the COM
+thread, bounded per message. **The features are already on** (revision (l), finding 10):
+`Win32_Networking_WinHttp`, `Win32_Foundation` and `Win32_System_Threading`
+(`crates/bt-platform/Cargo.toml:1029`, `:1040`, `:1168`), and the `windows`
+0.62.2 bindings in the lock file carry WinHTTP's WebSocket upgrade, send,
+receive and close; no other feature or package is needed. **The path is not
+today's `https_get`**, which uses the automatic proxy, port 443 and TLS
+(`crates/bt-platform/src/http.rs:194`–`240`): a loopback path of its own, to
+the literal `127.0.0.1` and the checked port and path, no proxy, no redirects,
+every step bounded and cancellable, its handles closed on every outcome. The
+connection performs WinHTTP's upgrade
+(<https://learn.microsoft.com/en-us/windows/win32/api/winhttp/nf-winhttp-winhttpwebsocketcompleteupgrade>)
+when it opens, and the close sends the CDP command `Browser.close` over it; closing the WebSocket alone
+does not close the browser. The blocking calls run off the thread that pumps
+COM messages. Ending the browser is `TerminateProcess` through the kept handle
+(§3). WebKit's data-store and snapshot calls are bindings the macOS
 crates already carry, or a small `extern` block where they do not (checked
 when the ticket is written). Playwright, Node and any
 browser Playwright launches are the agent's, never Folio's.
@@ -483,15 +849,22 @@ browser Playwright launches are the agent's, never Folio's.
 ## 9. Where it lives, and its interface
 
 - **`bt-platform`**: the environment map (§3) beside `EnvironmentSlot`; a
-  `WebEnvironment` record per profile holding the folder, the options, the
-  browser's process id, the endpoint's port and browser path if any (from the
-  file, checked live, §3), the download folder of an agent's Blank pane, and
-  the browser process's exit; the macOS data store per profile, by its UUID;
-  the page tools' platform calls.
+  `WebEnvironment` record per environment lifetime — its one owner (§3) —
+  holding the folder, the options, the COM reference and the exit
+  subscription, the browser's kept process handle with its id and creation
+  time, the state (*creating*, *live*, *closing*, *exited*, *cleaned*), the
+  endpoint's port and browser path if any (from the file, checked live, and
+  withdrawn from replies when closing starts, §3), Folio's own CDP connection
+  to an agent's Blank browser with its download rule (§3, rule A; no download
+  folder in 0.5.0), and the cleanup it owes; the overrides' entry-time
+  removal and the policy read (§3); the loopback HTTP and WebSocket path (§8);
+  the macOS data store per profile, by its UUID; the page tools' platform
+  calls. `ControllerSlots` stays per host.
 - **`bt-app`**: a `browser_profiles` module that owns `browser-profiles.json`
-  (read, write, the sweep of blank folders); `WebSeat` gains the profile it was
-  opened on; the domain API's browser verbs, called by `folio mcp` and by
-  `folio browser …` alike.
+  and the Blank panes' cleanup records (read, write, the next start's cleanup
+  through those records only, §3); `WebSeat` gains the profile it was opened
+  on; the domain API's browser verbs, called by `folio mcp` and by
+  `folio browser …` alike; the cap's count, global across windows (§2).
 - **Out of the `Runtime`**: the profile list and the endpoint records are their
   own module, read by the window and by the tool face, as AR §12.3 asks of every
   0.5 subsystem.
@@ -519,20 +892,35 @@ numbers are used everywhere now, and the old ones are given in brackets.
   macOS: its profile and browser options, two hosted instances with folders of
   their own not sharing a cookie, its browser installation, and its exit with
   the agent's session (Q33).
-- **S-8** (new, owed) WebView2's download control against a CDP client: whether
-  the profile's `DefaultDownloadFolderPath` holds when a client sends
-  `Browser.setDownloadBehavior` (Playwright's default connection does); where a
-  `noDefaults` client's downloads land once Folio lets them through to that
-  folder rather than cancelling them; and whether the downloads bubble can be
-  kept off the desktop. On the runtime S-1 used.
+- **S-8** WebView2's download control against a CDP client — **done**
+  (2026-12-03, runtime 158.0.4370.45, Playwright 1.65.1;
+  `trace/tickets-05/spikes/SPIKE-S8-DOWNLOADS-2026-12-03.md`, the
+  coordinator's records): the handler bypassed under any client's download
+  behaviour; one browser-wide setting, last caller wins; the host's own calls
+  refused; the profile's folder not holding; Folio's own connection told of
+  every download and able to cancel it at 0 bytes; the bubble taking the
+  foreground; where files land by default; `/json/list` unreadable from a page
+  (§3, §7). Not measured, and so tested at the ticket: an older runtime, a
+  download Chromium marks dangerous, `data:` URLs, downloads from a popup or a
+  `newPage` window, service-worker downloads, the multiple-downloads prompt,
+  and the cancel racing a tiny file over a slow connection.
 
 **The ticket's tests:**
 
 - `browser-profiles.json`: round trip, an unreadable file kept and not written
   over (the house's rejected-copy rule), names unique.
-- The environment map: one creation call per key; two keys, two environments;
-  the same key twice, one environment; options per key never differ; a runtime
-  update forgets all keys, a crash one.
+- The environment map: ordinary joins (spare, warm-up, a second pane on one
+  named profile) share one request; two keys, two environments; the same key
+  twice, one environment; options per key never differ; a forget and retry
+  while the first call is outstanding is refused until it completes; an erase
+  and reinsert drops the earlier lifetime's late completion; a runtime update
+  forgets all keys and a crash one, each once however many panes report it;
+  an earlier environment's exit never invalidates its replacement.
+- The owner: closing one of two panes on a named profile leaves the other
+  running; the exit subscription survives every host's close.
+- The cap: N + 1 refused with the count, the limit and the remedy, no pane
+  closed; environments being created and closing ones counted; concurrent
+  opens from two windows never pass N.
 - The endpoint: answered on `http://127.0.0.1:<port>/json/version` through the
   house's own HTTP stack for an agent's Blank pane; absent on Folio's own
   environment, on a Blank pane the person opened, and on every named profile;
@@ -540,17 +928,52 @@ numbers are used everywhere now, and the old ones are given in brackets.
   Its port read from `<folder>\EBWebView\DevToolsActivePort` after the
   controller exists; a stale file, left by a browser that exited or was
   killed, is no endpoint; the port told only once `/json/version` answers with
-  the file's browser path.
+  the file's browser path. Not published: for an earlier browser still
+  running, for a reused port, for a check that completes after the pane
+  closed, or for one that completes after the environment was replaced; a
+  malformed file or answer is no endpoint.
 - The close: a pane whose agent opened `newPage` and `newContext` windows
-  closes with the whole browser gone — `Browser.close`, then the process ended
-  after the bound — `BrowserProcessExited` awaited with the environment held,
-  the port refusing, the folder deleted.
-- Arguments from outside: with `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` set to
-  `--remote-debugging-port=0` in the environment Folio starts in, Folio's own
-  environment opens no port and an agent's Blank environment opens exactly
-  one.
-- Downloads in an agent's Blank pane land in its own folder and go with the
-  pane (written once S-8 answers).
+  closes with the whole browser gone — the endpoint withdrawn from replies,
+  `Browser.close`, then the process ended through the kept handle after the
+  bound — `BrowserProcessExited` awaited with the environment held, the port
+  refusing, the folder deleted. Interrupted at each step and resumed; a
+  failed deletion retried. A kill never reaches a process whose identity
+  differs from the one kept (a fake browser whose id is reused).
+- Folio's own crash: Folio killed at each step of a close, with extra targets
+  open; at the next start the browser ended only after its identity checks,
+  the folder deleted, the record removed; a folder no record names, another
+  running instance's folder and a named profile left alone.
+- Overrides from outside, each in a fresh process, first entered through the
+  warm-up, the spare, a preview and a test host: with each of the six
+  variables set where Folio starts (the arguments' one to
+  `--remote-debugging-port=0`, the folder's to another folder), Folio's own
+  environment opens no port and uses its own folder, and an agent's Blank
+  environment opens exactly one port. With each registry value set under
+  `HKCU` for Folio's executable name, the behaviour Q4 rules (by default: an
+  agent's Blank refused with its reason for added arguments; no profile
+  opened, and no folder deleted, for a folder override).
+- Downloads (rule A, §3; revision (m)). In an agent's Blank pane, with a
+  Playwright client connected through `connectOverCDP` that calls
+  `Browser.setDownloadBehavior` with `allow` (and again with Playwright's
+  default connection, which sends `allowAndName`), and that triggers in the
+  pane a navigation to an attachment, an `<a download>`, and a `fetch` turned
+  into a blob and saved through `<a download>`: **no file anywhere** — not in
+  the client's `downloadPath` or artifacts folder, not in the account's
+  Downloads folder, not in the pane's user data folder; **no downloads
+  bubble** and no change of foreground; **the client sees each download
+  cancelled** (Playwright's `download` event with `failure` `canceled`).
+  Ticket 6: Folio's connection is open with `{ behavior: "default",
+  eventsEnabled: true }` before the endpoint is told to anyone, and Folio
+  never sends `allow` or `allowAndName`. Ticket 20: the same three triggers
+  with the client calling `setDownloadBehavior` after Folio's connection
+  opened, after the client reconnects, and from a page CDP session through
+  `Page.setDownloadBehavior`; the same from a popup and from a `newPage`
+  window; a download that completes before its cancel deleted and logged;
+  Folio's connection dropped while the browser runs closes the pane; the
+  focus test includes a download under a default Playwright connection.
+  Ticket 25 (no endpoint): with no client, the three triggers raise
+  `DownloadStarting` and are cancelled, with no file in the account's
+  Downloads folder and no bubble; a person's browser pane the same.
 - macOS: the profile's UUID round trip; removal with a view open refused with
   its reason; a removed UUID forgotten; the sweep removing an orphaned
   identifier; `localStorage` isolation between two profiles, in the app.
@@ -579,21 +1002,43 @@ three were ruled on 2026-11-30, after Codex's review: Q33 as recommended, Q34
 and Q35 as the review changed them; this note carries the rulings (§3, §4, §6,
 §7, §10).
 
-**Open decisions from the spikes** (revision (j); in the plan's B1b row):
+**Open decisions, now in the owner's packet for 0.5.0** (revision (j)'s two,
+and the cap, after Codex's review; revision (l); in the plan's B1b row). The
+tickets assume each recommended answer until he rules:
 
-- **The CDP road is the agent's own disposable browser** (§3, spike S-2).
-  Recommended: Folio's navigation gate covers the pane's own view; windows the
-  agent opens itself are its own, on a profile signed into nothing of the
-  person's, and end with the browser at pane close; downloads go to a per-pane
-  folder deleted with the pane (S-8 owed); the wording says what the gate
-  covers. The alternative the evidence note names — Folio holding its own CDP
-  session and closing every target that is not its pane — was not tested,
-  and would take from the agent the windows Playwright's own calls open.
-- **The registry policy cannot be cleared by Folio** (§3, spike S-1).
-  Recommended: document it as the administrator's and change nothing else.
+- **Q3 — the CDP road is the agent's own disposable browser** (§3, spike S-2).
+  Recommended, with the review's narrower words: Folio gates the pane's own
+  navigations and mediates no other CDP action; windows the agent opens itself
+  are its own, on a profile that starts with none of the person's sign-ins,
+  and end with the browser at pane close (or at the next start after a Folio
+  crash); no download completes in an agent's Blank pane (rule A, ruled by
+  the coordinator on 2026-12-03 after S-8); the wording says what the gate
+  covers. If refused: no endpoint until a separately designed, reviewed and
+  evidenced enforcement exists (§3).
+- **Q4 — a policy from outside is not changed, but checked** (§3, spike S-1,
+  Microsoft's *Globals* page). Recommended: Folio does not modify policy that
+  is not its own; it reads the registry's values before creating an
+  environment and refuses the profiles a value would defeat, with the reason
+  (an agent's Blank for added arguments; every profile but Folio's own for a
+  folder override); Settings says a policy is present. If refused (document
+  only): the endpoint and folder guarantees gain "unless a policy on this
+  machine says otherwise".
+- **Q5 — the cap N** (§2, spike S-1). Default **4**, measured before release
+  with four Playwright-driven Blank environments at once; **2**, the one case
+  measured, if that measurement fails. Refusal at the count, never eviction.
+
+**Open: rule B, downloads into a per-pane folder** (open since 2026-12-03;
+revision (m)). Ticket 20's per-pane download folder — a folder inside the
+pane's user data folder, set as the profile's `DefaultDownloadFolderPath`,
+the handler redirecting into it with `SetHandled(true)`, deleted with the
+pane — is a later rule, for when a filtering proxy in front of the endpoint
+(refusing `*.setDownloadBehavior`) or an engine change lets Folio keep that
+folder authoritative. On S-8's facts a client's own setting always wins over
+it, so until then rule A stands (§3). Widening to B is the owner's to rule.
 
 **Open items, answered at the tickets or by the owed spikes:** the oldest
-runtime B1b accepts (S-1 ran on 158 only); whether a page can read
-`/json/list`'s answer; `bringToFront` and the agent's own windows against
-Folio's window and its foreground; S-7; S-8; the macOS API on macOS 14, and
-`localStorage` isolation in the app (S-3).
+runtime B1b accepts (S-1 and S-8 ran on 158 only; S-8 is re-run on that
+floor); `bringToFront` and the agent's own windows against Folio's window and
+its foreground; S-7; the macOS API on macOS 14, and `localStorage` isolation
+in the app (S-3). Whether a page can read `/json/list`'s answer is answered:
+no (S-8, §7).

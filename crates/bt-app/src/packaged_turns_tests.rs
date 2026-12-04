@@ -424,6 +424,7 @@ fn a_store_powershell_pane_takes_its_turn_with_a_check_of_its_package() {
             environment_derivation: crate::shell_integration::EnvironmentDerivation::default(),
             folio_environment: Vec::new(),
             profile_environment: Vec::new(),
+            pane_variables: Vec::new(),
             carried_environment: None,
             size,
             working_directory: None,

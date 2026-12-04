@@ -963,8 +963,8 @@ impl SessionEnded {
 }
 
 /// **What one arrival says about the pane's agent's session** — read off [`SESSION_EDGES`] and
-/// what the verb sent, and nothing else. [`crate::agent_resume::AgentAccount`] is what the pane
-/// does with it.
+/// what the verb sent, and nothing else. [`crate::agent_resume::hook_line`] is what the registry
+/// hears of it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum SessionStep {
     /// The session began.

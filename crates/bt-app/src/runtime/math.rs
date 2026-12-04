@@ -1000,18 +1000,18 @@ impl<B: Backend> Runtime<'_, B> {
             let Some(index) = self.window.tabs.iter().position(|tab| tab.id == leaf.tab) else {
                 continue;
             };
-            let Some(TerminalPane { session, .. }) =
-                self.window.tabs[index].sessions.get_mut(&leaf.seat)
-            else {
+            let Some(pane) = self.window.tabs[index].sessions.get_mut(&leaf.seat) else {
                 continue;
             };
+            let shown = pane.child_key();
+            let session = &mut pane.session;
             let Some((answer_changed, follow_up)) =
-                foreground_program::apply_answer(session, answer.incarnation, answer.program)
+                foreground_program::apply_answer(session, shown, answer.child, answer.program)
             else {
                 continue;
             };
             if follow_up {
-                foreground_program::dispatch(session, answer.address, &requests);
+                foreground_program::dispatch(session, shown, answer.address, &requests);
             }
             changed |= answer_changed;
         }
@@ -1321,12 +1321,36 @@ impl<B: Backend> Runtime<'_, B> {
                 // the directory relative text is measured from is per pane. Unlike the two
                 // above it *is* gated on the tab still being on screen — a pane nobody can
                 // see has no frame to redraw, and the answer is kept either way.
+                //
+                // **And a name that has just become a file is a mention, in the asking tab's
+                // activity** (O3a's model, T-05-RECENT-MODEL): the verdict that makes a printed
+                // name clickable is the recognition the model is told about, once, when the pane's
+                // ledger turns to "a file" from anything else — not known, absent, or a folder
+                // (the ledger's previous verdict's file status, not its existence) — so a
+                // re-check of a name already known as a file, or a folder, mentions nothing.
+                // Filed in the tab the answer is routed to, never the tab in front.
                 DecorationWorkerCompletion::VerifiedPath { path, verdict } => target_index
                     .is_some_and(|index| {
-                        let drew = leaf_session_mut(&mut self.window.tabs, index, leaf.seat)
-                            .is_some_and(|session| {
-                                session.complete_path_verification(path, verdict)
-                            });
+                        let mention = (verdict.exists && !verdict.directory)
+                            .then(|| verdict.door_ready.clone().unwrap_or_else(|| path.clone()));
+                        let Some(session) =
+                            leaf_session_mut(&mut self.window.tabs, index, leaf.seat)
+                        else {
+                            return false;
+                        };
+                        let was_a_file = session
+                            .path_verdict(&path)
+                            .is_some_and(|known| known.exists && !known.directory);
+                        let drew = session.complete_path_verification(path, verdict);
+                        if let Some(file) = mention
+                            && !was_a_file
+                        {
+                            self.window.tabs[index].activity.note_mention(
+                                file,
+                                leaf.seat,
+                                SystemTime::now(),
+                            );
+                        }
                         target_active && drew
                     }),
             };

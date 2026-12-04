@@ -267,6 +267,7 @@ fn two_panes_save_and_revive_their_own_two_folders() {
             card_skip: 0,
             last_command: String::new(),
             agent: None,
+            session: None,
         },
         &|seat| panic!("a tree of two terminals has no files leaf to ask about ({seat:?})"),
     );
@@ -2514,7 +2515,7 @@ fn a_tab_that_never_reported_a_folder_is_seeded_where_its_shell_was_put_down() {
         leaf
     });
     assert_eq!(
-        tab.seed(),
+        tab.seed(&crate::test_support::fixture_registry()),
         Some(seed::Seed::Term {
             profile_id: profiles::id(profiles::fallback_profile()),
             cwd: started_in.to_string_lossy().into_owned(),
@@ -2526,7 +2527,8 @@ fn a_tab_that_never_reported_a_folder_is_seeded_where_its_shell_was_put_down() {
     // computing it: the same tab used to seed an empty place and be refused.
     let mut vault = seed::SeedVault::default();
     vault.record(
-        tab.seed().expect("a terminal tab seeds"),
+        tab.seed(&crate::test_support::fixture_registry())
+            .expect("a terminal tab seeds"),
         Vec::new(),
         SystemTime::UNIX_EPOCH,
     );
@@ -2543,7 +2545,7 @@ fn a_tab_that_never_reported_a_folder_is_seeded_where_its_shell_was_put_down() {
         leaf
     });
     assert_eq!(
-        reported.seed(),
+        reported.seed(&crate::test_support::fixture_registry()),
         Some(seed::Seed::Term {
             profile_id: profiles::id(profiles::fallback_profile()),
             cwd: host_spelling(r"D:\Developer\lunar-workshop"),
@@ -2556,7 +2558,7 @@ fn a_tab_that_never_reported_a_folder_is_seeded_where_its_shell_was_put_down() {
     // store rather than drawing blank.
     let nowhere = tab_holding(leaf_saying("no report and no place"));
     assert_eq!(
-        nowhere.seed(),
+        nowhere.seed(&crate::test_support::fixture_registry()),
         Some(seed::Seed::Term {
             profile_id: profiles::id(profiles::fallback_profile()),
             cwd: String::new(),
@@ -2565,7 +2567,9 @@ fn a_tab_that_never_reported_a_folder_is_seeded_where_its_shell_was_put_down() {
     );
     let mut vault = seed::SeedVault::default();
     vault.record(
-        nowhere.seed().expect("a terminal tab seeds"),
+        nowhere
+            .seed(&crate::test_support::fixture_registry())
+            .expect("a terminal tab seeds"),
         Vec::new(),
         SystemTime::UNIX_EPOCH,
     );

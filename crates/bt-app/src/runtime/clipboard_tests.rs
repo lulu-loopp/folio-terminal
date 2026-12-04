@@ -511,6 +511,7 @@ fn a_shell_being_born() -> crate::TerminalPane {
         typed: std::cell::RefCell::default(),
         waiting: crate::BirthWait::Programs {
             _waits: crate::programs_lane::pane_waits(),
+            purpose: bt_workbench::session::ChildPurpose::Spawn,
         },
     });
     leaf
@@ -1237,7 +1238,7 @@ fn a_picture_save_refused_at_its_door_is_said_on_the_next_turn() {
         crate::PasteTarget {
             tab: tab.id,
             seat: *seat,
-            incarnation: pane.session.incarnation,
+            child: pane.child_key(),
         }
     };
     // Every place in the queue, held by the test and given back at its end.
@@ -1640,7 +1641,7 @@ fn the_shell(folio: &mut HeadlessFolio) -> crate::PasteTarget {
     crate::PasteTarget {
         tab: tab.id,
         seat: *seat,
-        incarnation: pane.session.incarnation,
+        child: pane.child_key(),
     }
 }
 

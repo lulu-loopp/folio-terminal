@@ -15,10 +15,10 @@ use crate::runtime::windows::dirty_gate_names;
 use crate::window_seam::prelude::*;
 use crate::{
     BirthAt, BirthDue, BirthWait, EASE, HoverFloat, LeafResizeTarget, LeafSeed, LeafView,
-    PaneBirth, PaneMotion, PlanInputs, PtyTarget, SuccessorLanding, TextScale, born_in_tab,
-    cardhint, conpty_source_of, cubic_bezier, decided_birth, diagnostics, exit_diagnostics,
-    finish_leaf_birth, i18n, icons, profile_banner_name, pty_door, pty_size, resolved_birth_seed,
-    seed, split_axis, tabs_a_close_loses, toast,
+    PaneBirth, PaneChild, PaneMotion, PlanInputs, PtyTarget, SuccessorLanding, TextScale,
+    born_in_tab, cardhint, conpty_source_of, cubic_bezier, decided_birth, diagnostics,
+    exit_diagnostics, finish_leaf_birth, i18n, icons, profile_banner_name, pty_door, pty_size,
+    resolved_birth_seed, seed, split_axis, tabs_a_close_loses, toast,
 };
 use crate::{
     CardAim, ColumnNotch, CommandFlash, DividerDrag, DividerGrip, Drag, DragCarry, DragHandover,
@@ -126,7 +126,14 @@ impl<B: Backend> Runtime<'_, B> {
         let Some(leaf) = self.window.tabs[tab_index].sessions.get_mut(&seat) else {
             return Ok(());
         };
-        match crate::runtime::tabs::land_birth_death_fallback(leaf)? {
+        let mut replay = Vec::new();
+        let landing = crate::runtime::tabs::land_birth_death_fallback(
+            leaf,
+            &mut self.app.session_registry,
+            &mut replay,
+        )?;
+        let shown = (leaf.identity, leaf.child.incarnation());
+        match landing {
             crate::runtime::tabs::BirthDeathLanding::Waiting => {}
             crate::runtime::tabs::BirthDeathLanding::FellBack(exit) => {
                 exit_diagnostics::say_shell_exits([&exit], diagnostics::note);
@@ -141,7 +148,10 @@ impl<B: Backend> Runtime<'_, B> {
                 );
             }
         }
-        Ok(())
+        match shown {
+            (session, Some(incarnation)) => self.replay_attention(session, incarnation, replay),
+            (_, None) => Ok(()),
+        }
     }
 
     /// A pane's own shell has answered: land it, record its source for the startup trace, and
@@ -151,7 +161,9 @@ impl<B: Backend> Runtime<'_, B> {
         let Some(leaf) = self.window.tabs[tab_index].sessions.get_mut(&seat) else {
             return Ok(());
         };
-        let refusal = land_shell_birth(leaf, diagnostics::note)?;
+        let BirthLanded { refusal, replay } =
+            land_shell_birth(leaf, &mut self.app.session_registry, diagnostics::note)?;
+        let shown = (leaf.identity, leaf.child.incarnation());
         let source = landed_source(&leaf.session, refusal.is_some());
         if let (Some(shells), Some(source)) = (self.app.startup_shells.as_mut(), source) {
             shells.born(tab_id, seat, source);
@@ -175,7 +187,10 @@ impl<B: Backend> Runtime<'_, B> {
         if let Some(refusal) = refusal {
             self.say_shell_refusal(&refusal)?;
         }
-        Ok(())
+        match shown {
+            (session, Some(incarnation)) => self.replay_attention(session, incarnation, replay),
+            (_, None) => Ok(()),
+        }
     }
 
     /// A *Restart shell* successor's shell has answered: it takes the pane's place, or its failure
@@ -188,12 +203,12 @@ impl<B: Backend> Runtime<'_, B> {
             .successor
             .as_deref()
             .and_then(|successor: &TerminalPane| successor.session.launch.program.clone());
-        match land_successor(leaf, diagnostics::note)? {
+        match land_successor(leaf, &mut self.app.session_registry, diagnostics::note)? {
             SuccessorLanding::Waiting => Ok(()),
             SuccessorLanding::Refused(refusal) => {
                 // A hand-back's shell that was refused leaves its pane to end as an exited pane
-                // ends (row 195).
-                leaf.session.agent.end_hand_back();
+                // ends (row 195): its reservation was the hand-back, and the refusal aborted it
+                // (`land_shell_birth`; the note's §2.3).
                 exit_diagnostics::say_spawn_failure(
                     seat.0,
                     requested.as_deref(),
@@ -202,22 +217,38 @@ impl<B: Backend> Runtime<'_, B> {
                 );
                 self.say_shell_refusal(&refusal)
             }
-            SuccessorLanding::Landed(mut successor) if tab_index == self.window.active_tab => {
+            SuccessorLanding::Landed(mut successor, replay)
+                if tab_index == self.window.active_tab =>
+            {
                 if let Some(fallback) = successor.session.life.take_spawn_fallback() {
                     exit_diagnostics::say_spawn_fallback(seat.0, &fallback, diagnostics::note);
                 }
-                self.replace_restarted_shell(seat, *successor)
+                let shown = (successor.identity, successor.child.incarnation());
+                self.replace_restarted_shell(seat, *successor)?;
+                match shown {
+                    (session, Some(incarnation)) => {
+                        self.replay_attention(session, incarnation, replay)
+                    }
+                    (_, None) => Ok(()),
+                }
             }
-            SuccessorLanding::Landed(mut successor) => {
+            SuccessorLanding::Landed(mut successor, replay) => {
                 if let Some(fallback) = successor.session.life.take_spawn_fallback() {
                     exit_diagnostics::say_spawn_fallback(seat.0, &fallback, diagnostics::note);
                 }
+                let shown = (successor.identity, successor.child.incarnation());
                 crate::runtime::terminal::take_the_seat(
                     &mut self.window.tabs[tab_index].sessions,
+                    &mut self.app.session_registry,
                     seat,
                     *successor,
                 );
-                Ok(())
+                match shown {
+                    (session, Some(incarnation)) => {
+                        self.replay_attention(session, incarnation, replay)
+                    }
+                    (_, None) => Ok(()),
+                }
             }
         }
     }
@@ -249,6 +280,21 @@ impl<B: Backend> Runtime<'_, B> {
         };
         let held_seed = birth.seed.clone();
         let probe_input = birth.probe_input.clone();
+        // **What the child is reserved as when the pane is made again**: what the birth was begun
+        // for — a hand-back whose shell waited for its rows is a hand-back still (decided by A3c).
+        let purpose = match &birth.waiting {
+            BirthWait::Programs { purpose, .. } | BirthWait::Locale { purpose } => *purpose,
+            BirthWait::Shell(_) => return Ok(()),
+        };
+        // **The same session, made again** (the note's §2.4): its child is reserved now, if this
+        // birth composes a spawn.
+        let session = match at {
+            BirthAt::Pane => leaf.identity,
+            BirthAt::Successor => leaf
+                .successor
+                .as_deref()
+                .map_or(leaf.identity, |successor: &TerminalPane| successor.identity),
+        };
         let text_scale = match at {
             BirthAt::Pane => leaf.view.text_scale,
             BirthAt::Successor => leaf
@@ -285,6 +331,8 @@ impl<B: Backend> Runtime<'_, B> {
             view,
             body,
             LeafId { tab: tab_id, seat },
+            crate::Construction::Rebuild { session, purpose },
+            &mut self.app.session_registry,
             &self.window.pty_wake,
             probe_input.as_deref(),
             &seed,
@@ -333,6 +381,7 @@ impl<B: Backend> Runtime<'_, B> {
                 } else {
                     crate::runtime::terminal::take_the_seat(
                         &mut self.window.tabs[tab_index].sessions,
+                        &mut self.app.session_registry,
                         seat,
                         born,
                     );
@@ -1550,6 +1599,7 @@ impl<B: Backend> Runtime<'_, B> {
             let moving = self.cargo_in_flight();
             end_leaves_of(
                 [(index, &mut self.window.tabs[index])],
+                &mut self.app.session_registry,
                 Some(seat),
                 moving.as_ref(),
                 |_| notify::desktop_reach(true, place),
@@ -1701,10 +1751,10 @@ impl<B: Backend> Runtime<'_, B> {
             // Where the source stands, the one `Restart shell` reads: its report, else its shell
             // process's folder (T-CWD-FROM-PROCESS), else where it was put down — never its
             // profile's default.
-            .map(|TerminalPane { session: leaf, .. }| {
+            .map(|pane| {
                 seed.applied(
-                    leaf.own_profile(),
-                    leaf.seed_place_for_a_new_shell().as_ref(),
+                    pane.own_profile(&self.app.session_registry),
+                    pane.session.seed_place_for_a_new_shell().as_ref(),
                 )
             })
             // A seat with no shell to inherit from has no profile to inherit
@@ -1734,6 +1784,8 @@ impl<B: Backend> Runtime<'_, B> {
                 tab: self.window.tabs[self.window.active_tab].id,
                 seat: arriving,
             },
+            crate::Construction::New,
+            &mut self.app.session_registry,
             wake,
             None,
             &inherited,
@@ -6798,22 +6850,62 @@ pub(crate) fn apply_owed_shell_resize(
     Ok(())
 }
 
+/// **The one probe a landing makes of its new child** (the note's §2.3): `PtySession::try_wait`,
+/// the only exit probe. A probe that fails reads as running; the reaper's next probe says the rest.
+/// A child found exited is said with whose end its code says it was
+/// ([`crate::runtime::tabs::exit_cause`]); a running one that is `bt-pty`'s stand-in for a program
+/// that would not start is said so (`PtySession::shell_fell_back`), and the registry empties its
+/// run state (the note's §2.7, "the stand-in reset").
+pub(crate) fn probe_landing(pty: &mut bt_pty::PtySession) -> bt_workbench::session::ChildLanding {
+    match pty.try_wait() {
+        Ok(Some(status)) => bt_workbench::session::ChildLanding::Exited {
+            cause: crate::runtime::tabs::exit_cause(
+                status.signal().is_none().then(|| status.exit_code()),
+            ),
+        },
+        Ok(None) | Err(_) if pty.shell_fell_back() => bt_workbench::session::ChildLanding::StoodIn,
+        Ok(None) | Err(_) => bt_workbench::session::ChildLanding::Running,
+    }
+}
+
+/// **What a shell's landing came to** ([`land_shell_birth`]).
+pub(crate) struct BirthLanded {
+    /// The refusal to say when the birth failed — the pane is then a pane with no shell.
+    pub(crate) refusal: Option<anyhow::Error>,
+    /// The attention lines the child's capability brought while it was being landed, oldest
+    /// first, owed delivery once the pane stands in its seat (the note's §2.3, "parked lines").
+    pub(crate) replay: Vec<crate::attention_wire::Message>,
+}
+
 /// **A pane's shell has answered: land it** (T-BIRTH-OFF-WINDOW). The pane's birth is finished
 /// from the answer exactly as a pane with its shell in hand is ([`finish_leaf_birth`]); a resize
 /// released while the shell was being born is told to it; what was typed meanwhile is written to
 /// it first, in order. Answers the refusal to say when the birth failed — the pane is then a pane
-/// with no shell, and what was typed into it is said dropped. `None` and nothing changed while
+/// with no shell, and what was typed into it is said dropped. Nothing, and nothing changed, while
 /// the shell has not answered.
+///
+/// **And the registry is told** (C1; the note's §2.3, in its order): a child that was born is
+/// probed once through `PtySession::try_wait` and committed — running, or exited already, when
+/// the probe found it dead — superseding the child it replaces; a birth that started nothing is
+/// committed not started, leaving its hand-back as the pending effect the reaper takes once; a
+/// refused birth is aborted. A child whose reservation the registry no longer holds (its session
+/// ended meanwhile) is retired through the door and never installed, and so is one the pane holds
+/// no reservation for (a restart abandoned the birth).
 pub(crate) fn land_shell_birth(
     leaf: &mut TerminalPane,
+    registry: &mut crate::SessionRegistry,
     mut note: impl FnMut(&str),
-) -> Result<Option<anyhow::Error>> {
+) -> Result<BirthLanded> {
+    let waiting = BirthLanded {
+        refusal: None,
+        replay: Vec::new(),
+    };
     let Some(mut held) = leaf.session.life.take_birth() else {
-        return Ok(None);
+        return Ok(waiting);
     };
     let BirthWait::Shell(landing) = &mut held.waiting else {
         leaf.session.life.begin_birth(held);
-        return Ok(None);
+        return Ok(waiting);
     };
     let Some(pty_door::Born {
         session: answer,
@@ -6821,7 +6913,22 @@ pub(crate) fn land_shell_birth(
     }) = landing.shell.take()
     else {
         leaf.session.life.begin_birth(held);
-        return Ok(None);
+        return Ok(waiting);
+    };
+    // **A birth no reservation stands for was abandoned** (the note's §2.4; decided by A3 (A3b)):
+    // a *Restart shell* borne over it aborted its reservation, so the registry knows no child it
+    // could be. Its shell, if one was born, is retired through the door and never installed; the
+    // pane is left with no shell, and nothing is said of it — the restart's successor is what was
+    // asked for, and it takes the pane's place when it lands.
+    let token = match std::mem::take(&mut leaf.child) {
+        PaneChild::Reserved(token) => token,
+        shown => {
+            leaf.child = shown;
+            if let Some(Ok(pty)) = answer {
+                bt_pty::retire_session(pty);
+            }
+            return Ok(waiting);
+        }
     };
     // Read off the birth that has left the pane; it is spent only below, in the delivery of what
     // it holds, so nothing a birth carries can be dropped on the way.
@@ -6831,27 +6938,62 @@ pub(crate) fn land_shell_birth(
         (Some(_), false) => landing.decision.clone(),
     };
     let (born_grid, owed_physical) = (landing.born_grid, landing.owed_physical);
+    let mut replay = Vec::new();
     let (pty, refusal) = match answer {
         // **A resume whose folder is gone started nothing** (row 195, review F3): the pane is
-        // handed its shell with the could-not-resume line at the reaper's next turn.
+        // handed its shell with the could-not-resume line at the reaper's next turn — the
+        // registry keeps that hand-back as the not-started child's one pending effect.
         None => {
-            leaf.session.agent.not_started();
+            match registry.commit_child(token, bt_workbench::session::ChildLanding::NotStarted) {
+                Ok(commit) => {
+                    leaf.child = PaneChild::Committed(commit.incarnation);
+                    replay = commit.replay;
+                }
+                Err(_) => note("a birth landed after its session ended; nothing was started"),
+            }
             (None, None)
         }
-        Some(Ok(pty)) => (Some(pty), None),
-        Some(Err(error)) => (
-            None,
-            Some(anyhow::Error::from(error).context(format!(
-                "spawn the {} profile in ConPTY",
-                profile_banner_name(&decision.spawn_profile)
-            ))),
-        ),
+        Some(Ok(mut pty)) => {
+            // **The one probe** (the note's §2.3): a child already dead is committed exited, its
+            // end's outcome computed once, here, and the reaper reads its exit as today.
+            let probed = probe_landing(&mut pty);
+            match registry.commit_child(token, probed) {
+                Ok(commit) => {
+                    leaf.child = PaneChild::Committed(commit.incarnation);
+                    replay = commit.replay;
+                    (Some(pty), None)
+                }
+                // **An abandoned completion**: the session this child was reserved in ended while
+                // it was being born. Retired through the door, never installed.
+                Err(stale) => {
+                    bt_pty::retire_session(pty);
+                    (
+                        None,
+                        Some(anyhow!(
+                            "a shell was born after its session ended (incarnation {})",
+                            stale.incarnation
+                        )),
+                    )
+                }
+            }
+        }
+        Some(Err(error)) => {
+            // **A refused spawn** (the note's §2.3): the reservation goes, its number burnt.
+            let _ = registry.abort_child(token);
+            (
+                None,
+                Some(anyhow::Error::from(error).context(format!(
+                    "spawn the {} profile in ConPTY",
+                    profile_banner_name(&decision.spawn_profile)
+                ))),
+            )
+        }
     };
     let seed = held.seed.clone();
     finish_leaf_birth(leaf, pty, &decision, &seed, None, false)?;
     apply_owed_shell_resize(&mut leaf.session, born_grid, owed_physical)?;
     deliver_held_input(&held, leaf.session.input_target(), note)?;
-    Ok(refusal)
+    Ok(BirthLanded { refusal, replay })
 }
 
 /// Apply the whole rows spent by `CardAim` to the leaf's card window.
@@ -7390,7 +7532,7 @@ fn birth_due(
 ) -> Option<BirthDue> {
     match &birth.waiting {
         BirthWait::Programs { .. } => rows_decide(&birth.seed).then_some(BirthDue::Rows),
-        BirthWait::Locale => locale_settled.then_some(BirthDue::Rows),
+        BirthWait::Locale { .. } => locale_settled.then_some(BirthDue::Rows),
         BirthWait::Shell(landing) => landing.shell.answered().then_some(BirthDue::Shell),
     }
 }
@@ -7398,6 +7540,12 @@ fn birth_due(
 /// **The one scan of a pane's births** (round 2): both places a birth can sit — the pane's own
 /// and a *Restart shell* successor's — in each of its waits, so no birth is one no landing pass
 /// looks at.
+///
+/// The pane's own birth is not due while a successor stands beside it (T-05-SESSION-REGISTRY,
+/// O-4b's rule as a registry fact): the restart gave up the session's one reservation for the
+/// successor, so the pane's birth, made again or landed, would be a child the session never
+/// reserved. It waits, and is abandoned with the pane when the successor takes the seat; a
+/// successor refused leaves it due again, its rows rebuilt under a reservation of their own.
 pub(crate) fn births_due(
     leaf: &TerminalPane,
     rows_decide: &dyn Fn(&LeafSeed) -> bool,
@@ -7405,6 +7553,7 @@ pub(crate) fn births_due(
 ) -> Vec<(BirthAt, BirthDue)> {
     [BirthAt::Pane, BirthAt::Successor]
         .into_iter()
+        .filter(|at| *at == BirthAt::Successor || !leaf.restart_in_flight())
         .filter_map(|at| {
             leaf.birth_at(at)
                 .and_then(|birth| birth_due(birth, rows_decide, locale_settled))
@@ -7417,6 +7566,7 @@ pub(crate) fn births_due(
 /// successor leaves the pane, which then has no restart in flight.
 pub(crate) fn land_successor(
     leaf: &mut TerminalPane,
+    registry: &mut crate::SessionRegistry,
     note: impl FnMut(&str),
 ) -> Result<SuccessorLanding> {
     let Some(successor) = leaf.successor_mut() else {
@@ -7425,13 +7575,13 @@ pub(crate) fn land_successor(
     if !successor.session.shell_answered() {
         return Ok(SuccessorLanding::Waiting);
     }
-    let refusal = land_shell_birth(successor, note)?;
+    let BirthLanded { refusal, replay } = land_shell_birth(successor, registry, note)?;
     let Some(landed) = leaf.take_successor() else {
         return Ok(SuccessorLanding::Waiting);
     };
     Ok(match refusal {
         Some(refusal) => SuccessorLanding::Refused(refusal),
-        None => SuccessorLanding::Landed(landed),
+        None => SuccessorLanding::Landed(landed, replay),
     })
 }
 
@@ -7760,9 +7910,20 @@ pub(crate) fn rail_overlay_layer(rail: &seats::ChromeGroup, fold: f32) -> marks:
 /// still retired, as it was before this step existed (finding F-2 of
 /// T-ATTENTION-WINDOW-EXPIRY, left to the shell's own lifecycle).
 ///
+/// **And the session ends here** (C1; the note's §2.3, `end`): a reservation standing for a child
+/// still being born is given up, the current child's credentials are refused, and the id stays a
+/// tombstone for the rest of the boot. A leaf `moving` names keeps its session: it is ending
+/// nowhere, and the window it lands in ends it.
+///
 /// Answers the places it gave up, in walk order.
+// Eight since T-05-SESSION-REGISTRY: the registry joined the seven, because the ending step is
+// where a session ends. Each is a different fact about one ending — what is ending, which session
+// table, which pane only, what is merely moving, how far its notice reaches, where a place is drawn
+// from, when, and where the lines go; a struct would move the list, not shorten it.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn end_leaves_of<'t>(
     tabs: impl IntoIterator<Item = (usize, &'t mut TabState)>,
+    registry: &mut crate::SessionRegistry,
     only: Option<SeatId>,
     moving: Option<&DragSource>,
     reach: impl Fn(usize) -> attention::Reach,
@@ -7774,10 +7935,12 @@ pub(crate) fn end_leaves_of<'t>(
     for (index, tab) in tabs {
         let id = tab.id;
         let reach = reach(index);
-        for (seat, leaf) in tab.leaves_mut() {
+        for (seat, pane) in tab.panes_mut() {
             if only.is_some_and(|only| only != *seat) {
                 continue;
             }
+            let identity = pane.identity;
+            let leaf = &mut pane.session;
             let moves = moving.is_some_and(|cargo| match cargo {
                 DragSource::Tab(tab) => *tab == id,
                 DragSource::Pane(pane) => pane.tab == id && pane.seat == *seat,
@@ -7791,6 +7954,9 @@ pub(crate) fn end_leaves_of<'t>(
                 expire_leaf_attention(at, reach, leaf, next_place, now, trace);
                 leaf.attention_ended = true;
                 ended.push(at);
+            }
+            if !moves {
+                registry.end(identity);
             }
             if let Some(pty) = leaf.life.retire() {
                 bt_pty::retire_session(pty);

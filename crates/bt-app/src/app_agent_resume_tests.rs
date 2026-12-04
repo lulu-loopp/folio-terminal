@@ -5,12 +5,11 @@
 //! shared fixtures from [`crate::test_support`].
 
 use super::*;
-use crate::agent_resume::{
-    AgentAccount, CouldNotResume, Ended, Heard, Restore, SeedAgent, VENDORS,
-};
+use crate::agent_resume::{CouldNotResume, Heard, Restore, SeedAgent, VENDORS};
 use crate::test_support::{BOTH_NOTIFICATION_ROWS_ON, on_a_screen, ringing_tab, saved_tab};
 use bt_persist::AgentRecordV1;
 use bt_platform::HostPlatform;
+use bt_workbench::session::{ChildEnd, ChildLanding, ExitCause};
 use std::ffi::OsString;
 
 /// A made-up session id of the vendors' shape. No vendor has ever filed a session under it.
@@ -45,7 +44,7 @@ fn saved_agent_tab(profile: &str, last_command: &str, agent: Option<AgentRecordV
     let mut tab = saved_tab(profile, r"C:\work\elsewhere", None, true);
     if let LayoutNodeV1::Leaf(LeafNodeV1::Term(leaf)) = &mut tab.root {
         leaf.last_command = last_command.to_owned();
-        leaf.agent = agent;
+        leaf.agent = agent.map(Box::new);
     }
     tab
 }
@@ -65,6 +64,112 @@ const RESUMING: Restore = Restore {
     platform: HostPlatform::Windows,
 };
 
+/// **A child the registry holds as a seed says** (C1; the session-identity note's §2.7): reserved
+/// the way `create_leaf_session` reserves a pane's child — the program it starts
+/// ([`crate::agent_resume::child_program`]) and the resume a `SeedAgent::Resume` seed carries — and
+/// committed with `landing`. Owns a registry of its own.
+struct RegisteredChild {
+    registry: SessionRegistry,
+    session: bt_workbench::session::SessionId,
+    incarnation: bt_workbench::session::Incarnation,
+}
+
+impl RegisteredChild {
+    /// The child, landed running.
+    fn of(agent: &SeedAgent, program: &Path) -> Self {
+        Self::landed(agent, program, ChildLanding::Running)
+    }
+
+    fn landed(agent: &SeedAgent, program: &Path, landing: ChildLanding) -> Self {
+        let mut registry = crate::test_support::fixture_registry();
+        let session = registry
+            .create(bt_platform::attention_pipe::unguessable_bits())
+            .expect("fresh bits are no issued id");
+        let resume = match agent {
+            SeedAgent::Resume(resume) => Some(crate::agent_resume::resume_as_seed(resume)),
+            SeedAgent::None | SeedAgent::CouldNotResume(_) => None,
+        };
+        let token = registry
+            .reserve_child(
+                session,
+                bt_workbench::session::ChildPurpose::Spawn,
+                crate::fresh_child_credentials(),
+                crate::agent_resume::child_program(program),
+                resume,
+            )
+            .expect("a new session takes its first child");
+        let incarnation = registry
+            .commit_child(token, landing)
+            .expect("the token is the reservation")
+            .incarnation;
+        Self {
+            registry,
+            session,
+            incarnation,
+        }
+    }
+
+    /// The record the layout would write for the child.
+    fn record(&self) -> Option<AgentRecordV1> {
+        self.registry
+            .record(self.session, self.incarnation)
+            .map(crate::agent_resume::persisted_record)
+    }
+
+    fn is_resumed(&self) -> bool {
+        self.registry.is_resumed(self.session, self.incarnation)
+    }
+
+    fn resume_runs(&self) -> bool {
+        self.registry.resume_runs(self.session, self.incarnation)
+    }
+
+    /// The profile the layout writes for a pane launched as `launched` that shows the child.
+    fn written_profile<'a>(&'a self, launched: &'a str) -> &'a str {
+        self.registry
+            .hand_back_profile(self.session, self.incarnation)
+            .unwrap_or(launched)
+    }
+
+    /// What the child's program is, for the turn account.
+    fn child(&self) -> crate::agent_resume::Child<'static> {
+        crate::agent_resume::child_as_registered(
+            self.registry
+                .program(self.session, self.incarnation)
+                .expect("the child is the session's"),
+            &[],
+        )
+    }
+
+    /// **`family`'s turn end naming `heard`**, as the verb sends one from inside the child's own
+    /// program (no shell command), heard by the registry. Whether the record moved.
+    fn turn(&mut self, family: &str, heard: &Heard) -> bool {
+        let message = attention_wire::Message {
+            capability: String::new(),
+            family: family.to_owned(),
+            event: "Stop".to_owned(),
+            id: None,
+            text: None,
+            resume: Some(heard.clone()),
+            another_client: false,
+            ended: None,
+            command: None,
+            sent: Some(crate::test_support::next_sent()),
+        };
+        let line = crate::agent_resume::hook_line(&message, None);
+        self.registry
+            .hear(self.session, self.incarnation, vec![(message, line)])
+            .record_changed
+    }
+
+    /// The child ended by `cause`: what its end asks of the pane, taken once.
+    fn exit(&mut self, cause: ExitCause) -> Option<ChildEnd> {
+        self.registry
+            .child_exited(self.session, self.incarnation, cause);
+        self.registry.take_effect(self.session, self.incarnation)
+    }
+}
+
 /// RED (row 195) — **a saved pane whose agent named its session is born through that vendor's
 /// resume**: as the vendor's program, in the folder the session is filed under, with the resume's
 /// arguments and none of the profile's, owing nothing to a prompt — and holding the record from
@@ -73,7 +178,7 @@ const RESUMING: Restore = Restore {
 ///
 /// The road is the product's from the saved leaf to the command line the birth worker is handed:
 /// `revive_plan_with` → `birth_here` → `shell_integration::shell_command` → `compose_resume` →
-/// `AgentAccount::born`; only the spawn itself is not made.
+/// the registry's reservation; only the spawn itself is not made.
 ///
 /// MUTATION: `vendor.arguments(&record.resume_id, &launch)` in `compose_resume` → `Vec::new()`
 /// (the id dropped), and the pane is born as the bare program: the arguments assertion goes red.
@@ -115,11 +220,11 @@ fn a_saved_agent_pane_with_a_recorded_session_is_born_through_its_vendors_resume
             "{saved_as}: the vendor's resume, whole"
         );
         assert!(resumed, "{saved_as}: and the birth knows it is a resume");
-        let account = AgentAccount::born(&born.agent, true);
-        assert_eq!(account.record(), Some(&claude_record()), "{saved_as}");
-        assert!(account.is_resumed());
+        let child = RegisteredChild::of(&born.agent, &started_program(&row));
+        assert_eq!(child.record(), Some(claude_record()), "{saved_as}");
+        assert!(child.is_resumed());
         assert_eq!(
-            account.saved_profile("claude"),
+            child.written_profile("claude"),
             hand_back.unwrap_or("claude"),
             "{saved_as}: the layout goes on writing the pane as what it was"
         );
@@ -188,7 +293,11 @@ fn with_the_switch_off_a_recorded_pane_comes_back_as_its_shell() {
             "{restore:?}: the pane's own folder"
         );
         assert_eq!(seed.prefill.as_deref(), Some("git status"), "{restore:?}");
-        assert_eq!(AgentAccount::born(&seed.agent, true).record(), None);
+        assert_eq!(
+            RegisteredChild::of(&seed.agent, Path::new("pwsh.exe")).record(),
+            None,
+            "{restore:?}"
+        );
     }
     // And a record whose id is not a session is no resume, switch or no switch.
     let tab = saved_agent_tab(
@@ -208,35 +317,36 @@ fn with_the_switch_off_a_recorded_pane_comes_back_as_its_shell() {
 /// try again. No clock: Claude Code's refusal of an unknown id prints a sentence and exits 1
 /// (measured 2026-11-02), which is this road's whole trigger.
 ///
-/// MUTATION: in `AgentAccount::child_ended`, answer the unheard arm with `failed: None` and the
-/// line is not said: the banner assertion goes red.
+/// MUTATION: in the registry's `AgentState::end`, answer the unheard arm with `failed: None` and
+/// the line is not said: the banner assertion goes red.
 #[test]
 fn a_resumed_agent_that_exits_before_a_hook_hands_back_its_shell_with_one_line() {
     let seed = SeedAgent::Resume(crate::agent_resume::Resume {
         record: claude_record(),
         hand_back: Some(profiles::fallback_profile_id().to_owned()),
     });
-    let mut account = AgentAccount::born(&seed, true);
-    let Ended::HandBack {
+    let mut child = RegisteredChild::of(&seed, Path::new("claude.exe"));
+    let Some(ChildEnd::HandBack {
         profile,
         cwd,
         failed,
-    } = account.child_ended()
+    }) = child.exit(ExitCause::Own)
     else {
         panic!("a resume that never ran hands back its shell");
     };
     assert_eq!(profile.as_deref(), Some(profiles::fallback_profile_id()));
-    assert_eq!(cwd, PathBuf::from(FOLDER));
-    assert_eq!(account.record(), None, "and the record is gone with it");
-    let failed = failed.expect("a resume no hook spoke from did not come back");
+    assert_eq!(cwd, FOLDER);
+    assert_eq!(child.record(), None, "and the record is gone with it");
+    let failed = CouldNotResume::of(failed.expect("a resume no hook spoke from did not come back"));
     // The hand-back's shell, born the way `Runtime::hand_back_shell` asks for it.
     let shell_seed = LeafSeed {
         agent: SeedAgent::CouldNotResume(failed),
         ..restart_seed(
             profiles::fallback_profile_id(),
-            Some(profiles::SeedPlace::Carried(cwd)),
+            Some(profiles::SeedPlace::Carried(PathBuf::from(cwd))),
         )
     };
+    let mut registry = crate::test_support::fixture_registry();
     let every_row =
         profiles::ProfilePrograms::with_only(&(0..profiles::count()).collect::<Vec<_>>());
     let wake = PtyWakeSignal::new(crate::headless::LoopEvents::default().proxy());
@@ -250,6 +360,8 @@ fn a_resumed_agent_that_exits_before_a_hook_hands_back_its_shell_with_one_line()
             tab: TabId(1),
             seat: SeatId(1),
         },
+        Construction::New,
+        &mut registry,
         &wake,
         Some(b"PS> ".as_slice()),
         &shell_seed,
@@ -267,25 +379,24 @@ fn a_resumed_agent_that_exits_before_a_hook_hands_back_its_shell_with_one_line()
         "the shell's first line names the session that did not come back: {first:?}"
     );
     assert_eq!(
-        pane.session.agent.record(),
+        pane.agent_record(&registry),
         None,
         "and the shell records nothing"
     );
     // A resume a hook spoke from ran: its end hands the shell back with nothing to say.
-    let mut account = AgentAccount::born(&seed, true);
-    account.hear(
-        &VENDORS[0],
+    let mut child = RegisteredChild::of(&seed, Path::new("claude.exe"));
+    child.turn(
+        attention_map::CLAUDE_CODE,
         &Heard {
             id: SESSION.to_owned(),
             cwd: FOLDER.to_owned(),
             home: None,
             launch: None,
         },
-        crate::agent_resume::Child::Agent(&VENDORS[0]),
     );
     assert!(matches!(
-        account.child_ended(),
-        Ended::HandBack { failed: None, .. }
+        child.exit(ExitCause::Own),
+        Some(ChildEnd::HandBack { failed: None, .. })
     ));
     // And the line, as the hand-back's seed says it.
     assert!(
@@ -304,8 +415,8 @@ fn a_resumed_agent_that_exits_before_a_hook_hands_back_its_shell_with_one_line()
 /// says no reason a person chose (0.4.11 plan row 19); the child's own end clears it. A shell pane
 /// that marks nothing records nothing at all.
 ///
-/// MUTATION: in `AgentAccount::child_ended`, read the record with `self.record.clone()` instead of
-/// taking it, and the record outlives the agent's exit: the last assertion goes red.
+/// MUTATION: in the registry's `AgentState::end`, keep the run's slot instead of ending it, and
+/// the record outlives the agent's exit: the last assertion goes red.
 #[test]
 fn a_record_is_cleared_by_the_agents_own_exit_and_not_by_session_end() {
     let mut tabs = vec![ringing_tab(1, 2)];
@@ -313,15 +424,12 @@ fn a_record_is_cleared_by_the_agents_own_exit_and_not_by_session_end() {
     let (agent, shell) = (seats[0], seats[1]);
     let mut capabilities = Vec::new();
     for (seat, program) in [(agent, "claude.exe"), (shell, "pwsh.exe")] {
-        let capability = attention_wire::mint_capability();
-        let leaf = &mut tabs[0]
+        let pane = tabs[0]
             .sessions
             .get_mut(&seat)
-            .expect("the fixture's seat holds a shell")
-            .session;
-        leaf.attention.capability.clone_from(&capability);
-        leaf.launch.program = Some(PathBuf::from(program));
-        capabilities.push(capability);
+            .expect("the fixture's seat holds a shell");
+        pane.session.launch.program = Some(PathBuf::from(program));
+        capabilities.push(crate::test_support::attended(pane));
     }
     let installed =
         attention_map::installed_rows(attention_map::ROWS, attention_map::CLAUDE_CODE, |_| true);
@@ -334,6 +442,8 @@ fn a_record_is_cleared_by_the_agents_own_exit_and_not_by_session_end() {
         resume,
         another_client: false,
         ended: None,
+        command: None,
+        sent: None,
     };
     let heard = Heard {
         id: SESSION.to_owned(),
@@ -344,7 +454,7 @@ fn a_record_is_cleared_by_the_agents_own_exit_and_not_by_session_end() {
     let mut places = attention::Places::default();
     let now = Instant::now();
     let mut deliver = |tabs: &mut [TabState], message: attention_wire::Message| {
-        deliver_attention(
+        crate::test_support::deliver_lines(
             tabs,
             1,
             on_a_screen(false),
@@ -357,8 +467,9 @@ fn a_record_is_cleared_by_the_agents_own_exit_and_not_by_session_end() {
             &mut Vec::new(),
         )
     };
-    let record =
-        |tabs: &[TabState], seat: SeatId| tabs[0].sessions[&seat].session.agent.record().cloned();
+    let record = |tabs: &[TabState], seat: SeatId| {
+        crate::test_support::attended_record(&tabs[0].sessions[&seat])
+    };
     assert!(
         deliver(
             &mut tabs,
@@ -389,13 +500,11 @@ fn a_record_is_cleared_by_the_agents_own_exit_and_not_by_session_end() {
         Some(claude_record()),
         "SessionEnd leaves the record standing"
     );
-    let leaf = &mut tabs[0]
-        .sessions
-        .get_mut(&agent)
-        .expect("the agent's pane")
-        .session;
-    assert_eq!(leaf.agent.child_ended(), Ended::Cleared);
-    assert_eq!(leaf.agent.record(), None, "the agent's own exit ends it");
+    assert_eq!(
+        crate::test_support::attended_exit(&tabs[0].sessions[&agent], ExitCause::Own),
+        Some(ChildEnd::Cleared)
+    );
+    assert_eq!(record(&tabs, agent), None, "the agent's own exit ends it");
 }
 
 /// A second made-up session id of the vendors' shape: the one a `/clear` or a `/resume` moves the
@@ -426,25 +535,41 @@ fn session_end(session: &str, reason: &str) -> serde_json::Value {
     })
 }
 
-/// A one-pane tab whose pane's program is Claude Code, and the capability its hooks speak with.
-fn a_claude_pane(agent: AgentAccount) -> (Vec<TabState>, SeatId, String) {
+/// A one-pane tab whose pane's program is Claude Code — born as `resume` when one is given — and
+/// the capability its hooks speak with.
+fn a_claude_pane(resume: Option<&crate::agent_resume::Resume>) -> (Vec<TabState>, SeatId, String) {
+    a_pane_of("claude.exe", resume)
+}
+
+/// A one-pane tab whose pane's program is `program`, its child reserved as `resume`.
+fn a_pane_of(
+    program: &str,
+    resume: Option<&crate::agent_resume::Resume>,
+) -> (Vec<TabState>, SeatId, String) {
     let mut tabs = vec![ringing_tab(1, 1)];
     let seat = tabs[0].seats.terminals()[0];
-    let capability = attention_wire::mint_capability();
-    let leaf = &mut tabs[0]
+    let pane = tabs[0]
         .sessions
         .get_mut(&seat)
-        .expect("the fixture's seat holds a shell")
-        .session;
-    leaf.attention.capability.clone_from(&capability);
-    leaf.launch.program = Some(PathBuf::from("claude.exe"));
-    leaf.agent = agent;
+        .expect("the fixture's seat holds a shell");
+    pane.session.launch.program = Some(PathBuf::from(program));
+    let capability = crate::test_support::attended_resuming(pane, resume);
     (tabs, seat, capability)
 }
 
+/// The record the layout would write for the one pane of `tabs`.
+fn record_of(tabs: &[TabState], seat: SeatId) -> Option<AgentRecordV1> {
+    crate::test_support::attended_record(&tabs[0].sessions[&seat])
+}
+
+/// The one pane's child ended by itself: what its end asks of the pane.
+fn own_exit(tabs: &[TabState], seat: SeatId) -> Option<ChildEnd> {
+    crate::test_support::attended_exit(&tabs[0].sessions[&seat], ExitCause::Own)
+}
+
 /// **One Claude Code hook, as the verb reads its payload and the window takes the line** —
-/// `attention_wire::message_for`, the verb's own reading, then `deliver_attention`. Whether the
-/// pane's record changed.
+/// `attention_wire::message_for`, the verb's own reading, then `deliver_attention` — sent from
+/// outside any numbered command. Whether the pane's record changed.
 fn claude_says(
     tabs: &mut [TabState],
     capability: &str,
@@ -452,6 +577,26 @@ fn claude_says(
     payload: &serde_json::Value,
 ) -> bool {
     hook_says(tabs, capability, attention_map::CLAUDE_CODE, event, payload)
+}
+
+/// [`claude_says`], for a hook sent inside the shell's command number `command`
+/// (`FOLIO_COMMAND`).
+fn claude_says_in(
+    tabs: &mut [TabState],
+    capability: &str,
+    command: u64,
+    event: &str,
+    payload: &serde_json::Value,
+) -> bool {
+    hook_sent(
+        tabs,
+        capability,
+        attention_map::CLAUDE_CODE,
+        event,
+        payload,
+        Some(command),
+        None,
+    )
 }
 
 /// [`claude_says`], for a hook of `family`'s.
@@ -462,9 +607,26 @@ fn hook_says(
     event: &str,
     payload: &serde_json::Value,
 ) -> bool {
+    hook_sent(tabs, capability, family, event, payload, None, None)
+}
+
+/// **One hook of `family`'s, sent inside command `command` at machine tick `sent`** (`None`: the
+/// next tick of the test's clock, `test_support::next_sent`).
+fn hook_sent(
+    tabs: &mut [TabState],
+    capability: &str,
+    family: &str,
+    event: &str,
+    payload: &serde_json::Value,
+    command: Option<u64>,
+    sent: Option<u64>,
+) -> bool {
     let installed = attention_map::installed_rows(attention_map::ROWS, family, |_| true);
-    let message = attention_wire::message_for(capability.to_owned(), family, event, Some(payload));
-    deliver_attention(
+    let mut message =
+        attention_wire::message_for(capability.to_owned(), family, event, Some(payload));
+    message.command = command;
+    message.sent = sent;
+    crate::test_support::deliver_lines(
         tabs,
         1,
         on_a_screen(false),
@@ -491,8 +653,8 @@ fn hook_says(
 /// `deliver_attention`, and the record outlives the person's `/exit`: the last one goes red.
 #[test]
 fn an_agent_is_recorded_at_its_sessions_start_and_ended_by_the_persons_exit() {
-    let (mut tabs, seat, capability) = a_claude_pane(AgentAccount::default());
-    let record = |tabs: &[TabState]| tabs[0].sessions[&seat].session.agent.record().cloned();
+    let (mut tabs, seat, capability) = a_claude_pane(None);
+    let record = |tabs: &[TabState]| record_of(tabs, seat);
     assert!(
         claude_says(
             &mut tabs,
@@ -570,14 +732,8 @@ fn an_agent_is_recorded_at_its_sessions_start_and_ended_by_the_persons_exit() {
     // A pane whose program is the agent and was no resume (an agent profile's tab): its exit after
     // the `/exit` finds nothing left to clear (the review's S5).
     assert_eq!(
-        tabs[0]
-            .sessions
-            .get_mut(&seat)
-            .expect("the pane")
-            .session
-            .agent
-            .child_ended(),
-        Ended::Unchanged,
+        own_exit(&tabs, seat),
+        Some(ChildEnd::Unchanged),
         "the agent's exit after its /exit has nothing left to clear"
     );
 }
@@ -589,16 +745,16 @@ fn an_agent_is_recorded_at_its_sessions_start_and_ended_by_the_persons_exit() {
 /// start was heard hands it back with no line — also after the person's `/exit` already cleared
 /// the record, in the resumed session's folder.
 ///
-/// MUTATIONS: in `deliver_attention`, call `spoke()` for every arrival, and the refused resume's
-/// end reads as an agent that ran: the first case goes red. In `AgentAccount::child_ended`, take
-/// the hand-back's folder from the record again, and a hand-back after `/exit` is born nowhere:
-/// the last case goes red.
+/// MUTATIONS: in the registry's fold, mark the resume heard for every line (not only one that
+/// names a conversation), and the refused resume's end reads as an agent that ran: the first case
+/// goes red. In `AgentState::end`, take the hand-back's folder from the record again, and a
+/// hand-back after `/exit` is born nowhere: the last case goes red.
 #[test]
 fn a_resume_is_heard_by_its_start_and_a_refused_ones_end_says_nothing() {
-    let seed = SeedAgent::Resume(crate::agent_resume::Resume {
+    let resume = crate::agent_resume::Resume {
         record: claude_record(),
         hand_back: Some(profiles::fallback_profile_id().to_owned()),
-    });
+    };
     for (what, said, fails) in [
         (
             "a refused resume",
@@ -619,16 +775,15 @@ fn a_resume_is_heard_by_its_start_and_a_refused_ones_end_says_nothing() {
             false,
         ),
     ] {
-        let (mut tabs, seat, capability) = a_claude_pane(AgentAccount::born(&seed, true));
+        let (mut tabs, seat, capability) = a_claude_pane(Some(&resume));
         for (event, payload) in &said {
             claude_says(&mut tabs, &capability, event, payload);
         }
-        let leaf = &mut tabs[0].sessions.get_mut(&seat).expect("the pane").session;
-        let Ended::HandBack {
+        let Some(ChildEnd::HandBack {
             profile,
             cwd,
             failed,
-        } = leaf.agent.child_ended()
+        }) = own_exit(&tabs, seat)
         else {
             panic!("{what}: the agent's exit hands the pane its shell");
         };
@@ -637,13 +792,13 @@ fn a_resume_is_heard_by_its_start_and_a_refused_ones_end_says_nothing() {
             Some(profiles::fallback_profile_id()),
             "{what}"
         );
-        assert_eq!(
-            cwd,
-            PathBuf::from(FOLDER),
-            "{what}: in the session's folder"
-        );
+        assert_eq!(cwd, FOLDER, "{what}: in the session's folder");
         assert_eq!(failed.is_some(), fails, "{what}: the line");
-        assert_eq!(leaf.agent.record(), None, "{what}: and the record is gone");
+        assert_eq!(
+            record_of(&tabs, seat),
+            None,
+            "{what}: and the record is gone"
+        );
     }
 }
 
@@ -656,19 +811,13 @@ const ELSEWHERE: &str = r"C:\work\elsewhere";
 
 /// A one-pane tab whose pane's program is a shell, and the capability its hooks speak with.
 fn a_shell_pane() -> (Vec<TabState>, SeatId, String) {
-    let (mut tabs, seat, capability) = a_claude_pane(AgentAccount::default());
-    tabs[0]
-        .sessions
-        .get_mut(&seat)
-        .expect("the fixture's seat holds a shell")
-        .session
-        .launch
-        .program = Some(PathBuf::from("pwsh.exe"));
-    (tabs, seat, capability)
+    a_pane_of("pwsh.exe", None)
 }
 
-/// The shell in `seat` writes `bytes`: its prompts and its marks (`OSC 133`).
-fn shell_writes(tabs: &mut [TabState], seat: SeatId, bytes: &[u8]) {
+/// **The shell in `seat` writes `bytes`** — its prompts and its marks (`OSC 133`) — and the drain
+/// tells the registry what they marked (`runtime::terminal::tell_the_registry`). Whether a record
+/// moved.
+fn shell_writes(tabs: &mut [TabState], seat: SeatId, bytes: &[u8]) -> bool {
     tabs[0]
         .sessions
         .get_mut(&seat)
@@ -677,10 +826,14 @@ fn shell_writes(tabs: &mut [TabState], seat: SeatId, bytes: &[u8]) {
         .session
         .feed(bytes)
         .expect("the marks parse");
+    crate::test_support::tell_attended(tabs)
 }
 
-/// A prompt, a typed `claude`, and its execution — the marks a shell with integration writes.
-const TYPED_CLAUDE: &[u8] = b"\x1b]133;A\x07PS> \x1b]133;B\x07claude\r\n\x1b]133;C\x07";
+/// **A prompt, a typed `claude`, and its execution as Folio's command number `number`** — the
+/// marks a shell with Folio's integration writes (`OSC 133;C;folio=<n>`).
+fn typed_as_command(word: &str, number: u64) -> Vec<u8> {
+    format!("\x1b]133;A\x07PS> \x1b]133;B\x07{word}\r\n\x1b]133;C;folio={number}\x07").into_bytes()
+}
 
 /// The typed command finished, and the shell's next prompt.
 const COMMAND_DONE: &[u8] = b"\x1b]133;D;0\x07\x1b]133;A\x07PS> ";
@@ -688,15 +841,16 @@ const COMMAND_DONE: &[u8] = b"\x1b]133;D;0\x07\x1b]133;A\x07PS> ";
 /// RED (0.4.11 plan row 19, the review's M2) — **the owner's own road: `claude` typed in a shell
 /// pane, an in-session `/resume`, then `/exit`**, through the verb's reading of each payload and
 /// the window's delivery. The start of the typed command's session records it; the `/resume` —
-/// `SessionEnd` `resume` of the first session and the picked one's `SessionStart` `resume`, in
-/// either order, since two hooks' processes reach the window in either — moves the record to the
-/// picked session, keeping the run's folder; the person's `/exit` clears it while the shell's
-/// command is still running, before the shell's next prompt says the command ended.
+/// `SessionEnd` `resume` of the first session and the picked one's `SessionStart` `resume`, sent
+/// in that order and delivered in either, since two hooks' processes reach the window in either
+/// (the note's §5 case 20, crossed) — moves the record to the picked session, keeping the run's
+/// folder; the person's `/exit` clears it while the shell's command is still running, before the
+/// shell's next prompt says the command ended.
 ///
-/// MUTATIONS: plant `plant-k19-P4.py` (in `AgentAccount::ended`, `ours` only for a pane whose
-/// program is the agent), and the `/exit` leaves the record: both orders go red at the `/exit`'s
-/// assertion. Plant `plant-k19-P1.py`, and the typed command's start records nothing: the second
-/// assertion goes red.
+/// MUTATIONS: plant P4 of T-05-05B (a `Moved` ends the run as a `Left` does), and the picked
+/// session opens a new run whose folder is its own: both orders go red at the `/resume`'s
+/// assertion. Insert each line at the end of the run's log instead of at its send stamp, and the
+/// picked start delivered first is foreign for good: the start-first order goes red there too.
 #[test]
 fn a_claude_typed_in_a_shell_is_recorded_at_its_start_moved_by_its_resume_and_ended_by_its_exit() {
     for start_first in [false, true] {
@@ -706,7 +860,7 @@ fn a_claude_typed_in_a_shell_is_recorded_at_its_start_moved_by_its_resume_and_en
             "the first session's end first"
         };
         let (mut tabs, seat, capability) = a_shell_pane();
-        let record = |tabs: &[TabState]| tabs[0].sessions[&seat].session.agent.record().cloned();
+        let record = |tabs: &[TabState]| record_of(tabs, seat);
         assert!(
             !claude_says(
                 &mut tabs,
@@ -714,13 +868,14 @@ fn a_claude_typed_in_a_shell_is_recorded_at_its_start_moved_by_its_resume_and_en
                 "SessionStart",
                 &session_start(SESSION, "startup")
             ),
-            "{order}: a start outside a marked command is refused"
+            "{order}: a start outside a numbered command is pane-level"
         );
-        shell_writes(&mut tabs, seat, TYPED_CLAUDE);
+        shell_writes(&mut tabs, seat, &typed_as_command("claude", 1));
         assert!(
-            claude_says(
+            claude_says_in(
                 &mut tabs,
                 &capability,
+                1,
                 "SessionStart",
                 &session_start(SESSION, "startup")
             ),
@@ -733,19 +888,31 @@ fn a_claude_typed_in_a_shell_is_recorded_at_its_start_moved_by_its_resume_and_en
         );
         let mut picked = session_start(NEXT_SESSION, "resume");
         picked["cwd"] = serde_json::json!(ELSEWHERE);
-        let resume: [(&str, serde_json::Value); 2] = if start_first {
+        // The end is sent first, the start after it: their stamps say so whatever order the
+        // window hears them in.
+        let ended_at = crate::test_support::next_sent();
+        let started_at = crate::test_support::next_sent();
+        let resume: [(&str, serde_json::Value, u64); 2] = if start_first {
             [
-                ("SessionStart", picked),
-                ("SessionEnd", session_end(SESSION, "resume")),
+                ("SessionStart", picked, started_at),
+                ("SessionEnd", session_end(SESSION, "resume"), ended_at),
             ]
         } else {
             [
-                ("SessionEnd", session_end(SESSION, "resume")),
-                ("SessionStart", picked),
+                ("SessionEnd", session_end(SESSION, "resume"), ended_at),
+                ("SessionStart", picked, started_at),
             ]
         };
-        for (event, payload) in &resume {
-            claude_says(&mut tabs, &capability, event, payload);
+        for (event, payload, sent) in &resume {
+            hook_sent(
+                &mut tabs,
+                &capability,
+                attention_map::CLAUDE_CODE,
+                event,
+                payload,
+                Some(1),
+                Some(*sent),
+            );
         }
         assert_eq!(
             record(&tabs),
@@ -756,9 +923,10 @@ fn a_claude_typed_in_a_shell_is_recorded_at_its_start_moved_by_its_resume_and_en
             "{order}: the /resume moves the record to the picked session, in the run's folder"
         );
         assert!(
-            claude_says(
+            claude_says_in(
                 &mut tabs,
                 &capability,
+                1,
                 "SessionEnd",
                 &session_end(NEXT_SESSION, "prompt_input_exit")
             ),
@@ -769,32 +937,28 @@ fn a_claude_typed_in_a_shell_is_recorded_at_its_start_moved_by_its_resume_and_en
             None,
             "{order}: the /exit ends the record while the command still runs"
         );
-        shell_writes(&mut tabs, seat, COMMAND_DONE);
-        let leaf = &mut tabs[0].sessions.get_mut(&seat).expect("the pane").session;
         assert!(
-            !leaf.agent.settle_command(leaf.session.command_marks()),
+            !shell_writes(&mut tabs, seat, COMMAND_DONE),
             "{order}: and the shell's next prompt has nothing left to end"
         );
     }
 }
 
-/// RED (0.4.11 plan row 19, the review's S5) — **a fork and a `/resume` of another conversation
-/// move the record**: a fork's `SessionStart` (`fork`, a new id) replaces the pane's session, and
-/// a `/resume` of another conversation — `SessionEnd` `resume`, then its `SessionStart` `resume` —
-/// replaces it again; each is owed to the layout, and the folder stays the run's.
+/// RED (0.4.11 plan row 19, the review's S5; the note's §5 case 7) — **a fork's start is a
+/// conversation the pane's run is not in, and a `/resume` of another conversation moves the
+/// record**: a fork's `SessionStart` (`fork`, a new id) while the pane's conversation is open,
+/// with no end of it before, is a second conversation's start — foreign, as a second agent's in
+/// the same scope is (decided by A3c, the note's §7) — and leaves the record; a `/resume` of
+/// another conversation — `SessionEnd` `resume`, then its `SessionStart` `resume` — replaces it,
+/// owed to the layout, and the folder stays the run's.
 ///
-/// MUTATION: in `AgentAccount::hear`, keep the id a record already holds within one run, and the
-/// fork changes nothing: the second assertion goes red.
+/// MUTATION: in the fold, take any start while a conversation is open as current, and the fork
+/// replaces the pane's session: the second assertion goes red.
 #[test]
-fn a_fork_and_a_resume_of_another_conversation_move_the_record() {
-    let (mut tabs, seat, capability) = a_claude_pane(AgentAccount::default());
-    let session_of = |tabs: &[TabState]| {
-        tabs[0].sessions[&seat]
-            .session
-            .agent
-            .record()
-            .map(|record| (record.resume_id.clone(), record.cwd.clone()))
-    };
+fn a_fork_is_no_move_and_a_resume_of_another_conversation_moves_the_record() {
+    let (mut tabs, seat, capability) = a_claude_pane(None);
+    let session_of =
+        |tabs: &[TabState]| record_of(tabs, seat).map(|record| (record.resume_id, record.cwd));
     assert!(claude_says(
         &mut tabs,
         &capability,
@@ -802,25 +966,25 @@ fn a_fork_and_a_resume_of_another_conversation_move_the_record() {
         &session_start(SESSION, "startup")
     ));
     assert!(
-        claude_says(
+        !claude_says(
             &mut tabs,
             &capability,
             "SessionStart",
             &session_start(NEXT_SESSION, "fork")
         ),
-        "a fork is owed to the layout"
+        "a fork with no end of the open conversation is not owed to the layout"
     );
     assert_eq!(
         session_of(&tabs),
-        Some((NEXT_SESSION.to_owned(), FOLDER.to_owned())),
-        "the fork's session replaces the pane's"
+        Some((SESSION.to_owned(), FOLDER.to_owned())),
+        "the fork's start leaves the pane's session"
     );
     assert!(
         !claude_says(
             &mut tabs,
             &capability,
             "SessionEnd",
-            &session_end(NEXT_SESSION, "resume")
+            &session_end(SESSION, "resume")
         ),
         "a /resume's end leaves the record to the picked session's start"
     );
@@ -830,53 +994,56 @@ fn a_fork_and_a_resume_of_another_conversation_move_the_record() {
     assert_eq!(
         session_of(&tabs),
         Some((THIRD_SESSION.to_owned(), FOLDER.to_owned())),
-        "the /resume of another conversation replaces it again, in the run's folder"
+        "the /resume of another conversation replaces it, in the run's folder"
     );
 }
 
-/// RED (0.4.11 plan row 19, the review's S4) — **the late end of a run the person `/exit`ed
-/// leaves the same session's next run**: `claude` typed in a shell, its session started, and the
-/// person's `/exit`; the shell's next prompt ends the record ([`AgentAccount::settle_command`]);
-/// a second `claude` resumes the same session and its start records it; then the first run's
-/// `SessionEnd` `prompt_input_exit` reaches the window late. It clears nothing, since a newer
-/// start of that session is open; the second run's own `/exit` clears the record.
+/// RED (0.4.11 plan row 19, the review's S4; the note's §5 case 15) — **the late end of a run
+/// the person `/exit`ed leaves the same session's next run**: `claude` typed in a shell as
+/// command 1, its session started, and the person's `/exit`; the shell's next prompt ends the run
+/// and its record; `claude --resume` of the same session typed as command 2 opens a new run its
+/// start records; then command 1's `SessionEnd` `prompt_input_exit`, carrying command 1's number,
+/// reaches the window late. It ends nothing — command 1 has ended, so the line is pane-level —
+/// and command 2's own `/exit` clears the record.
 ///
-/// MUTATION: plant `plant-k19-P3.py` (in `AgentAccount::ended`, clear for `Left` without asking
-/// `open_starts`), and the late end clears the second run's record: the assertion after it goes
+/// MUTATION: plant P1 of T-05-05B (a line placed in the command running when it arrives, not by
+/// its number), and command 1's late `/exit` ends command 2's run: the assertion after it goes
 /// red.
 #[test]
 fn the_late_end_of_an_exited_run_leaves_the_same_sessions_next_run() {
     let (mut tabs, seat, capability) = a_shell_pane();
-    let record = |tabs: &[TabState]| tabs[0].sessions[&seat].session.agent.record().cloned();
-    shell_writes(&mut tabs, seat, TYPED_CLAUDE);
-    assert!(claude_says(
+    let record = |tabs: &[TabState]| record_of(tabs, seat);
+    shell_writes(&mut tabs, seat, &typed_as_command("claude", 1));
+    assert!(claude_says_in(
         &mut tabs,
         &capability,
+        1,
         "SessionStart",
         &session_start(SESSION, "startup")
     ));
     // The person types `/exit`; its `SessionEnd` is on its way. The shell's next prompt comes
-    // first, and the reaper's next turn settles the command.
-    shell_writes(&mut tabs, seat, COMMAND_DONE);
-    {
-        let leaf = &mut tabs[0].sessions.get_mut(&seat).expect("the pane").session;
-        assert!(leaf.agent.settle_command(leaf.session.command_marks()));
-    }
-    assert_eq!(record(&tabs), None, "the first run's command ended");
-    shell_writes(&mut tabs, seat, TYPED_CLAUDE);
+    // first, and the drain tells the registry the command ended.
     assert!(
-        claude_says(
+        shell_writes(&mut tabs, seat, COMMAND_DONE),
+        "the first run's command ended, and its record with it"
+    );
+    assert_eq!(record(&tabs), None, "the first run's command ended");
+    shell_writes(&mut tabs, seat, &typed_as_command("claude --resume", 2));
+    assert!(
+        claude_says_in(
             &mut tabs,
             &capability,
+            2,
             "SessionStart",
             &session_start(SESSION, "resume")
         ),
         "the second run's start records the same session"
     );
     assert!(
-        !claude_says(
+        !claude_says_in(
             &mut tabs,
             &capability,
+            1,
             "SessionEnd",
             &session_end(SESSION, "prompt_input_exit")
         ),
@@ -888,15 +1055,224 @@ fn the_late_end_of_an_exited_run_leaves_the_same_sessions_next_run() {
         "the first run's late /exit leaves the second run's record"
     );
     assert!(
-        claude_says(
+        claude_says_in(
             &mut tabs,
             &capability,
+            2,
             "SessionEnd",
             &session_end(SESSION, "prompt_input_exit")
         ),
         "the second run's own /exit is owed to the layout"
     );
     assert_eq!(record(&tabs), None, "and it ends the record");
+}
+
+/// RED (C1; the session-identity note's §5 case 18a) — **the hook overtakes the terminal**:
+/// command 2's first hook, carrying number 2, reaches the window while command 1 still runs and
+/// before the shell's mark 2 is parsed. It is held — it opens nothing in command 1 and records
+/// nothing — and the drain that parses command 1's end and mark 2 places it in command 2, where
+/// it opens the run and records its session. A hook whose number the shell skipped (mark 3
+/// parsed, no mark 2) is pane-level and records nothing.
+///
+/// MUTATION: plant P1 of T-05-05B (a line placed in the shell's running command by its arrival
+/// instead of by its number), and command 2's start is recorded at once, in command 1: the first
+/// assertion goes red.
+#[test]
+fn a_hook_that_overtakes_its_commands_mark_waits_for_it() {
+    let (mut tabs, seat, capability) = a_shell_pane();
+    shell_writes(&mut tabs, seat, &typed_as_command("vim notes.txt", 1));
+    assert!(
+        !claude_says_in(
+            &mut tabs,
+            &capability,
+            2,
+            "SessionStart",
+            &session_start(SESSION, "startup")
+        ),
+        "a line for a command not marked yet is held"
+    );
+    assert_eq!(
+        record_of(&tabs, seat),
+        None,
+        "and opens nothing in command 1"
+    );
+    let mut next = COMMAND_DONE.to_vec();
+    next.extend_from_slice(&typed_as_command("claude", 2));
+    assert!(
+        shell_writes(&mut tabs, seat, &next),
+        "the mark that names it places it, and its start is owed to the layout"
+    );
+    assert_eq!(record_of(&tabs, seat), Some(claude_record()));
+
+    let (mut tabs, seat, capability) = a_shell_pane();
+    shell_writes(&mut tabs, seat, &typed_as_command("vim notes.txt", 1));
+    assert!(!claude_says_in(
+        &mut tabs,
+        &capability,
+        2,
+        "SessionStart",
+        &session_start(SESSION, "startup")
+    ));
+    let mut skipped = COMMAND_DONE.to_vec();
+    skipped.extend_from_slice(&typed_as_command("claude", 3));
+    assert!(
+        !shell_writes(&mut tabs, seat, &skipped),
+        "a number the shell skipped is pane-level"
+    );
+    assert_eq!(record_of(&tabs, seat), None);
+}
+
+/// RED (C1; the session-identity note's §5 case 19) — **one drain, a notification, its command's
+/// end and the next command's start**: an `OSC 9` row printed by command 1, command 1's end and
+/// command 2's start parsed in one drain. The row was parsed while command 1 ran (the terminal
+/// says so, `TerminalNotification::command`), so it belongs to command 1, which has ended by the
+/// time the drain tells the registry: it opens nothing in command 2, and command 1's run, which
+/// only that row would have opened, is never opened. The same row while its command still runs
+/// opens an anonymous run, which command 2's start then does.
+///
+/// MUTATION: in `runtime::terminal::tell_the_registry`, tell the row with the shell's running
+/// command at the drain's end (`agent_resume::running_command`) instead of the one the terminal
+/// parsed it under, and the row opens a run in command 2: the first assertion goes red.
+#[test]
+fn a_notification_of_a_command_that_ended_in_the_same_drain_opens_nothing() {
+    let run_of = |tabs: &[TabState], seat: SeatId| {
+        let pane = &tabs[0].sessions[&seat];
+        let crate::PaneChild::Committed(incarnation) = pane.child else {
+            unreachable!("an attended pane shows its child")
+        };
+        crate::test_support::with_attended(|registry| registry.run(pane.identity, incarnation))
+    };
+    // What the drain does with one turn's bytes: parse them, then tell the registry the marks and
+    // the rows its terminal parsed.
+    let drain = |tabs: &mut [TabState], seat: SeatId, bytes: &[u8]| {
+        let leaf = &mut tabs[0].sessions.get_mut(&seat).expect("the pane").session;
+        leaf.session.feed(bytes).expect("the bytes parse");
+        let notifications: Vec<_> = leaf
+            .session
+            .take_notifications()
+            .into_iter()
+            .map(|notification| (seat, notification))
+            .collect();
+        let mut released = Vec::new();
+        crate::test_support::with_attended(|registry| {
+            crate::runtime::terminal::tell_the_registry(
+                &mut tabs[0],
+                registry,
+                &notifications,
+                &mut released,
+            )
+        });
+        notifications
+    };
+    let (mut tabs, seat, capability) = a_shell_pane();
+    let mut bytes = typed_as_command("codex", 1);
+    bytes.extend_from_slice(b"\x1b]9;done\x07");
+    bytes.extend_from_slice(COMMAND_DONE);
+    bytes.extend_from_slice(&typed_as_command("claude", 2));
+    let rows = drain(&mut tabs, seat, &bytes);
+    assert_eq!(
+        rows.iter()
+            .map(|(_, row)| row.command.and_then(|command| command.shell_number))
+            .collect::<Vec<_>>(),
+        [Some(1)],
+        "the row was parsed while command 1 ran"
+    );
+    assert_eq!(
+        run_of(&tabs, seat),
+        None,
+        "it opens nothing in command 2, and command 1's run is never opened"
+    );
+    assert!(claude_says_in(
+        &mut tabs,
+        &capability,
+        2,
+        "SessionStart",
+        &session_start(SESSION, "startup")
+    ));
+    assert!(
+        run_of(&tabs, seat).is_some(),
+        "command 2's start opens its run"
+    );
+
+    let (mut tabs, seat, _) = a_shell_pane();
+    let mut bytes = typed_as_command("codex", 1);
+    bytes.extend_from_slice(b"\x1b]9;done\x07");
+    drain(&mut tabs, seat, &bytes);
+    assert!(
+        run_of(&tabs, seat).is_some(),
+        "a row of a command that still runs opens an anonymous run"
+    );
+}
+
+/// RED (C1; the session-identity note's invariant I4) — **after an agent's end, its bound
+/// connection is refused and the shell's capability still answers**: `claude` typed in a shell,
+/// its session started, and a tool connection made while its run is open is bound to that run.
+/// The person's `/exit` ends the run: the connection is gone, a connection made now is a program
+/// in the pane with none of the old run's standing, and the pane's capability — the shell's,
+/// which lives on — still resolves to the same current child.
+///
+/// MUTATION: in `Registry::follow_runs`, keep a connection whose run ended, and the old
+/// connection still stands for the run: the second assertion goes red.
+#[test]
+fn after_an_agents_end_its_bound_connection_is_refused_and_the_shells_capability_still_answers() {
+    let (mut tabs, seat, capability) = a_shell_pane();
+    let pane = &tabs[0].sessions[&seat];
+    let identity = pane.identity;
+    let crate::PaneChild::Committed(incarnation) = pane.child else {
+        unreachable!("an attended pane shows its child")
+    };
+    shell_writes(&mut tabs, seat, &typed_as_command("claude", 1));
+    assert!(claude_says_in(
+        &mut tabs,
+        &capability,
+        1,
+        "SessionStart",
+        &session_start(SESSION, "startup")
+    ));
+    let (connection, run) = crate::test_support::with_attended(|registry| {
+        let connection = registry
+            .connect(identity, incarnation)
+            .expect("a running child connects");
+        (connection, registry.run(identity, incarnation))
+    });
+    let run = run.expect("the start opened a run");
+    assert_eq!(
+        crate::test_support::with_attended(|registry| registry.connection(connection)),
+        bt_workbench::session::ConnectionStanding::Run(run),
+        "the connection is bound to the open run"
+    );
+    assert!(claude_says_in(
+        &mut tabs,
+        &capability,
+        1,
+        "SessionEnd",
+        &session_end(SESSION, "prompt_input_exit")
+    ));
+    crate::test_support::with_attended(|registry| {
+        assert_eq!(
+            registry.connection(connection),
+            bt_workbench::session::ConnectionStanding::Gone,
+            "the ended run's connection is refused"
+        );
+        let after = registry
+            .connect(identity, incarnation)
+            .expect("the shell still runs");
+        assert_eq!(
+            registry.connection(after),
+            bt_workbench::session::ConnectionStanding::ProgramInPane,
+            "a new connection has none of the old run's standing"
+        );
+        let resolved = registry
+            .by_attention(
+                bt_workbench::session::AttentionCap::parse(&capability)
+                    .expect("the capability as the child was told it"),
+            )
+            .expect("the shell's capability still answers");
+        assert_eq!(
+            (resolved.incarnation, resolved.phase),
+            (incarnation, bt_workbench::session::ChildPhase::Current)
+        );
+    });
 }
 
 /// RED (0.4.11 plan row 19, the review's S5 and N3) — **a start from another vendor, or from
@@ -909,8 +1285,8 @@ fn the_late_end_of_an_exited_run_leaves_the_same_sessions_next_run() {
 /// and the teammate's start names the pane's session: the third assertion goes red.
 #[test]
 fn a_start_from_another_vendor_or_inside_the_agent_names_no_session() {
-    let (mut tabs, seat, capability) = a_claude_pane(AgentAccount::default());
-    let record = |tabs: &[TabState]| tabs[0].sessions[&seat].session.agent.record().cloned();
+    let (mut tabs, seat, capability) = a_claude_pane(None);
+    let record = |tabs: &[TabState]| record_of(tabs, seat);
     let codex_start = serde_json::json!({
         "session_id": SESSION,
         "transcript_path": format!(r"{FOLDER}\{SESSION}.jsonl"),
@@ -947,187 +1323,224 @@ fn a_start_from_another_vendor_or_inside_the_agent_names_no_session() {
     assert_eq!(record(&tabs), Some(claude_record()));
 }
 
-/// RED (row 195, review F2) — **a typed agent's record belongs to its command**: heard while the
-/// shell's marked command runs, kept while that command goes on even when its mark is retired
-/// under it (an `ED 3` from the agent's own redraw, Clear scrollback, eviction), heard again
-/// there, and ended by the shell's next prompt — `settle_command`, which the reaper asks every
-/// turn.
+/// **Claude Code's `Stop` payload** for `session`, in `cwd`.
+fn stop(session: &str, cwd: &str) -> serde_json::Value {
+    serde_json::json!({
+        "session_id": session,
+        "transcript_path": format!(r"{FOLDER}\{session}.jsonl"),
+        "cwd": cwd,
+        "hook_event_name": "Stop",
+    })
+}
+
+/// RED (row 195, review F2) — **a typed agent's record belongs to its command**: heard in the
+/// shell's numbered command, kept while that command goes on even when its mark is retired under
+/// it (an `ED 3` from the agent's own redraw, Clear scrollback, eviction), heard on there — a
+/// `/clear` moves it — and ended by the shell's next prompt, which the drain tells the registry.
 ///
-/// MUTATION: `settle_command` clearing whenever the shell is not running the recorded mark (the
-/// mark retired reads as the command's end): the record is gone after the `ED 3`.
+/// MUTATION: the registry's `observe_commands` ending a command whose mark is no longer held (the
+/// mark retired read as the command's end), and the record is gone after the `ED 3`.
 #[test]
 fn a_typed_agents_record_ends_with_the_command_it_was_typed_as() {
-    let mut tabs = [ringing_tab(1, 1)];
-    let seat = tabs[0].seats.terminals()[0];
-    let leaf = &mut tabs[0]
-        .sessions
-        .get_mut(&seat)
-        .expect("the fixture's seat holds a shell")
-        .session;
-    // A prompt, a typed command, and its execution — the marks a shell with integration writes.
-    leaf.session
-        .feed(b"\x1b]133;A\x07PS> \x1b]133;B\x07claude\r\n\x1b]133;C\x07")
-        .expect("the marks parse");
-    let heard = Heard {
-        id: SESSION.to_owned(),
-        cwd: FOLDER.to_owned(),
-        home: None,
-        launch: None,
-    };
-    let child =
-        crate::agent_resume::child_of(Some(Path::new("pwsh.exe")), leaf.session.command_marks());
-    assert!(leaf.agent.hear(&VENDORS[0], &heard, child));
-    assert!(
-        !leaf.agent.settle_command(leaf.session.command_marks()),
-        "still running"
-    );
-    assert_eq!(leaf.agent.record(), Some(&claude_record()));
+    let (mut tabs, seat, capability) = a_shell_pane();
+    let record = |tabs: &[TabState]| record_of(tabs, seat);
+    shell_writes(&mut tabs, seat, &typed_as_command("claude", 1));
+    assert!(claude_says_in(
+        &mut tabs,
+        &capability,
+        1,
+        "Stop",
+        &stop(SESSION, FOLDER)
+    ));
+    assert_eq!(record(&tabs), Some(claude_record()));
     // The agent writes a screenful and more, then clears the scrollback (`ED 3`): the command's
     // mark, now in the scrollback, is retired while the command runs.
-    leaf.session
-        .feed("agent output\r\n".repeat(200).as_bytes())
-        .expect("the output parses");
-    leaf.session.feed(b"\x1b[3J").expect("the ED 3 parses");
+    let mut output = "agent output\r\n".repeat(200).into_bytes();
+    output.extend_from_slice(b"\x1b[3J");
     assert!(
-        leaf.session.command_marks().is_empty(),
-        "the ED 3 retired the running command's mark"
-    );
-    assert!(
-        !leaf.agent.settle_command(leaf.session.command_marks()),
+        !shell_writes(&mut tabs, seat, &output),
         "a retired mark with no newer one is no command's end"
     );
-    assert_eq!(leaf.agent.record(), Some(&claude_record()));
-    let child =
-        crate::agent_resume::child_of(Some(Path::new("pwsh.exe")), leaf.session.command_marks());
-    let next = Heard {
-        id: "1c2d3e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f".to_owned(),
-        ..heard.clone()
-    };
     assert!(
-        leaf.agent.hear(&VENDORS[0], &next, child),
+        tabs[0].sessions[&seat]
+            .session
+            .session
+            .command_marks()
+            .is_empty(),
+        "the ED 3 retired the running command's mark"
+    );
+    assert_eq!(record(&tabs), Some(claude_record()));
+    assert!(!claude_says_in(
+        &mut tabs,
+        &capability,
+        1,
+        "SessionEnd",
+        &session_end(SESSION, "clear")
+    ));
+    assert!(
+        claude_says_in(
+            &mut tabs,
+            &capability,
+            1,
+            "SessionStart",
+            &session_start(NEXT_SESSION, "clear")
+        ),
         "and the same command is heard on"
     );
-    leaf.session
-        .feed(b"\x1b]133;D;0\x07\x1b]133;A\x07PS> ")
-        .expect("the marks parse");
-    assert!(leaf.agent.settle_command(leaf.session.command_marks()));
-    assert_eq!(leaf.agent.record(), None, "the shell's next prompt ends it");
+    assert_eq!(
+        record(&tabs).map(|record| record.resume_id),
+        Some(NEXT_SESSION.to_owned())
+    );
+    assert!(shell_writes(&mut tabs, seat, COMMAND_DONE));
+    assert_eq!(record(&tabs), None, "the shell's next prompt ends it");
 }
 
 /// **The record is written with the layout and read back as it was** (row 195): `term_leaf`
-/// writes the pane's record, and a pane whose agent was resumed in it is written as the shell it
-/// hands back.
+/// writes the record the registry composes for the pane's child, and a pane whose agent was
+/// resumed in it is written as the shell it hands back. Since schema 18 the leaf also carries the
+/// pane's session id, as the registry spells it (the session-identity note's §2.7).
+///
+/// MUTATION: `term_leaf` writing `session: None`, and the last assertion goes red.
 #[test]
 fn the_layout_writes_a_panes_record_and_the_shell_it_was() {
-    let mut tabs = [ringing_tab(1, 1)];
-    let seat = tabs[0].seats.terminals()[0];
-    let seed = SeedAgent::Resume(crate::agent_resume::Resume {
+    let resume = crate::agent_resume::Resume {
         record: claude_record(),
         hand_back: Some("gitbash".to_owned()),
-    });
-    let leaf = &mut tabs[0]
+    };
+    let (mut tabs, seat, _) = a_claude_pane(Some(&resume));
+    tabs[0]
         .sessions
         .get_mut(&seat)
-        .expect("the fixture's seat holds a shell")
-        .session;
-    leaf.agent = AgentAccount::born(&seed, true);
-    leaf.launch.profile = "claude".to_owned();
-    let saved = tabs[0].term_leaf(seat, false);
-    assert_eq!(saved.agent, Some(claude_record()));
+        .expect("the pane")
+        .session
+        .launch
+        .profile = "claude".to_owned();
+    let saved =
+        crate::test_support::with_attended(|registry| tabs[0].term_leaf(registry, seat, false));
+    assert_eq!(saved.agent.as_deref(), Some(&claude_record()));
     assert_eq!(saved.profile_id, "gitbash");
+    let identity = tabs[0].sessions[&seat].identity;
+    assert_eq!(
+        saved.session.as_deref().and_then(SessionId::parse),
+        Some(identity),
+        "the pane's session id, written as the registry spells it"
+    );
+    assert!(
+        saved
+            .session
+            .as_deref()
+            .is_some_and(bt_persist::session_id_is_well_formed)
+    );
 }
 
 /// RED (row 195, review F1, F7) — **one run, one vendor, one folder**: a shell's command is bound
 /// to the first vendor heard inside it, so the `codex` an agent typed into PowerShell starts is
-/// refused while the command runs; the same vendor's new id (a `/clear`) is taken; and every turn
-/// after the run's first keeps the folder the session was filed under, wherever the agent has
-/// `cd`'d since. The shell's next command is a new run.
+/// pane-level while the command runs; the same vendor's next conversation (a `/clear`) is taken;
+/// and every conversation after the run's first keeps the folder and configuration folder the
+/// session was filed under, wherever the agent has `cd`'d since. The shell's next command is a
+/// new run, and may be another vendor's.
 ///
-/// MUTATION: drop the refusal of another vendor in `AgentAccount::hear` and the pane records the
-/// `codex exec` that the typed `claude` started — the first assertion after it goes red.
+/// MUTATION: in the registry's `place`, take a line of another vendor into the command's run, and
+/// the pane records the `codex exec` the typed `claude` started — the first assertion after it
+/// goes red.
 #[test]
 fn a_typed_agents_record_is_its_first_vendors_and_keeps_its_first_folder() {
-    let mut tabs = [ringing_tab(1, 1)];
-    let seat = tabs[0].seats.terminals()[0];
-    let leaf = &mut tabs[0]
-        .sessions
-        .get_mut(&seat)
-        .expect("the fixture's seat holds a shell")
-        .session;
-    leaf.session
-        .feed(b"\x1b]133;A\x07PS> \x1b]133;B\x07claude\r\n\x1b]133;C\x07")
-        .expect("the marks parse");
-    fn shell(marks: &[bt_term::CommandMark]) -> crate::agent_resume::Child<'_> {
-        crate::agent_resume::child_of(Some(Path::new("pwsh.exe")), marks)
-    }
-    let heard = Heard {
-        id: SESSION.to_owned(),
-        cwd: FOLDER.to_owned(),
-        home: None,
-        launch: None,
-    };
-    let (claude, codex) = (&VENDORS[0], &VENDORS[1]);
-    assert!(
-        leaf.agent
-            .hear(claude, &heard, shell(leaf.session.command_marks()))
-    );
+    let (mut tabs, seat, capability) = a_shell_pane();
+    let record = |tabs: &[TabState]| record_of(tabs, seat);
+    shell_writes(&mut tabs, seat, &typed_as_command("claude", 1));
+    assert!(claude_says_in(
+        &mut tabs,
+        &capability,
+        1,
+        "Stop",
+        &stop(SESSION, FOLDER)
+    ));
     let exec = Heard {
-        id: "2d3e4f5a-6b7c-4d8e-9f0a-1b2c3d4e5f6a".to_owned(),
+        id: THIRD_SESSION.to_owned(),
         cwd: r"C:\work\resume\scratch".to_owned(),
         home: None,
         launch: None,
     };
-    assert!(
-        !leaf
-            .agent
-            .hear(codex, &exec, shell(leaf.session.command_marks())),
-        "another vendor's turn inside the command is refused"
-    );
-    assert_eq!(leaf.agent.record(), Some(&claude_record()));
-    let cleared = Heard {
-        id: "3e4f5a6b-7c8d-4e9f-8a1b-2c3d4e5f6a7b".to_owned(),
-        cwd: r"C:\work\resume\crates\bt-app".to_owned(),
-        home: Some(r"C:\work\elsewhere-config".to_owned()),
-        launch: None,
+    let codex_turn = |command: u64| attention_wire::Message {
+        capability: capability.clone(),
+        family: attention_map::CODEX.to_owned(),
+        event: "stop".to_owned(),
+        id: None,
+        text: None,
+        resume: Some(exec.clone()),
+        another_client: false,
+        ended: None,
+        command: Some(command),
+        sent: None,
+    };
+    let deliver = |tabs: &mut [TabState], message: attention_wire::Message| {
+        crate::test_support::deliver_lines(
+            tabs,
+            1,
+            on_a_screen(false),
+            BOTH_NOTIFICATION_ROWS_ON,
+            &mut attention::Places::default(),
+            &[message],
+            &attention_map::installed_rows(attention_map::ROWS, attention_map::CODEX, |_| true),
+            Instant::now(),
+            None,
+            &mut Vec::new(),
+        )
     };
     assert!(
-        leaf.agent
-            .hear(claude, &cleared, shell(leaf.session.command_marks())),
-        "the same vendor's next session is taken"
+        !deliver(&mut tabs, codex_turn(1)),
+        "another vendor's turn inside the command is pane-level"
+    );
+    assert_eq!(record(&tabs), Some(claude_record()));
+    assert!(!claude_says_in(
+        &mut tabs,
+        &capability,
+        1,
+        "SessionEnd",
+        &session_end(SESSION, "clear")
+    ));
+    let mut cleared = session_start(NEXT_SESSION, "clear");
+    cleared["cwd"] = serde_json::json!(r"C:\work\resume\crates\bt-app");
+    assert!(
+        claude_says_in(&mut tabs, &capability, 1, "SessionStart", &cleared),
+        "the same vendor's next conversation is taken"
     );
     assert_eq!(
-        leaf.agent.record(),
-        Some(&AgentRecordV1 {
-            resume_id: cleared.id.clone(),
+        record(&tabs),
+        Some(AgentRecordV1 {
+            resume_id: NEXT_SESSION.to_owned(),
             ..claude_record()
         }),
-        "with the run's first folder and configuration folder"
+        "with the run's first folder"
     );
     // The command ends; the next one is a run of its own, and may be another vendor's.
-    leaf.session
-        .feed(b"\x1b]133;D;0\x07\x1b]133;A\x07PS> \x1b]133;B\x07codex\r\n\x1b]133;C\x07")
-        .expect("the marks parse");
-    assert!(leaf.agent.settle_command(leaf.session.command_marks()));
-    assert!(
-        leaf.agent
-            .hear(codex, &exec, shell(leaf.session.command_marks()))
-    );
+    shell_writes(&mut tabs, seat, COMMAND_DONE);
+    shell_writes(&mut tabs, seat, &typed_as_command("codex", 2));
+    assert!(deliver(&mut tabs, codex_turn(2)));
     assert_eq!(
-        leaf.agent.record().map(|record| record.vendor.as_str()),
-        Some(attention_map::CODEX)
+        record(&tabs).map(|record| record.vendor),
+        Some(attention_map::CODEX.to_owned())
     );
-    // And a resumed pane keeps the folder its session was filed under at every turn.
-    let mut account = AgentAccount::born(
+    // And a resumed pane keeps the folder its session was filed under at every conversation.
+    let mut child = RegisteredChild::of(
         &SeedAgent::Resume(crate::agent_resume::Resume {
             record: claude_record(),
             hand_back: None,
         }),
-        true,
+        Path::new("claude.exe"),
     );
-    assert!(account.hear(claude, &cleared, crate::agent_resume::Child::Agent(claude)));
+    assert!(child.turn(
+        attention_map::CLAUDE_CODE,
+        &Heard {
+            id: NEXT_SESSION.to_owned(),
+            cwd: r"C:\work\resume\crates\bt-app".to_owned(),
+            home: Some(r"C:\work\elsewhere-config".to_owned()),
+            launch: None,
+        }
+    ));
     assert_eq!(
-        account.record().map(|record| record.cwd.as_str()),
-        Some(FOLDER)
+        child.record().map(|record| (record.cwd, record.home)),
+        Some((FOLDER.to_owned(), None))
     );
 }
 
@@ -1178,35 +1591,50 @@ fn a_resume_whose_folder_is_gone_is_started_nowhere_and_hands_back_its_shell() {
         notes.len() == 1 && notes[0].contains(FOLDER) && notes[0].contains("not resumed"),
         "{notes:?}"
     );
-    let mut account = AgentAccount::born(
-        &SeedAgent::Resume(crate::agent_resume::Resume {
-            record: claude_record(),
-            hand_back: Some("gitbash".to_owned()),
-        }),
-        true,
-    );
+    let seed = SeedAgent::Resume(crate::agent_resume::Resume {
+        record: claude_record(),
+        hand_back: Some("gitbash".to_owned()),
+    });
     assert_eq!(
-        account.take_not_started(),
-        None,
-        "a resume that started owes nothing"
+        RegisteredChild::of(&seed, Path::new("claude.exe")).exit(ExitCause::System),
+        Some(ChildEnd::Unchanged),
+        "a resume that started owes nothing at the system's end"
     );
-    account.not_started();
-    let Some(Ended::HandBack {
+    // The landing found no child (the note's §5 case 23): the registry commits it not started,
+    // and its effect is the hand-back.
+    let mut child =
+        RegisteredChild::landed(&seed, Path::new("claude.exe"), ChildLanding::NotStarted);
+    assert!(
+        !child.resume_runs(),
+        "a resume that was not started never ran"
+    );
+    let Some(ChildEnd::HandBack {
         profile,
         cwd,
         failed,
-    }) = account.take_not_started()
+    }) = child.registry.take_effect(child.session, child.incarnation)
     else {
         panic!("a resume that was not started hands back its shell");
     };
     assert_eq!(profile.as_deref(), Some("gitbash"));
-    assert_eq!(cwd, PathBuf::from(FOLDER));
+    assert_eq!(cwd, FOLDER);
     assert!(
-        failed.is_some_and(|failed| failed.text().contains("Claude Code session 0b9c7e1a")),
+        failed.is_some_and(|failed| CouldNotResume::of(failed)
+            .text()
+            .contains("Claude Code session 0b9c7e1a")),
         "with the line"
     );
-    assert_eq!(account.record(), None, "and the record cleared");
-    assert_eq!(account.take_not_started(), None, "once");
+    assert_eq!(child.record(), None, "and the record cleared");
+    assert_eq!(
+        child.registry.take_effect(child.session, child.incarnation),
+        None,
+        "once"
+    );
+    assert_eq!(
+        child.exit(ExitCause::Own),
+        None,
+        "and a later report asks nothing more"
+    );
 }
 
 /// **A resume this machine cannot start comes back as the shell the pane hands back** (row 195,
@@ -1243,36 +1671,24 @@ fn a_resume_whose_program_is_missing_comes_back_as_the_shell_it_hands_back() {
 /// a split read (`runtime::tabs::life_tests::a_resumed_shell_panes_restart_duplicate_and_split_start_its_shell`
 /// drives the three).
 ///
-/// MUTATION: `ShellSession::own_profile` answering the launch's profile, and the first assertion
+/// MUTATION: `TerminalPane::own_profile` answering the launch's profile, and the first assertion
 /// goes red.
 #[test]
 fn a_resumed_shell_panes_own_profile_is_the_shell_it_hands_back() {
-    let mut tabs = [ringing_tab(1, 1)];
-    let seat = tabs[0].seats.terminals()[0];
-    let leaf = &mut tabs[0]
-        .sessions
-        .get_mut(&seat)
-        .expect("the fixture's seat holds a shell")
-        .session;
-    leaf.launch.profile = "claude".to_owned();
-    leaf.agent = AgentAccount::born(
-        &SeedAgent::Resume(crate::agent_resume::Resume {
-            record: claude_record(),
-            hand_back: Some("gitbash".to_owned()),
-        }),
-        true,
-    );
-    assert_eq!(
-        leaf.own_profile(),
-        "gitbash",
-        "the pane's own profile is the shell it hands back"
-    );
-    leaf.agent = AgentAccount::default();
-    assert_eq!(
-        leaf.own_profile(),
-        "claude",
-        "and a pane with no resumed agent's is its launch's"
-    );
+    let resume = crate::agent_resume::Resume {
+        record: claude_record(),
+        hand_back: Some("gitbash".to_owned()),
+    };
+    for (resume, own) in [(Some(&resume), "gitbash"), (None, "claude")] {
+        let (mut tabs, seat, _) = a_claude_pane(resume);
+        let pane = tabs[0].sessions.get_mut(&seat).expect("the pane");
+        pane.session.launch.profile = "claude".to_owned();
+        assert_eq!(
+            crate::test_support::with_attended(|registry| pane.own_profile(registry).to_owned()),
+            own,
+            "a resumed pane's own profile is the shell it hands back; any other's is its launch's"
+        );
+    }
 }
 
 /// A Codex record of [`SESSION`] in [`FOLDER`].
@@ -1518,7 +1934,7 @@ fn a_shell_without_a_known_spelling_comes_back_with_the_line() {
         could.text()
     );
     assert_eq!(
-        AgentAccount::born(&shell.agent, true).record(),
+        RegisteredChild::of(&shell.agent, Path::new("/opt/homebrew/bin/fish")).record(),
         None,
         "and no record"
     );
@@ -1572,19 +1988,18 @@ fn a_shell_without_a_known_spelling_comes_back_with_the_line() {
 /// `/clear` there (a new id from the same vendor) is still recorded, while another vendor's turn
 /// from inside it is refused (row 195's F1). A pane that is no resume is what its program says.
 ///
-/// MUTATION (plant `plant-15-resumed-pane-heard-as-a-shell.py`): `AgentAccount::child` answering
-/// what the program's name says, and the `/clear` is refused.
+/// MUTATION (plant `plant-15-resumed-pane-heard-as-a-shell.py`): the registry's program for a
+/// resume answering what the program's name says, and the `/clear` is pane-level.
 #[test]
 fn a_resumed_pane_is_its_vendors_agent_whatever_its_program() {
     let claude = &VENDORS[0];
-    let codex = &VENDORS[1];
-    let zsh = Some(Path::new("/bin/zsh"));
-    let mut account = AgentAccount::born(
+    let zsh = Path::new("/bin/zsh");
+    let mut child = RegisteredChild::of(
         &SeedAgent::Resume(crate::agent_resume::Resume {
             record: claude_record(),
             hand_back: Some("zsh".to_owned()),
         }),
-        true,
+        zsh,
     );
     let cleared = Heard {
         id: "1c9c7e1a-4f3d-4c2b-9a8e-5d6f7a8b9c0d".to_owned(),
@@ -1592,27 +2007,32 @@ fn a_resumed_pane_is_its_vendors_agent_whatever_its_program() {
         home: None,
         launch: None,
     };
-    let child = account.child(zsh, &[]);
+    let program = child.child();
     assert!(
-        matches!(child, crate::agent_resume::Child::Agent(vendor) if vendor.family == claude.family),
-        "the resumed pane is Claude Code's: {child:?}"
+        matches!(program, crate::agent_resume::Child::Agent(vendor) if vendor.family == claude.family),
+        "the resumed pane is Claude Code's: {program:?}"
     );
     assert!(
-        account.hear(claude, &cleared, child),
+        child.turn(attention_map::CLAUDE_CODE, &cleared),
         "a /clear in the resumed pane is recorded"
     );
     assert_eq!(
-        account.record().map(|record| record.resume_id.as_str()),
-        Some(cleared.id.as_str())
+        child.record().map(|record| record.resume_id),
+        Some(cleared.id.clone())
     );
-    let child = account.child(zsh, &[]);
     assert!(
-        !account.hear(codex, &cleared, child),
-        "another vendor's turn from inside it is refused"
+        !child.turn(
+            attention_map::CODEX,
+            &Heard {
+                id: THIRD_SESSION.to_owned(),
+                ..cleared.clone()
+            }
+        ),
+        "another vendor's turn from inside it is pane-level"
     );
     assert!(
         matches!(
-            AgentAccount::default().child(zsh, &[]),
+            RegisteredChild::of(&SeedAgent::None, zsh).child(),
             crate::agent_resume::Child::Shell(_)
         ),
         "a pane that is no resume is its program's"
@@ -1627,20 +2047,20 @@ fn a_resumed_pane_is_its_vendors_agent_whatever_its_program() {
 /// the next restart would resume the session the person left.
 ///
 /// MUTATION (plant `plant-15-attention-asks-the-program.py`): `deliver_attention` asking
-/// `agent_resume::child_of` again, and the first assertion goes red.
+/// what the program's name says again, and the first assertion goes red.
 #[test]
 fn a_resumed_shell_panes_clear_is_heard_through_the_attention_road() {
     let mut tabs = vec![ringing_tab(1, 1)];
     let seat = tabs[0].seats.terminals()[0];
-    let capability = attention_wire::mint_capability();
-    let leaf = &mut tabs[0]
+    let pane = tabs[0]
         .sessions
         .get_mut(&seat)
-        .expect("the fixture's seat holds a shell")
-        .session;
-    leaf.attention.capability.clone_from(&capability);
-    leaf.launch.program = Some(PathBuf::from("/bin/zsh"));
-    leaf.agent = AgentAccount::born(&resume_seed("zsh", claude_record()).agent, true);
+        .expect("the fixture's seat holds a shell");
+    pane.session.launch.program = Some(PathBuf::from("/bin/zsh"));
+    let SeedAgent::Resume(resume) = resume_seed("zsh", claude_record()).agent else {
+        unreachable!("a resume seed carries its resume")
+    };
+    let capability = crate::test_support::attended_resuming(pane, Some(&resume));
     let installed =
         attention_map::installed_rows(attention_map::ROWS, attention_map::CLAUDE_CODE, |_| true);
     let cleared = Heard {
@@ -1650,7 +2070,7 @@ fn a_resumed_shell_panes_clear_is_heard_through_the_attention_road() {
         launch: None,
     };
     let mut places = attention::Places::default();
-    let owed = deliver_attention(
+    let owed = crate::test_support::deliver_lines(
         &mut tabs,
         1,
         on_a_screen(false),
@@ -1665,6 +2085,8 @@ fn a_resumed_shell_panes_clear_is_heard_through_the_attention_road() {
             resume: Some(cleared.clone()),
             another_client: false,
             ended: None,
+            command: None,
+            sent: None,
         }],
         &installed,
         Instant::now(),
@@ -1673,12 +2095,8 @@ fn a_resumed_shell_panes_clear_is_heard_through_the_attention_road() {
     );
     assert!(owed, "the resumed pane's /clear is owed to the layout");
     assert_eq!(
-        tabs[0].sessions[&seat]
-            .session
-            .agent
-            .record()
-            .map(|record| record.resume_id.as_str()),
-        Some(cleared.id.as_str()),
+        record_of(&tabs, seat).map(|record| record.resume_id),
+        Some(cleared.id.clone()),
         "and the record is the session the person is in now"
     );
 }
@@ -1727,7 +2145,7 @@ fn a_resume_on_a_shell_of_no_verified_spelling_is_born_as_that_shell_with_the_li
 /// `a_saved_agent_pane_with_a_recorded_session_is_born_through_its_vendors_resume`**: a saved zsh
 /// pane with a Claude Code record and a saved bash pane with a Codex record, through this Mac's own
 /// table — `revive_plan_with` → `birth_here` → `shell_command` → `compose_resume` →
-/// `AgentAccount::born` — are born as their own shells in the session's folder, owing nothing to
+/// the registry's reservation — are born as their own shells in the session's folder, owing nothing to
 /// a prompt, told to `exec` the vendor's resume, and remember the shell they hand back.
 ///
 /// MUTATION (plants `plant-15-mac-not-resumed.py`, `plant-15-shell-argv-replaced.py`): the Mac
@@ -1791,11 +2209,11 @@ fn a_saved_shell_pane_with_a_recorded_session_is_born_as_its_shell_execing_the_v
             command.arguments, expected,
             "{saved_as}: the shell's own words, then the vendor's resume"
         );
-        let account = AgentAccount::born(&born.agent, true);
-        assert_eq!(account.record(), Some(&record), "{saved_as}");
-        assert!(account.is_resumed());
+        let child = RegisteredChild::of(&born.agent, &started_program(&row));
+        assert_eq!(child.record(), Some(record.clone()), "{saved_as}");
+        assert!(child.is_resumed());
         assert_eq!(
-            account.saved_profile(saved_as),
+            child.written_profile(saved_as),
             saved_as,
             "{saved_as}: the layout goes on writing the pane as its shell"
         );
@@ -2431,6 +2849,8 @@ fn a_headless_run_names_no_session() {
         }),
         another_client: false,
         ended: None,
+        command: None,
+        sent: None,
     };
     let sent = attention_wire::with_launch(message.clone(), claude, || {
         Some(agent_argv(&["claude", "-p", "summarise"]))
@@ -2492,11 +2912,13 @@ fn a_resumed_pane_says_what_its_launch_came_back_without() {
     };
     let line = |record: AgentRecordV1, started: bool| {
         let seed = resume_seed("claude", record);
-        let mut account = AgentAccount::born(&seed.agent, true);
-        if !started {
-            account.not_started();
-        }
-        resumed_without_line(&seed, &decision(NATIVE_CLAUDE), &account)
+        let landing = if started {
+            ChildLanding::Running
+        } else {
+            ChildLanding::NotStarted
+        };
+        let child = RegisteredChild::landed(&seed.agent, Path::new(NATIVE_CLAUDE), landing);
+        resumed_without_line(&seed, &decision(NATIVE_CLAUDE), child.resume_runs())
     };
     assert_eq!(
         line(launched_claude(&["--model", "opus"], &["-w"]), true).as_deref(),

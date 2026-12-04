@@ -124,6 +124,9 @@ pub(crate) struct ShellSpec {
     pub(crate) environment_derivation: shell_integration::EnvironmentDerivation,
     pub(crate) folio_environment: Vec<(OsString, OsString)>,
     pub(crate) profile_environment: Vec<(OsString, OsString)>,
+    /// The variables the child's reservation owns ([`bt_pty::PaneVariables`]), laid over every
+    /// other layer at the spawn, the immediate stand-in's included.
+    pub(crate) pane_variables: bt_pty::PaneVariables,
     /// What `--with-environment` carried into this pane, laid over the account's environment as
     /// the `launch_overrides` layer; `None` for every pane no launch asked it for (owner ruling
     /// 2026-10-05).
@@ -227,6 +230,7 @@ fn bear(
         environment_derivation,
         mut folio_environment,
         mut profile_environment,
+        pane_variables,
         carried_environment,
         size,
         working_directory,
@@ -331,6 +335,7 @@ fn bear(
                     wake,
                     working_directory,
                     &recording,
+                    &pane_variables,
                 ),
                 // No account environment to read: the shell inherits this process's, and what a launch
                 // carried is laid over it in the same place it is laid over the account's.
@@ -347,6 +352,7 @@ fn bear(
                     wake,
                     working_directory,
                     &recording,
+                    &pane_variables,
                 ),
             }
         });

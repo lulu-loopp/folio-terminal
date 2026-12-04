@@ -179,12 +179,12 @@ fn a_drop_keeps_the_point_and_the_shell_it_opened_with() {
     let aimed_at = PasteTarget {
         tab: TabId(3),
         seat: SeatId(2),
-        incarnation: 11,
+        child: crate::test_support::child_key(1, 11),
     };
     let elsewhere = PasteTarget {
         tab: TabId(4),
         seat: SeatId(1),
-        incarnation: 12,
+        child: crate::test_support::child_key(1, 12),
     };
     let mut standing: Option<DropBatch> = None;
 
@@ -281,7 +281,7 @@ fn a_second_multi_line_paste_replaces_the_pending_one() {
     let aim = |tab: &TabState, seat: SeatId| PasteTarget {
         tab: tab.id,
         seat,
-        incarnation: tab.sessions[&seat].session.incarnation,
+        child: tab.sessions[&seat].child_key(),
     };
     let first = aim(&tab, seats[0]);
     let second = aim(&tab, seats[1]);

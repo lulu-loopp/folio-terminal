@@ -1041,6 +1041,14 @@ impl PtySize {
     }
 }
 
+/// **The variables a pane's child is told by the reservation it was born under** (C1;
+/// `docs/plans/design/session-identity-2026-12-03.md` §2.3): each name with the value the child
+/// must see, or `None` for a name it must not see at all. Laid over the composed environment last,
+/// whatever the account, a launch, this terminal or a profile set — so a profile or an inherited
+/// environment naming one of them can never hand a child another child's credentials. Names
+/// compare as the platform compares them (case-insensitively on Windows).
+pub type PaneVariables = Vec<(OsString, Option<OsString>)>;
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PtyCommand {
     pub program: OsString,
@@ -1048,6 +1056,8 @@ pub struct PtyCommand {
     pub working_directory: Option<PathBuf>,
     pub environment: Vec<(OsString, OsString)>,
     profile_environment: Vec<(OsString, OsString)>,
+    /// The reservation's own variables ([`PaneVariables`]), applied after every other layer.
+    pane_variables: PaneVariables,
     environment_refresh: Option<EnvironmentRefresh>,
     declare_color_support: bool,
     /// A command line the program parses for itself, written into the launcher's
@@ -1067,6 +1077,7 @@ impl PtyCommand {
             working_directory: None,
             environment: Vec::new(),
             profile_environment: Vec::new(),
+            pane_variables: Vec::new(),
             environment_refresh: None,
             declare_color_support: false,
             interpreter_line: None,
@@ -1131,6 +1142,48 @@ impl PtyCommand {
             .fold(command, |command, (key, value)| {
                 command.profile_env(key, value)
             })
+    }
+
+    /// Tell the child `variables` ([`PaneVariables`]) over every other layer, in place of any the
+    /// command was told before.
+    #[must_use]
+    pub fn told_by_its_reservation(mut self, variables: &[(OsString, Option<OsString>)]) -> Self {
+        self.pane_variables = variables.to_vec();
+        self
+    }
+
+    /// **The environment the child is started with, all layers composed**: the account's (with a
+    /// launch's overrides) under a refresh, or what the spawn leaves of this process's otherwise,
+    /// then this terminal's declarations, the profile's layer, and the reservation's variables last.
+    /// `removed` names what must be taken off an inherited environment.
+    fn composed_environment(&self) -> (EnvironmentPairs, Vec<OsString>) {
+        let (folio_environment, profile_environment) = self.resolved_environment_layers();
+        let mut environment = match &self.environment_refresh {
+            Some(refresh) => spawn_environment(
+                &refresh.fresh,
+                &refresh.launch_overrides,
+                &folio_environment,
+                &profile_environment,
+            ),
+            None => {
+                let mut environment = folio_environment;
+                for (key, value) in profile_environment {
+                    upsert_environment(&mut environment, key, value);
+                }
+                environment
+            }
+        };
+        let mut removed = Vec::new();
+        for (name, value) in &self.pane_variables {
+            match value {
+                Some(value) => upsert_environment(&mut environment, name.clone(), value.clone()),
+                None => {
+                    environment.retain(|(held, _)| !environment_key_eq(held, name));
+                    removed.push(name.clone());
+                }
+            }
+        }
+        (environment, removed)
     }
 
     fn refresh_environment(mut self, refresh: EnvironmentRefresh) -> Self {
@@ -1974,6 +2027,11 @@ impl BirthFallback {
     /// [`ShellFallback`] record a spawn-time fallback leaves, with `why` as its reason, so the
     /// caller lands it on the road that already turns that record into the pane's first line.
     ///
+    /// **The last resort is a new child, told who it is** (C1; `docs/plans/design/
+    /// session-identity-2026-12-03.md` §2.4): `pane_environment` is the new reservation's
+    /// [`PaneVariables`], laid over every other layer of the kept command — which was kept without
+    /// any — so the shell that falls back never inherits the dead child's credentials.
+    ///
     /// The name is this workspace's only `spawn_last_resort`: `bt-source`'s test-shell guard
     /// refuses it in test code by its call shape (`.spawn_last_resort(`) as well as by its path,
     /// which a method call never spells (plan row 174). In a test build a fallback a test made is
@@ -1985,8 +2043,16 @@ impl BirthFallback {
         rows: NonZeroU16,
         wake: OutputWake,
         why: String,
+        pane_environment: PaneVariables,
     ) -> Result<PtySession, PtyError> {
-        self.last_resort_through(columns, rows, wake, why, PtySession::spawn)
+        self.last_resort_through(
+            columns,
+            rows,
+            wake,
+            why,
+            pane_environment,
+            PtySession::spawn,
+        )
     }
 
     /// [`Self::spawn_last_resort`] with the one `spawn` it makes handed in: the refusal of a
@@ -1998,12 +2064,13 @@ impl BirthFallback {
         rows: NonZeroU16,
         wake: OutputWake,
         why: String,
+        pane_environment: PaneVariables,
         spawn: impl FnOnce(PtyCommand, PtySize, OutputWake) -> Result<PtySession, PtyError>,
     ) -> Result<PtySession, PtyError> {
         if let Some(refusal) = self.refused_outside_the_door() {
             return Err(refusal);
         }
-        self.spawn_through(columns, rows, wake, why, spawn)
+        self.spawn_through(columns, rows, wake, why, pane_environment, spawn)
     }
 
     /// The product road's refusal of a fallback a test made ([`BIRTH_FALLBACK_OUTSIDE_THE_DOOR`]).
@@ -2028,11 +2095,13 @@ impl BirthFallback {
         rows: NonZeroU16,
         wake: OutputWake,
         why: String,
+        pane_environment: PaneVariables,
         spawn: impl FnOnce(PtyCommand, PtySize, OutputWake) -> Result<PtySession, PtyError>,
     ) -> Result<PtySession, PtyError> {
         self.size.columns = columns;
         self.size.rows = rows;
-        let mut session = spawn(self.command, self.size, wake)?;
+        let command = self.command.told_by_its_reservation(&pane_environment);
+        let mut session = spawn(command, self.size, wake)?;
         session.shell_fallback = Some(ShellFallback {
             requested: self.requested,
             started: LAST_RESORT_SHELL,
@@ -2333,6 +2402,7 @@ impl PtySession {
         wake: OutputWake,
         working_directory: Option<PathBuf>,
         recording: &PtyRecording,
+        pane_variables: &[(OsString, Option<OsString>)],
     ) -> Result<Self, PtyError> {
         Self::spawn_shell_in_with(
             program,
@@ -2343,6 +2413,7 @@ impl PtySession {
             wake,
             working_directory,
             recording,
+            pane_variables,
             Self::spawn,
         )
     }
@@ -2360,6 +2431,7 @@ impl PtySession {
         wake: OutputWake,
         working_directory: Option<PathBuf>,
         recording: &PtyRecording,
+        pane_variables: &[(OsString, Option<OsString>)],
         spawn: impl FnMut(PtyCommand, PtySize, OutputWake) -> Result<Self, PtyError>,
     ) -> Result<Self, PtyError> {
         let program = program.into();
@@ -2375,6 +2447,7 @@ impl PtySession {
             working_directory,
             recording,
             fall_back,
+            pane_variables,
             spawn,
         )
     }
@@ -2395,6 +2468,7 @@ impl PtySession {
         wake: OutputWake,
         working_directory: Option<PathBuf>,
         recording: &PtyRecording,
+        pane_variables: &[(OsString, Option<OsString>)],
     ) -> Result<Self, PtyError> {
         let program = program.into();
         let fall_back = (!program_is_the_last_resort_shell(&program)).then_some(fallback_args);
@@ -2409,6 +2483,7 @@ impl PtySession {
             working_directory,
             recording,
             fall_back,
+            pane_variables,
         )
     }
 
@@ -2442,6 +2517,7 @@ impl PtySession {
             recording,
             shell_spawn_failure_should_fall_back(resolved.choice)
                 .then_some(&last_resort_arguments as &dyn Fn() -> Vec<OsString>),
+            &[],
             spawn,
         )
     }
@@ -2464,6 +2540,7 @@ impl PtySession {
         working_directory: Option<PathBuf>,
         recording: &PtyRecording,
         fall_back: Option<&dyn Fn() -> Vec<OsString>>,
+        pane_variables: &[(OsString, Option<OsString>)],
     ) -> Result<Self, PtyError> {
         Self::spawn_interactive_with(
             program,
@@ -2476,6 +2553,7 @@ impl PtySession {
             working_directory,
             recording,
             fall_back,
+            pane_variables,
             Self::spawn,
         )
     }
@@ -2496,6 +2574,10 @@ impl PtySession {
         recording: &PtyRecording,
         // The retry's complete argument list when a failure is recoverable, `None` when it is not.
         fall_back: Option<&dyn Fn() -> Vec<OsString>>,
+        // The reservation's variables ([`PaneVariables`]): the first attempt's and the immediate
+        // retry's, which is the same child; never the retained birth fallback's, which is a new
+        // child told its own at `BirthFallback::spawn_last_resort`.
+        pane_variables: &[(OsString, Option<OsString>)],
         mut spawn: impl FnMut(PtyCommand, PtySize, OutputWake) -> Result<Self, PtyError>,
     ) -> Result<Self, PtyError> {
         // A directory that no longer exists would fail the spawn outright, and a
@@ -2524,6 +2606,7 @@ impl PtySession {
         };
         let command = command
             .layered(folio_environment, profile_environment)
+            .told_by_its_reservation(pane_variables)
             .working_directory(working_directory.clone())
             .recorded(recording.clone());
         let command = match environment_refresh.clone() {
@@ -2550,7 +2633,11 @@ impl PtySession {
             }
             (Ok(session), None) => Ok(session),
             (Err(spawn_error), Some(fallback_args)) => {
+                // **The stand-in is the same child** (the note's §2.4): none of the variables
+                // chosen for the shell that would not start, but the reservation's own, so it
+                // is told the capability and endpoint the child was reserved with.
                 let fallback = PtyCommand::last_resort_shell(&fallback_args())
+                    .told_by_its_reservation(pane_variables)
                     .working_directory(working_directory)
                     .recorded(recording.clone());
                 let fallback = match environment_refresh {
@@ -2573,6 +2660,14 @@ impl PtySession {
     /// `None` for every session that started its resolved shell cleanly.
     pub fn take_shell_fallback(&mut self) -> Option<ShellFallback> {
         self.shell_fallback.take()
+    }
+
+    /// **Whether this session's child is the stand-in** for a program that would not start — the
+    /// record [`Self::take_shell_fallback`] takes, read without taking it: a landing tells its
+    /// session registry what the child is before the pane is finished from the record.
+    #[must_use]
+    pub fn shell_fell_back(&self) -> bool {
+        self.shell_fallback.is_some()
     }
 
     /// Take the one delayed fallback available to a shell that dies at birth.
@@ -2604,15 +2699,8 @@ impl PtySession {
         let input_dump = input_dump.map(Mutex::new);
         let conpty_source = conpty_source();
         let strip_inherited_no_color = command.strips_inherited_no_color();
-        let (folio_environment, profile_environment) = command.resolved_environment_layers();
-        let environment = command.environment_refresh.as_ref().map(|refresh| {
-            spawn_environment(
-                &refresh.fresh,
-                &refresh.launch_overrides,
-                &folio_environment,
-                &profile_environment,
-            )
-        });
+        let refreshed = command.environment_refresh.is_some();
+        let (environment, removed) = command.composed_environment();
         #[cfg(any(test, feature = "test-shell"))]
         sidecars_named();
         let pair = native_pty_system()
@@ -2627,18 +2715,18 @@ impl PtySession {
         }
         // Drop an inherited NO_COLOR before layering our declarations so the shell starts in a
         // color-capable environment regardless of how the terminal itself was launched.
-        if environment.is_some() {
+        if refreshed {
             builder.env_clear();
-        } else if strip_inherited_no_color {
-            builder.env_remove("NO_COLOR");
-        }
-        for (key, value) in environment.unwrap_or_else(|| {
-            let mut environment = folio_environment;
-            for (key, value) in profile_environment {
-                upsert_environment(&mut environment, key, value);
+        } else {
+            if strip_inherited_no_color {
+                builder.env_remove("NO_COLOR");
             }
-            environment
-        }) {
+            // A name the reservation says the child must not see is not inherited either.
+            for name in removed {
+                builder.env_remove(name);
+            }
+        }
+        for (key, value) in environment {
             if strip_inherited_no_color && environment_key_eq(&key, OsStr::new("NO_COLOR")) {
                 continue;
             }
@@ -5754,9 +5842,13 @@ mod tests {
         let missing = nonexistent_program("bt-shell");
         let environment = shell::FakeShellEnvironment::new().with_var("BT_SHELL", &missing);
         let mut session = TestShell::spawn_default_with(size(40, 8), &environment).unwrap();
+        // The record is read without taking it first (a landing tells its registry the child is
+        // the stand-in), and then taken once.
+        assert!(session.shell_fell_back());
         let fallback = session
             .take_shell_fallback()
             .expect("a spawn failure on the resolved shell must leave a record of the fallback");
+        assert!(!session.shell_fell_back());
         assert_eq!(fallback.requested, missing.as_os_str());
         assert_eq!(fallback.started, WINDOWS_POWERSHELL);
         assert!(
@@ -5826,6 +5918,7 @@ mod tests {
             None,
             &recording,
             Some(&|| fallback_args.to_vec()),
+            &[],
             |command, _, _| {
                 attempts.push(command);
                 Err(PtyError::Backend("refused by the test".into()))
@@ -5858,6 +5951,7 @@ mod tests {
             None,
             &PtyRecording::none(),
             None,
+            &[],
             |_, _, _| {
                 tries += 1;
                 Err(PtyError::Backend("refused by the test".into()))
@@ -5900,6 +5994,7 @@ mod tests {
                 None,
                 &PtyRecording::none(),
                 None,
+                &[],
                 |command, _, _| {
                     spawned.push(command);
                     Err(PtyError::Backend("refused by the test".into()))

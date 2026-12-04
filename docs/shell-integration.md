@@ -5,7 +5,13 @@ prompt/input/output boundary for each terminal screen that emits them:
 
 - `133;A`: prompt starts.
 - `133;B`: command input starts.
-- `133;C`: command input ends and output starts.
+- `133;C[;folio=<n>]`: command input ends and output starts. Folio's own scripts number each
+  command from 1 and say the number twice before it runs: as this option, and as `FOLIO_COMMAND`
+  in the command's environment, which an agent the command starts and that agent's hooks inherit.
+  A hook line sent with a number is placed in the command whose mark carries it, whatever order
+  the hook's pipe and the terminal's stream arrive in. A `C` without the option is still a `C`.
+  Folio takes `FOLIO_COMMAND` off every process it starts, so only a shell's own integration says
+  it.
 - `133;D[;<exit-code>]`: command output ends.
 
 Every row written between B and C is command input, including the shell's visible command echo.
@@ -445,6 +451,25 @@ re-wrapped on every prompt, because a theme that regenerates `PS1` in its own `P
 (starship, powerline, and most prompt kits) would otherwise drop the markers after the first line.
 No `OSC 0`/`OSC 2` title is emitted: a title set by the shell outranks the working directory in the
 name stack, so a pane that announced itself once would stop following `cd`.
+
+**Which bash** (2026-12-04). The script supports every bash from 3.2 — macOS's `/bin/bash` — on,
+and three things differ by version. The command number is exported by the prompt, before the line
+is read, on every version, so whatever the line starts inherits it, a subshell included.
+
+- **4.4 and later**: the `133;C` is printed from `PS0`, when bash has read the line and before any
+  of it runs, so it precedes the output of a line that starts with a subshell as it does any
+  other. An empty line is no command: it takes no number and draws no region. A shell with
+  `promptvars` off is marked the way a bash before 4.4 is.
+- **3.2 to 4.3**: there is no `PS0`, and the mark comes from the `DEBUG` trap. The trap does not
+  fire for a line that starts with a subshell, so that line's `C` is printed after its output, by
+  the first command the prompt hook runs — still with the line's own number, so an agent's hook
+  lines land in the right command. Every prompt takes a number, an empty line's included: numbers
+  then have gaps, which Folio allows, since it asks only that they rise.
+- **Before 5.1**, an array `PROMPT_COMMAND` runs element 0 alone, with or without Folio, and the
+  script chains it as that one string.
+
+`scripts/shell-integration/tests/bash-hooks.sh` states, per check, which versions it applies to,
+and runs on GNU and BSD userlands alike.
 
 **WSL and `WSLENV`.** `wsl.exe` forwards no environment variable it was not told to, so the
 `TERM_PROGRAM`/`TERM_PROGRAM_VERSION`/`COLORTERM`/`FORCE_HYPERLINK` declarations every other child

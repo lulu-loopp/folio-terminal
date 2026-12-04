@@ -294,7 +294,7 @@ fn restart_shell_keeps_the_rung_and_the_old_leaf_until_its_replacement_exists() 
     })
     .expect("the pane steps up");
     let rung = runtime.sessions[&seat].view.text_scale;
-    let old = runtime.sessions[&seat].session.incarnation;
+    let old = runtime.sessions[&seat].child_key();
     assert!(
         !rung.is_actual(),
         "the fixture's own precondition: a pane off 100 %"
@@ -306,10 +306,7 @@ fn restart_shell_keeps_the_rung_and_the_old_leaf_until_its_replacement_exists() 
         .sessions
         .get(&seat)
         .expect("the seat still holds a shell while its replacement is born");
-    assert_eq!(
-        pane.session.incarnation, old,
-        "the old shell is still the pane"
-    );
+    assert_eq!(pane.child_key(), old, "the old shell is still the pane");
     let successor = pane
         .successor
         .as_ref()
@@ -320,7 +317,7 @@ fn restart_shell_keeps_the_rung_and_the_old_leaf_until_its_replacement_exists() 
     );
 
     // Its landing: the replacement takes the seat by the insert that drops the old shell.
-    let born = successor.session.incarnation;
+    let born = successor.child_key();
     let successor = runtime
         .sessions
         .get_mut(&seat)
@@ -331,7 +328,8 @@ fn restart_shell_keeps_the_rung_and_the_old_leaf_until_its_replacement_exists() 
         .expect("the replacement lands");
     let pane = runtime.sessions.get(&seat).expect("the seat holds a shell");
     assert_eq!(
-        pane.session.incarnation, born,
+        pane.child_key(),
+        born,
         "the replacement is the pane once it has landed, and the old shell is gone"
     );
     assert_eq!(pane.view.text_scale, rung, "at the pane's own rung");

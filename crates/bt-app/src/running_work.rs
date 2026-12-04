@@ -100,7 +100,7 @@ pub(crate) fn pane_work(shell_live: bool, working: bool, turn: Option<AgentTurn>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent_resume::{AgentAccount, Child, VENDORS};
+    use crate::agent_resume::{Child, VENDORS};
     use crate::agent_turns::TurnAccount;
     use crate::attention_map::{CLAUDE_CODE, TurnStep};
 
@@ -211,7 +211,7 @@ mod tests {
             .iter()
             .find(|vendor| vendor.family == CLAUDE_CODE)
             .expect("Claude Code is a vendor");
-        let unheard = TurnAccount::born_beside(&AgentAccount::default());
+        let unheard = TurnAccount::born_beside(false);
         assert_eq!(unheard.agent_turn(), None);
         let mut heard = unheard.clone();
         heard.hear_turn_step(TurnStep::Began, CLAUDE_CODE, Child::Agent(claude), 1);

@@ -29,7 +29,7 @@ pub use bounded_cache::{BoundedCache, Weighed};
 pub use bt_detect::DetectionTask;
 #[doc(hidden)]
 pub use bt_doc::LayoutKey;
-pub use command_marks::{CommandMark, CommandMarkId, CommandMarkLedger};
+pub use command_marks::{CommandMark, CommandMarkId, CommandMarkLedger, RunningCommand};
 pub use diagnostics::{
     FormulaFlashOracle, FormulaFrameObservation, FormulaFrameState, band_owns_its_rows,
     is_banded_artifact, observe_formula_frame,

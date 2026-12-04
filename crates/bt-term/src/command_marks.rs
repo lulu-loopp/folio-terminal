@@ -99,6 +99,16 @@ pub struct CommandMark {
     /// to `D` has no `executed_at`, and a command still running has no `finished_at`.
     pub executed_at: Option<Instant>,
     pub finished_at: Option<Instant>,
+    /// **The number Folio's shell integration gave this command** (C1; the session-identity
+    /// note's §2.6): the `folio=` option of the `C` that executed it, the same number the shell
+    /// exported to the command as `FOLIO_COMMAND`. A hook line that names it belongs to this
+    /// command. `None` for a shell without Folio's integration (cmd writes no `C` at all), and
+    /// for a command whose `C` carried no number.
+    ///
+    /// Written by the `C` that executes the mark and by no later one: a second `C` inside the
+    /// command's own output is the same command re-stamping its region, and a program printing
+    /// one cannot renumber the command it runs in.
+    pub shell_number: Option<u64>,
     /// **Whether the reader's own keyboard reached this pane while this command
     /// was being read** (review row R1-24).
     ///
@@ -116,6 +126,16 @@ pub struct CommandMark {
     /// anything — only that they were at this prompt. Nothing that is not offered
     /// back to the keyboard consults it.
     pub typed_by_user: bool,
+}
+
+/// **The command a shell was running when something arrived in its stream** — the mark's id and
+/// the number Folio's shell integration gave it ([`CommandMark::shell_number`]). Read off the
+/// ledger at the moment of arrival, in stream order, so a later reader can tell the command that
+/// was running *then* from the one running when it looks (C1; the session-identity note's §2.6).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RunningCommand {
+    pub mark: CommandMarkId,
+    pub shell_number: Option<u64>,
 }
 
 impl CommandMark {
@@ -271,6 +291,18 @@ impl CommandMarkLedger {
         self.open_command(prompt);
     }
 
+    /// **The command running now**: the last mark, executed and not finished. `None` at a prompt,
+    /// while a line is being typed, and in a pane whose shell marks nothing.
+    pub fn running(&self) -> Option<RunningCommand> {
+        self.marks
+            .last()
+            .filter(|mark| mark.executed.is_some() && mark.finished.is_none())
+            .map(|mark| RunningCommand {
+                mark: mark.id,
+                shell_number: mark.shell_number,
+            })
+    }
+
     /// Is there a command in flight? Callers use this to avoid registering an anchor for a marker
     /// that has no mark to attach it to.
     pub fn has_open_command(&self) -> bool {
@@ -329,6 +361,7 @@ impl CommandMarkLedger {
             exit_code: None,
             executed_at: None,
             finished_at: None,
+            shell_number: None,
             typed_by_user: false,
         });
         self.open = Some(id);
@@ -336,11 +369,16 @@ impl CommandMarkLedger {
         id
     }
 
-    /// `C`. The command was submitted; output starts here, and the clock starts here.
-    pub fn note_executed(&mut self, executed: AnchorId, at: Instant) {
+    /// `C`. The command was submitted; output starts here, and the clock starts here. `number` is
+    /// what the `C` said the command's number was; only the `C` that executes the mark records it
+    /// ([`CommandMark::shell_number`]).
+    pub fn note_executed(&mut self, executed: AnchorId, at: Instant, number: Option<u64>) {
         let Some(mark) = self.open_mark_mut() else {
             return;
         };
+        if mark.executed.is_none() {
+            mark.shell_number = number;
+        }
         mark.executed = Some(executed);
         mark.executed_at = Some(at);
         self.revision += 1;

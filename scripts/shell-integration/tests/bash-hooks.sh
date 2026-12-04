@@ -19,6 +19,20 @@
 #   * `--rcfile <the script itself>` with `BT_SHELL_INTEGRATION` set — the
 #     *launch* path, where this file is responsible for the startup chain the
 #     flag displaced, and the value of the flag says which chain that is.
+#
+# **Which bash.** The cases run the `bash` on `PATH`, and the script supports
+# every bash from 3.2 (macOS's `/bin/bash`) on. Three things differ by version,
+# and the cases that touch them say what each version owes:
+#
+#   * an array `PROMPT_COMMAND` is a list of hooks from 5.1; an older bash runs
+#     element 0 alone, and the script chains it as the scalar it is there;
+#   * `PS0` exists from 4.4: there the `133;C` is printed when the line is read,
+#     before any of it runs (a line that starts with a subshell included), and
+#     an empty line is no command; before 4.4 the mark comes from the DEBUG
+#     trap, which does not fire for a subshell, and every prompt takes a number;
+#   * nothing else — the startup chain, the trap and the status are the same.
+#
+# The harness itself is POSIX `sed`/`awk`/`tr`, so it runs on GNU and BSD alike.
 
 set -u
 
@@ -26,6 +40,18 @@ here=$(cd -- "$(dirname -- "$0")" && pwd)
 script=${1:-$here/../folio.bash}
 [ -f "$script" ] || { printf 'no such script: %s\n' "$script" >&2; exit 2; }
 script=$(cd -- "$(dirname -- "$script")" && pwd)/$(basename -- "$script")
+
+# The version of the bash under test (the one on `PATH`, which need not be the
+# one running this file), as `major minor`.
+subject=$(env -i PATH="$PATH" bash -c 'printf "%s %s" "${BASH_VERSINFO[0]}" "${BASH_VERSINFO[1]}"')
+subject_major=${subject% *}
+subject_minor=${subject#* }
+
+# Whether the bash under test is at least `major.minor`.
+bash_at_least() {
+    [ "$subject_major" -gt "$1" ] ||
+        { [ "$subject_major" -eq "$1" ] && [ "$subject_minor" -ge "$2" ]; }
+}
 
 work=${TMPDIR:-/tmp}/folio-bash-hooks-$$
 mkdir -p "$work" || exit 2
@@ -44,9 +70,12 @@ checked=0
 # `printf` writes C, D and the directory to stdout — so the order the reader's
 # terminal sees is the order of the two streams merged, which is what each case
 # captures.
+#
+# BEL is spelled as the byte itself: `\a` in a bracket is GNU `sed`'s alone.
+bel=$(printf '\007')
 markers() {
     tr '\033' '\n' < "$transcript" |
-        sed -n 's/^\]\(7;[^\a]*\)\a.*/\1/p;s/^\]\(133;[^\a]*\)\a.*/\1/p' |
+        sed -n "s/^\]\(7;[^$bel]*\)$bel.*/\1/p;s/^\]\(133;[^$bel]*\)$bel.*/\1/p" |
         sed 's/^7;.*/7/' |
         awk '
             { lines[NR] = $0 }
@@ -102,7 +131,7 @@ expect() {
 one_command_trace='7
 133;A
 133;B
-133;C
+133;C;folio=1
 133;D;0
 7
 133;A
@@ -113,7 +142,8 @@ one_command_trace='7
 #
 # The reader's hooks run **once** per prompt, and the `133;C` that opens a
 # command region belongs to the command the reader typed, not to a prompt hook
-# that happened to run after the region was declared open.
+# that happened to run after the region was declared open. Before 5.1 bash runs
+# element 0 alone, with or without this file, and the region is the same.
 # ---------------------------------------------------------------------------
 case_array_prompt_command() {
     local home=$work/array
@@ -128,8 +158,13 @@ EOF
     run_case "$home" "$home/rc" '' 'echo RUN'
     expect 'R3-5 an array PROMPT_COMMAND keeps one region per command' \
         "$one_command_trace" "$(markers)"
-    expect 'R3-5 an array PROMPT_COMMAND runs each hook once per prompt' \
-        '4' "$(grep -o 'HOOK[12]' "$transcript" | wc -l | tr -d ' ')"
+    if bash_at_least 5 1; then
+        expect 'R3-5 an array PROMPT_COMMAND runs each hook once per prompt' \
+            'HOOK1,HOOK2,HOOK1,HOOK2,' "$(grep -a -o 'HOOK[12]' "$transcript" | tr '\n' ',')"
+    else
+        expect 'R3-5 before 5.1, element 0 of the array runs once per prompt' \
+            'HOOK1,HOOK1,' "$(grep -a -o 'HOOK[12]' "$transcript" | tr '\n' ',')"
+    fi
 }
 
 # The scalar form has to keep behaving exactly as it did, because it is what
@@ -242,7 +277,7 @@ EOF
         END { print (n > 0 ? "kept" : "lost") }' "$transcript")
     expect 'R3-17 the trap that was already installed still runs' 'kept' "$kept"
     expect 'R3-17 chaining the trap does not cost the command mark' \
-        '1' "$(markers | grep -c '^133;C$')"
+        '1' "$(markers | grep -c '^133;C;folio=1$')"
 }
 
 # The same, in a session that has `set -T` on — the one setting that makes bash
@@ -271,6 +306,162 @@ EOF
     expect 'R3-17 the trap is kept under functrace too' 'kept' "$kept"
 }
 
+# ---------------------------------------------------------------------------
+# C1 — the command number (the session-identity note's §2.6)
+#
+# Each command the reader runs is numbered from 1, on its `133;C` and in its
+# own environment as `FOLIO_COMMAND`, before it starts: what an agent started by
+# the command, and that agent's hooks, inherit. A prompt hook running between
+# two commands is not given one: it still holds the number of the command it
+# follows.
+# ---------------------------------------------------------------------------
+case_command_number() {
+    local home=$work/number
+    rm -rf "$home"; mkdir -p "$home"
+    cat > "$home/rc" <<EOF
+PS1='\$ '
+mark_one() { printf 'HOOK[%s]\n' "\${FOLIO_COMMAND-none}"; }
+PROMPT_COMMAND=(mark_one)
+. '$script'
+EOF
+    run_case "$home" "$home/rc" '' 'sh -c '\''printf "SEEN[%s]\n" "$FOLIO_COMMAND"'\''' \
+        'sh -c '\''printf "SEEN[%s]\n" "$FOLIO_COMMAND"'\'''
+    expect 'C1 each command is numbered on its own 133;C, from 1' \
+        '133;C;folio=1
+133;C;folio=2' "$(markers | grep '^133;C')"
+    expect 'C1 the command itself inherits its number' \
+        'SEEN[1],SEEN[2],' "$(grep -a -o 'SEEN\[[0-9]*\]' "$transcript" | tr '\n' ',')"
+    # The first prompt runs before any command, each later one after the command
+    # it follows and still holding its number: nothing is numbered twice.
+    expect 'C1 a prompt hook between commands takes no number of its own' \
+        'HOOK[none],HOOK[1],HOOK[2],' \
+        "$(grep -a -o 'HOOK\[[^]]*\]' "$transcript" | tr '\n' ',')"
+}
+
+# A line that starts with a subshell (review T-05-05B item 3): the DEBUG trap
+# does not fire before it, so the number is the prompt's to give. Every bash
+# gives the subshell's command its own number, on its `133;C` and in its
+# environment; from 4.4 the mark is printed when the line is read, so it
+# precedes the subshell's output as it does for any line. Before 4.4 the mark
+# comes from the first command the prompt hook runs, after that output.
+case_subshell_number() {
+    local home=$work/subshell
+    rm -rf "$home"; mkdir -p "$home"
+    cat > "$home/rc" <<EOF
+PS1='\$ '
+. '$script'
+EOF
+    run_case "$home" "$home/rc" '' \
+        '( sh -c '\''printf "SEEN[%s]\n" "$FOLIO_COMMAND"'\'' )' \
+        'sh -c '\''printf "SEEN[%s]\n" "$FOLIO_COMMAND"'\'''
+    expect 'C1 a command in a subshell inherits its own number' \
+        'SEEN[1],SEEN[2],' "$(grep -a -o 'SEEN\[[0-9]*\]' "$transcript" | tr '\n' ',')"
+    expect 'C1 a subshell line is numbered on its 133;C like any other' \
+        '133;C;folio=1
+133;C;folio=2' "$(markers | grep '^133;C')"
+    expect 'C1 a subshell line is closed by its D' \
+        '133;D;0
+133;D;0' "$(markers | grep '^133;D')"
+    if bash_at_least 4 4; then
+        # The two streams are one file: what was written first is earlier in it,
+        # and `grep -o` reports its matches in the order they stand there.
+        local order
+        order=$(grep -a -o -e '133;C;folio=1' -e 'SEEN\[[0-9]*\]' "$transcript" | head -n 1)
+        expect "C1 a subshell line's mark precedes the subshell's output" \
+            '133;C;folio=1' "$order"
+    fi
+}
+
+# An empty line. From 4.4 it is no command: `PS0` is not printed for it, so it
+# takes no number and draws no region. Before 4.4 the DEBUG trap cannot tell it
+# from a command, and it is marked and numbered as one, as it was before
+# numbering.
+case_empty_line_number() {
+    local home=$work/empty
+    rm -rf "$home"; mkdir -p "$home"
+    cat > "$home/rc" <<EOF
+PS1='\$ '
+. '$script'
+EOF
+    run_case "$home" "$home/rc" '' \
+        'sh -c '\''printf "SEEN[%s]\n" "$FOLIO_COMMAND"'\''' \
+        '' \
+        'sh -c '\''printf "SEEN[%s]\n" "$FOLIO_COMMAND"'\'''
+    if bash_at_least 4 4; then
+        expect 'C1 an empty line takes no number' \
+            'SEEN[1],SEEN[2],' "$(grep -a -o 'SEEN\[[0-9]*\]' "$transcript" | tr '\n' ',')"
+        expect 'C1 an empty line draws no region' \
+            '133;C;folio=1
+133;C;folio=2' "$(markers | grep '^133;C')"
+    else
+        expect 'C1 before 4.4 an empty line takes a number' \
+            'SEEN[1],SEEN[3],' "$(grep -a -o 'SEEN\[[0-9]*\]' "$transcript" | tr '\n' ',')"
+        expect 'C1 before 4.4 an empty line is marked as a command' \
+            '133;C;folio=1
+133;C;folio=2
+133;C;folio=3' "$(markers | grep '^133;C')"
+    fi
+}
+
+# `promptvars` off: `PS0` is printed and not expanded, so it cannot say a line
+# was read; the script marks that shell the way it marks a bash before 4.4.
+case_promptvars_off() {
+    bash_at_least 4 4 || return 0
+    local home=$work/promptvars
+    rm -rf "$home"; mkdir -p "$home"
+    cat > "$home/rc" <<EOF
+PS1='\$ '
+shopt -u promptvars
+. '$script'
+EOF
+    run_case "$home" "$home/rc" '' \
+        'sh -c '\''printf "SEEN[%s]\n" "$FOLIO_COMMAND"'\''' \
+        'sh -c '\''printf "SEEN[%s]\n" "$FOLIO_COMMAND"'\'''
+    expect 'C1 with promptvars off each command is still numbered once' \
+        '133;C;folio=1
+133;C;folio=2' "$(markers | grep '^133;C')"
+    expect 'C1 with promptvars off the command inherits its number' \
+        'SEEN[1],SEEN[2],' "$(grep -a -o 'SEEN\[[0-9]*\]' "$transcript" | tr '\n' ',')"
+}
+
+# A reader's strict shell (review T-05-05B, second pass): `set -u`, `set -e` and
+# `pipefail` in effect at the prompt. Nothing this file expands at a prompt, in
+# `PS0` or in its traps may be an unset name or a failing pipeline: each command
+# is still numbered and closed, and the shell says nothing about this file.
+case_strict_shell() {
+    local options=$1 home=$work/strict
+    rm -rf "$home"; mkdir -p "$home"
+    cat > "$home/rc" <<EOF
+PS1='\$ '
+. '$script'
+$options
+EOF
+    run_case "$home" "$home/rc" '' \
+        'sh -c '\''printf "SEEN[%s]\n" "$FOLIO_COMMAND"'\''' \
+        '( sh -c '\''printf "SEEN[%s]\n" "$FOLIO_COMMAND"'\'' )' \
+        'true | true'
+    expect "C1 under '$options' the shell reports no error from the integration" \
+        '0' "$(grep -a -c -i 'unbound variable\|bad substitution\|syntax error' "$transcript")"
+    expect "C1 under '$options' each command is numbered on its 133;C" \
+        '133;C;folio=1
+133;C;folio=2
+133;C;folio=3' "$(markers | grep '^133;C')"
+    expect "C1 under '$options' each command inherits its number" \
+        'SEEN[1],SEEN[2],' "$(grep -a -o 'SEEN\[[0-9]*\]' "$transcript" | tr '\n' ',')"
+    expect "C1 under '$options' each command is closed" \
+        '133;D;0
+133;D;0
+133;D;0' "$(markers | grep '^133;D')"
+}
+
+case_command_number
+case_strict_shell 'set -u'
+case_strict_shell 'set -eu'
+case_strict_shell 'set -o pipefail'
+case_strict_shell 'set -euo pipefail'
+case_subshell_number
+case_empty_line_number
+case_promptvars_off
 case_array_prompt_command
 case_scalar_prompt_command
 case_exit_status_through_the_chain
@@ -281,7 +472,8 @@ case_previous_debug_trap
 case_previous_debug_trap_functrace
 
 if [ "$failures" -gt 0 ]; then
-    printf '%s of %s bash-hook checks disagree with folio.bash.\n' "$failures" "$checked" >&2
+    printf '%s of %s bash-hook checks disagree with folio.bash (bash %s.%s).\n' \
+        "$failures" "$checked" "$subject_major" "$subject_minor" >&2
     exit 1
 fi
-printf '%s bash-hook checks agree.\n' "$checked"
+printf '%s bash-hook checks agree (bash %s.%s).\n' "$checked" "$subject_major" "$subject_minor"
