@@ -4,7 +4,7 @@
 # name) with the number of calls behind it. Held equal to the tree by bt-source's call_graph test;
 # shrink-only against the merge base by scripts/ci/check-unfollowed-edges.ps1 - a key added or grown
 # carries a reason 'YYYY-MM-DD: <why>'. Never edit a key or a count by hand.
-# Ambiguous calls with exactly one candidate, not listed by site above or below (bt_source::call_graph::Unresolved::sole_candidate; a guard naming a callee's callers counts each as a call of its one candidate): 1921. A call whose name is renamed to one only one item declares leaves the list and is counted here.
+# Ambiguous calls with exactly one candidate, not listed by site above or below (bt_source::call_graph::Unresolved::sole_candidate; a guard naming a callee's callers counts each as a call of its one candidate): 1922. A call whose name is renamed to one only one item declares leaves the list and is counted here.
 file	item	kind	name	sites	reason
 crates/bt-app/src/agent_hooks_step.rs	bt-app crate::agent_hooks_step::AgentHooksStep::say_changed	Ambiguous	as_deref	1	2026-11-08: T-UPDATE-CARRIES-EVERYTHING-FOLIO-WROTE (0.4.10 plan row 68a, R-D); a family's line compared with the last one said for it in this process, under the memory's lock (Option::as_deref, String::as_str, clone, iter_mut, zip, the lock's unwrap_or_else for a poisoned lock); in-memory, no wait
 crates/bt-app/src/agent_hooks_step.rs	bt-app crate::agent_hooks_step::AgentHooksStep::say_changed	Ambiguous	as_str	1	2026-11-08: T-UPDATE-CARRIES-EVERYTHING-FOLIO-WROTE (0.4.10 plan row 68a, R-D); a family's line compared with the last one said for it in this process, under the memory's lock (Option::as_deref, String::as_str, clone, iter_mut, zip, the lock's unwrap_or_else for a poisoned lock); in-memory, no wait
@@ -1741,6 +1741,9 @@ crates/bt-app/src/grant_card.rs	bt-app crate::grant_card::grant_paint	Ambiguous	
 crates/bt-app/src/grant_card.rs	bt-app crate::grant_card::grant_paint	Ambiguous	text	3	2026-12-04: T-05-CARD (0.5.0 plan ticket 15); the string table's Text::text, a lookup in memory: no file, no wait
 crates/bt-app/src/grant_card.rs	bt-app crate::grant_card::grant_paint	Ambiguous	then	1	2026-12-04: T-05-CARD (0.5.0 plan ticket 15); std's then on a string, an option, a result, an iterator or a vector, in memory: no file, no wait
 crates/bt-app/src/grant_card.rs	bt-app crate::grant_card::grant_paint	Ambiguous	to_owned	1	2026-12-04: T-05-CARD (0.5.0 plan ticket 15); std's to_owned on a string, an option, a result, an iterator or a vector, in memory: no file, no wait
+crates/bt-app/src/grant_card.rs	bt-app crate::grant_card::grant_strip	Ambiguous	map	1	2026-12-04: T-05-CARD (0.5.0 plan ticket 15, the strip); std's map on a string, an option, a result, an iterator or a vector, in memory: no file, no wait
+crates/bt-app/src/grant_card.rs	bt-app crate::grant_card::grant_strip	Ambiguous	replace	3	2026-12-04: T-05-CARD (0.5.0 plan ticket 15, the strip); std's replace on a string, an option, a result, an iterator or a vector, in memory: no file, no wait
+crates/bt-app/src/grant_card.rs	bt-app crate::grant_card::grant_strip	Ambiguous	text	3	2026-12-04: T-05-CARD (0.5.0 plan ticket 15, the strip); the string table's Text::text, a lookup in memory: no file, no wait
 crates/bt-app/src/grant_records.rs	bt-app crate::grant_records::GrantStore::is_grant_saved	Dynamic	rows	2	2026-12-04: T-05-CARD (0.5.0 plan ticket 15); a closure of the same function over the table's rows, in memory: no file, no wait
 crates/bt-app/src/grant_records.rs	bt-app crate::grant_records::GrantStore::record_always	Ambiguous	key	1	2026-12-04: T-05-CARD (0.5.0 plan ticket 15); bt_persist::GrantRecordV1::key, the row's key fields borrowed, in memory: no file, no wait
 crates/bt-app/src/grant_records.rs	bt-app crate::grant_records::GrantStore::record_always	Ambiguous	push	1	2026-12-04: T-05-CARD (0.5.0 plan ticket 15); std's push on a string, an option, a result, an iterator or a vector, in memory: no file, no wait
@@ -2594,6 +2597,9 @@ crates/bt-app/src/main.rs	bt-app crate::AnimationCache::ask_for_showing	Ambiguou
 crates/bt-app/src/main.rs	bt-app crate::AnimationCache::ask_for_showing	Dynamic	ask	1	
 crates/bt-app/src/main.rs	bt-app crate::AnimationCache::forget_surfaces_gone	Dynamic	exists	1	2026-10-26: a call of the `exists` parameter, an impl Fn(PreviewSurface) -> bool over the preview surfaces this window holds: no file (T-UNTYPED-RECEIVER-FS-CALLS-TRIAGE)
 crates/bt-app/src/main.rs	bt-app crate::AnimationCache::send_fill	Dynamic	send	1	
+crates/bt-app/src/main.rs	bt-app crate::App::press_grant_card	Ambiguous	as_secs	1	2026-12-04: T-05-CARD (0.5.0 plan ticket 15, the strip); std's Duration::as_secs on the wall clock's reading, in memory: no file, no wait
+crates/bt-app/src/main.rs	bt-app crate::App::press_grant_card	Ambiguous	duration_since	1	2026-12-04: T-05-CARD (0.5.0 plan ticket 15, the strip); std's SystemTime::duration_since, the date an Always allow is recorded with, in memory: no file, no wait
+crates/bt-app/src/main.rs	bt-app crate::App::press_grant_card	Ambiguous	map_or	1	2026-12-04: T-05-CARD (0.5.0 plan ticket 15, the strip); std's map_or on a string, an option, a result, an iterator or a vector, in memory: no file, no wait
 crates/bt-app/src/main.rs	bt-app crate::App::with_documents	Dynamic	ask	1	
 crates/bt-app/src/main.rs	bt-app crate::ApplicationChange::merged_with	Ambiguous	flatten	1	
 crates/bt-app/src/main.rs	bt-app crate::BackgroundDecodeMailbox::take_current	Ambiguous	take	1	
@@ -3104,10 +3110,10 @@ crates/bt-app/src/mouse_trace.rs	bt-app crate::mouse_trace::WheelAim::line	Dynam
 crates/bt-app/src/mouse_trace.rs	bt-app crate::mouse_trace::window_line	Dynamic	message	1	
 crates/bt-app/src/notice.rs	bt-app crate::notice::Notice::text	Ambiguous	text	2	
 crates/bt-app/src/notice.rs	bt-app crate::notice::NoticeVerb::text	Ambiguous	text	3	
-crates/bt-app/src/notice.rs	bt-app crate::notice::build	Ambiguous	round	1	
-crates/bt-app/src/notice.rs	bt-app crate::notice::build	Dynamic	alpha	1	
-crates/bt-app/src/notice.rs	bt-app crate::notice::build	Dynamic	px	7	
-crates/bt-app/src/notice.rs	bt-app crate::notice::hit	Dynamic	inside	2	
+crates/bt-app/src/notice.rs	bt-app crate::notice::build	Ambiguous	round	2	2026-12-04: T-05-CARD (0.5.0 plan ticket 15, the strip); f32::round on the record panel's hairline, in memory: no file, no wait
+crates/bt-app/src/notice.rs	bt-app crate::notice::build	Dynamic	alpha	2	2026-12-04: T-05-CARD (0.5.0 plan ticket 15, the strip); the build's own alpha closure, a u8 to f32, for the record panel's ring: no file, no wait
+crates/bt-app/src/notice.rs	bt-app crate::notice::build	Dynamic	px	10	2026-12-04: T-05-CARD (0.5.0 plan ticket 15, the strip); the build's own px closure, logical to physical pixels, for the chevron and the record panel: no file, no wait
+crates/bt-app/src/notice.rs	bt-app crate::notice::hit	Dynamic	inside	3	2026-12-04: T-05-CARD (0.5.0 plan ticket 15, the strip); hit's own inside closure, a point in a rectangle, for the record panel: no file, no wait
 crates/bt-app/src/notice.rs	bt-app crate::notice::lay_out	Ambiguous	round	4	
 crates/bt-app/src/notice.rs	bt-app crate::notice::lay_out	Ambiguous	then	1	
 crates/bt-app/src/notice.rs	bt-app crate::notice::lay_out	Dynamic	centred_box	2	
@@ -13600,6 +13606,7 @@ crates/bt-workbench/src/grant.rs	bt-workbench crate::grant::GrantAsks::answer_gr
 crates/bt-workbench/src/grant.rs	bt-workbench crate::grant::GrantAsks::end_asks_unless	Ambiguous	collect	1	2026-12-04: T-05-CARD (0.5.0 plan ticket 15); std's collect on a string, an option, a result, an iterator or a vector, in memory: no file, no wait
 crates/bt-workbench/src/grant.rs	bt-workbench crate::grant::GrantAsks::end_asks_unless	Ambiguous	map	1	2026-12-04: T-05-CARD (0.5.0 plan ticket 15); std's map on a string, an option, a result, an iterator or a vector, in memory: no file, no wait
 crates/bt-workbench/src/grant.rs	bt-workbench crate::grant::GrantAsks::end_asks_unless	Dynamic	live	1	2026-12-04: T-05-CARD (0.5.0 plan ticket 15); the caller's liveness question (grant_card::asker_is_live in the product: the session registry's run, read in memory), no file, no wait
+crates/bt-workbench/src/grant.rs	bt-workbench crate::grant::GrantAsks::retire_unseen	Dynamic	seen	1	2026-12-04: T-05-CARD (0.5.0 plan ticket 15, the strip); the caller's seen closure, the session registry's is_live read in memory (App::settle_grant_cards): no file, no wait
 crates/bt-workbench/src/grant.rs	bt-workbench crate::grant::GrantRequest::grant_choices	Ambiguous	push	1	2026-12-04: T-05-CARD (0.5.0 plan ticket 15); std's push on a string, an option, a result, an iterator or a vector, in memory: no file, no wait
 crates/bt-workbench/src/grant.rs	bt-workbench crate::grant::ProgramName::recognised	Ambiguous	then	1	2026-12-04: T-05-CARD (0.5.0 plan ticket 15); std's then on a string, an option, a result, an iterator or a vector, in memory: no file, no wait
 crates/bt-workbench/src/grant.rs	bt-workbench crate::grant::ResourceId::new	Ambiguous	any	1	2026-12-04: T-05-CARD (0.5.0 plan ticket 15); std's any on a string, an option, a result, an iterator or a vector, in memory: no file, no wait
