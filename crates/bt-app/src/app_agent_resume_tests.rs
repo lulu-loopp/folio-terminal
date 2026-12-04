@@ -1006,8 +1006,9 @@ fn a_fork_is_no_move_and_a_resume_of_another_conversation_moves_the_record() {
 /// reaches the window late. It ends nothing — command 1 has ended, so the line is pane-level —
 /// and command 2's own `/exit` clears the record.
 ///
-/// MUTATION: plant P3 of T-05-05B (a conversation id banned once it has ended `Left`), and the
-/// second run's start records nothing: the assertion after it goes red.
+/// MUTATION: plant P1 of T-05-05B (a line placed in the command running when it arrives, not by
+/// its number), and command 1's late `/exit` ends command 2's run: the assertion after it goes
+/// red.
 #[test]
 fn the_late_end_of_an_exited_run_leaves_the_same_sessions_next_run() {
     let (mut tabs, seat, capability) = a_shell_pane();
