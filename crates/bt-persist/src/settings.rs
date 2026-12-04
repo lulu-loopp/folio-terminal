@@ -2513,7 +2513,7 @@ mod tests {
         }
         for (address, accepted) in [
             ("someone@example.com", true),
-            ("first.last+tag@mail.example.org", true),
+            ("first.last+tag@example.com", true),
             ("not-an-address", false),
             ("@example.com", false),
             ("someone@", false),

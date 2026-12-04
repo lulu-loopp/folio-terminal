@@ -4855,7 +4855,7 @@ fn the_uninstall_names_each_mail_account_to_revoke() {
     let mut settings = bt_persist::SettingsV1::default();
     settings.connectors.mail = vec![
         account("m1", "someone@example.com", "imap.example.com"),
-        account("m2", "other@example.org", "imap.example.org"),
+        account("m2", "other@example.net", "imap.example.net"),
     ];
     settings.connectors.minted = 2;
     bt_persist::write_settings_atomic(&scope.data[0].join("settings.json"), &settings).unwrap();
@@ -4880,7 +4880,7 @@ fn the_uninstall_names_each_mail_account_to_revoke() {
         [
             line("mail:m1 someone@example.com (imap.example.com)", "removed"),
             line("someone@example.com (imap.example.com)", revoke),
-            line("other@example.org (imap.example.org)", revoke),
+            line("other@example.net (imap.example.net)", revoke),
         ]
     );
     let _ = fs::remove_dir_all(root);
