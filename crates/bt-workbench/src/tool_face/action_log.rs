@@ -84,7 +84,8 @@ impl ActionRecord {
                 (
                     who.session.to_string(),
                     who.incarnation.to_string(),
-                    who.run.map_or_else(|| "-".to_owned(), |run| run.to_string()),
+                    who.run
+                        .map_or_else(|| "-".to_owned(), |run| run.to_string()),
                 )
             },
         );

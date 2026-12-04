@@ -57,9 +57,7 @@ pub(crate) fn tool_endpoint_name() -> Option<&'static str> {
 /// **The registry's form of a credential**: the SHA-256 of its wire spelling.
 #[must_use]
 pub(crate) fn verifier_of(credential: ToolCap) -> ToolVerifier {
-    ToolVerifier::from_digest(bt_winres::digest::sha256(
-        credential.to_string().as_bytes(),
-    ))
+    ToolVerifier::from_digest(bt_winres::digest::sha256(credential.to_string().as_bytes()))
 }
 
 /// **The tool credential a child is to be told**, and where to call.

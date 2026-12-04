@@ -688,8 +688,7 @@ impl ToolFace {
             ReadCall::RecentFiles => recent_files(host, &caller),
             ReadCall::CardAsk(question) => {
                 host.raise_card(&caller, operation, question);
-                self.waiting
-                    .insert(operation, WaitingCall { record, slot });
+                self.waiting.insert(operation, WaitingCall { record, slot });
                 return CallProgress::Waiting(operation);
             }
         };
@@ -825,9 +824,10 @@ fn still_admitted<L>(
     }
     match (caller.principal, registry.connection(caller.connection)) {
         (ToolPrincipal::Run(arrived), ConnectionStanding::Run(now)) if arrived == now => Ok(()),
-        (ToolPrincipal::ProgramInPane, ConnectionStanding::Run(_) | ConnectionStanding::ProgramInPane) => {
-            Ok(())
-        }
+        (
+            ToolPrincipal::ProgramInPane,
+            ConnectionStanding::Run(_) | ConnectionStanding::ProgramInPane,
+        ) => Ok(()),
         _ => Err(CallRefusal::RunEnded),
     }
 }
@@ -942,9 +942,7 @@ fn seconds_value(seconds: Option<u64>) -> WireValue {
 
 /// `pane_list`: the caller's tab, now.
 fn list_panes<H: ToolHost>(host: &H, caller: &ToolCaller) -> Result<WireValue, CallRefusal> {
-    let tab = host
-        .caller_tab(caller.session)
-        .ok_or(CallRefusal::NoPane)?;
+    let tab = host.caller_tab(caller.session).ok_or(CallRefusal::NoPane)?;
     let panes = tab
         .iter()
         .map(|facts| {
@@ -958,7 +956,10 @@ fn list_panes<H: ToolHost>(host: &H, caller: &ToolCaller) -> Result<WireValue, C
             let mut members = vec![
                 ("pane".to_owned(), session_value(facts.pane)),
                 ("kind".to_owned(), WireValue::text(facts.kind.word())),
-                ("you".to_owned(), WireValue::Bool(facts.pane == caller.session)),
+                (
+                    "you".to_owned(),
+                    WireValue::Bool(facts.pane == caller.session),
+                ),
                 ("title".to_owned(), WireValue::Text(title)),
                 ("folder".to_owned(), folder),
                 ("agent".to_owned(), WireValue::Bool(facts.agent)),
@@ -982,9 +983,7 @@ fn read_pane<H: ToolHost>(
     caller: &ToolCaller,
     pane: Option<SessionId>,
 ) -> Result<WireValue, CallRefusal> {
-    let tab = host
-        .caller_tab(caller.session)
-        .ok_or(CallRefusal::NoPane)?;
+    let tab = host.caller_tab(caller.session).ok_or(CallRefusal::NoPane)?;
     let target = pane.unwrap_or(caller.session);
     let facts = tab
         .iter()

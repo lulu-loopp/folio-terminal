@@ -140,9 +140,11 @@ fn a_restart_mints_a_new_credential_and_refuses_the_old() {
         None,
         "the predecessor's"
     );
-    assert!(registry
-        .by_tool(second.fresh.tool.expect("minted"))
-        .is_some());
+    assert!(
+        registry
+            .by_tool(second.fresh.tool.expect("minted"))
+            .is_some()
+    );
 }
 
 /// **No secret in a log line**: a credential's `Debug`, and its holder's, name no bit of it.

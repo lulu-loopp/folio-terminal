@@ -133,8 +133,12 @@ impl ActionLog for FakeHost {
 
     fn settle_action(&mut self, slot: LogSlot, line: String) {
         assert!(line.len() <= action_log::ACTION_RECORD_BOUND, "{line}");
-        let open = self.open_slots.iter().position(|held| *held == slot.number());
-        self.open_slots.remove(open.expect("a reserved slot, settled once"));
+        let open = self
+            .open_slots
+            .iter()
+            .position(|held| *held == slot.number());
+        self.open_slots
+            .remove(open.expect("a reserved slot, settled once"));
         self.lines.push(line);
     }
 }
@@ -305,7 +309,10 @@ fn refused_with(progress: CallProgress) -> String {
 fn the_listing_names_the_four_verbs_with_folios_own_hints() {
     let listing = ToolFace::listing();
     let names: Vec<_> = listing.iter().map(|entry| entry.name).collect();
-    assert_eq!(names, ["pane_list", "pane_read", "recent_files", "card_ask"]);
+    assert_eq!(
+        names,
+        ["pane_list", "pane_read", "recent_files", "card_ask"]
+    );
     let hinted: Vec<_> = listing
         .iter()
         .filter(|entry| entry.read_only_hint)
@@ -335,8 +342,12 @@ fn the_listing_names_the_four_verbs_with_folios_own_hints() {
 fn initialize_binds_to_the_open_run_and_refuses_what_names_no_running_child() {
     let mut registry = registry();
     let pane = agent_pane(&mut registry, 1);
-    let early = ToolFace::initialize(&mut registry, pane.credential).expect("a program in the pane");
-    assert_eq!(registry.connection(early), ConnectionStanding::ProgramInPane);
+    let early =
+        ToolFace::initialize(&mut registry, pane.credential).expect("a program in the pane");
+    assert_eq!(
+        registry.connection(early),
+        ConnectionStanding::ProgramInPane
+    );
     open_run(&mut registry, pane, "c", 10);
     assert!(matches!(
         registry.connection(early),
@@ -411,7 +422,12 @@ fn a_credential_on_another_panes_connection_is_refused() {
     ));
     assert!(line.contains("\"reason\":\"unknown_credential\""), "{line}");
     assert!(
-        scene.host.lines.last().expect("a line").contains(" session=- "),
+        scene
+            .host
+            .lines
+            .last()
+            .expect("a line")
+            .contains(" session=- "),
         "a refusal before authentication names no identity"
     );
 }
@@ -468,7 +484,12 @@ fn a_call_whose_run_ended_after_arrival_is_refused_at_admission() {
     let line = refused_with(scene.face.admit(&scene.registry, &mut scene.host, arrival));
     assert!(line.contains("\"reason\":\"run_ended\""), "{line}");
     assert!(
-        scene.host.lines.last().expect("a line").ends_with("outcome=refused:run_ended"),
+        scene
+            .host
+            .lines
+            .last()
+            .expect("a line")
+            .ends_with("outcome=refused:run_ended"),
         "{:?}",
         scene.host.lines
     );
@@ -587,7 +608,10 @@ fn pane_read_answers_a_terminal_of_the_tab_with_its_revision() {
         },
     );
     let line = line_of(scene.call("pane_read", &no_arguments()));
-    assert!(line.contains("the end\",\"truncated\":true}"), "the tail is kept");
+    assert!(
+        line.contains("the end\",\"truncated\":true}"),
+        "the tail is kept"
+    );
     assert!(line.contains("\"revision\":9"));
 }
 
@@ -597,7 +621,10 @@ fn pane_read_answers_a_terminal_of_the_tab_with_its_revision() {
 fn pane_read_outside_the_tab_is_refused_and_reads_nothing() {
     let mut scene = scene();
     let elsewhere = agent_pane(&mut scene.registry, 3);
-    scene.host.tabs.push(vec![terminal(elsewhere.session, "far")]);
+    scene
+        .host
+        .tabs
+        .push(vec![terminal(elsewhere.session, "far")]);
     scene.host.screens.insert(
         elsewhere.session,
         ScreenRead {
@@ -705,12 +732,18 @@ fn card_ask_takes_a_line_of_text_and_says_gone_when_its_asker_went() {
     };
     let reply = scene
         .face
-        .card_answered(&mut scene.host, typed, CardAnswer::Typed("fix/\"x\"".to_owned()))
+        .card_answered(
+            &mut scene.host,
+            typed,
+            CardAnswer::Typed("fix/\"x\"".to_owned()),
+        )
         .expect("answered");
-    assert!(reply
-        .first_line()
-        .expect("a line")
-        .contains("\"text\":\"fix/\\\"x\\\"\""));
+    assert!(
+        reply
+            .first_line()
+            .expect("a line")
+            .contains("\"text\":\"fix/\\\"x\\\"\"")
+    );
     let CallProgress::Waiting(gone) = scene.call("card_ask", &arguments) else {
         panic!("a card waits");
     };
@@ -718,7 +751,12 @@ fn card_ask_takes_a_line_of_text_and_says_gone_when_its_asker_went() {
         .face
         .card_answered(&mut scene.host, gone, CardAnswer::Gone)
         .expect("answered");
-    assert!(reply.first_line().expect("a line").contains("\"answer\":\"gone\""));
+    assert!(
+        reply
+            .first_line()
+            .expect("a line")
+            .contains("\"answer\":\"gone\"")
+    );
 }
 
 /// `card_ask`'s arguments are read against its schema: choices and text together, five choices,
@@ -742,10 +780,18 @@ fn card_ask_refuses_arguments_outside_its_schema() {
         vec![title.clone(), lines.clone(), choices(5)],
         vec![title.clone(), lines.clone()],
         vec![title.clone(), choices(2)],
-        vec![title.clone(), lines.clone(), choices(2), ("x".to_owned(), WireValue::Null)],
+        vec![
+            title.clone(),
+            lines.clone(),
+            choices(2),
+            ("x".to_owned(), WireValue::Null),
+        ],
         vec![title.clone(), title.clone(), lines.clone(), choices(2)],
         vec![
-            ("title".to_owned(), WireValue::text(&"t".repeat(CARD_TITLE_BOUND + 1))),
+            (
+                "title".to_owned(),
+                WireValue::text(&"t".repeat(CARD_TITLE_BOUND + 1)),
+            ),
             lines,
             choices(2),
         ],
@@ -779,7 +825,10 @@ fn an_unknown_tool_is_a_protocol_error_and_its_line_names_no_spelling() {
         })
     );
     let line = &scene.host.lines[0];
-    assert!(line.contains(" tool=- outcome=refused:unknown_tool"), "{line}");
+    assert!(
+        line.contains(" tool=- outcome=refused:unknown_tool"),
+        "{line}"
+    );
     assert!(!line.contains("pane_send"));
 }
 
@@ -854,10 +903,12 @@ fn a_call_cancelled_before_admission_is_not_executed() {
     let reply = scene
         .face
         .withdraw_before_admission(&mut scene.host, arrival);
-    assert!(reply
-        .first_line()
-        .expect("a line")
-        .contains("\"outcome\":\"not_executed\",\"reason\":\"cancelled_before_admission\""));
+    assert!(
+        reply
+            .first_line()
+            .expect("a line")
+            .contains("\"outcome\":\"not_executed\",\"reason\":\"cancelled_before_admission\"")
+    );
     assert_eq!(scene.host.screens_read.get(), 0);
     assert!(scene.host.lines[0].ends_with("outcome=refused:cancelled_before_admission"));
 }
@@ -891,7 +942,10 @@ fn every_call_leaves_one_line_of_typed_fields() {
     let _ = scene.read_neighbour();
     let _ = scene.call("nope", &no_arguments());
     assert_eq!(scene.host.lines.len(), 3);
-    assert!(scene.host.open_slots.is_empty(), "every reserved line settled");
+    assert!(
+        scene.host.open_slots.is_empty(),
+        "every reserved line settled"
+    );
     let expected = format!(
         "1764800000 boot={} session={} child={} run=1 op=2 tool=pane_read outcome=ok",
         scene.registry.boot(),
@@ -899,7 +953,10 @@ fn every_call_leaves_one_line_of_typed_fields() {
         scene.pane.incarnation
     );
     assert_eq!(scene.host.lines[1], expected);
-    assert!(!scene.host.lines[1].contains(&scene.neighbour.session.to_string()), "no argument");
+    assert!(
+        !scene.host.lines[1].contains(&scene.neighbour.session.to_string()),
+        "no argument"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -923,13 +980,27 @@ fn a_social_write_never_offers_always_allow() {
         "Social site",
     );
     let operation = Operation::Write(crate::grant::ExecutionRecord::new("1", "post", "feed"));
-    let social = ToolClass::SocialWrite.grant_request(requester.clone(), resource.clone(), operation.clone());
-    assert_eq!(social.grant_choices(), [GrantChoice::Allow, GrantChoice::Deny]);
+    let social = ToolClass::SocialWrite.grant_request(
+        requester.clone(),
+        resource.clone(),
+        operation.clone(),
+    );
+    assert_eq!(
+        social.grant_choices(),
+        [GrantChoice::Allow, GrantChoice::Deny]
+    );
     assert_eq!(social.grant_key_of(), None);
     let plain = ToolClass::Write.grant_request(requester, resource, operation);
     assert_eq!(
         plain.grant_choices(),
-        [GrantChoice::Allow, GrantChoice::Deny, GrantChoice::AlwaysAllow]
+        [
+            GrantChoice::Allow,
+            GrantChoice::Deny,
+            GrantChoice::AlwaysAllow
+        ]
     );
-    assert_eq!(ToolClass::SocialWrite.operation_class(), OperationClass::Write);
+    assert_eq!(
+        ToolClass::SocialWrite.operation_class(),
+        OperationClass::Write
+    );
 }

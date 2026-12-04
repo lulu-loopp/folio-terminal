@@ -12,7 +12,15 @@ fn every_folio_name_is_plain_and_holds_no_double_underscore() {
         assert!(!name.contains("__"), "{name}");
         assert_eq!(split_hosted(name), None, "{name} reads as no server's");
     }
-    for refused in ["pane__list", "Pane_list", "_pane", "pane_", "1pane", "pane-list", ""] {
+    for refused in [
+        "pane__list",
+        "Pane_list",
+        "_pane",
+        "pane_",
+        "1pane",
+        "pane-list",
+        "",
+    ] {
         assert!(!is_plain_name(refused), "{refused}");
     }
     assert!(is_plain_name("mail_search"));
@@ -94,6 +102,12 @@ fn a_duplicate_without_case_is_not_exported_and_routes_stand() {
     let names: Vec<_> = namespace.names().collect();
     assert_eq!(
         names,
-        ["pane_list", "pane_read", "recent_files", "card_ask", "srv__Search"]
+        [
+            "pane_list",
+            "pane_read",
+            "recent_files",
+            "card_ask",
+            "srv__Search"
+        ]
     );
 }
