@@ -2345,6 +2345,9 @@ fn push_notification(
             title: title.map(str::to_owned),
             body: body.to_owned(),
             source,
+            // The scanner sees no marks; the session says which command was running when it
+            // takes the notification off the stream.
+            command: None,
         },
     ));
 }
@@ -3068,6 +3071,7 @@ mod tests {
                     title: Some("hi".to_owned()),
                     body: "there".to_owned(),
                     source: crate::session::NotificationSource::Osc777,
+                    command: None,
                 }),
                 InlineImageStreamAction::Bytes(b"x".to_vec()),
             ]

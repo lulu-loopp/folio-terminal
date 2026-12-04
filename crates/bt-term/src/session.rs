@@ -1304,6 +1304,12 @@ pub struct TerminalNotification {
     /// requests, and a diagnostic that recorded both as "a bell" could not tell anybody which of
     /// the two a given machine is actually getting.
     pub source: NotificationSource,
+    /// **The shell command that was running when the sequence was parsed** (C1; the
+    /// session-identity note's §2.6), read off the command marks in stream order — not when the
+    /// notification is taken, which is after the whole drain, by when the command that printed it
+    /// may have ended and the next begun. `None` when no marked command was running: at a prompt,
+    /// in a pane whose shell marks nothing, and in a pane whose program is not a shell at all.
+    pub command: Option<crate::command_marks::RunningCommand>,
 }
 
 /// The sequence one [`TerminalNotification`] arrived over.
@@ -12385,8 +12391,9 @@ impl DualPlaneSession {
                 LifecycleDirective::Progress(progress) => {
                     self.progress = progress;
                 }
-                LifecycleDirective::Notification(notification) => {
+                LifecycleDirective::Notification(mut notification) => {
                     if self.notifications.len() < MAX_PENDING_NOTIFICATIONS {
+                        notification.command = self.command_marks.running();
                         self.notifications.push(notification);
                     }
                 }

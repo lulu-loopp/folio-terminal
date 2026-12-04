@@ -128,6 +128,16 @@ pub struct CommandMark {
     pub typed_by_user: bool,
 }
 
+/// **The command a shell was running when something arrived in its stream** — the mark's id and
+/// the number Folio's shell integration gave it ([`CommandMark::shell_number`]). Read off the
+/// ledger at the moment of arrival, in stream order, so a later reader can tell the command that
+/// was running *then* from the one running when it looks (C1; the session-identity note's §2.6).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RunningCommand {
+    pub mark: CommandMarkId,
+    pub shell_number: Option<u64>,
+}
+
 impl CommandMark {
     /// Has this command not ended yet? (`B` seen, no `D`.)
     pub fn is_running(&self) -> bool {
@@ -279,6 +289,18 @@ impl CommandMarkLedger {
     pub fn note_prompt(&mut self, prompt: AnchorId) {
         self.pending_prompt = Some(prompt);
         self.open_command(prompt);
+    }
+
+    /// **The command running now**: the last mark, executed and not finished. `None` at a prompt,
+    /// while a line is being typed, and in a pane whose shell marks nothing.
+    pub fn running(&self) -> Option<RunningCommand> {
+        self.marks
+            .last()
+            .filter(|mark| mark.executed.is_some() && mark.finished.is_none())
+            .map(|mark| RunningCommand {
+                mark: mark.id,
+                shell_number: mark.shell_number,
+            })
     }
 
     /// Is there a command in flight? Callers use this to avoid registering an anchor for a marker
