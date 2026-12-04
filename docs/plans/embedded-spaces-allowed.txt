@@ -51,11 +51,11 @@ crates/bt-app/src/i18n.rs:9157 the command-line usage text: option descriptions 
 crates/bt-app/src/install_channel.rs:1440 a Scoop manifest sample: JSON indentation after an escaped line break
 crates/bt-app/src/install_channel.rs:1896 the Homebrew cask's own key alignment, as the cask writes it
 crates/bt-app/src/runtime/math.rs:3218 the chrome dump's tag column: `quad` padded to the width of the other tags
-crates/bt-app/src/main.rs:42271 code sample: the indentation after an escaped line break is the sample's own
-crates/bt-app/src/main.rs:44899 code sample: the indentation after an escaped line break is the sample's own
-crates/bt-app/src/main.rs:45593 code sample: the indentation after an escaped line break is the sample's own
-crates/bt-app/src/main.rs:46527 code sample: the indentation after an escaped line break is the sample's own
-crates/bt-app/src/main.rs:61843 code sample: the indentation after an escaped line break is the sample's own
+crates/bt-app/src/main.rs:42276 code sample: the indentation after an escaped line break is the sample's own
+crates/bt-app/src/main.rs:44904 code sample: the indentation after an escaped line break is the sample's own
+crates/bt-app/src/main.rs:45598 code sample: the indentation after an escaped line break is the sample's own
+crates/bt-app/src/main.rs:46532 code sample: the indentation after an escaped line break is the sample's own
+crates/bt-app/src/main.rs:61848 code sample: the indentation after an escaped line break is the sample's own
 crates/bt-app/src/preview_live.rs:1686 table fixture: each cell padded to its column
 crates/bt-app/src/preview_select.rs:777 code sample: the indentation after an escaped line break is the sample's own
 crates/bt-app/src/preview.rs:11878 a diff line sample: the code's indentation after the `+`/`-` sign is the input
