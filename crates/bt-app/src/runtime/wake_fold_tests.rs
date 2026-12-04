@@ -67,7 +67,7 @@ fn a_background_frame_candidates_cadence_books_no_wake_and_asks_nothing() {
     for _ in 0..8 {
         if !folio.window.tabs[1]
             .leaves()
-            .any(|(_, leaf)| leaf.terminal().resize_transaction_open())
+            .any(|(_, leaf)| leaf.terminal_model().resize_transaction_open())
         {
             break;
         }
@@ -81,7 +81,7 @@ fn a_background_frame_candidates_cadence_books_no_wake_and_asks_nothing() {
     assert!(
         folio.window.tabs[1]
             .leaves()
-            .any(|(_, leaf)| leaf.terminal().foreground_program_probe_is_armed()),
+            .any(|(_, leaf)| leaf.terminal_model().foreground_program_probe_is_armed()),
         "the fixture's own precondition: the boxed rows are a frame candidate"
     );
     let due = folio.window.tabs[1]
@@ -356,13 +356,13 @@ fn a_bell_heard_on_a_shut_turn_is_announced_on_that_turn() {
     );
     let background = &folio.window.tabs[1].sessions[&heard].session;
     assert!(
-        background.attention().bell_reported,
+        background.attention_account().bell_reported,
         "the background tab's bell is announced on the turn it was heard"
     );
     assert!(
         !folio.window.tabs[0].sessions[&watched]
             .session
-            .terminal()
+            .terminal_model()
             .status()
             .bell_latched(),
         "and the bell on the tab being looked at is consumed by the look on that turn"

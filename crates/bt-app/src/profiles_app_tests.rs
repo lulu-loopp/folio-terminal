@@ -641,7 +641,7 @@ fn a_tabs_terminal_names_are_the_whole_folders_its_shells_reported() {
         panic!("a two-pane cross tab holds two terminal seats");
     };
     assert_eq!(
-        tab.sessions[&left].session.terminal().window_title(),
+        tab.sessions[&left].session.terminal_model().window_title(),
         Some(profile),
         "the fixture only proves anything if the integration's title really \
              arrived and really outranked the folder under the old order"
@@ -2205,10 +2205,10 @@ fn a_shell_that_fell_back_records_its_birth_place_in_its_own_namespace() {
         .find("let profile = if let Some(fallback) = &shell_fallback {")
         .expect("the swap");
     let placed = birth
-        .find("self.place(decision, &profile, in_birth);")
+        .find("self.place_born_shell(decision, &profile, in_birth);")
         .expect("the leaf is placed for the started profile");
     assert!(swapped < placed, "{birth}");
-    let place = method_body("ShellSession", "place");
+    let place = method_body("ShellSession", "place_born_shell");
     let said = place
         .find("birth_place_of_the_started_shell(")
         .expect("the birth place is said for the started profile");
@@ -2244,7 +2244,7 @@ fn a_shell_that_fell_back_keeps_its_birth_place_and_drops_the_launchers_mark() {
         .find("let profile = if let Some(fallback) = &shell_fallback {")
         .expect("the swap");
     let placed = birth
-        .find("self.place(decision, &profile, in_birth);")
+        .find("self.place_born_shell(decision, &profile, in_birth);")
         .expect("the leaf is placed for the started profile");
     assert!(swapped < placed, "{birth}");
 }

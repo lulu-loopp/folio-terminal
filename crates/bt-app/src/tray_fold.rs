@@ -390,7 +390,7 @@ mod tests {
                 .feed_locally(b"\x1b]133;A\x07PS> \x1b]133;B\x07claude\r\n\x1b]133;C\x07")
                 .expect("the bytes parse");
             for (seq, step) in [(1, TurnStep::Began), (2, TurnStep::Ended)] {
-                let marks = shell.terminal().command_marks().to_vec();
+                let marks = shell.terminal_model().command_marks().to_vec();
                 shell.turn_account_for_test().hear_turn_step(
                     step,
                     CLAUDE_CODE,

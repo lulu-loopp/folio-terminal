@@ -357,7 +357,10 @@ fn a_pane_closed_before_its_shell_lands_installs_nothing() {
         landed.refusal.is_some(),
         "the landing says it installed nothing"
     );
-    assert!(pane.session.life().pty().is_none(), "and installed nothing");
+    assert!(
+        pane.session.shell_life().pty().is_none(),
+        "and installed nothing"
+    );
     assert!(landed.replay.is_empty());
     drop(pane);
     drop(hygiene);

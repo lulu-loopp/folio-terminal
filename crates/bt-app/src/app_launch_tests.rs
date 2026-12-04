@@ -366,7 +366,7 @@ fn a_pane_born_in_a_named_folder_starts_its_next_shells_there_whatever_the_profi
             &profiles::StartingDir::AccountHome,
             profiles::PathNamespace::Windows,
             restart_seed(
-                &leaf.session.launch().profile,
+                &leaf.session.launch_facts().profile,
                 leaf.session.seed_place_for_a_new_shell(),
             )
             .cwd,
@@ -420,7 +420,7 @@ fn a_pane_that_never_reported_a_folder_is_started_again_where_it_was_born() {
     };
     assert_eq!(
         restart_seed(
-            &silent.session.launch().profile,
+            &silent.session.launch_facts().profile,
             silent.session.seed_place_for_a_new_shell()
         )
         .cwd,

@@ -1043,7 +1043,7 @@ impl PutAwayRun {
             .expect("the fixture's seat holds a shell")
             .session;
         // A second command in the same shell (part 87c's TA3) finds it landed already.
-        if !shell.life().shell_is_live() {
+        if !shell.shell_life().shell_is_live() {
             crate::test_support::land_a_live_shell(shell);
         }
         shell
@@ -1253,7 +1253,7 @@ fn a_put_away_windows_active_tab_is_read_as_one_nobody_looks_at() {
         .sessions
         .get_mut(&seat)
         .expect("the pane");
-    *pane.session.output_revision_for_test() = pane.session.output_revision().wrapping_add(1);
+    *pane.session.output_revision_for_test() = pane.session.revision_of_output().wrapping_add(1);
     run.turn_the_tray().expect("the icon is put up");
     assert_eq!(
         pictures_of(&run.application.event_loop.ledger.take())

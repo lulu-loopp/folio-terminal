@@ -65,9 +65,13 @@ impl<B: Backend> Runtime<'_, B> {
         };
         let Some(anchor) = leaf
             .session
-            .terminal()
+            .terminal_model()
             .command_mark(mark)
-            .and_then(|mark| leaf.session.terminal().command_mark_anchor(mark.start))
+            .and_then(|mark| {
+                leaf.session
+                    .terminal_model()
+                    .command_mark_anchor(mark.start)
+            })
             .cloned()
         else {
             return Ok(None);
@@ -94,7 +98,7 @@ impl<B: Backend> Runtime<'_, B> {
             let unclamped = leaf
                 .view
                 .projection
-                .scroll_y(leaf.session.terminal().document())
+                .scroll_y(leaf.session.terminal_model().document())
                 .ok()
                 .flatten();
             RailJumpLanding {
@@ -143,7 +147,7 @@ impl<B: Backend> Runtime<'_, B> {
         let Some(leaf) = self.sessions.get(&seat) else {
             return Ok(());
         };
-        let marks = leaf.session.terminal().command_marks();
+        let marks = leaf.session.terminal_model().command_marks();
         if marks.is_empty() {
             return Ok(());
         }
@@ -156,7 +160,10 @@ impl<B: Backend> Runtime<'_, B> {
             .scroll_anchor()
             .map(|anchor| anchor.source.clone());
         let at = match &here {
-            Some(anchor) => leaf.session.terminal().command_mark_at_or_before(anchor),
+            Some(anchor) => leaf
+                .session
+                .terminal_model()
+                .command_mark_at_or_before(anchor),
             None => marks.last().map(|mark| mark.id),
         };
         let index = at.and_then(|id| marks.iter().position(|mark| mark.id == id));
@@ -211,7 +218,7 @@ impl<B: Backend> Runtime<'_, B> {
         let quota = scrollback_quota(lines);
         for tab in &mut self.window.tabs {
             for (_, leaf) in tab.leaves_mut() {
-                leaf.set_frozen_quota(quota);
+                leaf.model_set_frozen_quota(quota);
             }
         }
         // The scroll offset is clamped against a projection whose extent has just
@@ -322,7 +329,7 @@ impl<B: Backend> Runtime<'_, B> {
     /// canvas would scroll a document that is not on screen.
     fn terminal_scroll_body(&self, seat: SeatId) -> Option<[f32; 4]> {
         let crate::TerminalPane { session: leaf, .. } = self.sessions.get(&seat)?;
-        if leaf.terminal().terminal_modes().alternate_screen {
+        if leaf.terminal_model().terminal_modes().alternate_screen {
             return None;
         }
         let scale = self.window.renderer.scale_factor() as f32;
@@ -449,7 +456,11 @@ impl<B: Backend> Runtime<'_, B> {
             .filter_map(|(seat, leaf)| {
                 let situation = termscroll::ThumbSituation {
                     has_history: leaf.view.projection.scroll_extent_subpixels() > 0,
-                    alternate_screen: leaf.session.terminal().terminal_modes().alternate_screen,
+                    alternate_screen: leaf
+                        .session
+                        .terminal_model()
+                        .terminal_modes()
+                        .alternate_screen,
                     scrolled: leaf.view.projection.is_scrolled(),
                     near: self.terminal_thumb_hover == Some(*seat),
                     held: self
@@ -645,8 +656,8 @@ impl<B: Backend> Runtime<'_, B> {
         let Some(crate::TerminalPane { session: leaf, .. }) = self.sessions.get_mut(&seat) else {
             return Ok(());
         };
-        let transport = leaf.terminal().pty_transport();
-        leaf.reset_program_modes(transport)?;
+        let transport = leaf.terminal_model().pty_transport();
+        leaf.model_reset_program_modes(transport)?;
         self.apply_pointer_cursor();
         self.refresh_chrome();
         self.repaint_pane_change(seat)
@@ -718,7 +729,7 @@ impl<B: Backend> Runtime<'_, B> {
         // the old shell goes on being the one typed into until the new one lands
         // (`Runtime::land_births`), and a birth that fails leaves it as it was. A replacement
         // with no shell to wait for replaces it now.
-        if spawned.session.life().birth().is_some() {
+        if spawned.session.shell_life().birth().is_some() {
             if let Some(leaf) = self.sessions.get_mut(&seat) {
                 leaf.await_successor(Box::new(spawned));
             }
@@ -871,7 +882,7 @@ impl<B: Backend> Runtime<'_, B> {
             return Ok(());
         };
         self.mark_session_dirty(Instant::now());
-        if spawned.session.life().birth().is_some() {
+        if spawned.session.shell_life().birth().is_some() {
             if let Some(leaf) = self.window.tabs[tab_index].sessions.get_mut(&seat) {
                 leaf.await_successor(Box::new(spawned));
             }
@@ -939,8 +950,8 @@ impl<B: Backend> Runtime<'_, B> {
         let seat = self.window.tabs[active].focused_leaf;
         let insertion = shell_literal::paths_text(
             &[path.to_path_buf()],
-            &leaf.launch().paste_recipient,
-            input_line_needs_a_space_first(leaf.terminal()),
+            &leaf.launch_facts().paste_recipient,
+            input_line_needs_a_space_first(leaf.terminal_model()),
         );
         // A path refused leaves by the one door every paste refusal leaves by (review N7): its
         // line in `diagnostics.log` beside the notice it always raised.
@@ -1129,13 +1140,15 @@ impl<B: Backend> Runtime<'_, B> {
             &mut self.window.tabs,
             |tab| {
                 for (_, leaf) in tab.leaves_mut() {
-                    hang_watch::during(hang_watch::Station::DrainBegin, || leaf.begin_feed_turn());
+                    hang_watch::during(hang_watch::Station::DrainBegin, || {
+                        leaf.model_begin_feed_turn()
+                    });
                 }
             },
             |tab| {
                 hang_watch::during(hang_watch::Station::DrainSettle, || {
                     for (_, leaf) in tab.leaves_mut() {
-                        leaf.end_feed_turn();
+                        leaf.model_end_feed_turn();
                     }
                 });
             },
@@ -1307,10 +1320,10 @@ impl<B: Backend> Runtime<'_, B> {
         // frame of a grid the pane no longer has, and the resize present gate reads the pane's
         // grid as it stands: left in the slot for the drain's coalescing wait below, it is the
         // frame a redraw would take and the gate would refuse.
-        let focused_grid = self.focused().map(|leaf| leaf.grid());
+        let focused_grid = self.focused().map(|leaf| leaf.proposed_grid());
         if rail_began {
             self.resize_leaves_to_layout(now, "reserve the command rail's room")?;
-            if self.focused().map(|leaf| leaf.grid()) != focused_grid {
+            if self.focused().map(|leaf| leaf.proposed_grid()) != focused_grid {
                 self.publish_frame(FrameTrigger {
                     occurred_at: now,
                     source: FrameSource::Expose,
@@ -1450,7 +1463,7 @@ impl<B: Backend> Runtime<'_, B> {
         self.sessions
             .values()
             .fold(0u64, |sum, crate::TerminalPane { session: leaf, .. }| {
-                sum.wrapping_add(leaf.terminal().command_marks_revision())
+                sum.wrapping_add(leaf.terminal_model().command_marks_revision())
             })
     }
 
@@ -1885,7 +1898,11 @@ impl<B: Backend> Runtime<'_, B> {
             // pane whose widest line fits across it has nothing to be a picture
             // of, exactly as a pane with no scrollback has nothing above it.
             has_history: leaf.view.projection.horizontal().max_x_origin().0 > 0,
-            alternate_screen: leaf.session.terminal().terminal_modes().alternate_screen,
+            alternate_screen: leaf
+                .session
+                .terminal_model()
+                .terminal_modes()
+                .alternate_screen,
             scrolled: leaf.view.projection.horizontal().is_scrolled(),
             near: self.terminal_column_hover == Some(seat),
             held: self
@@ -1912,7 +1929,7 @@ impl<B: Backend> Runtime<'_, B> {
             return;
         };
         if let Some(crate::TerminalPane { session: leaf, .. }) = self.sessions.get_mut(&seat) {
-            leaf.re_ask_about_link_target(path);
+            leaf.model_re_ask_about_link_target(path);
         }
     }
 
@@ -1976,7 +1993,7 @@ impl<B: Backend> Runtime<'_, B> {
         if let Some(crate::TerminalPane { session: leaf, .. }) =
             self.window.tabs[active].sessions.get_mut(&seat)
         {
-            leaf.note_user_input();
+            leaf.model_note_user_input();
         }
     }
 
@@ -2016,9 +2033,9 @@ impl<B: Backend> Runtime<'_, B> {
             return false;
         }
         let leaf = self.shell_pane_mut();
-        let changed = leaf.session.terminal().view_selection().is_some()
+        let changed = leaf.session.terminal_model().view_selection().is_some()
             || leaf.view.projection.is_scrolled()
-            || leaf.session.port_release_presentation_hold();
+            || leaf.session.model_port_release_presentation_hold();
         self.clear_selection();
         self.shell_pane_mut().view.projection.scroll_to_bottom();
         changed
@@ -2210,7 +2227,7 @@ pub(crate) fn apply_leaf_metrics(
     leaf.view.metrics = metrics;
     leaf.session.propose_cell(metrics);
     leaf.session
-        .terminal()
+        .terminal_model()
         .refresh_projection(&mut leaf.view.projection);
     true
 }
@@ -2548,7 +2565,7 @@ fn drain_tab_pty(
                 owner_is_a_shell,
             );
             let pane_parent = hang_watch::enter_pane(hang_watch::Station::DrainPane, seat.0);
-            let result = leaf.drain_pty(holds_the_keyboard);
+            let result = leaf.drain_shell_output(holds_the_keyboard);
             hang_watch::counters(0, 0, 1);
             hang_watch::at(pane_parent);
             let mut leaf_outcome = result?;
@@ -2592,7 +2609,8 @@ pub(crate) fn tell_the_registry(
         if pane.session.marks_moved().is_none() {
             continue;
         }
-        let marks = crate::agent_resume::observed_marks(pane.session.terminal().command_marks());
+        let marks =
+            crate::agent_resume::observed_marks(pane.session.terminal_model().command_marks());
         let heard = registry.observe_commands(pane.identity, incarnation, &marks);
         recorded |= heard.record_changed;
         released.extend(crate::heard_arrivals(

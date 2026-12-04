@@ -369,7 +369,7 @@ fn every_life_transition_is_one_method_and_no_other() {
         .land(Some(fake(Duration::from_millis(400), &unread, true)));
     leaf(&mut tab, born)
         .session
-        .begin_birth(birth(BirthWait::Locale {
+        .begin_shell_birth(birth(BirthWait::Locale {
             purpose: bt_workbench::session::ChildPurpose::Spawn,
         }));
     let mut folio = HeadlessFolio::with_tabs(
@@ -380,7 +380,7 @@ fn every_life_transition_is_one_method_and_no_other() {
     let mut runtime = folio.runtime();
     let phases = |runtime: &crate::Runtime<'_, crate::headless::Headless>| {
         [ended, draining, born]
-            .map(|seat| name_of(runtime.window.tabs[1].sessions[&seat].session.life()))
+            .map(|seat| name_of(runtime.window.tabs[1].sessions[&seat].session.shell_life()))
     };
     runtime
         .reap_exited_tabs(Instant::now())
@@ -393,7 +393,7 @@ fn every_life_transition_is_one_method_and_no_other() {
     assert!(
         runtime.window.tabs[1].sessions[&ended]
             .session
-            .life()
+            .shell_life()
             .pty()
             .is_some(),
         "an exited shell keeps its pseudoconsole"
@@ -401,7 +401,7 @@ fn every_life_transition_is_one_method_and_no_other() {
     let pane = &runtime.window.tabs[1].sessions[&draining];
     let pty = pane
         .session
-        .life()
+        .shell_life()
         .pty()
         .expect("a draining shell keeps its pseudoconsole");
     while !pty.output_is_drained() {
@@ -442,7 +442,7 @@ fn an_exited_shell_keeps_its_pty_until_the_tab_ends() {
         .get_mut(&born)
         .expect("the pane")
         .session
-        .begin_birth(birth(BirthWait::Locale {
+        .begin_shell_birth(birth(BirthWait::Locale {
             purpose: bt_workbench::session::ChildPurpose::Spawn,
         }));
     let mut folio = HeadlessFolio::with_tabs(
@@ -455,12 +455,12 @@ fn an_exited_shell_keeps_its_pty_until_the_tab_ends() {
         runtime
             .reap_exited_tabs(Instant::now())
             .expect("the reaper takes its turn");
-        let life = &runtime.window.tabs[1].sessions[&ended].session.life();
+        let life = &runtime.window.tabs[1].sessions[&ended].session.shell_life();
         assert_eq!(name_of(life), Name::Exited, "pass {pass}");
         assert!(life.pty().is_some(), "pass {pass}: the shell is kept");
     }
     runtime.window.tabs[1].retire_all_shells();
-    let life = &runtime.window.tabs[1].sessions[&ended].session.life();
+    let life = &runtime.window.tabs[1].sessions[&ended].session.shell_life();
     assert_eq!(name_of(life), Name::Released, "the tab's end retires it");
     assert!(life.pty().is_none());
 }
@@ -508,7 +508,7 @@ fn answered_successor() -> Box<crate::TerminalPane> {
     next.session
         .await_shell(answered(), decision(), &LeafSeed::default());
     next.session
-        .life()
+        .shell_life()
         .birth()
         .expect("in birth")
         .hold("dir 目录\r".as_bytes())
@@ -580,7 +580,7 @@ fn a_restart_replaces_the_record_from_every_phase() {
             "{name:?}: a restart is brought up"
         );
         assert_eq!(
-            name_of(pane.session.life()),
+            name_of(pane.session.shell_life()),
             name,
             "{name:?}: the pane stays as it was"
         );
@@ -600,7 +600,7 @@ fn a_restart_replaces_the_record_from_every_phase() {
             panic!("{name:?}: the replacement lands over the pane");
         };
         assert_eq!(
-            name_of(pane.session.life()),
+            name_of(pane.session.shell_life()),
             name,
             "{name:?}: the landing leaves the pane as it was"
         );
@@ -614,7 +614,7 @@ fn a_restart_replaces_the_record_from_every_phase() {
             "{name:?}: the replacement is the pane"
         );
         assert_eq!(
-            name_of(pane.session.life()),
+            name_of(pane.session.shell_life()),
             Name::Live,
             "{name:?}: with its shell"
         );
@@ -639,7 +639,7 @@ fn a_kept_pane_restarts_into_a_live_shell() {
     assert!(pane.restart_in_flight(), "the replacement");
     answered_in_place_of(registry, pane);
     runtime.land_births().expect("the landing");
-    let life = &runtime.sessions[&seat].session.life();
+    let life = &runtime.sessions[&seat].session.shell_life();
     assert_eq!(
         name_of(life),
         Name::Live,
@@ -694,14 +694,17 @@ fn a_restart_over_a_pending_birth_abandons_the_old_birth() {
     let generation = shell.generation();
     let mut leaf = leaf_saying("诞生中 being born");
     leaf.session
-        .begin_birth(birth(BirthWait::Shell(landing(shell))));
+        .begin_shell_birth(birth(BirthWait::Shell(landing(shell))));
     let mut folio = HeadlessFolio::with_tabs("life-pending-restart", vec![tab_holding(leaf)], 0);
     let mut runtime = folio.runtime();
     let seat = runtime.seats.identity();
     let (pane, registry) = pane_and_registry(&mut runtime, seat);
     answered_in_place_of(registry, pane);
     runtime.land_births().expect("the landing");
-    assert_eq!(name_of(runtime.sessions[&seat].session.life()), Name::Live);
+    assert_eq!(
+        name_of(runtime.sessions[&seat].session.shell_life()),
+        Name::Live
+    );
     assert!(
         pty_door::holds(generation),
         "the old birth's number is abandoned, not forgotten"
@@ -741,7 +744,7 @@ fn a_restart_over_a_reserved_birth_supersedes_it() {
         let capability = registry.attention_of(&token).expect("reserved");
         pane.child = crate::PaneChild::Reserved(token);
         pane.session
-            .begin_birth(birth(BirthWait::Shell(landing(answered()))));
+            .begin_shell_birth(birth(BirthWait::Shell(landing(answered()))));
         capability
     };
 
@@ -765,7 +768,7 @@ fn a_restart_over_a_reserved_birth_supersedes_it() {
     })
     .expect("an abandoned birth is not this window's error");
     assert!(landed.refusal.is_none() && landed.replay.is_empty());
-    assert!(pane.session.life().pty().is_none(), "never installed");
+    assert!(pane.session.shell_life().pty().is_none(), "never installed");
     assert_eq!(
         bt_pty::sessions_retired_on_this_thread(),
         retired + 1,
@@ -796,7 +799,7 @@ fn commit_a_child_resuming(
             pane.identity,
             bt_workbench::session::ChildPurpose::Spawn,
             crate::fresh_child_credentials(),
-            pane.session.launch().program.as_deref().map_or(
+            pane.session.launch_facts().program.as_deref().map_or(
                 bt_workbench::session::ChildProgram::Shell,
                 crate::agent_resume::child_program,
             ),
@@ -1189,7 +1192,8 @@ fn a_child_dead_at_its_landing_replays_no_start_it_parked() {
         // birth started Claude Code, so a hook from it is the pane's agent's.
         let mut started = landing(answered());
         started.decision.program = Some(PathBuf::from("claude.exe"));
-        pane.session.begin_birth(birth(BirthWait::Shell(started)));
+        pane.session
+            .begin_shell_birth(birth(BirthWait::Shell(started)));
         let start = crate::attention_wire::message_for(
             capability.to_string(),
             crate::attention_map::CLAUDE_CODE,
@@ -1376,13 +1380,13 @@ fn a_shell_the_system_ends_keeps_its_pinned_tab_in_the_document() {
             .expect("the tab's pane")
             .1;
         assert_eq!(
-            name_of(pane.session.life()),
+            name_of(pane.session.shell_life()),
             Name::Kept,
             "kept, without a shell"
         );
         let visible: String = pane
             .session
-            .terminal()
+            .terminal_model()
             .terminal()
             .visible_text()
             .join("")
@@ -1497,7 +1501,10 @@ fn a_pane_the_systems_end_kept_restarts_or_closes_like_a_kept_pane() {
     ends(&mut application, 1, SYSTEM_ENDED);
     let mut runtime = application.runtime();
     let seat = runtime.seats.identity();
-    assert_eq!(name_of(runtime.sessions[&seat].session.life()), Name::Kept);
+    assert_eq!(
+        name_of(runtime.sessions[&seat].session.shell_life()),
+        Name::Kept
+    );
     runtime
         .restart_shell(seat)
         .expect("the restart is asked for");
@@ -1505,7 +1512,7 @@ fn a_pane_the_systems_end_kept_restarts_or_closes_like_a_kept_pane() {
     assert!(pane.restart_in_flight(), "the replacement");
     answered_in_place_of(registry, pane);
     runtime.land_births().expect("the landing");
-    let life = &runtime.sessions[&seat].session.life();
+    let life = &runtime.sessions[&seat].session.shell_life();
     assert_eq!(
         name_of(life),
         Name::Live,
@@ -1577,7 +1584,11 @@ fn an_agent_pane_the_systems_end_kept_keeps_its_session_record() {
     ends(&mut application, 1, SYSTEM_ENDED);
     let runtime = application.runtime();
     let pane = &runtime.sessions[&seat];
-    assert_eq!(name_of(pane.session.life()), Name::Kept, "the pane is kept");
+    assert_eq!(
+        name_of(pane.session.shell_life()),
+        Name::Kept,
+        "the pane is kept"
+    );
     assert_eq!(
         pane.agent_record(&runtime.app.session_registry),
         Some(recorded.clone()),
@@ -1653,7 +1664,7 @@ fn a_resumed_shell_panes_restart_duplicate_and_split_start_its_shell() {
         .take_successor()
         .expect("the replacement");
     assert_eq!(
-        asked_profile(restarted.session.life()),
+        asked_profile(restarted.session.shell_life()),
         "gitbash",
         "Restart shell"
     );
@@ -1671,7 +1682,7 @@ fn a_resumed_shell_panes_restart_duplicate_and_split_start_its_shell() {
     assert_eq!(runtime.window.tabs.len(), 2, "the duplicate tab");
     let duplicate = &runtime.window.tabs[runtime.window.active_tab];
     assert_eq!(
-        asked_profile(duplicate.focused().expect("its pane").life()),
+        asked_profile(duplicate.focused().expect("its pane").shell_life()),
         "gitbash",
         "Duplicate tab"
     );
@@ -1689,7 +1700,7 @@ fn a_resumed_shell_panes_restart_duplicate_and_split_start_its_shell() {
         .find(|other| *other != seat)
         .expect("the split's pane");
     assert_eq!(
-        asked_profile(runtime.sessions[&arrived].session.life()),
+        asked_profile(runtime.sessions[&arrived].session.shell_life()),
         "gitbash",
         "the split"
     );
@@ -1761,7 +1772,7 @@ fn a_hand_back_retires_the_ended_agents_shell_through_the_door() {
         .take_successor()
         .expect("the hand-back's shell is asked for");
     assert!(
-        pane.session.life().pty().is_some(),
+        pane.session.shell_life().pty().is_some(),
         "the agent's shell is still the pane's until its successor lands"
     );
     let before = bt_pty::sessions_retired_on_this_thread();
@@ -1827,7 +1838,7 @@ fn a_hand_back_holds_its_pane_while_reserved_and_a_refused_one_ends_it() {
     let waiting = runtime.sessions[&seat]
         .successor
         .as_deref()
-        .and_then(|successor| successor.session.life().birth())
+        .and_then(|successor| successor.session.shell_life().birth())
         .map(|birth| match &birth.waiting {
             crate::BirthWait::Programs { purpose, .. } | crate::BirthWait::Locale { purpose } => {
                 Some(*purpose)
@@ -1967,7 +1978,10 @@ fn a_resume_whose_folder_is_gone_lands_and_is_handed_its_shell_with_the_line() {
         .expect("the landing")
         .refusal;
         assert!(refusal.is_none(), "{refusal:?}");
-        assert!(pane.session.life().pty().is_none(), "nothing was started");
+        assert!(
+            pane.session.shell_life().pty().is_none(),
+            "nothing was started"
+        );
         assert!(
             matches!(pane.child, crate::PaneChild::Committed(_)),
             "the child that never started is committed, its hand-back left for the reaper"
@@ -1991,7 +2005,11 @@ fn a_resume_whose_folder_is_gone_lands_and_is_handed_its_shell_with_the_line() {
     let shell = pane
         .take_successor()
         .expect("the hand-back's shell is asked for");
-    let birth = shell.session.life().birth().expect("a shell is being born");
+    let birth = shell
+        .session
+        .shell_life()
+        .birth()
+        .expect("a shell is being born");
     assert_eq!(birth.seed.profile, "gitbash", "the pane's own shell");
     let crate::agent_resume::SeedAgent::CouldNotResume(could) = &birth.seed.agent else {
         panic!(

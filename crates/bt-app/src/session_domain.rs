@@ -186,7 +186,7 @@ pub(crate) struct ShellSession {
 impl ShellSession {
     /// **A session as its pane is born**: shellless, its terminal built and told the pane's
     /// switches, its launch facts decided, nothing marked, pasted, told or rung yet.
-    pub(crate) fn born(
+    pub(crate) fn born_with(
         session: DualPlaneSession,
         wake: Option<Arc<LeafWake>>,
         launch: LaunchFacts,
@@ -250,22 +250,22 @@ impl ShellSession {
 /// mutable accessor.
 impl ShellSession {
     /// The terminal model, [`DualPlaneSession`], for reading.
-    pub(crate) fn terminal(&self) -> &DualPlaneSession {
+    pub(crate) fn terminal_model(&self) -> &DualPlaneSession {
         &self.session
     }
 
     /// The shell's life — its phase and, inside it, the pseudoconsole — for reading.
-    pub(crate) fn life(&self) -> &ShellLife {
+    pub(crate) fn shell_life(&self) -> &ShellLife {
         &self.life
     }
 
     /// The facts of the shell's launch.
-    pub(crate) fn launch(&self) -> &LaunchFacts {
+    pub(crate) fn launch_facts(&self) -> &LaunchFacts {
         &self.launch
     }
 
     /// The grid the pane's view last proposed.
-    pub(crate) fn grid(&self) -> GridSize {
+    pub(crate) fn proposed_grid(&self) -> GridSize {
         self.grid
     }
 
@@ -281,7 +281,7 @@ impl ShellSession {
     }
 
     /// How much this shell has said ([`runtime::output_revision`]).
-    pub(crate) fn output_revision(&self) -> u64 {
+    pub(crate) fn revision_of_output(&self) -> u64 {
         self.output_revision
     }
 
@@ -297,12 +297,12 @@ impl ShellSession {
     }
 
     /// The window this shell nudges when it has spoken.
-    pub(crate) fn wake(&self) -> &Option<Arc<LeafWake>> {
+    pub(crate) fn leaf_wake(&self) -> &Option<Arc<LeafWake>> {
         &self.wake
     }
 
     /// The pane's own edge on its terminal's bell.
-    pub(crate) fn attention(&self) -> &AttentionAccount {
+    pub(crate) fn attention_account(&self) -> &AttentionAccount {
         &self.attention
     }
 
@@ -880,32 +880,32 @@ impl ShellSession {
 /// helper that needs the model lent is called from here, so the façade is the one that lends it.
 impl ShellSession {
     /// The person has looked: the terminal's attention latch is spent.
-    pub(crate) fn clear_attention(&mut self) {
+    pub(crate) fn model_clear_attention(&mut self) {
         self.session.clear_attention();
     }
 
     /// The decoration-state trace (`BT_DECOR_TRACE`), written when a frame is asked for.
-    pub(crate) fn trace_decorations(&mut self) {
+    pub(crate) fn model_trace_decorations(&mut self) {
         self.session.trace_decorations();
     }
 
     /// [`TermViewPorts::port_set_selection`].
-    pub(crate) fn port_set_selection(&mut self, selection: Option<ViewSelection>) {
+    pub(crate) fn model_port_set_selection(&mut self, selection: Option<ViewSelection>) {
         self.session.port_set_selection(selection);
     }
 
     /// [`TermViewPorts::port_clear_selection`].
-    pub(crate) fn port_clear_selection(&mut self) {
+    pub(crate) fn model_port_clear_selection(&mut self) {
         self.session.port_clear_selection();
     }
 
     /// [`TermViewPorts::port_math_hover`].
-    pub(crate) fn port_math_hover(&mut self, anchor: Option<&MathBlockAnchor>) -> bool {
+    pub(crate) fn model_port_math_hover(&mut self, anchor: Option<&MathBlockAnchor>) -> bool {
         self.session.port_math_hover(anchor)
     }
 
     /// [`TermViewPorts::port_math_toggle_presentation`].
-    pub(crate) fn port_math_toggle_presentation(
+    pub(crate) fn model_port_math_toggle_presentation(
         &mut self,
         presentation: Option<bt_term::MathTogglePresentation>,
     ) {
@@ -913,12 +913,12 @@ impl ShellSession {
     }
 
     /// [`TermViewPorts::port_toggle_math_source`].
-    pub(crate) fn port_toggle_math_source(&mut self, anchor: &MathBlockAnchor) -> bool {
+    pub(crate) fn model_port_toggle_math_source(&mut self, anchor: &MathBlockAnchor) -> bool {
         self.session.port_toggle_math_source(anchor)
     }
 
     /// [`TermViewPorts::port_scroll_math_block`].
-    pub(crate) fn port_scroll_math_block(
+    pub(crate) fn model_port_scroll_math_block(
         &mut self,
         anchor: &MathBlockAnchor,
         horizontal: i32,
@@ -929,13 +929,13 @@ impl ShellSession {
     }
 
     /// [`TermViewPorts::port_release_presentation_hold`].
-    pub(crate) fn port_release_presentation_hold(&mut self) -> bool {
+    pub(crate) fn model_port_release_presentation_hold(&mut self) -> bool {
         self.session.port_release_presentation_hold()
     }
 
     /// The copied selection taken down, with the view's projection of it, when it is still the
     /// text that was copied ([`runtime::clear_copied_selection`]).
-    pub(crate) fn clear_copied_selection(
+    pub(crate) fn drop_copied_selection(
         &mut self,
         projection: &mut ViewportProjection,
         copied: &str,
@@ -944,37 +944,37 @@ impl ShellSession {
     }
 
     /// Display formulas drawn as bands, or not.
-    pub(crate) fn set_display_math_bands(&mut self, enabled: bool) -> bool {
+    pub(crate) fn model_set_display_math_bands(&mut self, enabled: bool) -> bool {
         self.session.set_display_math_bands(enabled)
     }
 
     /// Inline formulas drawn as bands, or not.
-    pub(crate) fn set_inline_math_bands(&mut self, enabled: bool) -> bool {
+    pub(crate) fn model_set_inline_math_bands(&mut self, enabled: bool) -> bool {
         self.session.set_inline_math_bands(enabled)
     }
 
     /// The formulas' layout options.
-    pub(crate) fn set_math_layout_options(&mut self, options: MathLayoutOptions) {
+    pub(crate) fn model_set_math_layout_options(&mut self, options: MathLayoutOptions) {
         self.session.set_math_layout_options(options);
     }
 
     /// Tables drawn as bands, or not.
-    pub(crate) fn set_table_bands(&mut self, enabled: bool) -> bool {
+    pub(crate) fn model_set_table_bands(&mut self, enabled: bool) -> bool {
         self.session.set_table_bands(enabled)
     }
 
     /// The decoration work in flight forgotten, its answers refused when they come.
-    pub(crate) fn forget_work_in_flight(&mut self) {
+    pub(crate) fn model_forget_work_in_flight(&mut self) {
         self.session.forget_work_in_flight();
     }
 
     /// The scrollback's frozen quota.
-    pub(crate) fn set_frozen_quota(&mut self, quota: NonZeroUsize) {
+    pub(crate) fn model_set_frozen_quota(&mut self, quota: NonZeroUsize) {
         self.session.set_frozen_quota(quota);
     }
 
     /// A dead program's modes reset without a byte to the child.
-    pub(crate) fn reset_program_modes(
+    pub(crate) fn model_reset_program_modes(
         &mut self,
         transport: bt_term::PtyTransport,
     ) -> std::result::Result<(), bt_term::SessionError> {
@@ -982,32 +982,32 @@ impl ShellSession {
     }
 
     /// The start of one drain turn's feeds ([`DualPlaneSession::begin_feed_turn`]).
-    pub(crate) fn begin_feed_turn(&mut self) {
+    pub(crate) fn model_begin_feed_turn(&mut self) {
         self.session.begin_feed_turn();
     }
 
     /// The end of one drain turn's feeds.
-    pub(crate) fn end_feed_turn(&mut self) {
+    pub(crate) fn model_end_feed_turn(&mut self) {
         self.session.end_feed_turn();
     }
 
     /// Ask the worker about a link's target.
-    pub(crate) fn ask_about_link_target(&mut self, path: PathBuf) {
+    pub(crate) fn model_ask_about_link_target(&mut self, path: PathBuf) {
         self.session.ask_about_link_target(path);
     }
 
     /// Ask the worker about a link's target again.
-    pub(crate) fn re_ask_about_link_target(&mut self, path: PathBuf) {
+    pub(crate) fn model_re_ask_about_link_target(&mut self, path: PathBuf) {
         self.session.re_ask_about_link_target(path);
     }
 
     /// The person typed into this pane.
-    pub(crate) fn note_user_input(&mut self) {
+    pub(crate) fn model_note_user_input(&mut self) {
         self.session.note_user_input();
     }
 
     /// A DEC 2026 synchronized update past its deadline, finished.
-    pub(crate) fn finish_synchronized_update(
+    pub(crate) fn model_finish_synchronized_update(
         &mut self,
         now: Instant,
     ) -> std::result::Result<bool, bt_term::SessionError> {
@@ -1015,7 +1015,7 @@ impl ShellSession {
     }
 
     /// The screen cleared, keeping the cursor's row.
-    pub(crate) fn clear_screen_keeping_cursor_row(
+    pub(crate) fn model_clear_screen_keeping_cursor_row(
         &mut self,
         host: bt_term::HostScreen,
     ) -> std::result::Result<(), bt_term::SessionError> {
@@ -1032,7 +1032,7 @@ impl ShellSession {
     }
 
     /// A formula's answer from the worker.
-    pub(crate) fn complete_worker_result(
+    pub(crate) fn model_complete_worker_result(
         &mut self,
         task: bt_detect::DetectionTask,
         result: std::result::Result<MathRaster, MathRenderError>,
@@ -1041,7 +1041,7 @@ impl ShellSession {
     }
 
     /// A live formula's answer from the worker.
-    pub(crate) fn complete_live_worker_result(
+    pub(crate) fn model_complete_live_worker_result(
         &mut self,
         task: bt_detect::LiveDetectionTask,
         result: std::result::Result<MathRaster, MathRenderError>,
@@ -1050,7 +1050,7 @@ impl ShellSession {
     }
 
     /// An inline image's decode.
-    pub(crate) fn complete_inline_image_result(
+    pub(crate) fn model_complete_inline_image_result(
         &mut self,
         task: bt_term::InlineImageTask,
         result: std::result::Result<bt_term::DecodedInlineImage, bt_term::InlineImageDecodeError>,
@@ -1059,7 +1059,7 @@ impl ShellSession {
     }
 
     /// An inline image's scaling.
-    pub(crate) fn complete_inline_image_scale(
+    pub(crate) fn model_complete_inline_image_scale(
         &mut self,
         scaled: bt_term::ScaledInlineImage,
     ) -> bool {
@@ -1067,7 +1067,7 @@ impl ShellSession {
     }
 
     /// A path's verdict.
-    pub(crate) fn complete_path_verification(
+    pub(crate) fn model_complete_path_verification(
         &mut self,
         path: PathBuf,
         verdict: bt_term::PathVerdict,
@@ -1076,7 +1076,10 @@ impl ShellSession {
     }
 
     /// A failed decoration task held until new input could change its answer.
-    pub(crate) fn hold_decoration_task_until_new_input(&mut self, task: SessionDecorationTask) {
+    pub(crate) fn model_hold_decoration_task_until_new_input(
+        &mut self,
+        task: SessionDecorationTask,
+    ) {
         self.session.hold_decoration_task_until_new_input(task);
     }
 
@@ -1100,7 +1103,7 @@ impl ShellSession {
 
     /// The pane's grid projected into its view's frame ([`bt_compose::project`]), which files
     /// the paths it drew as the session's questions.
-    pub(crate) fn project(
+    pub(crate) fn project_frame(
         &mut self,
         view: &mut ViewportProjection,
     ) -> std::result::Result<bt_compose::Projected, bt_viewport::FrameProjectionError> {
@@ -1111,7 +1114,7 @@ impl ShellSession {
     }
 
     /// The detection pass over a projected frame ([`bt_compose::schedule`]).
-    pub(crate) fn schedule(&mut self, frame: &bt_viewport::ViewportFrame) -> usize {
+    pub(crate) fn schedule_frame(&mut self, frame: &bt_viewport::ViewportFrame) -> usize {
         bt_compose::schedule(&mut self.session, frame)
     }
 
@@ -1121,7 +1124,7 @@ impl ShellSession {
     }
 
     /// The live formulas' stability advanced ([`bt_compose::advance_live_stability`]).
-    pub(crate) fn advance_live_stability(&mut self, now: Instant) -> bool {
+    pub(crate) fn model_advance_live_stability(&mut self, now: Instant) -> bool {
         bt_compose::advance_live_stability(&mut self.session, now)
     }
 }
@@ -1140,7 +1143,7 @@ impl ShellSession {
         seed: &LeafSeed,
     ) {
         let spawn_profile = decision.spawn_profile.clone();
-        self.place(&decision, &spawn_profile, false);
+        self.place_born_shell(&decision, &spawn_profile, false);
         self.life.begin_birth(PaneBirth {
             seed: seed.clone(),
             probe_input: None,
@@ -1303,7 +1306,7 @@ impl ShellSession {
                 .feed(bytes)
                 .context("feed BT_PROBE_INPUT bytes directly into terminal")?;
         }
-        self.place(decision, &profile, in_birth);
+        self.place_born_shell(decision, &profile, in_birth);
         // Which modes the carrier itself keeps on, for the two roads that reset a dead program's
         // modes without a byte to the child: the person's verb and the session's own return from a
         // stranded alternate screen. The pane's pseudoconsole is fixed here, at its birth.
@@ -1345,7 +1348,12 @@ impl ShellSession {
     /// crossed into `profile`'s namespace after a fallback (`birth_place_of_the_started_shell`), told
     /// to the session as the second rung of §7.1.4's ladder, and kept on the leaf. A pane still waiting
     /// on a row was never put down anywhere; its seed says where it will be.
-    pub(crate) fn place(&mut self, decision: &BirthDecision, profile: &str, in_birth: bool) {
+    pub(crate) fn place_born_shell(
+        &mut self,
+        decision: &BirthDecision,
+        profile: &str,
+        in_birth: bool,
+    ) {
         // **And the place it was born in is said in the namespace of the shell that started**
         // (T-RESTART-CWD round 2): `spawn_place` was resolved for `spawn_profile`, and after the swap
         // this leaf is `profile`.
@@ -1388,28 +1396,28 @@ impl ShellSession {
 /// the reaper, the roads that end a pane — are the window's, and call these.
 impl ShellSession {
     /// **Shellless or Released → InBirth** ([`ShellLife::begin_birth`]).
-    pub(crate) fn begin_birth(&mut self, birth: PaneBirth) {
+    pub(crate) fn begin_shell_birth(&mut self, birth: PaneBirth) {
         self.life.begin_birth(birth);
     }
 
     /// **InBirth → Shellless**: the birth leaves the session, to be landed
     /// ([`ShellLife::take_birth`]).
-    pub(crate) fn take_birth(&mut self) -> Option<PaneBirth> {
+    pub(crate) fn take_shell_birth(&mut self) -> Option<PaneBirth> {
         self.life.take_birth()
     }
 
     /// The spawn-time fallback record, taken by the road that says it or drops it.
-    pub(crate) fn take_spawn_fallback(&mut self) -> Option<bt_pty::ShellFallback> {
+    pub(crate) fn take_shell_spawn_fallback(&mut self) -> Option<bt_pty::ShellFallback> {
         self.life.take_spawn_fallback()
     }
 
     /// **Shellless or Released → FallingBack** ([`ShellLife::fall_back`]).
-    pub(crate) fn fall_back(&mut self, fallback: BirthDeathFallback) {
+    pub(crate) fn shell_falls_back(&mut self, fallback: BirthDeathFallback) {
         self.life.fall_back(fallback);
     }
 
     /// **FallingBack → Released** ([`ShellLife::take_fallback`]).
-    pub(crate) fn take_fallback(&mut self) -> Option<BirthDeathFallback> {
+    pub(crate) fn take_birth_death_fallback(&mut self) -> Option<BirthDeathFallback> {
         self.life.take_fallback()
     }
 
@@ -1428,25 +1436,25 @@ impl ShellSession {
     }
 
     /// The exited shell's retained birth fallback, taken for the last resort.
-    pub(crate) fn take_birth_fallback(&mut self) -> Option<bt_pty::BirthFallback> {
+    pub(crate) fn take_pty_birth_fallback(&mut self) -> Option<bt_pty::BirthFallback> {
         self.life
             .pty_mut()
             .and_then(PtySession::take_birth_fallback)
     }
 
     /// **Live → ExitDraining** ([`ShellLife::exit_draining`]).
-    pub(crate) fn exit_draining(&mut self, exit_age: Duration) {
+    pub(crate) fn shell_exit_draining(&mut self, exit_age: Duration) {
         self.life.exit_draining(exit_age);
     }
 
     /// **→ Exited** ([`ShellLife::exited`]); whether the exit is new.
-    pub(crate) fn exited(&mut self, exit_age: Duration) -> bool {
+    pub(crate) fn shell_exited(&mut self, exit_age: Duration) -> bool {
         self.life.exited(exit_age)
     }
 
     /// **A dead shell released and retired** ([`ShellLife::release_dead_shell`]), through the
     /// retirement door.
-    pub(crate) fn release_dead_shell(&mut self) {
+    pub(crate) fn retire_dead_shell(&mut self) {
         if let Some(old) = self.life.release_dead_shell() {
             bt_pty::retire_session(old);
         }
@@ -1531,7 +1539,7 @@ impl ShellSession {
 
     /// **A turn arrival from this pane's hook**, read against the program the registry says the
     /// pane runs ([`agent_resume::child_as_registered`]) and this shell's output so far.
-    pub(crate) fn hear_turn_step(
+    pub(crate) fn hear_agent_turn_step(
         &mut self,
         step: attention_map::TurnStep,
         family: &str,
@@ -1543,7 +1551,7 @@ impl ShellSession {
     }
 
     /// **A typed agent's turns end with its command** (0.4.10 plan row 75).
-    pub(crate) fn settle_turn_command(&mut self) {
+    pub(crate) fn settle_agent_turn_command(&mut self) {
         self.turn_account
             .settle_turn_command(self.session.command_marks());
     }
@@ -1564,7 +1572,7 @@ impl ShellSession {
     }
 
     /// The paste the card asked about, taken by its answer so it is spent once.
-    pub(crate) fn take_pending_paste(&mut self) -> Option<PendingPaste> {
+    pub(crate) fn take_staged_paste(&mut self) -> Option<PendingPaste> {
         self.pending_paste.take()
     }
 
@@ -1599,7 +1607,7 @@ impl ShellSession {
 /// quiet, and the PowerShell prompt's re-anchoring chord it owes is taken here, once.
 impl ShellSession {
     /// The resize transaction finished if it has been quiet long enough; whether it was.
-    pub(crate) fn finish_resize_if_quiescent(
+    pub(crate) fn model_finish_resize_if_quiescent(
         &mut self,
         now: Instant,
     ) -> std::result::Result<bool, bt_term::SessionError> {
@@ -1638,7 +1646,7 @@ impl ShellSession {
     }
 
     /// The shell process a foreground request asks about, while this session holds one.
-    pub(crate) fn shell_process_id(&self) -> Option<bt_pty::ShellProcessId> {
+    pub(crate) fn pty_shell_process_id(&self) -> Option<bt_pty::ShellProcessId> {
         self.life
             .pty()
             .and_then(bt_pty::PtySession::shell_process_id)
@@ -1700,7 +1708,7 @@ impl ShellSession {
     /// `holds_the_keyboard` is [`runtime::seat_holds_the_keyboard`] already answered for this
     /// pane — the four bits are the window's and the tab's, and a leaf can supply
     /// none of them about itself.
-    pub(crate) fn drain_pty(&mut self, holds_the_keyboard: bool) -> Result<DrainOutcome> {
+    pub(crate) fn drain_shell_output(&mut self, holds_the_keyboard: bool) -> Result<DrainOutcome> {
         if self.life.pty().is_none() {
             return Ok(DrainOutcome::default());
         }

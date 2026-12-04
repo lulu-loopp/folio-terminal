@@ -2024,7 +2024,7 @@ fn every_pane_the_present_painted_is_square_with_its_shell() {
     };
     let mut tab = cross_tab(1, &["LEFT", "RIGHT"]);
     for (_, leaf) in tab.leaves_mut() {
-        *leaf.output_revision_for_test() = output_revision(leaf.output_revision(), true, false);
+        *leaf.output_revision_for_test() = output_revision(leaf.revision_of_output(), true, false);
     }
     assert_eq!(
         claim(&tab),
@@ -2074,10 +2074,14 @@ fn every_pane_the_present_painted_is_square_with_its_shell() {
 fn a_view_reports_seen_and_unread_never_goes_back() {
     let mut leaf = leaf_saying("构建完成 build ok — 下一步 next\r\n");
     *leaf.session.output_revision_for_test() =
-        output_revision(leaf.session.output_revision(), true, false);
+        output_revision(leaf.session.revision_of_output(), true, false);
     *leaf.session.output_revision_for_test() =
-        output_revision(leaf.session.output_revision(), true, false);
-    assert_eq!(leaf.session.output_revision(), 2, "two drains heard output");
+        output_revision(leaf.session.revision_of_output(), true, false);
+    assert_eq!(
+        leaf.session.revision_of_output(),
+        2,
+        "two drains heard output"
+    );
     assert!(
         crate::test_support::attended_facts(&leaf, false).has_unseen_output(),
         "nothing has been seen yet"
@@ -2100,7 +2104,7 @@ fn a_view_reports_seen_and_unread_never_goes_back() {
 
     // And the next thing the shell says still counts.
     *leaf.session.output_revision_for_test() =
-        output_revision(leaf.session.output_revision(), true, false);
+        output_revision(leaf.session.revision_of_output(), true, false);
     assert!(crate::test_support::attended_facts(&leaf, false).has_unseen_output());
     mark_leaf_painted(&mut leaf.session);
     assert_eq!(leaf.session.last_seen_revision(), 3);

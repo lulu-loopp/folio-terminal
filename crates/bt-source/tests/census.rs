@@ -101,7 +101,7 @@ const TERM_VIEW_M2_M4: [&str; 4] = [
 /// contract's §3.3; ticket O-4a), with their one writer each.
 ///
 /// Since A15 (T-05-SESSION-FACADE, 2026-12-04) the two writers are the session façade's own
-/// births, `ShellSession::finish_birth` and `ShellSession::place` (they were the free functions
+/// births, `ShellSession::finish_birth` and `ShellSession::place_born_shell` (they were the free functions
 /// `finish_leaf_birth` and `place_leaf`).
 const LAUNCH_FACTS: [(&str, &str); 7] = [
     ("profile", "ShellSession::finish_birth"),
@@ -109,8 +109,8 @@ const LAUNCH_FACTS: [(&str, &str); 7] = [
     ("integration", "ShellSession::finish_birth"),
     ("program", "ShellSession::finish_birth"),
     ("program_kind", "ShellSession::finish_birth"),
-    ("spawn_place", "ShellSession::place"),
-    ("born_named", "ShellSession::place"),
+    ("spawn_place", "ShellSession::place_born_shell"),
+    ("born_named", "ShellSession::place_born_shell"),
 ];
 
 fn workspace_root() -> PathBuf {
@@ -1477,7 +1477,7 @@ fn the_shell_life_is_one_fact_written_only_by_its_transitions() {
         ("ShellSession::apply_owed_resize", "call:pty_mut"),
         ("ShellSession::release_due_size", "call:pty_mut"),
         ("ShellSession::probe_exit", "call:pty_mut"),
-        ("ShellSession::take_birth_fallback", "call:pty_mut"),
+        ("ShellSession::take_pty_birth_fallback", "call:pty_mut"),
     ];
     let census = the_census();
     let facts: BTreeSet<&str> = census
@@ -1540,20 +1540,20 @@ fn the_shell_life_is_one_fact_written_only_by_its_transitions() {
         [
             "ShellSession::apply_owed_resize",
             "ShellSession::await_shell",
-            "ShellSession::begin_birth",
-            "ShellSession::exit_draining",
-            "ShellSession::exited",
-            "ShellSession::fall_back",
+            "ShellSession::begin_shell_birth",
+            "ShellSession::shell_exit_draining",
+            "ShellSession::shell_exited",
+            "ShellSession::shell_falls_back",
             "ShellSession::finish_birth",
             "ShellSession::keep_with_face",
             "ShellSession::probe_exit",
-            "ShellSession::release_dead_shell",
+            "ShellSession::retire_dead_shell",
             "ShellSession::release_due_size",
             "ShellSession::retire_shell",
-            "ShellSession::take_birth",
-            "ShellSession::take_birth_fallback",
-            "ShellSession::take_fallback",
-            "ShellSession::take_spawn_fallback",
+            "ShellSession::take_shell_birth",
+            "ShellSession::take_pty_birth_fallback",
+            "ShellSession::take_birth_death_fallback",
+            "ShellSession::take_shell_spawn_fallback",
         ]
         .into_iter()
         .map(|function| (FACADE, function))
@@ -1600,7 +1600,7 @@ fn the_shell_life_is_one_fact_written_only_by_its_transitions() {
 #[test]
 fn the_drain_reads_no_view_field() {
     const DRAIN: [&str; 2] = [
-        "ShellSession::drain_pty",
+        "ShellSession::drain_shell_output",
         "ShellSession::report_keyboard_focus",
     ];
     let census = the_census();
@@ -1779,8 +1779,9 @@ fn non_read_rows(census: &FieldCensus, fact: &str) -> Vec<(&'static str, String)
 /// function `release_due_leaf_resize` had are `ShellSession::release_due_size`'s, unchanged.
 ///
 /// MUTATION (observed red): keep the old name on the struct, and the first assertion names every
-/// field; drop `keep_face`'s `leaf.wake = None`, and `wake`'s rows differ; write
-/// `leaf.has_rail = true` in `drain_leaf_pty`, and `has_rail`'s rows differ; leave `view` on
+/// field; drop `ShellSession::keep_with_face`'s `self.wake = None`, and `wake`'s rows differ;
+/// write `self.has_rail = true` in `ShellSession::drain_shell_output`, and `has_rail`'s rows
+/// differ; leave `view` on
 /// `ShellSession` beside the pane's (O-5b), and the record's facts differ.
 #[test]
 fn the_session_record_is_shell_session() {
@@ -1848,10 +1849,16 @@ fn the_session_record_is_shell_session() {
             facade(&[("write", "propose_size"), ("write", "release_due_size")]),
         ),
         ("has_rail", facade(&[("write", "hear_first_mark")])),
-        ("last_finished_command", facade(&[("write", "drain_pty")])),
+        (
+            "last_finished_command",
+            facade(&[("write", "drain_shell_output")]),
+        ),
         ("last_seen_revision", facade(&[("write", "mark_seen")])),
         ("marks_told", facade(&[("write", "marks_moved")])),
-        ("output_revision", facade(&[("write", "drain_pty")])),
+        (
+            "output_revision",
+            facade(&[("write", "drain_shell_output")]),
+        ),
         (
             "paste_hold",
             facade(&[
@@ -1865,7 +1872,7 @@ fn the_session_record_is_shell_session() {
             facade(&[
                 ("access", "step_pending_paste"),
                 ("write", "stage_pending_paste"),
-                ("write", "take_pending_paste"),
+                ("write", "take_staged_paste"),
             ]),
         ),
         (
@@ -1889,8 +1896,8 @@ fn the_session_record_is_shell_session() {
             facade(&[
                 ("write", "bear_turns"),
                 ("write", "finish_birth"),
-                ("write", "hear_turn_step"),
-                ("write", "settle_turn_command"),
+                ("write", "hear_agent_turn_step"),
+                ("write", "settle_agent_turn_command"),
             ]),
         ),
         (
@@ -1920,55 +1927,55 @@ fn the_session_record_is_shell_session() {
         non_read_rows(census, "ShellSession.session"),
         facade(&[
             ("access", "acknowledge"),
-            ("access", "advance_live_stability"),
-            ("access", "clear_copied_selection"),
+            ("access", "model_advance_live_stability"),
+            ("access", "drop_copied_selection"),
             ("access", "finish_birth"),
             ("access", "hand_out_decoration_work"),
             ("access", "paste"),
-            ("access", "project"),
+            ("access", "project_frame"),
             ("access", "release_due_size"),
-            ("access", "schedule"),
+            ("access", "schedule_frame"),
             ("write", "apply_foreground_answer"),
-            ("write", "ask_about_link_target"),
-            ("write", "begin_feed_turn"),
-            ("write", "clear_attention"),
-            ("write", "clear_screen_keeping_cursor_row"),
-            ("write", "complete_inline_image_result"),
-            ("write", "complete_inline_image_scale"),
-            ("write", "complete_live_worker_result"),
-            ("write", "complete_path_verification"),
-            ("write", "complete_worker_result"),
-            ("write", "drain_pty"),
-            ("write", "end_feed_turn"),
+            ("write", "model_ask_about_link_target"),
+            ("write", "model_begin_feed_turn"),
+            ("write", "model_clear_attention"),
+            ("write", "model_clear_screen_keeping_cursor_row"),
+            ("write", "model_complete_inline_image_result"),
+            ("write", "model_complete_inline_image_scale"),
+            ("write", "model_complete_live_worker_result"),
+            ("write", "model_complete_path_verification"),
+            ("write", "model_complete_worker_result"),
+            ("write", "drain_shell_output"),
+            ("write", "model_end_feed_turn"),
             ("write", "feed_locally"),
             ("write", "finish_birth"),
-            ("write", "finish_resize_if_quiescent"),
-            ("write", "finish_synchronized_update"),
-            ("write", "forget_work_in_flight"),
-            ("write", "hold_decoration_task_until_new_input"),
+            ("write", "model_finish_resize_if_quiescent"),
+            ("write", "model_finish_synchronized_update"),
+            ("write", "model_forget_work_in_flight"),
+            ("write", "model_hold_decoration_task_until_new_input"),
             ("write", "keep_with_face"),
-            ("write", "note_user_input"),
-            ("write", "place"),
-            ("write", "port_clear_selection"),
-            ("write", "port_math_hover"),
-            ("write", "port_math_toggle_presentation"),
-            ("write", "port_release_presentation_hold"),
-            ("write", "port_scroll_math_block"),
-            ("write", "port_set_selection"),
-            ("write", "port_toggle_math_source"),
+            ("write", "model_note_user_input"),
+            ("write", "place_born_shell"),
+            ("write", "model_port_clear_selection"),
+            ("write", "model_port_math_hover"),
+            ("write", "model_port_math_toggle_presentation"),
+            ("write", "model_port_release_presentation_hold"),
+            ("write", "model_port_scroll_math_block"),
+            ("write", "model_port_set_selection"),
+            ("write", "model_port_toggle_math_source"),
             ("write", "propose_cell"),
             ("write", "propose_layout"),
             ("write", "propose_size"),
-            ("write", "re_ask_about_link_target"),
+            ("write", "model_re_ask_about_link_target"),
             ("write", "report_keyboard_focus"),
             ("write", "foreground_request_due"),
-            ("write", "reset_program_modes"),
-            ("write", "set_display_math_bands"),
-            ("write", "set_frozen_quota"),
-            ("write", "set_inline_math_bands"),
-            ("write", "set_math_layout_options"),
-            ("write", "set_table_bands"),
-            ("write", "trace_decorations"),
+            ("write", "model_reset_program_modes"),
+            ("write", "model_set_display_math_bands"),
+            ("write", "model_set_frozen_quota"),
+            ("write", "model_set_inline_math_bands"),
+            ("write", "model_set_math_layout_options"),
+            ("write", "model_set_table_bands"),
+            ("write", "model_trace_decorations"),
         ]),
         "`ShellSession.session`'s writes and lends"
     );
@@ -2404,9 +2411,9 @@ fn each_view_state_port_is_the_only_road_to_its_setter() {
         );
     }
     // Since A15 each port is the session façade's: its one caller in `bt-app` is the façade's
-    // method of the same name (and, for the selection's clearing, the two clipboard helpers the
+    // method of the same name under `model_` (and, for the selection's clearing, the two clipboard helpers the
     // façade lends its terminal to), and the façade's method has the callers the port had.
-    let facade_port = |name: &str| app(&format!("session_domain::ShellSession::{name}"));
+    let facade_port = |name: &str| app(&format!("session_domain::ShellSession::model_{name}"));
     let port_callers: [(&str, &[&str], &[&str]); 7] = [
         ("port_set_selection", &[], &["TabState::set_leaf_selection"]),
         (
@@ -2497,7 +2504,7 @@ fn the_keyboard_focus_is_one_report() {
     assert_eq!(callers.of(&setter), std::slice::from_ref(&door), "one door");
     assert_eq!(
         callers.of(&door),
-        [app("session_domain::ShellSession::drain_pty")],
+        [app("session_domain::ShellSession::drain_shell_output")],
         "one reporter"
     );
     let unfollowed = callers.unfollowed_into(&[setter.as_str(), door.as_str()]);
@@ -2597,17 +2604,17 @@ fn each_life_transition_has_its_callers() {
     let reaper = "runtime::tabs::Runtime::reap_exited_tabs";
     let door = |name: &str| format!("session_domain::ShellSession::{name}");
     let doors: Vec<(&str, String)> = [
-        ("shellless", "born"),
-        ("take_birth", "take_birth"),
+        ("shellless", "born_with"),
+        ("take_birth", "take_shell_birth"),
         ("record_spawn_fallback", "finish_birth"),
-        ("take_spawn_fallback", "take_spawn_fallback"),
+        ("take_spawn_fallback", "take_shell_spawn_fallback"),
         ("land", "finish_birth"),
         ("owe_landing_size", "release_due_size"),
-        ("exit_draining", "exit_draining"),
-        ("exited", "exited"),
-        ("release_dead_shell", "release_dead_shell"),
-        ("fall_back", "fall_back"),
-        ("take_fallback", "take_fallback"),
+        ("exit_draining", "shell_exit_draining"),
+        ("exited", "shell_exited"),
+        ("release_dead_shell", "retire_dead_shell"),
+        ("fall_back", "shell_falls_back"),
+        ("take_fallback", "take_birth_death_fallback"),
         ("keep_birth_death", "keep_with_face"),
         ("retire", "retire_shell"),
     ]
@@ -2622,34 +2629,34 @@ fn each_life_transition_has_its_callers() {
         .collect();
     table.push((
         life("begin_birth"),
-        vec![door("await_shell"), door("begin_birth")],
+        vec![door("await_shell"), door("begin_shell_birth")],
     ));
     let roads: [(&str, &[&str]); 13] = [
-        ("born", &["bare_leaf"]),
+        ("born_with", &["bare_leaf"]),
         (
-            "begin_birth",
+            "begin_shell_birth",
             &["create_leaf_session", "runtime::panes::land_shell_birth"],
         ),
         ("await_shell", &["create_leaf_session"]),
-        ("take_birth", &["runtime::panes::land_shell_birth"]),
+        ("take_shell_birth", &["runtime::panes::land_shell_birth"]),
         ("finish_birth", &["finish_leaf_birth"]),
         (
-            "take_spawn_fallback",
+            "take_shell_spawn_fallback",
             &[
                 "runtime::tabs::land_birth_death_fallback_shell",
                 "runtime::panes::Runtime::land_own_shell",
                 "runtime::panes::Runtime::land_restart",
             ],
         ),
-        ("exit_draining", &[reaper]),
-        ("exited", &[reaper]),
-        ("release_dead_shell", &[reaper]),
+        ("shell_exit_draining", &[reaper]),
+        ("shell_exited", &[reaper]),
+        ("retire_dead_shell", &[reaper]),
         (
-            "fall_back",
+            "shell_falls_back",
             &[reaper, "runtime::tabs::land_birth_death_fallback"],
         ),
         (
-            "take_fallback",
+            "take_birth_death_fallback",
             &["runtime::tabs::land_birth_death_fallback"],
         ),
         ("keep_with_face", &["runtime::tabs::keep_face"]),

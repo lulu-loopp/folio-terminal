@@ -97,7 +97,7 @@ pub(crate) fn dispatch(
     address: ShellAddress,
     requests: &mpsc::Sender<Request>,
 ) {
-    let sent = leaf.shell_process_id().is_some_and(|shell| {
+    let sent = leaf.pty_shell_process_id().is_some_and(|shell| {
         requests
             .send(Request {
                 address,
@@ -116,7 +116,7 @@ pub(crate) fn dispatch(
 #[cfg(test)]
 pub(crate) fn deadline(leaf: &ShellSession) -> Option<Instant> {
     leaf.foreground_program_cadence()
-        .deadline(leaf.terminal().foreground_program_probe_is_armed())
+        .deadline(leaf.terminal_model().foreground_program_probe_is_armed())
 }
 
 /// Per-session cadence and coalescing. The clock is supplied by the app, so tests move it without

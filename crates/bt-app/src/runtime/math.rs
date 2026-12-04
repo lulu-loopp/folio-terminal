@@ -114,18 +114,18 @@ impl<B: Backend> Runtime<'_, B> {
         let TerminalPane { session: leaf, .. } = self.sessions.get(&seat)?;
         match line {
             bt_viewport::SearchLine::History(id) => {
-                let frozen = leaf.terminal().transcript().frozen();
+                let frozen = leaf.terminal_model().transcript().frozen();
                 let at = frozen.binary_search_by_key(&id, |line| line.id).ok()?;
                 Some(frozen[at].text.clone())
             }
             bt_viewport::SearchLine::Staging(id) => leaf
-                .terminal()
+                .terminal_model()
                 .transcript()
                 .staged_rows()
                 .find(|staged| staged.id == id)
                 .map(|staged| search::staged_line(&staged.row.cells).text),
             bt_viewport::SearchLine::Live { row } => leaf
-                .terminal()
+                .terminal_model()
                 .live_rows()
                 .get(row as usize)
                 .map(|captured| search::live_row(row, &captured.cells).text),
@@ -721,7 +721,7 @@ impl<B: Backend> Runtime<'_, B> {
         }
         for tab in &mut self.window.tabs {
             for (_, leaf) in tab.leaves_mut() {
-                leaf.set_display_math_bands(enabled);
+                leaf.model_set_display_math_bands(enabled);
             }
         }
         self.publish_frame(FrameTrigger {
@@ -748,7 +748,7 @@ impl<B: Backend> Runtime<'_, B> {
         }
         for tab in &mut self.window.tabs {
             for (_, leaf) in tab.leaves_mut() {
-                leaf.set_inline_math_bands(enabled);
+                leaf.model_set_inline_math_bands(enabled);
             }
         }
         self.publish_frame(FrameTrigger {
@@ -1093,7 +1093,7 @@ impl<B: Backend> Runtime<'_, B> {
                         target_index.is_some_and(|index| {
                             let applied = leaf_session_mut(&mut self.window.tabs, index, leaf.seat)
                                 .is_some_and(|session| {
-                                    session.complete_worker_result(task, result)
+                                    session.model_complete_worker_result(task, result)
                                 });
                             target_active && applied
                         })
@@ -1114,7 +1114,7 @@ impl<B: Backend> Runtime<'_, B> {
                         target_index.is_some_and(|index| {
                             let applied = leaf_session_mut(&mut self.window.tabs, index, leaf.seat)
                                 .is_some_and(|session| {
-                                    session.complete_live_worker_result(task, result)
+                                    session.model_complete_live_worker_result(task, result)
                                 });
                             target_active && applied
                         })
@@ -1127,7 +1127,7 @@ impl<B: Backend> Runtime<'_, B> {
                     target_index.is_some_and(|index| {
                         let applied = leaf_session_mut(&mut self.window.tabs, index, leaf.seat)
                             .is_some_and(|session| {
-                                session.complete_inline_image_result(task, result)
+                                session.model_complete_inline_image_result(task, result)
                             });
                         target_active && applied
                     })
@@ -1135,7 +1135,9 @@ impl<B: Backend> Runtime<'_, B> {
                 DecorationWorkerCompletion::ScaleInlineImage { scaled } => target_index
                     .is_some_and(|index| {
                         let applied = leaf_session_mut(&mut self.window.tabs, index, leaf.seat)
-                            .is_some_and(|session| session.complete_inline_image_scale(scaled));
+                            .is_some_and(|session| {
+                                session.model_complete_inline_image_scale(scaled)
+                            });
                         target_active && applied
                     }),
                 // **Not gated on the asking tab still being the one on
@@ -1336,10 +1338,10 @@ impl<B: Backend> Runtime<'_, B> {
                             return false;
                         };
                         let was_a_file = session
-                            .terminal()
+                            .terminal_model()
                             .path_verdict(&path)
                             .is_some_and(|known| known.exists && !known.directory);
-                        let drew = session.complete_path_verification(path, verdict);
+                        let drew = session.model_complete_path_verification(path, verdict);
                         if let Some(file) = mention
                             && !was_a_file
                         {
@@ -1424,7 +1426,7 @@ impl<B: Backend> Runtime<'_, B> {
         let active = self.window.active_tab;
         let mut settled = false;
         for (_, leaf) in self.window.tabs[active].leaves_mut() {
-            settled |= leaf.advance_live_stability(now);
+            settled |= leaf.model_advance_live_stability(now);
         }
         if !settled {
             return Ok(());
@@ -1475,7 +1477,7 @@ impl<B: Backend> Runtime<'_, B> {
         if let Some(TerminalPane { session: leaf, .. }) =
             self.window.tabs[index].sessions.get_mut(&target.seat)
         {
-            leaf.port_math_toggle_presentation(Some(presentation));
+            leaf.model_port_math_toggle_presentation(Some(presentation));
         }
     }
 
@@ -2114,7 +2116,7 @@ impl<B: Backend> Runtime<'_, B> {
         let mut changed = false;
         for (seat, leaf) in self.window.tabs[active].leaves_mut() {
             let wanted = anchor.as_ref().filter(|_| hovered == Some(*seat));
-            changed |= leaf.port_math_hover(wanted);
+            changed |= leaf.model_port_math_hover(wanted);
         }
         changed
     }
@@ -2283,7 +2285,7 @@ impl<B: Backend> Runtime<'_, B> {
         let index = self.live_paste_target(target)?;
         let leaf = self.window.tabs[index].sessions.get(&target.seat)?;
         leaf.session
-            .terminal()
+            .terminal_model()
             .math_toggle_faces(&leaf.view.projection, anchor)
     }
 
@@ -2304,7 +2306,7 @@ impl<B: Backend> Runtime<'_, B> {
         let index = self.live_paste_target(target)?;
         let leaf = self.window.tabs[index].sessions.get(&target.seat)?;
         leaf.session
-            .terminal()
+            .terminal_model()
             .math_toggle_heights(&leaf.view.projection, anchor)
     }
 
@@ -2397,7 +2399,7 @@ impl<B: Backend> Runtime<'_, B> {
             else {
                 return Ok(());
             };
-            if !leaf.port_toggle_math_source(anchor) {
+            if !leaf.model_port_toggle_math_source(anchor) {
                 return Ok(());
             }
         }
@@ -2432,7 +2434,7 @@ impl<B: Backend> Runtime<'_, B> {
         else {
             return Ok(());
         };
-        if leaf.port_toggle_math_source(anchor) {
+        if leaf.model_port_toggle_math_source(anchor) {
             self.clear_selection();
             self.publish_interaction_frame()?;
         }
@@ -2473,10 +2475,10 @@ impl<B: Backend> Runtime<'_, B> {
         // ninety milliseconds has frames in it; what decides whether this one is worth a picture is
         // whether the band would actually stand anywhere new — `Ease::retarget`'s own rule, asked
         // of the session rather than of the clock.
-        if leaf.terminal().math_toggle_presentation() == presentation.as_ref() {
+        if leaf.terminal_model().math_toggle_presentation() == presentation.as_ref() {
             return Ok(());
         }
-        leaf.port_math_toggle_presentation(presentation);
+        leaf.model_port_math_toggle_presentation(presentation);
         self.repaint_pane_change(seat)?;
         // The other face is an overlay layer. `redraw` rebuilds it only after it
         // has projected this presentation, from the same frame it then presents.
@@ -2512,7 +2514,7 @@ impl<B: Backend> Runtime<'_, B> {
             if let Some(TerminalPane { session: leaf, .. }) =
                 self.window.tabs[index].sessions.get_mut(&seat)
             {
-                leaf.port_math_toggle_presentation(None);
+                leaf.model_port_math_toggle_presentation(None);
             }
             return Ok(());
         }
@@ -2520,9 +2522,9 @@ impl<B: Backend> Runtime<'_, B> {
         if let Some(TerminalPane { session: leaf, .. }) =
             self.window.tabs[index].sessions.get_mut(&seat)
         {
-            leaf.port_math_toggle_presentation(None);
+            leaf.model_port_math_toggle_presentation(None);
             if switched {
-                leaf.port_toggle_math_source(flight.anchor());
+                leaf.model_port_toggle_math_source(flight.anchor());
             }
         }
         if switched {
@@ -2754,7 +2756,7 @@ impl<B: Backend> Runtime<'_, B> {
         for tab in self.window.tabs.iter_mut() {
             for (_, leaf) in tab.panes_mut() {
                 leaf.session.propose_layout(window_layout_key(
-                    nonzero_u32(leaf.session.grid().columns.get()),
+                    nonzero_u32(leaf.session.proposed_grid().columns.get()),
                     dpi_milli,
                     // **The size is each pane's own too** (ticket 37): the face this leaf was
                     // last applied at, so a pane at 150 % keys its bands at its own em.
@@ -3074,7 +3076,7 @@ pub(crate) fn hold_failed_in_tabs(
     let Some(session) = leaf_session_mut(tabs, index, leaf.leaf.seat) else {
         return false;
     };
-    session.hold_decoration_task_until_new_input(task);
+    session.model_hold_decoration_task_until_new_input(task);
     true
 }
 

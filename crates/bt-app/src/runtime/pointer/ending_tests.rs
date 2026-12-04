@@ -953,7 +953,7 @@ fn a_new_parse_lets_go_of_the_block_thumb_and_keeps_the_selection() {
 /// A shell still being born, which keeps what it is sent (`PaneBirth::typed`).
 fn a_shell_being_born() -> TerminalPane {
     let mut leaf = crate::test_support::leaf_saying("SHELL");
-    leaf.session.begin_birth(crate::PaneBirth {
+    leaf.session.begin_shell_birth(crate::PaneBirth {
         seed: crate::LeafSeed {
             profile: crate::profiles::DEFAULT_IDENTITY.to_owned(),
             ..crate::LeafSeed::default()
@@ -1017,7 +1017,7 @@ fn a_forwarded_press_is_told_its_button_came_up_from_its_last_report() {
             .expect("the shell");
         let typed = String::from_utf8(
             leaf.session
-                .life()
+                .shell_life()
                 .birth()
                 .expect("in birth")
                 .typed

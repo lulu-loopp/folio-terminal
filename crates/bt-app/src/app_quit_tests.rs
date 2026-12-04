@@ -524,7 +524,7 @@ fn an_agent_typed(shell: &mut ShellSession, turn: Option<bool>) {
         ],
     };
     for (seq, step) in (1_u64..).zip(steps) {
-        let marks = shell.terminal().command_marks().to_vec();
+        let marks = shell.terminal_model().command_marks().to_vec();
         shell.turn_account_for_test().hear_turn_step(
             *step,
             attention_map::CLAUDE_CODE,
@@ -724,7 +724,7 @@ fn a_pane_whose_shell_has_ended_runs_nothing() {
         let _ = shell.life_for_test().release_dead_shell();
         shell.life_for_test().keep_birth_death();
         assert!(
-            matches!(shell.life().phase, crate::Phase::Kept),
+            matches!(shell.shell_life().phase, crate::Phase::Kept),
             "the fixture's own precondition: the pane is kept with its face"
         );
     };
@@ -735,7 +735,7 @@ fn a_pane_whose_shell_has_ended_runs_nothing() {
     let mut exited_command = a_run_whose_shell("87e-ended-exited", |shell| {
         fed(shell, A_COMMAND_STARTS);
         assert!(
-            shell.exited(std::time::Duration::from_secs(60)),
+            shell.shell_exited(std::time::Duration::from_secs(60)),
             "the fixture's own precondition: the shell exits"
         );
     });
@@ -752,7 +752,7 @@ fn a_pane_whose_shell_has_ended_runs_nothing() {
             application.runtime().window.tabs[0]
                 .sessions
                 .values()
-                .all(|TerminalPane { session: leaf, .. }| leaf.terminal().status().working),
+                .all(|TerminalPane { session: leaf, .. }| leaf.terminal_model().status().working),
             "{case}: the fixture's own precondition: the C stands"
         );
         assert_eq!(

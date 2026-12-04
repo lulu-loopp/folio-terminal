@@ -12635,7 +12635,11 @@ mod tests {
     ) {
         let mut seen = Vec::new();
         while !String::from_utf8_lossy(&seen).contains(marker) {
-            let chunk = leaf.life().pty().expect("the pane's shell").read_output();
+            let chunk = leaf
+                .shell_life()
+                .pty()
+                .expect("the pane's shell")
+                .read_output();
             if chunk.is_empty() {
                 crate::lane::wait_for_a_wake(
                     wakes,
@@ -12715,14 +12719,14 @@ mod tests {
         }
 
         leaf.session
-            .life()
+            .shell_life()
             .pty()
             .unwrap()
             .write(b"cd moved-here\r")
             .unwrap();
         feed_leaf_until(&mut leaf.session, &wakes, "moved-here>");
         assert_eq!(
-            leaf.session.terminal().working_directory(),
+            leaf.session.terminal_model().working_directory(),
             None,
             "no report was made"
         );
@@ -12749,7 +12753,12 @@ mod tests {
             "an unknown folder: a new tab beside carries nothing, as before"
         );
         // That refusal is this moment's read; one more prompt is a new moment for the real door.
-        leaf.session.life().pty().unwrap().write(b"\r").unwrap();
+        leaf.session
+            .shell_life()
+            .pty()
+            .unwrap()
+            .write(b"\r")
+            .unwrap();
         feed_leaf_until(&mut leaf.session, &wakes, "moved-here>");
         match leaf.session.folder(&door) {
             crate::pane_folder::PaneFolder::Process(folder) => assert!(

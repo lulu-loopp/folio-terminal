@@ -169,7 +169,7 @@ fn a_frame_the_turn_presents_is_published_by_that_turn() {
             .runtime()
             .sessions
             .values()
-            .any(|leaf| leaf.session.terminal().resize_transaction_open())
+            .any(|leaf| leaf.session.terminal_model().resize_transaction_open())
     };
     for _ in 0..8 {
         if !resizing(&mut folio) {

@@ -92,7 +92,7 @@ fn the_open_door_is_handed_the_printed_name_and_the_reveal_the_resolved_one() {
             .runtime()
             .focused_mut()
             .expect("the shell")
-            .complete_path_verification(printed.clone(), verdict.clone());
+            .model_complete_path_verification(printed.clone(), verdict.clone());
         folio
             .runtime()
             .activate_hyperlink(seat, hyperlink_hit(&file_uri(printed)), true)
@@ -169,7 +169,7 @@ fn every_visible_pane_settles_its_rows_and_schedules_its_own_artifacts() {
     for _ in 0..8 {
         if !folio.runtime().sessions[&beside]
             .session
-            .terminal()
+            .terminal_model()
             .resize_transaction_open()
         {
             break;
@@ -184,7 +184,7 @@ fn every_visible_pane_settles_its_rows_and_schedules_its_own_artifacts() {
     assert!(
         !folio.runtime().sessions[&beside]
             .session
-            .terminal()
+            .terminal_model()
             .resize_transaction_open(),
         "the fixture's own precondition: the pane beside has settled its first size"
     );
@@ -225,10 +225,10 @@ fn every_visible_pane_settles_its_rows_and_schedules_its_own_artifacts() {
             .feed_locally(&printed)
             .expect("the formula is printed");
         pane.session
-            .terminal()
+            .terminal_model()
             .refresh_projection(&mut pane.view.projection);
         pane.session
-            .terminal()
+            .terminal_model()
             .viewport_frame(&mut pane.view.projection)
             .expect("the pane projects");
         pane.view.projection.scroll_to_top();
@@ -245,7 +245,7 @@ fn every_visible_pane_settles_its_rows_and_schedules_its_own_artifacts() {
         .get_mut(&beside)
         .expect("the pane beside")
         .session
-        .forget_work_in_flight();
+        .model_forget_work_in_flight();
     let before = asked(&watched);
     folio.draw();
     assert!(
@@ -498,7 +498,7 @@ fn a_working_mark_steps_over_a_quiet_pane_without_recomposing_it() {
     for _ in 0..8 {
         if !folio.runtime().sessions[&beside]
             .session
-            .terminal()
+            .terminal_model()
             .resize_transaction_open()
         {
             break;
@@ -523,7 +523,7 @@ fn a_working_mark_steps_over_a_quiet_pane_without_recomposing_it() {
     assert!(
         folio.runtime().sessions[&beside]
             .session
-            .terminal()
+            .terminal_model()
             .status()
             .working,
         "the fixture's own precondition: the pane beside is running a command"

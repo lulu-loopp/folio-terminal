@@ -1007,11 +1007,11 @@ fn a_spinning_pane_settles_its_resize_at_the_bound_through_the_window() {
     {
         let leaf = &mut folio.window.tabs[0].shell_pane_mut().session;
         let (columns, rows) = (
-            NonZeroU32::from(leaf.grid().columns),
-            NonZeroU32::from(leaf.grid().rows),
+            NonZeroU32::from(leaf.proposed_grid().columns),
+            NonZeroU32::from(leaf.proposed_grid().rows),
         );
         assert!(
-            leaf.terminal().resize_transaction_open(),
+            leaf.terminal_model().resize_transaction_open(),
             "the fixture's layout opened a resize transaction"
         );
         leaf.terminal_for_test()
@@ -1023,12 +1023,12 @@ fn a_spinning_pane_settles_its_resize_at_the_bound_through_the_window() {
     for tick in 0..20 {
         at += Duration::from_millis(99);
         let leaf = &mut folio.window.tabs[0].shell_pane_mut().session;
-        leaf.begin_feed_turn();
+        leaf.model_begin_feed_turn();
         leaf.terminal_for_test()
             .feed_at(format!("\r\x1b[2K{} Working...", tick % 4).as_bytes(), at)
             .expect("a spinner frame is plain text");
-        leaf.end_feed_turn();
-        let deadline = leaf.terminal().resize_finish_deadline();
+        leaf.model_end_feed_turn();
+        let deadline = leaf.terminal_model().resize_finish_deadline();
         assert!(
             deadline.is_some_and(|deadline| deadline <= bound),
             "the deadline the turn wakes for lies past the bound: {deadline:?}"
@@ -1040,7 +1040,7 @@ fn a_spinning_pane_settles_its_resize_at_the_bound_through_the_window() {
         if !folio.window.tabs[0]
             .shell_pane()
             .session
-            .terminal()
+            .terminal_model()
             .resize_transaction_open()
         {
             settled_at = Some(at);
@@ -1078,10 +1078,10 @@ fn a_drag_that_ends_where_the_child_already_is_settles_without_telling_it() {
         .feed_at(b"\x1b]133;A\x07PS> \x1b]133;B\x07", start)
         .unwrap();
     assert!(
-        leaf.session.terminal().shell_input_region_open(),
+        leaf.session.terminal_model().shell_input_region_open(),
         "the fixture has to leave a prompt open, or the silence proves nothing"
     );
-    let _ = leaf.session.terminal().take_pty_writes();
+    let _ = leaf.session.terminal_model().take_pty_writes();
     let physical = PhysicalSize::new(400, 96);
     let step = |leaf: &mut TerminalPane, grid, at| {
         leaf.session
@@ -1104,7 +1104,11 @@ fn a_drag_that_ends_where_the_child_already_is_settles_without_telling_it() {
     let commit = commit.expect("a drag onto a new width owes its child one notification");
     assert!(commit.told_the_child);
     assert_eq!(leaf.session.conpty_grid(), settled);
-    let deadline = leaf.session.terminal().resize_finish_deadline().unwrap();
+    let deadline = leaf
+        .session
+        .terminal_model()
+        .resize_finish_deadline()
+        .unwrap();
     assert!(
         leaf.session
             .terminal_for_test()
@@ -1113,7 +1117,9 @@ fn a_drag_that_ends_where_the_child_already_is_settles_without_telling_it() {
     );
     assert!(
         leaf.session
-            .take_resize_reanchor_input_for_test(leaf.session.terminal().shell_input_region_open())
+            .take_resize_reanchor_input_for_test(
+                leaf.session.terminal_model().shell_input_region_open()
+            )
             .is_some(),
         "that one reflowed the child's screen buffer, so it owes the anchor repair"
     );
@@ -1140,11 +1146,11 @@ fn a_drag_that_ends_where_the_child_already_is_settles_without_telling_it() {
         commit.reconciled,
         "and the transaction is settled all the same"
     );
-    assert_eq!(leaf.session.terminal().live_dimensions().0.get(), 44);
+    assert_eq!(leaf.session.terminal_model().live_dimensions().0.get(), 44);
 
     let deadline = leaf
         .session
-        .terminal()
+        .terminal_model()
         .resize_finish_deadline()
         .expect("a settled gesture arms a quiescence deadline, whichever ending it had");
     assert!(
@@ -1155,13 +1161,14 @@ fn a_drag_that_ends_where_the_child_already_is_settles_without_telling_it() {
         "and closes at it, which is what lets this pane scan for formulas again"
     );
     assert_eq!(
-        leaf.session
-            .take_resize_reanchor_input_for_test(leaf.session.terminal().shell_input_region_open()),
+        leaf.session.take_resize_reanchor_input_for_test(
+            leaf.session.terminal_model().shell_input_region_open()
+        ),
         None,
         "conhost never reflowed, so PSReadLine's anchor is right and owes no repair"
     );
     assert_eq!(
-        leaf.session.terminal().take_pty_writes(),
+        leaf.session.terminal_model().take_pty_writes(),
         Vec::<Vec<u8>>::new(),
         "not one private byte is written to a shell that was told nothing"
     );
@@ -1193,7 +1200,7 @@ fn a_repair_owed_before_a_wobble_is_still_owed_after_it_and_paid_once() {
         .terminal_for_test()
         .feed_at(b"\x1b]133;A\x07PS> \x1b]133;B\x07", start)
         .unwrap();
-    assert!(leaf.session.terminal().shell_input_region_open());
+    assert!(leaf.session.terminal_model().shell_input_region_open());
     let physical = PhysicalSize::new(400, 96);
     let step = |leaf: &mut TerminalPane, grid, at| {
         leaf.session
@@ -1248,7 +1255,7 @@ fn a_repair_owed_before_a_wobble_is_still_owed_after_it_and_paid_once() {
 
     let deadline = leaf
         .session
-        .terminal()
+        .terminal_model()
         .resize_finish_deadline()
         .expect("the settlement arms the quiescence that pays it");
     assert!(
@@ -1258,7 +1265,7 @@ fn a_repair_owed_before_a_wobble_is_still_owed_after_it_and_paid_once() {
             .unwrap()
     );
     let reanchor = |leaf: &mut TerminalPane| {
-        let open = leaf.session.terminal().shell_input_region_open();
+        let open = leaf.session.terminal_model().shell_input_region_open();
         leaf.session.take_resize_reanchor_input_for_test(open)
     };
     assert_eq!(
@@ -1331,7 +1338,7 @@ fn every_gesture_that_lands_back_on_the_childs_grid_settles_whatever_moved_it() 
                 .terminal_for_test()
                 .feed_at(b"\x1b]133;A\x07PS> \x1b]133;B\x07", start)
                 .unwrap();
-            let _ = leaf.session.terminal().take_pty_writes();
+            let _ = leaf.session.terminal_model().take_pty_writes();
 
             // The pane and its child both start settled at the same grid.
             leaf.session
@@ -1350,7 +1357,11 @@ fn every_gesture_that_lands_back_on_the_childs_grid_settles_whatever_moved_it() 
                 .unwrap()
                 .0
                 .expect("the fixture's own first gesture");
-            let deadline = leaf.session.terminal().resize_finish_deadline().unwrap();
+            let deadline = leaf
+                .session
+                .terminal_model()
+                .resize_finish_deadline()
+                .unwrap();
             assert!(
                 leaf.session
                     .terminal_for_test()
@@ -1358,7 +1369,7 @@ fn every_gesture_that_lands_back_on_the_childs_grid_settles_whatever_moved_it() 
                     .unwrap()
             );
             let _ = leaf.session.take_resize_reanchor_input_for_test(
-                leaf.session.terminal().shell_input_region_open(),
+                leaf.session.terminal_model().shell_input_region_open(),
             );
             assert_eq!(leaf.session.conpty_grid(), child);
 
@@ -1395,7 +1406,7 @@ fn every_gesture_that_lands_back_on_the_childs_grid_settles_whatever_moved_it() 
                          was solved to, never the width the hand passed through"
                 );
                 assert!(
-                    !leaf.session.terminal().resize_transaction_open(),
+                    !leaf.session.terminal_model().resize_transaction_open(),
                     "{gesture}, behind another tab: no transaction was ever opened"
                 );
                 continue;
@@ -1413,7 +1424,7 @@ fn every_gesture_that_lands_back_on_the_childs_grid_settles_whatever_moved_it() 
             );
             let deadline = leaf
                 .session
-                .terminal()
+                .terminal_model()
                 .resize_finish_deadline()
                 .unwrap_or_else(|| {
                     panic!("{gesture}: a settled gesture arms a quiescence deadline")
@@ -1427,13 +1438,13 @@ fn every_gesture_that_lands_back_on_the_childs_grid_settles_whatever_moved_it() 
             );
             assert_eq!(
                 leaf.session.take_resize_reanchor_input_for_test(
-                    leaf.session.terminal().shell_input_region_open()
+                    leaf.session.terminal_model().shell_input_region_open()
                 ),
                 None,
                 "{gesture}: conhost never reflowed, so no anchor repair is owed"
             );
             assert_eq!(
-                leaf.session.terminal().take_pty_writes(),
+                leaf.session.terminal_model().take_pty_writes(),
                 Vec::<Vec<u8>>::new(),
                 "{gesture}: and not one byte reaches a shell that was told nothing"
             );
@@ -1464,7 +1475,7 @@ fn every_gesture_that_lands_back_on_the_childs_grid_settles_whatever_moved_it() 
 fn a_pane_without_the_keyboard_coalesces_a_drag_into_one_conpty_notification() {
     let start = Instant::now();
     let mut leaf = leaf_saying("sibling");
-    let born = leaf.session.grid();
+    let born = leaf.session.proposed_grid();
 
     // One second of a live drag, at the rate an OS resize loop delivers.
     const EVENTS: u32 = 60;
@@ -1490,7 +1501,7 @@ fn a_pane_without_the_keyboard_coalesces_a_drag_into_one_conpty_notification() {
             "every one of these rectangles is a new one, so every one is a reflow"
         );
         assert_eq!(
-            leaf.session.grid(),
+            leaf.session.proposed_grid(),
             next,
             "the picture is not debounced: the actor holds the size solved this turn"
         );
@@ -1568,9 +1579,9 @@ fn a_drag_rewraps_the_pane_on_the_glass_and_reflows_a_hidden_pane_once() {
     let printed = "#".repeat(197);
     let mut shown = leaf_saying(&printed);
     let mut behind = leaf_saying(&printed);
-    let born = shown.session.grid();
+    let born = shown.session.proposed_grid();
     assert_eq!(
-        behind.session.grid(),
+        behind.session.proposed_grid(),
         born,
         "both fixtures start where the other does"
     );
@@ -1600,13 +1611,13 @@ fn a_drag_rewraps_the_pane_on_the_glass_and_reflows_a_hidden_pane_once() {
         // The two lines the window runs between the solve and the frame:
         // `sync_math_layout_key` amends the key with the width that moved,
         // and the projection is taken against it.
-        let mut key = shown.session.terminal().layout_key();
+        let mut key = shown.session.terminal_model().layout_key();
         key.width_cells = nonzero_u32(next.columns.get());
         shown.session.terminal_for_test().set_layout_key(key);
-        shown.view.projection = shown.session.terminal().new_projection(key);
+        shown.view.projection = shown.session.terminal_model().new_projection(key);
         let frame = shown
             .session
-            .terminal()
+            .terminal_model()
             .viewport_frame(&mut shown.view.projection)
             .expect("project the pane on the glass between two steps of the drag");
         assert_eq!(
@@ -1631,13 +1642,13 @@ fn a_drag_rewraps_the_pane_on_the_glass_and_reflows_a_hidden_pane_once() {
             "a pane behind another tab reports no reflow, because it did none"
         );
         assert_eq!(
-            behind.session.terminal().live_dimensions().0.get(),
+            behind.session.terminal_model().live_dimensions().0.get(),
             u32::from(born.columns.get()),
             "and its actor is where it was: the window thread spent nothing on a picture \
                  nobody can see"
         );
         assert_eq!(
-            behind.session.grid(),
+            behind.session.proposed_grid(),
             born,
             "the shadow follows the actor, so it has not moved either"
         );
@@ -1652,11 +1663,15 @@ fn a_drag_rewraps_the_pane_on_the_glass_and_reflows_a_hidden_pane_once() {
         "and the one reflow a hidden pane owes a gesture lands here"
     );
     assert_eq!(
-        behind.session.terminal().live_dimensions().0.get(),
+        behind.session.terminal_model().live_dimensions().0.get(),
         u32::from(last.columns.get()),
         "at the last width of the gesture, not at an intermediate one"
     );
-    assert_eq!(behind.session.grid(), last, "with the shadow caught up");
+    assert_eq!(
+        behind.session.proposed_grid(),
+        last,
+        "with the shadow caught up"
+    );
     assert_eq!(
         behind.session.conpty_grid(),
         last,

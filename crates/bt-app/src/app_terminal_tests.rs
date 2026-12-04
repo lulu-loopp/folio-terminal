@@ -2149,7 +2149,7 @@ fn the_first_mark_reserves_the_room_once_and_the_alternate_screen_keeps_it() {
     };
     // Born into the pane at the grid it has always had.
     step(&mut leaf, "");
-    assert_eq!(leaf.session.grid(), unreserved);
+    assert_eq!(leaf.session.proposed_grid(), unreserved);
     assert!(
         !step(&mut leaf, "a banner, before any prompt\r\n"),
         "output without a mark is not a rail"
@@ -2158,7 +2158,7 @@ fn the_first_mark_reserves_the_room_once_and_the_alternate_screen_keeps_it() {
         step(&mut leaf, RAIL_FAILED_THEN_PROMPT),
         "the first mark makes room for the rail"
     );
-    let reserved = leaf.session.grid();
+    let reserved = leaf.session.proposed_grid();
     assert!(reserved.columns < unreserved.columns);
     assert!(
         !step(
@@ -2172,19 +2172,22 @@ fn the_first_mark_reserves_the_room_once_and_the_alternate_screen_keeps_it() {
         "entering the alternate screen keeps the room"
     );
     assert!(
-        leaf.session.terminal().terminal_modes().alternate_screen,
+        leaf.session
+            .terminal_model()
+            .terminal_modes()
+            .alternate_screen,
         "the fixture really is on the alternate screen"
     );
     assert!(
         !step(&mut leaf, "\u{1b}[?1049l"),
         "leaving it keeps the room too"
     );
-    assert_eq!(leaf.session.grid(), reserved);
+    assert_eq!(leaf.session.proposed_grid(), reserved);
     assert_eq!(heard, 1, "the first mark is heard once per pane lifetime");
 
     // And the drain is where it is heard, and a heard mark is carried by a solve.
     assert!(
-        squeezed_body("ShellSession", "drain_pty")
+        squeezed_body("ShellSession", "drain_shell_output")
             .contains("letrail_began=self.hear_first_mark();"),
         "every leaf's bytes pass the drain, so the drain is the fact's one owner"
     );

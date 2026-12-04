@@ -1489,10 +1489,10 @@ impl PasteFacts {
     ) -> Self {
         Self {
             clipboard_text,
-            bracketed: leaf.terminal().bracketed_paste_mode(),
-            powershell_prompt_open: leaf.launch().paste_recipient.encoder.grammar
+            bracketed: leaf.terminal_model().bracketed_paste_mode(),
+            powershell_prompt_open: leaf.launch_facts().paste_recipient.encoder.grammar
                 == shell_literal::ShellGrammar::PowerShell
-                && leaf.terminal().shell_prompt_opened_in_order(),
+                && leaf.terminal_model().shell_prompt_opened_in_order(),
             through_conpty: host == bt_platform::HostPlatform::Windows,
             ask,
         }
@@ -7941,7 +7941,7 @@ struct TerminalPane {
 
 /// **What a terminal pane's shell was launched as** — the ownership contract's M5
 /// (`docs/plans/design/ownership-contract-2026-10-11.md` §3.3), nested in [`ShellSession`] as
-/// [`ShellSession::launch`] with the leaf's own lifetime (ticket O-4a).
+/// [`ShellSession::launch_facts`] with the leaf's own lifetime (ticket O-4a).
 ///
 /// Each is a fact about the process that only its start knew, so each is written where the
 /// shell is started — the profile, the paste grammar, the integration door and the program by
@@ -8045,7 +8045,7 @@ struct LaunchFacts {
 
 /// **A terminal pane's attention account** — the ownership contract's M7
 /// (`docs/plans/design/ownership-contract-2026-10-11.md` §3.3), nested in [`ShellSession`] as
-/// [`ShellSession::attention`] with the leaf's own lifetime (ticket O-4a).
+/// [`ShellSession::attention_account`] with the leaf's own lifetime (ticket O-4a).
 ///
 /// **The ledger and its clock left it with A4** (C1; the session-identity note's §2.8, §3.2):
 /// they are the committed child's record in the session registry
@@ -8071,7 +8071,7 @@ struct AttentionAccount {
 
 /// **A terminal pane's shell, in the one phase it is in** — the ownership contract's M6
 /// (`docs/plans/design/ownership-contract-2026-10-11.md` §3.3), nested in [`ShellSession`] as
-/// [`ShellSession::life`] with the leaf's own lifetime (ticket O-4b).
+/// [`ShellSession::shell_life`] with the leaf's own lifetime (ticket O-4b).
 ///
 /// One fact in the census, and only its transitions write it. Each transition moves the phase
 /// along the edges its own doc names and changes nothing else: what goes with an edge — retiring
@@ -8405,12 +8405,12 @@ impl BirthDeathFallback {
                 shell,
                 decision: BirthDecision {
                     started: Started::AsAsked,
-                    spawn_profile: leaf.launch().profile.clone(),
-                    spawn_place: leaf.launch().spawn_place.clone(),
-                    at_shell_home: leaf.terminal().spawn_at_shell_home(),
-                    named: leaf.launch().born_named,
-                    program: leaf.launch().program.clone(),
-                    program_kind: leaf.launch().program_kind.clone(),
+                    spawn_profile: leaf.launch_facts().profile.clone(),
+                    spawn_place: leaf.launch_facts().spawn_place.clone(),
+                    at_shell_home: leaf.terminal_model().spawn_at_shell_home(),
+                    named: leaf.launch_facts().born_named,
+                    program: leaf.launch_facts().program.clone(),
+                    program_kind: leaf.launch_facts().program_kind.clone(),
                     unless_gone: None,
                 },
                 born_grid: leaf.conpty_grid(),
@@ -14833,7 +14833,7 @@ impl TabState {
     fn session_profile(&self) -> String {
         self.focused().map_or_else(
             || profiles::fallback_profile_id().to_owned(),
-            |leaf| leaf.launch().profile.clone(),
+            |leaf| leaf.launch_facts().profile.clone(),
         )
     }
 
@@ -14983,7 +14983,7 @@ impl TabState {
                 self.sessions
                     .get(&seat)
                     .and_then(|TerminalPane { session: leaf, .. }| {
-                        leaf.terminal()
+                        leaf.terminal_model()
                             .command_marks()
                             .iter()
                             .rev()
@@ -15027,7 +15027,7 @@ impl TabState {
     fn leaf_profile(&self, seat: SeatId) -> String {
         self.sessions.get(&seat).map_or_else(
             || profiles::fallback_profile_id().to_owned(),
-            |TerminalPane { session: leaf, .. }| leaf.launch().profile.clone(),
+            |TerminalPane { session: leaf, .. }| leaf.launch_facts().profile.clone(),
         )
     }
 
@@ -15047,7 +15047,7 @@ impl TabState {
         self.sessions
             .iter()
             .map(|(seat, TerminalPane { session: leaf, .. })| {
-                (*seat, profiles::identity_mark(&leaf.launch().profile))
+                (*seat, profiles::identity_mark(&leaf.launch_facts().profile))
             })
             .collect()
     }
@@ -16009,7 +16009,7 @@ impl TabState {
     fn admit_resize_present(&self, frame: &ViewportFrame) -> Result<()> {
         let Some(expected) = self
             .focused()
-            .map(|leaf| leaf.grid())
+            .map(|leaf| leaf.proposed_grid())
             .filter(|_| self.resize_present_owed)
         else {
             return Ok(());
@@ -16374,7 +16374,7 @@ impl TabState {
             SeatKind::Terminal => {
                 let leaf = self.sessions.get(&seat)?;
                 Some(focus_thumb::SeatSource::Terminal {
-                    session: leaf.session.terminal(),
+                    session: leaf.session.terminal_model(),
                     // Numeric distance above the tail; the draw walk clamps it.
                     skip: leaf.view.card_skip,
                 })
@@ -16492,14 +16492,14 @@ impl TabState {
     /// Asking the keyboard's pane instead is how a hovered TUI came to be judged
     /// by a neighbouring shell's modes.
     fn leaf_terminal_modes(&self, seat: SeatId) -> TerminalModes {
-        self.leaf(seat).terminal().terminal_modes()
+        self.leaf(seat).terminal_model().terminal_modes()
     }
 
     /// Whether one named pane's child has put its cursor keys in application
     /// mode — the difference between `ESC O A` and `ESC [ A`, which is the
     /// difference between a TUI scrolling and a TUI printing `OA`.
     fn leaf_application_cursor_mode(&self, seat: SeatId) -> bool {
-        self.leaf(seat).terminal().application_cursor_mode()
+        self.leaf(seat).terminal_model().application_cursor_mode()
     }
 
     /// How many rows one named pane holds — what "one screen at a time" means
@@ -16509,7 +16509,7 @@ impl TabState {
     /// rows applied to the pane under the pointer scrolls the wrong distance in
     /// the wrong window, and the two stop agreeing the moment the divider moves.
     fn leaf_wheel_rows(&self, seat: SeatId) -> f64 {
-        f64::from(self.leaf(seat).grid().rows.get())
+        f64::from(self.leaf(seat).proposed_grid().rows.get())
     }
 
     /// Every leaf of this tab, focused one included, in seat order.
@@ -16575,7 +16575,7 @@ impl TabState {
         let Some(TerminalPane { session: leaf, .. }) = self.sessions.get_mut(&seat) else {
             return;
         };
-        leaf.port_set_selection(selection);
+        leaf.model_port_set_selection(selection);
     }
 
     /// Drop one leaf's selection, in both places a selection is remembered.
@@ -16588,7 +16588,7 @@ impl TabState {
         let Some(leaf) = self.sessions.get_mut(&seat) else {
             return;
         };
-        leaf.session.port_clear_selection();
+        leaf.session.model_port_clear_selection();
         leaf.view.projection.set_selection(None);
     }
 
@@ -22595,7 +22595,7 @@ struct SessionFacts {
     /// Whether the tab holding this session is the one on screen.
     tab_is_active: bool,
     /// **Whether this session holds an unanswered place in the attention
-    /// queue** (§7.1.5b P1-8) — `ShellSession::attention`'s own place.
+    /// queue** (§7.1.5b P1-8) — `ShellSession::attention_account`'s own place.
     ///
     /// A fact about the *queue* and not about the shell, which is why it is
     /// carried in beside the status rather than read out of it: the signal that
@@ -23078,7 +23078,7 @@ fn deliver_attention(
             // (row 75): ended, begun, or reported in from inside one — read against what the
             // registry says the pane's program is.
             if let Some(step) = asks.turn {
-                leaf.hear_turn_step(step, &message.family, &arrival.program);
+                leaf.hear_agent_turn_step(step, &message.family, &arrival.program);
             }
             // The clock mirrors the arrival, in the registry's door: a wait arms its owner's ten
             // minutes, a clear forgets its owner's.
@@ -28682,7 +28682,7 @@ impl TabState {
         self.sessions
             .values()
             .any(|TerminalPane { session: leaf, .. }| {
-                session_is_breathing(leaf.terminal().status())
+                session_is_breathing(leaf.terminal_model().status())
             })
     }
 
@@ -28711,7 +28711,7 @@ impl TabState {
     fn fleet_progress(&self) -> Option<ProgressState> {
         self.sessions
             .values()
-            .find_map(|TerminalPane { session: leaf, .. }| leaf.terminal().status().progress)
+            .find_map(|TerminalPane { session: leaf, .. }| leaf.terminal_model().status().progress)
     }
 
     /// Mark this tab as read, and retire the attention it had **latched**.
@@ -31906,9 +31906,9 @@ impl StartupShells {
 /// `"direct-input"` for a leaf with no shell at all (`BT_PROBE_INPUT`).
 fn conpty_source_of(leaf: Option<&ShellSession>) -> Option<String> {
     match leaf {
-        Some(leaf) if leaf.life().birth().is_some() => None,
+        Some(leaf) if leaf.shell_life().birth().is_some() => None,
         Some(leaf) => Some(
-            leaf.life()
+            leaf.shell_life()
                 .pty()
                 .map(|pty| pty.conpty_source().to_string())
                 .unwrap_or_else(|| "direct-input".to_string()),
@@ -32321,12 +32321,12 @@ mod shell_birth_tests {
                 &environment,
             );
             assert_eq!(
-                leaf.session.terminal().printed_path_namespace(),
+                leaf.session.terminal_model().printed_path_namespace(),
                 expected,
                 "{started:?}: the pane reads its shell's spelling"
             );
             assert_eq!(
-                leaf.session.launch().paste_recipient.namespace,
+                leaf.session.launch_facts().paste_recipient.namespace,
                 expected,
                 "{started:?}: and a path pasted into it is written in that spelling"
             );
@@ -32550,15 +32550,18 @@ mod shell_birth_tests {
             !leaf.session.shell_answered(),
             "and waits on it, not the window"
         );
-        assert_eq!(leaf.session.launch().spawn_place.as_ref(), Some(&share));
+        assert_eq!(
+            leaf.session.launch_facts().spawn_place.as_ref(),
+            Some(&share)
+        );
         // The pane itself (`.0`), so the session and the projection are borrowed apart.
         let frame = leaf
             .0
             .session
-            .terminal()
+            .terminal_model()
             .viewport_frame(&mut leaf.0.view.projection)
             .expect("the pane draws while its folder is asked about");
-        assert!(frame_matches_grid(&frame, leaf.session.grid()));
+        assert!(frame_matches_grid(&frame, leaf.session.proposed_grid()));
         assert_eq!(
             offer_pty_input(
                 leaf.session.input_target(),
@@ -32578,9 +32581,12 @@ mod shell_birth_tests {
                 .expect("the landing")
                 .refusal;
         assert!(refusal.is_none(), "{refusal:?}");
-        assert!(leaf.session.life().pty().is_some(), "the shell started");
+        assert!(
+            leaf.session.shell_life().pty().is_some(),
+            "the shell started"
+        );
         assert_eq!(
-            leaf.session.launch().spawn_place,
+            leaf.session.launch_facts().spawn_place,
             gone.place.directory,
             "where no folder would have put it"
         );
@@ -32639,18 +32645,18 @@ mod shell_birth_tests {
         leaf.session.await_shell(shell, decision, &seed);
 
         assert!(
-            leaf.session.life().pty().is_none() && !leaf.session.shell_answered(),
+            leaf.session.shell_life().pty().is_none() && !leaf.session.shell_answered(),
             "nothing is born yet"
         );
         // The pane itself (`.0`), so the session and the projection are borrowed apart.
         let frame = leaf
             .0
             .session
-            .terminal()
+            .terminal_model()
             .viewport_frame(&mut leaf.0.view.projection)
             .expect("a pane in birth projects a frame");
         assert!(
-            frame_matches_grid(&frame, leaf.session.grid()),
+            frame_matches_grid(&frame, leaf.session.proposed_grid()),
             "of its own grid"
         );
         for line in ["echo 第一-first\r", "echo 第二-second\r"] {
@@ -32671,8 +32677,12 @@ mod shell_birth_tests {
         .expect("the landing writes what was held")
         .refusal;
         assert!(refusal.is_none(), "{refusal:?}");
-        assert!(leaf.session.life().birth().is_none());
-        let pty = leaf.session.life().pty().expect("the pane has its shell");
+        assert!(leaf.session.shell_life().birth().is_none());
+        let pty = leaf
+            .session
+            .shell_life()
+            .pty()
+            .expect("the pane has its shell");
         read_until(pty, &["第一-first", "第二-second"]);
         drop(leaf);
         drop(hygiene.recv().expect("the shell's directory"));
@@ -32722,9 +32732,9 @@ mod shell_birth_tests {
             "{said}"
         );
         assert!(
-            leaf.session.life().pty().is_none()
-                && leaf.session.life().birth().is_none()
-                && leaf.session.wake().is_none()
+            leaf.session.shell_life().pty().is_none()
+                && leaf.session.shell_life().birth().is_none()
+                && leaf.session.leaf_wake().is_none()
         );
         assert_eq!(notes.len(), 1, "{notes:?}");
         assert!(notes[0].contains(&format!("{} byte(s)", "dir 目录\r".len())));
@@ -32817,18 +32827,18 @@ mod shell_birth_tests {
             "{:#?}",
             (
                 (
-                    &leaf.session.launch().profile,
-                    &leaf.session.launch().program,
-                    &leaf.session.launch().spawn_place,
-                    leaf.session.launch().born_named,
-                    leaf.session.launch().integration,
-                    leaf.session.wake().is_some(),
-                    leaf.session.life().pty().map(PtySession::conpty_kind),
-                    leaf.session.life().birth().is_some(),
+                    &leaf.session.launch_facts().profile,
+                    &leaf.session.launch_facts().program,
+                    &leaf.session.launch_facts().spawn_place,
+                    leaf.session.launch_facts().born_named,
+                    leaf.session.launch_facts().integration,
+                    leaf.session.leaf_wake().is_some(),
+                    leaf.session.shell_life().pty().map(PtySession::conpty_kind),
+                    leaf.session.shell_life().birth().is_some(),
                     leaf.successor.is_some(),
                 ),
                 (
-                    leaf.session.grid(),
+                    leaf.session.proposed_grid(),
                     leaf.session.conpty_grid(),
                     leaf.view.text_scale,
                     leaf.view.metrics,
@@ -32837,10 +32847,10 @@ mod shell_birth_tests {
                     leaf.session.has_rail(),
                 ),
                 (
-                    leaf.session.terminal().terminal().visible_text(),
-                    leaf.session.terminal().reference_directory(),
-                    leaf.session.terminal().pty_transport(),
-                    leaf.session.terminal().layout_key(),
+                    leaf.session.terminal_model().terminal().visible_text(),
+                    leaf.session.terminal_model().reference_directory(),
+                    leaf.session.terminal_model().pty_transport(),
+                    leaf.session.terminal_model().layout_key(),
                 ),
             )
         )
@@ -32932,7 +32942,10 @@ mod shell_birth_tests {
             !said.contains("举手-planted"),
             "the payload is not the pane's: {said}"
         );
-        assert!(leaf.session.life().birth().is_none() && leaf.session.life().pty().is_none());
+        assert!(
+            leaf.session.shell_life().birth().is_none()
+                && leaf.session.shell_life().pty().is_none()
+        );
     }
 
     /// RED (round 2, B2) — **a *Restart shell* successor that waits on an unknown row lands once
@@ -32953,7 +32966,7 @@ mod shell_birth_tests {
         let mut leaf = bare(&decision, &seed);
         finish_leaf_birth(&mut leaf, None, &decision, &seed, None, false).expect("the old pane");
         let mut waiting = bare(&decision, &seed);
-        waiting.session.begin_birth(PaneBirth {
+        waiting.session.begin_shell_birth(PaneBirth {
             seed: seed_of(profiles::DEFAULT_IDENTITY),
             probe_input: None,
             typed: std::cell::RefCell::default(),
@@ -32975,7 +32988,7 @@ mod shell_birth_tests {
             "the walk answered: the successor is due to be made again"
         );
         let mut superseded = bare(&decision, &seed);
-        superseded.session.begin_birth(PaneBirth {
+        superseded.session.begin_shell_birth(PaneBirth {
             seed: seed_of(profiles::DEFAULT_IDENTITY),
             probe_input: None,
             typed: std::cell::RefCell::default(),
@@ -33020,7 +33033,8 @@ mod shell_birth_tests {
         };
         let successor = crate::test_support::ReapedPane(*successor);
         assert!(
-            successor.session.life().pty().is_some() && successor.session.life().birth().is_none()
+            successor.session.shell_life().pty().is_some()
+                && successor.session.shell_life().birth().is_none()
         );
         assert!(!leaf.restart_in_flight(), "the menu row is offered again");
         drop((leaf, successor));
@@ -33039,7 +33053,7 @@ mod shell_birth_tests {
         let seed = seed_of(profiles::fallback_profile_id());
         let mut leaf = bare(&decision, &seed);
         finish_leaf_birth(&mut leaf, None, &decision, &seed, None, true).expect("a pane in birth");
-        leaf.session.begin_birth(PaneBirth {
+        leaf.session.begin_shell_birth(PaneBirth {
             seed: seed.clone(),
             probe_input: None,
             typed: std::cell::RefCell::default(),
@@ -33049,11 +33063,11 @@ mod shell_birth_tests {
         });
         let frame = leaf
             .session
-            .terminal()
+            .terminal_model()
             .viewport_frame(&mut leaf.view.projection)
             .expect("a pane in birth projects a frame");
         assert!(
-            frame_matches_grid(&frame, leaf.session.grid()),
+            frame_matches_grid(&frame, leaf.session.proposed_grid()),
             "of its own grid"
         );
         for line in ["echo 区域-region\r", "ls 目录\r"] {
@@ -33075,7 +33089,7 @@ mod shell_birth_tests {
         );
         let mut delivered = Vec::new();
         leaf.session
-            .life()
+            .shell_life()
             .birth()
             .expect("still in birth")
             .deliver(|held| {
@@ -33636,7 +33650,7 @@ fn create_leaf_session(
                 return Err(error);
             }
             if in_birth {
-                leaf.session.begin_birth(PaneBirth {
+                leaf.session.begin_shell_birth(PaneBirth {
                     seed: asked_seed.clone(),
                     probe_input: probe_input.map(<[u8]>::to_vec),
                     typed: std::cell::RefCell::default(),
@@ -33803,7 +33817,7 @@ fn bare_leaf(
     TerminalPane {
         identity,
         child,
-        session: ShellSession::born(
+        session: ShellSession::born_with(
             session,
             wake,
             LaunchFacts {
@@ -33952,8 +33966,8 @@ fn finish_leaf_birth(
         .finish_birth(pty, decision, seed, probe_input, in_birth)?;
     pane.view.projection = pane
         .session
-        .terminal()
-        .new_projection(pane.session.terminal().layout_key());
+        .terminal_model()
+        .new_projection(pane.session.terminal_model().layout_key());
     Ok(())
 }
 
@@ -34013,11 +34027,11 @@ impl TerminalPane {
     /// The birth at `at`, if there is one.
     fn birth_at(&self, at: BirthAt) -> Option<&PaneBirth> {
         match at {
-            BirthAt::Pane => self.session.life().birth(),
+            BirthAt::Pane => self.session.shell_life().birth(),
             BirthAt::Successor => self
                 .successor
                 .as_deref()
-                .and_then(|successor: &TerminalPane| successor.session.life().birth()),
+                .and_then(|successor: &TerminalPane| successor.session.shell_life().birth()),
         }
     }
 
@@ -34031,7 +34045,7 @@ impl TerminalPane {
         self.child
             .incarnation()
             .and_then(|incarnation| registry.hand_back_profile(self.identity, incarnation))
-            .unwrap_or(&self.session.launch().profile)
+            .unwrap_or(&self.session.launch_facts().profile)
     }
 
     /// **The agent record the layout writes for this pane** (row 195; the note's §2.7): the one the
@@ -34072,7 +34086,7 @@ impl TerminalPane {
     /// Whether the aim moved — see `focus_thumb::aim_card_skip`.
     fn aim_card_skip(&mut self, rows: usize, steps: i32, site: card_trace::Card) -> bool {
         focus_thumb::aim_card_skip(
-            self.session.terminal(),
+            self.session.terminal_model(),
             &mut self.view.card_skip,
             rows,
             steps,
@@ -34543,8 +34557,8 @@ fn assemble_tab_state(
 /// the tab that absorbed it has whatever claims it already had. Calling
 /// `mark_seen` would clear those too, which is a different sentence.
 fn mark_leaf_seen(leaf: &mut ShellSession) {
-    leaf.mark_seen(leaf.output_revision());
-    leaf.clear_attention();
+    leaf.mark_seen(leaf.revision_of_output());
+    leaf.model_clear_attention();
 }
 
 /// **Where an arriving pane lands, and against what** — the window's facts that
@@ -37006,7 +37020,7 @@ impl<B: Backend> Runtime<'_, B> {
             terminal_primary: self.keyboard_owner_is_a_shell()
                 && self
                     .focused()
-                    .is_some_and(|leaf| !leaf.terminal().terminal_modes().alternate_screen),
+                    .is_some_and(|leaf| !leaf.terminal_model().terminal_modes().alternate_screen),
             // **The capsule being up, and pointedly not the caret being in it**
             // (B81). The stance `F3` exists for is "search open, hands back on
             // the terminal", so a flag that meant "the field is focused" would
@@ -41802,7 +41816,7 @@ mod formula_tool_seat_tests {
 
         let sweep = method_body("Runtime", "set_hovered_math");
         assert!(
-            sweep.contains("changed |= leaf.port_math_hover(wanted);"),
+            sweep.contains("changed |= leaf.model_port_math_hover(wanted);"),
             "and the sweep answers whether anything actually moved:\n{sweep}"
         );
 
@@ -42221,7 +42235,9 @@ mod formula_tool_seat_tests {
     fn every_frame_of_a_change_of_face_reaches_the_glass_as_a_terminal_picture() {
         let present = method_body("Runtime", "present_math_toggle");
         assert!(
-            present.contains("leaf.terminal().math_toggle_presentation() == presentation.as_ref()"),
+            present.contains(
+                "leaf.terminal_model().math_toggle_presentation() == presentation.as_ref()"
+            ),
             "the refusal is the presentation and not a picture's digest:\n{present}"
         );
         assert!(
@@ -45277,10 +45293,10 @@ mod pty_drain_budget_tests {
     /// or stop raising the wake for it.
     #[test]
     fn one_turn_takes_one_quantum_from_a_pane_and_says_what_is_left() {
-        let drain = method_body("ShellSession", "drain_pty");
+        let drain = method_body("ShellSession", "drain_shell_output");
         let read = drain
             .find("read_output_slice()")
-            .expect("`ShellSession::drain_pty` reads its pane's ring");
+            .expect("`ShellSession::drain_shell_output` reads its pane's ring");
         assert_eq!(
             drain.matches("read_output_slice()").count(),
             1,
@@ -45578,8 +45594,8 @@ mod pty_drain_budget_tests {
         let scope = body.find("in_drain_feed_turn(").unwrap();
         let slices = body.find("let pending = loop {").unwrap();
         assert!(scope < slices);
-        assert_eq!(body.matches("leaf.begin_feed_turn()").count(), 1);
-        assert_eq!(body.matches("leaf.end_feed_turn();").count(), 1);
+        assert_eq!(body.matches("leaf.model_begin_feed_turn()").count(), 1);
+        assert_eq!(body.matches("leaf.model_end_feed_turn();").count(), 1);
         assert!(body[slices..].contains("let pending = drain_result?;"));
     }
 
@@ -45842,16 +45858,16 @@ mod pty_drain_budget_tests {
                 hits.report(source())
             );
         }
-        let drain = method_body("ShellSession", "drain_pty");
+        let drain = method_body("ShellSession", "drain_shell_output");
         let fed = drain
             .find("feed_at(")
-            .expect("`ShellSession::drain_pty` feeds what the child said");
+            .expect("`ShellSession::drain_shell_output` feeds what the child said");
         let told = drain
             .find("report_keyboard_focus(")
-            .expect("`ShellSession::drain_pty` tells its pane where the keyboard is");
+            .expect("`ShellSession::drain_shell_output` tells its pane where the keyboard is");
         let collected = drain
             .rfind("take_pty_writes()")
-            .expect("`ShellSession::drain_pty` collects the replies its session owes");
+            .expect("`ShellSession::drain_shell_output` collects the replies its session owes");
         assert!(
             fed < told,
             "the mode the report is gated on arrives with the child's own bytes"
@@ -46158,7 +46174,7 @@ mod pty_drain_budget_tests {
             );
         }
         assert!(
-            sync.contains("leaf.session.grid().columns"),
+            sync.contains("leaf.session.proposed_grid().columns"),
             "and each pane's key carries that pane's own width"
         );
     }
@@ -47295,8 +47311,8 @@ impl<B: Backend> FolioApp<B> {
             let successor_wake = leaf
                 .successor
                 .as_deref()
-                .and_then(|successor: &TerminalPane| successor.session.wake().as_ref());
-            for wake in [leaf.session.wake().as_ref(), successor_wake]
+                .and_then(|successor: &TerminalPane| successor.session.leaf_wake().as_ref());
+            for wake in [leaf.session.leaf_wake().as_ref(), successor_wake]
                 .into_iter()
                 .flatten()
             {
@@ -62404,7 +62420,7 @@ mod palette_wiring_tests {
             .find("host_screen_after(pty.clear_host_buffer(true))")
             .expect("the row asks the pseudoconsole through the one mapping there is");
         let cleared = run
-            .find(".clear_screen_keeping_cursor_row(host)")
+            .find(".model_clear_screen_keeping_cursor_row(host)")
             .expect("and hands that answer to the session rather than deciding twice");
         assert!(
             asked < cleared,
@@ -62914,7 +62930,7 @@ mod palette_wiring_tests {
         // The facts are read when the row runs, not carried from when it was
         // listed — the `TabId`'s own argument, two lines up in the same arm.
         assert!(
-            run.contains("leaf.terminal().terminal_modes().alternate_screen"),
+            run.contains("leaf.terminal_model().terminal_modes().alternate_screen"),
             "and the screen is the one the pane is showing now"
         );
 
@@ -64956,7 +64972,7 @@ mod clipboard_path_tests {
         assert!(!paste.contains("set_files_keyboard("));
         let apply = method_body("Runtime", "apply_clipboard_payload");
         let recipient = apply
-            .find("leaf.launch().paste_recipient.clone()")
+            .find("leaf.launch_facts().paste_recipient.clone()")
             .expect("the apply step resolves the recipient");
         let delivered = apply
             .find("self.deliver_paste(")

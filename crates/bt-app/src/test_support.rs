@@ -897,7 +897,7 @@ pub(crate) fn land_a_live_shell(shell: &mut ShellSession) {
             false,
         )));
     assert!(
-        shell.life().shell_is_live(),
+        shell.shell_life().shell_is_live(),
         "the fixture's own precondition: the shell is live"
     );
 }
@@ -917,7 +917,7 @@ pub(crate) fn ring(tab: &mut TabState, seat: SeatId) {
     assert!(
         tab.sessions[&seat]
             .session
-            .terminal()
+            .terminal_model()
             .status()
             .bell_latched(),
         "the fixture's own precondition: the bell really latched"
@@ -2639,7 +2639,7 @@ pub(crate) fn card_restore_fixture() -> TerminalPane {
         columns: std::num::NonZeroU16::new(10).unwrap(),
         rows: std::num::NonZeroU16::new(40).unwrap(),
     };
-    *leaf.session.conpty_grid_for_test() = leaf.session.grid();
+    *leaf.session.conpty_grid_for_test() = leaf.session.proposed_grid();
     for number in 1..=100 {
         leaf.session
             .feed_locally(format!("H{number:03}\r\n").as_bytes())
@@ -2652,19 +2652,22 @@ pub(crate) fn card_restore_fixture() -> TerminalPane {
     assert!(live.split("\r\n").all(|line| line.len() == 16));
     leaf.session.feed_locally(live.as_bytes()).unwrap();
     leaf.view.card_skip = 130;
-    assert_eq!(leaf.session.terminal().document().entries().len(), 100);
+    assert_eq!(
+        leaf.session.terminal_model().document().entries().len(),
+        100
+    );
     assert_eq!(
         (0..40)
             .filter(|row| leaf
                 .session
-                .terminal()
+                .terminal_model()
                 .live_row(*row)
                 .is_some_and(|row| row.cells.iter().any(|cell| !cell.text.trim().is_empty())))
             .count(),
         40
     );
     assert_eq!(
-        focus_thumb::transcript_tail(leaf.session.terminal(), 40, 200, 0)
+        focus_thumb::transcript_tail(leaf.session.terminal_model(), 40, 200, 0)
             .0
             .len(),
         140
@@ -2678,7 +2681,8 @@ pub(crate) fn card_restore_fixture() -> TerminalPane {
 /// leaf's number: the draw's own clamp lives in `transcript_tail` and writes
 /// nothing back, so looking at a card is not a way to move it.
 pub(crate) fn card_restore_first(leaf: &TerminalPane) -> String {
-    focus_thumb::transcript_tail(leaf.session.terminal(), 40, 4, leaf.view.card_skip).0[0].clone()
+    focus_thumb::transcript_tail(leaf.session.terminal_model(), 40, 4, leaf.view.card_skip).0[0]
+        .clone()
 }
 
 pub(crate) fn card_restore_widen(leaf: &mut TerminalPane) {
@@ -2696,7 +2700,7 @@ pub(crate) fn card_restore_widen(leaf: &mut TerminalPane) {
         })
         .unwrap();
     assert_eq!(
-        focus_thumb::transcript_tail(leaf.session.terminal(), 40, 200, 0)
+        focus_thumb::transcript_tail(leaf.session.terminal_model(), 40, 200, 0)
             .0
             .len(),
         120
@@ -2734,7 +2738,7 @@ pub(crate) fn card_restore_resize(
 }
 
 pub(crate) fn card_restore_settle(leaf: &mut TerminalPane) {
-    let grid = leaf.session.grid();
+    let grid = leaf.session.proposed_grid();
     leaf.session
         .terminal_for_test()
         .mark_pty_resize_requested_at(
@@ -2742,7 +2746,11 @@ pub(crate) fn card_restore_settle(leaf: &mut TerminalPane) {
             nonzero_u32(grid.rows.get()),
             Instant::now(),
         );
-    let deadline = leaf.session.terminal().resize_finish_deadline().unwrap();
+    let deadline = leaf
+        .session
+        .terminal_model()
+        .resize_finish_deadline()
+        .unwrap();
     leaf.session
         .terminal_for_test()
         .finish_resize_if_quiescent(deadline)
@@ -2858,7 +2866,7 @@ pub(crate) fn leaf_saying(text: &str) -> TerminalPane {
         identity: fixture_session(),
         // And it has no child: nothing was started, so nothing was told a capability.
         child: crate::PaneChild::None,
-        session: ShellSession::born(
+        session: ShellSession::born_with(
             session,
             // No ConPTY, so no reader thread, so nothing to wake — see the field.
             None,
@@ -3172,7 +3180,7 @@ pub(crate) fn admit_fixture_resuming(
             session,
             bt_workbench::session::ChildPurpose::Spawn,
             crate::fresh_child_credentials(),
-            pane.session.launch().program.as_deref().map_or(
+            pane.session.launch_facts().program.as_deref().map_or(
                 bt_workbench::session::ChildProgram::Shell,
                 crate::agent_resume::child_program,
             ),
@@ -3260,7 +3268,7 @@ pub(crate) fn leaf_says(tab: &TabState, seat: SeatId) -> String {
         .get(&seat)
         .unwrap_or_else(|| panic!("no session filed under {seat:?}"))
         .session
-        .terminal()
+        .terminal_model()
         .terminal()
         .visible_text()
         .join("")
@@ -3867,10 +3875,10 @@ pub(crate) fn resolve_focused_pane(
 pub(crate) fn focused_frame(tab: &mut TabState) -> ViewportFrame {
     let leaf = tab.focused_pane_mut().expect("the tab holds a shell");
     leaf.session
-        .terminal()
+        .terminal_model()
         .refresh_projection(&mut leaf.view.projection);
     leaf.session
-        .terminal()
+        .terminal_model()
         .viewport_frame(&mut leaf.view.projection)
         .expect("compose the pane's frame")
 }
@@ -3931,7 +3939,7 @@ pub(crate) fn paste_text_into_on(
 ) -> StagedPaste {
     let recipient = tab.sessions[&target.seat]
         .session
-        .launch()
+        .launch_facts()
         .paste_recipient
         .clone();
     let prepared = prepare_clipboard_paste(

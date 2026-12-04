@@ -176,7 +176,7 @@ fn a_window_of_two_asking_panes() -> (Vec<TabState>, attention::Places) {
         .get_mut(&in_birth)
         .expect("the fixture's seat holds a pane")
         .session
-        .begin_birth(PaneBirth {
+        .begin_shell_birth(PaneBirth {
             seed: LeafSeed::default(),
             probe_input: None,
             typed: std::cell::RefCell::default(),
@@ -429,7 +429,7 @@ fn every_road_that_ends_a_pane_emits_leaf_gone_once() {
         "the placeholder's pane ends once"
     );
     assert!(
-        tabs[0].sessions[&seat].session.life().pty().is_none(),
+        tabs[0].sessions[&seat].session.shell_life().pty().is_none(),
         "and its shell is retired"
     );
     drop(tabs);
@@ -508,7 +508,7 @@ fn the_agent_draws(tabs: &mut [TabState], seat: SeatId, chunks: u64) {
         .session;
     for _ in 0..chunks {
         *leaf.output_revision_for_test() =
-            runtime::terminal::output_revision(leaf.output_revision(), true, false);
+            runtime::terminal::output_revision(leaf.revision_of_output(), true, false);
     }
 }
 
@@ -692,7 +692,7 @@ fn an_agent_typed_into_a_shell_wears_its_dot_at_its_turns_ends() {
         .session;
     leaf.feed_locally(b"\x1b]133;D;0\x07\x1b]133;A\x07PS> ")
         .expect("the marks parse");
-    leaf.settle_turn_command();
+    leaf.settle_agent_turn_command();
     assert_eq!(leaf.turn_account().agent_turn(), None, "the shell's again");
     the_agent_draws(&mut tabs, seat, 1);
     assert_eq!(

@@ -52,7 +52,7 @@ fn leaf_selection(tab: &mut TabState, seat: SeatId, columns: u32) -> ViewSelecti
         .expect("the seat under test holds a session");
     let frame = leaf
         .session
-        .terminal()
+        .terminal_model()
         .viewport_frame(&mut leaf.view.projection)
         .expect("a live leaf has a viewport frame");
     ViewSelection {
@@ -75,7 +75,7 @@ fn leaf_selection(tab: &mut TabState, seat: SeatId, columns: u32) -> ViewSelecti
 /// last.
 fn panes_wearing_a_selection(tab: &TabState) -> Vec<SeatId> {
     tab.leaves()
-        .filter(|(_, leaf)| leaf.terminal().view_selection().is_some())
+        .filter(|(_, leaf)| leaf.terminal_model().view_selection().is_some())
         .map(|(seat, _)| *seat)
         .collect()
 }
@@ -481,16 +481,16 @@ fn a_press_in_any_pane_of_a_split_reaches_that_panes_own_grid() {
 fn the_arrived_members_of_a_merge_are_already_seen() {
     let mut source = cross_tab(1, &["SRCA", "SRCB"]);
     for (_, leaf) in source.leaves_mut() {
-        *leaf.output_revision_for_test() = output_revision(leaf.output_revision(), true, false);
+        *leaf.output_revision_for_test() = output_revision(leaf.revision_of_output(), true, false);
         leaf.feed_locally(b"\x07")
             .expect("a bell latches attention");
         *leaf.last_seen_revision_for_test() = 0;
         assert_ne!(
-            leaf.output_revision(),
+            leaf.revision_of_output(),
             0,
             "the shell has spoken since it was last seen"
         );
-        assert!(leaf.terminal().status().bell_latched());
+        assert!(leaf.terminal_model().status().bell_latched());
     }
     let mut target = cross_tab(2, &["TGTA", "TGTB"]);
     let arrived = cross_merge(
@@ -511,11 +511,11 @@ fn the_arrived_members_of_a_merge_are_already_seen() {
         let leaf = target.sessions.get(&seat).expect("migrated");
         assert_eq!(
             leaf.session.last_seen_revision(),
-            leaf.session.output_revision(),
+            leaf.session.revision_of_output(),
             "{seat:?} arrived still claiming to be unread"
         );
         assert!(
-            !leaf.session.terminal().status().bell_latched(),
+            !leaf.session.terminal_model().status().bell_latched(),
             "{seat:?} arrived still ringing"
         );
     }

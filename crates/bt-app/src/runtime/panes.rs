@@ -76,7 +76,7 @@ impl<B: Backend> Runtime<'_, B> {
                 .sessions
                 .iter()
                 .filter_map(|(seat, TerminalPane { session: leaf, .. })| {
-                    leaf.life()
+                    leaf.shell_life()
                         .falling_back()
                         .is_some_and(|pending| pending.landing.shell.answered())
                         .then_some(*seat)
@@ -173,12 +173,12 @@ impl<B: Backend> Runtime<'_, B> {
                 self.app.startup_shells = None;
             }
         }
-        if let Some(fallback) = leaf.session.take_spawn_fallback() {
+        if let Some(fallback) = leaf.session.take_shell_spawn_fallback() {
             exit_diagnostics::say_spawn_fallback(seat.0, &fallback, diagnostics::note);
         } else if let Some(refusal) = refusal.as_ref() {
             exit_diagnostics::say_spawn_failure(
                 seat.0,
-                leaf.session.launch().program.as_deref(),
+                leaf.session.launch_facts().program.as_deref(),
                 &format!("{refusal:#}"),
                 diagnostics::note,
             );
@@ -201,7 +201,7 @@ impl<B: Backend> Runtime<'_, B> {
         let requested = leaf
             .successor
             .as_deref()
-            .and_then(|successor: &TerminalPane| successor.session.launch().program.clone());
+            .and_then(|successor: &TerminalPane| successor.session.launch_facts().program.clone());
         match land_successor(leaf, &mut self.app.session_registry, diagnostics::note)? {
             SuccessorLanding::Waiting => Ok(()),
             SuccessorLanding::Refused(refusal) => {
@@ -219,7 +219,7 @@ impl<B: Backend> Runtime<'_, B> {
             SuccessorLanding::Landed(mut successor, replay)
                 if tab_index == self.window.active_tab =>
             {
-                if let Some(fallback) = successor.session.take_spawn_fallback() {
+                if let Some(fallback) = successor.session.take_shell_spawn_fallback() {
                     exit_diagnostics::say_spawn_fallback(seat.0, &fallback, diagnostics::note);
                 }
                 let shown = (successor.identity, successor.child.incarnation());
@@ -232,7 +232,7 @@ impl<B: Backend> Runtime<'_, B> {
                 }
             }
             SuccessorLanding::Landed(mut successor, replay) => {
-                if let Some(fallback) = successor.session.take_spawn_fallback() {
+                if let Some(fallback) = successor.session.take_shell_spawn_fallback() {
                     exit_diagnostics::say_spawn_fallback(seat.0, &fallback, diagnostics::note);
                 }
                 let shown = (successor.identity, successor.child.incarnation());
@@ -369,7 +369,7 @@ impl<B: Backend> Runtime<'_, B> {
             // A successor made again stays beside the shell it replaces until its own shell
             // lands; one with no shell to wait for takes the pane's place now, as
             // `restart_shell` does with one.
-            BirthAt::Successor if born.session.life().birth().is_some() => {
+            BirthAt::Successor if born.session.shell_life().birth().is_some() => {
                 if let Some(leaf) = self.window.tabs[tab_index].sessions.get_mut(&seat) {
                     leaf.await_successor(Box::new(born));
                 }
@@ -562,7 +562,7 @@ impl<B: Backend> Runtime<'_, B> {
                 (body.x + body.width) as f32,
                 (body.y + body.height) as f32,
             ],
-            leaf.terminal().terminal_modes().alternate_screen,
+            leaf.terminal_model().terminal_modes().alternate_screen,
         )
     }
 
@@ -587,7 +587,7 @@ impl<B: Backend> Runtime<'_, B> {
         let Some(TerminalPane { session: leaf, .. }) = self.sessions.get(&seat) else {
             return cmdrail::Stack::default();
         };
-        let marks = leaf.terminal().command_marks();
+        let marks = leaf.terminal_model().command_marks();
         if self.command_rail_search(seat).is_none() {
             return cmdrail::commands(marks);
         }
@@ -596,7 +596,7 @@ impl<B: Backend> Runtime<'_, B> {
             .map(|mark| cmdrail::CommandLine {
                 mark: mark.id,
                 line: leaf
-                    .terminal()
+                    .terminal_model()
                     .command_mark_anchor(mark.start)
                     .and_then(bt_viewport::search_address)
                     .map(|(line, _)| line),
@@ -684,7 +684,7 @@ impl<B: Backend> Runtime<'_, B> {
                 let body = self.command_rail_body(seat)?;
                 let TerminalPane { session: leaf, .. } = self.sessions.get(&seat)?;
                 let key = cmdrail::RailKey {
-                    revision: leaf.terminal().command_marks_revision(),
+                    revision: leaf.terminal_model().command_marks_revision(),
                     body,
                     scale,
                     // The pointer's, and the one thing about the pointer a rail's
@@ -853,7 +853,7 @@ impl<B: Backend> Runtime<'_, B> {
             position.y as f32,
         );
         let key = cmdrail::RailKey {
-            revision: leaf.terminal().command_marks_revision(),
+            revision: leaf.terminal_model().command_marks_revision(),
             body,
             scale,
             expanded: resolved.expanded,
@@ -1032,7 +1032,7 @@ impl<B: Backend> Runtime<'_, B> {
         self.sessions
             .get(&seat)
             .is_some_and(|TerminalPane { session: leaf, .. }| {
-                !leaf.terminal().terminal_modes().alternate_screen
+                !leaf.terminal_model().terminal_modes().alternate_screen
             })
     }
 
@@ -2314,10 +2314,12 @@ impl<B: Backend> Runtime<'_, B> {
     /// through [`TabState::set_leaf_selection`] — the one door that also drops
     /// every other pane's selection, because this window holds one.
     pub(in crate::runtime) fn select_all_in_pane(&mut self, seat: SeatId) -> Result<()> {
-        let Some(selection) = self
-            .sessions
-            .get(&seat)
-            .and_then(|TerminalPane { session: leaf, .. }| leaf.terminal().select_all_selection())
+        let Some(selection) =
+            self.sessions
+                .get(&seat)
+                .and_then(|TerminalPane { session: leaf, .. }| {
+                    leaf.terminal_model().select_all_selection()
+                })
         else {
             return Ok(());
         };
@@ -2363,7 +2365,7 @@ impl<B: Backend> Runtime<'_, B> {
         let Some(TerminalPane { session: leaf, .. }) = self.sessions.get_mut(&seat) else {
             return Ok(());
         };
-        let alternate = leaf.terminal().terminal_modes().alternate_screen;
+        let alternate = leaf.terminal_model().terminal_modes().alternate_screen;
         // **The host is asked first, because its answer is what decides the shape.** Not for
         // tidiness: a window that moved rows and only then discovered it had nobody to tell would
         // have already made the screen the 2026-09-05 report describes.
@@ -2373,13 +2375,13 @@ impl<B: Backend> Runtime<'_, B> {
         let host = if alternate {
             bt_term::HostScreen::Cleared
         } else {
-            match leaf.life().pty() {
+            match leaf.shell_life().pty() {
                 // No child, so no second buffer to disagree with this one.
                 None => bt_term::HostScreen::Cleared,
                 Some(pty) => host_screen_after(pty.clear_host_buffer(true)),
             }
         };
-        leaf.clear_screen_keeping_cursor_row(host)
+        leaf.model_clear_screen_keeping_cursor_row(host)
             .context("clear one pane's screen locally")?;
         // The live selection goes with the screen it was drawn on (§7.1.6). Not
         // because the anchors would dangle — they name rows that are now in
@@ -2565,7 +2567,7 @@ impl<B: Backend> Runtime<'_, B> {
             self.sessions
                 .get(&seat)
                 .and_then(|TerminalPane { session: leaf, .. }| {
-                    profiles::position_of(&leaf.launch().profile)
+                    profiles::position_of(&leaf.launch_facts().profile)
                 });
         let windows = self.other_window_rows();
         let programs = &self.app.profile_programs;
@@ -3762,7 +3764,9 @@ impl<B: Backend> Runtime<'_, B> {
     ) -> bt_transcript::paths::PrintedPathNamespace {
         self.sessions
             .get(&seat)
-            .map(|TerminalPane { session: leaf, .. }| leaf.terminal().printed_path_namespace())
+            .map(|TerminalPane { session: leaf, .. }| {
+                leaf.terminal_model().printed_path_namespace()
+            })
             .unwrap_or_default()
     }
 
@@ -3794,7 +3798,7 @@ impl<B: Backend> Runtime<'_, B> {
         self.sessions
             .get(&seat)?
             .session
-            .terminal()
+            .terminal_model()
             .path_verdict(path)
     }
 
@@ -3903,7 +3907,7 @@ impl<B: Backend> Runtime<'_, B> {
         };
         leaf.view.frame_image_references = FrameImageReferences {
             columns: frame.columns.get(),
-            references: leaf.session.terminal().frame_image_references(frame),
+            references: leaf.session.terminal_model().frame_image_references(frame),
         };
     }
 
@@ -6340,7 +6344,7 @@ impl<B: Backend> Runtime<'_, B> {
                         ),
                         rows,
                         source: focus_thumb::SeatSource::Terminal {
-                            session: leaf.session.terminal(),
+                            session: leaf.session.terminal_model(),
                             skip: leaf.view.card_skip,
                         },
                     };
@@ -6879,11 +6883,11 @@ pub(crate) fn land_shell_birth(
         refusal: None,
         replay: Vec::new(),
     };
-    let Some(mut held) = leaf.session.take_birth() else {
+    let Some(mut held) = leaf.session.take_shell_birth() else {
         return Ok(waiting);
     };
     let BirthWait::Shell(landing) = &mut held.waiting else {
-        leaf.session.begin_birth(held);
+        leaf.session.begin_shell_birth(held);
         return Ok(waiting);
     };
     let Some(pty_door::Born {
@@ -6891,7 +6895,7 @@ pub(crate) fn land_shell_birth(
         folder_gone,
     }) = landing.shell.take()
     else {
-        leaf.session.begin_birth(held);
+        leaf.session.begin_shell_birth(held);
         return Ok(waiting);
     };
     // **A birth no reservation stands for was abandoned** (the note's §2.4; decided by A3 (A3b)):

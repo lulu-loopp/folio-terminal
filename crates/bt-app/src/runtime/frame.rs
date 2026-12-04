@@ -264,9 +264,9 @@ impl<B: Backend> Runtime<'_, B> {
             // Real-machine decoration-state trace (`BT_DECOR_TRACE=<path>`). Runs on every frame trigger
             // — including held/skipped frames — so a persistent stuck-source block is captured even when
             // the presented frame does not change. Zero cost when the variable is unset.
-            self.shell_mut().trace_decorations();
+            self.shell_mut().model_trace_decorations();
             if matches!(trigger.source, FrameSource::Keyboard) {
-                self.shell_mut().port_release_presentation_hold();
+                self.shell_mut().model_port_release_presentation_hold();
             }
             // **The search re-asks itself here, before anything is projected** — so
             // a line that has just frozen, or a character the shell has just echoed,
@@ -324,7 +324,7 @@ impl<B: Backend> Runtime<'_, B> {
                 // nothing: the hold below decides first.
                 let projected = leaf
                     .session
-                    .project(&mut leaf.view.projection)
+                    .project_frame(&mut leaf.view.projection)
                     .context("project terminal grid into viewport frame")?;
                 let project_us =
                     projection_started_at.map(|started_at| started_at.elapsed().as_micros());
@@ -357,7 +357,10 @@ impl<B: Backend> Runtime<'_, B> {
                         // The rows the vendored grid holds as its own history: 0 outside a
                         // resize transaction, since the transcript is history's one owner
                         // (0.4.10 plan row 107 — a release build once kept every row here).
-                        leaf.session.terminal().terminal().alacritty_history_size(),
+                        leaf.session
+                            .terminal_model()
+                            .terminal()
+                            .alacritty_history_size(),
                     ));
                 }
                 projected
@@ -389,7 +392,7 @@ impl<B: Backend> Runtime<'_, B> {
                 return Ok(false);
             }
             if hang_watch::during(hang_watch::Station::DetectionPass, || {
-                self.shell_mut().schedule(&terminal_frame)
+                self.shell_mut().schedule_frame(&terminal_frame)
             }) != 0
                 || asked_about_paths
             {
@@ -414,7 +417,7 @@ impl<B: Backend> Runtime<'_, B> {
                 columns: terminal_frame.columns.get(),
                 references: self
                     .shell()
-                    .terminal()
+                    .terminal_model()
                     .frame_image_references(&terminal_frame),
             };
             self.shell_pane_mut().view.frame_image_references = scan;
@@ -652,9 +655,11 @@ impl<B: Backend> Runtime<'_, B> {
         // No shell, no synchronized-update window to be inside — the keyboard
         // debt is simply cleared, which is what `sync_open == false` already says
         // (§7.1.6h).
-        let sync_open = self
-            .focused()
-            .is_some_and(|leaf| leaf.terminal().synchronized_update_deadline().is_some());
+        let sync_open = self.focused().is_some_and(|leaf| {
+            leaf.terminal_model()
+                .synchronized_update_deadline()
+                .is_some()
+        });
         if published || !sync_open {
             self.pending_keyboard_at = None;
         } else if self.app.trace_perf {
@@ -1340,14 +1345,14 @@ impl<B: Backend> Runtime<'_, B> {
                     ..
                 } = leaf
                     .session
-                    .project(&mut leaf.view.projection)
+                    .project_frame(&mut leaf.view.projection)
                     .context("project an unfocused pane's grid into a viewport frame")?;
                 // A pane nobody has the keyboard in still draws paths, and still owes them an answer.
                 owes_the_engine |= path_work_filed;
                 // No hold is read here: a pane the user is not typing in holds nothing, and
                 // the hold is the focused leaf's, decided in `publish_frame_inner`.
                 owes_the_engine |= hang_watch::during(hang_watch::Station::DetectionPass, || {
-                    leaf.session.schedule(&projected)
+                    leaf.session.schedule_frame(&projected)
                 }) != 0;
                 if hover_pane == Some(pane.seat) {
                     apply_hover_marks(
@@ -2272,7 +2277,7 @@ impl<B: Backend> Runtime<'_, B> {
             .tabs
             .iter()
             .flat_map(|tab| tab.leaves())
-            .filter_map(|(_, leaf)| leaf.terminal().resize_finish_deadline())
+            .filter_map(|(_, leaf)| leaf.terminal_model().resize_finish_deadline())
             .min();
         // Every leaf, for the reason the line above gives about resizes: a DEC
         // 2026 block is a property of one screen, and
@@ -2287,7 +2292,9 @@ impl<B: Backend> Runtime<'_, B> {
             .tabs
             .iter()
             .flat_map(|tab| tab.leaves())
-            .filter_map(|(_, leaf)| bt_compose::deadlines(leaf.terminal()).synchronized_update)
+            .filter_map(|(_, leaf)| {
+                bt_compose::deadlines(leaf.terminal_model()).synchronized_update
+            })
             .min();
         // Every leaf of the tab on screen, for the reason the line above gives:
         // a stability window is a property of one pane's rows, and the pane that
@@ -2872,7 +2879,11 @@ impl<B: Backend> Runtime<'_, B> {
             .iter()
             .filter(|(seat, leaf)| {
                 leaf.view.projection.scroll_extent_subpixels() > 0
-                    && !leaf.session.terminal().terminal_modes().alternate_screen
+                    && !leaf
+                        .session
+                        .terminal_model()
+                        .terminal_modes()
+                        .alternate_screen
                     && !leaf.view.projection.is_scrolled()
                     && self.terminal_thumb_hover != Some(**seat)
                     && self
@@ -2891,7 +2902,11 @@ impl<B: Backend> Runtime<'_, B> {
                     .iter()
                     .filter(|(seat, leaf)| {
                         leaf.view.projection.horizontal().max_x_origin().0 > 0
-                            && !leaf.session.terminal().terminal_modes().alternate_screen
+                            && !leaf
+                                .session
+                                .terminal_model()
+                                .terminal_modes()
+                                .alternate_screen
                             && !leaf.view.projection.horizontal().is_scrolled()
                             && self
                                 .held_terminal_column_drag()
@@ -3023,12 +3038,12 @@ impl<B: Backend> Runtime<'_, B> {
                 // The product's "if due, finish": `bt_compose::advance` is the same step for a
                 // single-call host (the web road); this loop keeps its own to read the name evidence
                 // between the two, for a due leaf only.
-                if !bt_compose::deadlines(leaf.terminal()).synchronized_update_due(now) {
+                if !bt_compose::deadlines(leaf.terminal_model()).synchronized_update_due(now) {
                     continue;
                 }
                 let name_before = leaf.name_evidence();
                 let finished = leaf
-                    .finish_synchronized_update(now)
+                    .model_finish_synchronized_update(now)
                     .context("finish timed-out DEC 2026 synchronized update")?;
                 chrome_changed |= leaf.name_evidence() != name_before;
                 if collect_speakers && finished && spoke.last() != Some(&index) {
@@ -3196,7 +3211,7 @@ pub(crate) fn seen_revision(previous_seen: u64, output: u64, leaf_was_painted: b
 pub(crate) fn mark_leaf_painted(leaf: &mut ShellSession) {
     leaf.mark_seen(seen_revision(
         leaf.last_seen_revision(),
-        leaf.output_revision(),
+        leaf.revision_of_output(),
         true,
     ));
 }

@@ -443,7 +443,7 @@ fn a_wheel_reads_the_hovered_panes_own_shell_and_not_the_keyboards() {
     assert!(!tab.leaf_application_cursor_mode(keyboard));
     assert_eq!(tab.leaf_wheel_rows(keyboard), 4.0);
     assert_eq!(
-        tab.shell().terminal().terminal_modes(),
+        tab.shell().terminal_model().terminal_modes(),
         keyboard_modes,
         "and the deref really does answer with the keyboard's pane — which is \
              the whole reason the readers above must not use it"
@@ -557,7 +557,7 @@ fn the_breath_stands_down_on_the_alternate_screen() {
     assert!(
         tab.sessions[&seat]
             .session
-            .terminal()
+            .terminal_model()
             .status()
             .bell_latched(),
         "and a bell rung from the alternate screen is still a bell"
@@ -602,7 +602,7 @@ fn a_command_on_the_primary_screen_breathes_from_c_to_d() {
     assert!(
         !tab.sessions[&seat]
             .session
-            .terminal()
+            .terminal_model()
             .status()
             .alternate_screen
     );
@@ -860,7 +860,7 @@ fn a_bell_takes_no_place_wherever_it_rings() {
             assert_eq!(
                 tabs[0].sessions[&seat]
                     .session
-                    .terminal()
+                    .terminal_model()
                     .status()
                     .bell_latched(),
                 !watched,

@@ -20,7 +20,7 @@ fn an_addressed_foreground_answer_stores_unknown_and_preserves_an_unlisted_local
         Some((false, false))
     );
     assert_eq!(
-        leaf.session.terminal().foreground_program(),
+        leaf.session.terminal_model().foreground_program(),
         &bt_detect::ForegroundProgram::Unknown
     );
 
@@ -33,7 +33,7 @@ fn an_addressed_foreground_answer_stores_unknown_and_preserves_an_unlisted_local
         Some((true, false))
     );
     assert_eq!(
-        leaf.session.terminal().foreground_program(),
+        leaf.session.terminal_model().foreground_program(),
         &bt_detect::ForegroundProgram::known("powershell")
     );
 
@@ -46,7 +46,7 @@ fn an_addressed_foreground_answer_stores_unknown_and_preserves_an_unlisted_local
         None
     );
     assert_eq!(
-        leaf.session.terminal().foreground_program(),
+        leaf.session.terminal_model().foreground_program(),
         &bt_detect::ForegroundProgram::known("powershell")
     );
 }

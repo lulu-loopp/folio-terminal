@@ -97,15 +97,15 @@ impl<B: Backend> Runtime<'_, B> {
         if !self.app.trace_resize || self.focused().is_none() {
             return;
         }
-        let transaction = self.shell().terminal().resize_trace_transaction();
+        let transaction = self.shell().terminal_model().resize_trace_transaction();
         if transaction != self.window.resize_trace_logged_transaction {
             self.window.resize_trace_logged_transaction = transaction;
             self.window.resize_trace_logged_events = 0;
         }
-        let trace = self.shell().terminal().resize_trace();
+        let trace = self.shell().terminal_model().resize_trace();
         let conpty_source = self
             .shell()
-            .life()
+            .shell_life()
             .pty()
             .map(|pty| pty.conpty_source().to_string())
             .unwrap_or_else(|| "direct-input".to_string());
@@ -126,7 +126,7 @@ impl<B: Backend> Runtime<'_, B> {
             // shell at a time.
             for (_, leaf) in tab.leaves_mut() {
                 if !leaf
-                    .finish_resize_if_quiescent(now)
+                    .model_finish_resize_if_quiescent(now)
                     .context("finish ConPTY resize transaction")?
                 {
                     continue;
@@ -224,7 +224,7 @@ impl<B: Backend> Runtime<'_, B> {
                 // it is the `grid_before` of the `card pane resized` line below, and this is the
                 // only place it can be read, because the release is what moves it
                 // (`BT_CARD_TRACE`).
-                let grid_before = leaf.grid();
+                let grid_before = leaf.proposed_grid();
                 let (commit, leaf_wake) = leaf.release_due_size(now, hand_on_the_geometry)?;
                 wake_deadline = earliest_deadline([wake_deadline, leaf_wake]);
                 let Some(commit) = commit else {
@@ -246,8 +246,8 @@ impl<B: Backend> Runtime<'_, B> {
                     u32::from(grid_before.rows.get()),
                 );
                 let after = (
-                    u32::from(leaf.grid().columns.get()),
-                    u32::from(leaf.grid().rows.get()),
+                    u32::from(leaf.proposed_grid().columns.get()),
+                    u32::from(leaf.proposed_grid().rows.get()),
                 );
                 let stage = if index == active { "shown" } else { "behind" };
                 card_trace::line(|| {

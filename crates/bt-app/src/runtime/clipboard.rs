@@ -189,7 +189,9 @@ impl<B: Backend> Runtime<'_, B> {
         let Some(source) = self.window.tabs[index]
             .sessions
             .get(&target.seat)
-            .and_then(|TerminalPane { session: leaf, .. }| leaf.terminal().math_source(anchor))
+            .and_then(|TerminalPane { session: leaf, .. }| {
+                leaf.terminal_model().math_source(anchor)
+            })
             .map(str::to_owned)
         else {
             return Ok(());
@@ -225,7 +227,7 @@ impl<B: Backend> Runtime<'_, B> {
                 };
                 if !leaf
                     .session
-                    .clear_copied_selection(&mut leaf.view.projection, &copied)
+                    .drop_copied_selection(&mut leaf.view.projection, &copied)
                 {
                     return Ok(());
                 }
@@ -341,7 +343,7 @@ impl<B: Backend> Runtime<'_, B> {
             return Ok(());
         };
         let leaf = &pane.session;
-        let Some(text) = selection_to_copy(leaf.terminal(), false) else {
+        let Some(text) = selection_to_copy(leaf.terminal_model(), false) else {
             return Ok(());
         };
         // The pane the selection was made in, named now: its copy lands on a later turn.
@@ -371,7 +373,7 @@ impl<B: Backend> Runtime<'_, B> {
             self.sessions
                 .get(&seat)
                 .and_then(|TerminalPane { session: leaf, .. }| {
-                    selection_to_copy(leaf.terminal(), true)
+                    selection_to_copy(leaf.terminal_model(), true)
                 })
         else {
             return Ok(());
@@ -949,8 +951,8 @@ impl<B: Backend> Runtime<'_, B> {
         else {
             return Ok(());
         };
-        let recipient = leaf.launch().paste_recipient.clone();
-        let leading_space = input_line_needs_a_space_first(leaf.terminal());
+        let recipient = leaf.launch_facts().paste_recipient.clone();
+        let leading_space = input_line_needs_a_space_first(leaf.terminal_model());
         let mut prepared = prepare_clipboard_paste(payload, &recipient, leading_space);
         // **The picture cannot travel down [`Self::deliver_paste`], because there is
         // no text yet** (§7.61): what a picture pastes is the path of a file nobody
@@ -1026,8 +1028,8 @@ impl<B: Backend> Runtime<'_, B> {
             return Ok(false);
         };
         let TerminalPane { session: leaf, .. } = &self.window.tabs[index].sessions[&target.seat];
-        let recipient = leaf.launch().paste_recipient.clone();
-        let leading_space = input_line_needs_a_space_first(leaf.terminal());
+        let recipient = leaf.launch_facts().paste_recipient.clone();
+        let leading_space = input_line_needs_a_space_first(leaf.terminal_model());
         let prepared = prepare_dropped_paste(paths, &recipient, leading_space);
         self.deliver_paste(target, prepared, from)
     }
@@ -1291,7 +1293,7 @@ impl<B: Backend> Runtime<'_, B> {
     pub(in crate::runtime) fn paste_card_layout(&mut self) -> Option<restore::PasteCardLayout> {
         let tab = self.window.tabs.get(self.window.active_tab)?;
         let (seat, pending) = pending_paste_in(tab)?;
-        let shell = profile_banner_name(&tab.sessions.get(&seat)?.session.launch().profile);
+        let shell = profile_banner_name(&tab.sessions.get(&seat)?.session.launch_facts().profile);
         let (width, height) = self.window.renderer.presentation_geometry().swapchain_size;
         let (width, height) = (width as f32, height as f32);
         let scale = self.window.renderer.scale_factor() as f32;
@@ -1710,7 +1712,7 @@ pub(crate) fn stage_paste(
     let Some(TerminalPane { session: leaf, .. }) = tab.sessions.get(&target.seat) else {
         return StagedPaste::Send(text);
     };
-    let mark = line_continuation_mark(leaf.launch().paste_recipient.encoder.grammar);
+    let mark = line_continuation_mark(leaf.launch_facts().paste_recipient.encoder.grammar);
     match paste_road(&text, PasteFacts::of(leaf, clipboard_text, ask, host)) {
         PasteRoad::AsTyped => StagedPaste::Send(text),
         PasteRoad::InputLine => StagedPaste::InputLine(powershell_input_line(&text)),
@@ -1750,7 +1752,7 @@ pub(crate) fn pending_paste_in(tab: &TabState) -> Option<(SeatId, &PendingPaste)
 pub(crate) fn take_pending_paste(tab: &mut TabState) -> Option<PendingPaste> {
     tab.sessions
         .values_mut()
-        .find_map(|TerminalPane { session: leaf, .. }| leaf.take_pending_paste())
+        .find_map(|TerminalPane { session: leaf, .. }| leaf.take_staged_paste())
 }
 
 /// **What a spent answer writes**, or nothing for `Cancel`.

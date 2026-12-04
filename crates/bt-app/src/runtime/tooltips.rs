@@ -743,16 +743,16 @@ impl<B: Backend> Runtime<'_, B> {
         // exactly never.
         let tail = match tick.target {
             cmdrail::Target::Command(id) => leaf
-                .terminal()
+                .terminal_model()
                 .command_mark(id)
                 .is_some_and(bt_term::CommandMark::failed)
-                .then(|| leaf.terminal().command_output_last_line(id))
+                .then(|| leaf.terminal_model().command_output_last_line(id))
                 .flatten(),
             cmdrail::Target::Match(_) => None,
         };
         let (text, muted) = cmdrail::peek_text(
             &tick,
-            leaf.terminal().command_marks(),
+            leaf.terminal_model().command_marks(),
             line.as_deref(),
             tail.as_deref(),
         );

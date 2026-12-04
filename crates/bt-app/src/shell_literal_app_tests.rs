@@ -171,7 +171,7 @@ fn a_dropped_path_is_never_asked() {
     let (mut tab, target) = paste_tab(paste_leaf(shell_literal::ShellGrammar::Cmd, b""));
     let recipient = tab.sessions[&target.seat]
         .session
-        .launch()
+        .launch_facts()
         .paste_recipient
         .clone();
     let prepared = prepare_dropped_paste(vec![file.clone(), file], &recipient, false);
@@ -231,7 +231,7 @@ fn a_multi_line_paste_into_cmd_sends_nothing_until_answered() {
         "held exactly as the clipboard gave it"
     );
     // The card's line, from the profile the pane shows.
-    let shell = profile_banner_name(&tab.sessions[&seat].session.launch().profile);
+    let shell = profile_banner_name(&tab.sessions[&seat].session.launch_facts().profile);
     let title = i18n::paste_card_title(pending.lines, &shell);
     assert!(
         title.starts_with("3 ") && title.ends_with(&format!("→ {shell}")),
@@ -702,7 +702,7 @@ fn a_transformed_paste_never_takes_the_clipboard_road() {
     ));
     let recipient = tab.sessions[&target.seat]
         .session
-        .launch()
+        .launch_facts()
         .paste_recipient
         .clone();
     let prepared = prepare_clipboard_paste(

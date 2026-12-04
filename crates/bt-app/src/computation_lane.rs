@@ -2638,7 +2638,7 @@ mod tests {
         let handed: Vec<bool> = tabs[0]
             .leaves_mut()
             .map(|(_, pane)| {
-                let (columns, rows) = pane.terminal().terminal().dimensions();
+                let (columns, rows) = pane.terminal_model().terminal().dimensions();
                 pane.terminal_for_test()
                     .resize(columns, rows.saturating_add(1))
                     .unwrap();

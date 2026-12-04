@@ -34,7 +34,7 @@ fn card_restore_alternate_screen_excludes_primary_history() {
     assert_eq!(card_restore_first(&leaf), "A007");
     card_restore_settle(&mut leaf);
     assert_eq!(card_restore_first(&leaf), "A007");
-    let assembled = focus_thumb::transcript_tail(leaf.session.terminal(), 40, 200, 0).0;
+    let assembled = focus_thumb::transcript_tail(leaf.session.terminal_model(), 40, 200, 0).0;
     let nonblank = assembled
         .iter()
         .filter(|line| !line.is_empty())

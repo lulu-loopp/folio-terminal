@@ -446,7 +446,7 @@ fn a_resumed_agent_that_exits_before_a_hook_hands_back_its_shell_with_one_line()
         &bt_pty::SystemShellEnvironment,
     )
     .expect("a pane with no shell behind it is born");
-    let first = pane.session.terminal().terminal().visible_text()[0].clone();
+    let first = pane.session.terminal_model().terminal().visible_text()[0].clone();
     assert!(
         first.contains("[Folio]") && first.contains("Claude Code") && first.contains("0b9c7e1a"),
         "the shell's first line names the session that did not come back: {first:?}"
@@ -1371,7 +1371,7 @@ fn facade_of(tabs: &[TabState], seat: SeatId) -> &crate::ShellSession {
 /// takes the shell's output and marks, and the registry refuses the ended run's connection while
 /// the shell's own child stands, the same current one.
 ///
-/// MUTATION: plant P5 of T-05-13 (the façade's `settle_turn_command` keeps the typed agent's
+/// MUTATION: plant P5 of T-05-13 (the façade's `settle_agent_turn_command` keeps the typed agent's
 /// turns past its command's end), and the façade still reads the agent's turn after the exit:
 /// the fourth assertion goes red.
 #[test]
@@ -1422,7 +1422,7 @@ fn an_agents_exit_ends_its_runs_access_and_the_facade_keeps_the_shell() {
         .get_mut(&seat)
         .expect("the pane")
         .session
-        .settle_turn_command();
+        .settle_agent_turn_command();
     assert!(
         facade_of(&tabs, seat)
             .session_facts(false, true)
@@ -1430,10 +1430,15 @@ fn an_agents_exit_ends_its_runs_access_and_the_facade_keeps_the_shell() {
             .is_none(),
         "the agent's exit and its command's end leave the façade no agent turn"
     );
-    let marks = facade_of(&tabs, seat).terminal().command_marks_revision();
+    let marks = facade_of(&tabs, seat)
+        .terminal_model()
+        .command_marks_revision();
     shell_writes(&mut tabs, seat, &typed_as_command("dir", 2));
     assert!(
-        facade_of(&tabs, seat).terminal().command_marks_revision() > marks,
+        facade_of(&tabs, seat)
+            .terminal_model()
+            .command_marks_revision()
+            > marks,
         "the shell lives on: the façade still takes its output and its marks"
     );
     crate::test_support::with_attended(|registry| {
@@ -1680,7 +1685,7 @@ fn a_typed_agents_record_ends_with_the_command_it_was_typed_as() {
     assert!(
         tabs[0].sessions[&seat]
             .session
-            .terminal()
+            .terminal_model()
             .command_marks()
             .is_empty(),
         "the ED 3 retired the running command's mark"

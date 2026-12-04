@@ -75,7 +75,7 @@ fn every_pane_of_a_tab_hands_its_decoration_work_to_the_worker() {
     assert_eq!(seats.len(), 2, "the fixture is a split tab");
     let started = Instant::now();
     for (_, leaf) in tab.leaves_mut() {
-        leaf.set_math_layout_options(MathLayoutOptions {
+        leaf.model_set_math_layout_options(MathLayoutOptions {
             detect_image_paths: true,
             ..MathLayoutOptions::default()
         });
@@ -84,7 +84,7 @@ fn every_pane_of_a_tab_hands_its_decoration_work_to_the_worker() {
         // decoration for as long as it stays open (`decorations_allowed`).
         leaf.commit_resize_for_test(grid_of(200, 8), PhysicalSize::new(1600, 200), started, true);
         let settled = leaf
-            .terminal()
+            .terminal_model()
             .resize_finish_deadline()
             .expect("the committed resize arms its own quiescence");
         leaf.terminal_for_test()

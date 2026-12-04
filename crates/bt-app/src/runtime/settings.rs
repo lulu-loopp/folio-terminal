@@ -1553,9 +1553,9 @@ impl<B: Backend> Runtime<'_, B> {
         }
         for tab in &mut self.window.tabs {
             for (_, leaf) in tab.leaves_mut() {
-                let mut options = leaf.terminal().math_layout_options();
+                let mut options = leaf.terminal_model().math_layout_options();
                 options.block_max_height_px = block_max_height_px(height);
-                leaf.set_math_layout_options(options);
+                leaf.model_set_math_layout_options(options);
             }
         }
         self.publish_frame(FrameTrigger {
@@ -1586,9 +1586,9 @@ impl<B: Backend> Runtime<'_, B> {
         }
         for tab in &mut self.window.tabs {
             for (_, leaf) in tab.leaves_mut() {
-                let mut options = leaf.terminal().math_layout_options();
+                let mut options = leaf.terminal_model().math_layout_options();
                 options.restore_stripped_environment_newlines = enabled;
-                leaf.set_math_layout_options(options);
+                leaf.model_set_math_layout_options(options);
             }
         }
         self.publish_frame(FrameTrigger {

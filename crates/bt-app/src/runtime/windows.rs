@@ -3277,7 +3277,7 @@ pub(crate) fn dirty_gate_names(
             .sessions
             .get(seat)
             .map(|crate::TerminalPane { session: leaf, .. }| {
-                leaf.terminal().scrollback_line_count()
+                leaf.terminal_model().scrollback_line_count()
             })
             .filter(|lines| *lines > 0)
             .map(|lines| vec![lines_phrase(lines)])

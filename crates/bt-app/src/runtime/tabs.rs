@@ -208,11 +208,11 @@ pub(super) fn land_birth_death_fallback(
     registry: &mut crate::SessionRegistry,
     replay: &mut Vec<crate::attention_wire::Message>,
 ) -> Result<BirthDeathLanding> {
-    let Some(mut pending) = leaf.session.take_fallback() else {
+    let Some(mut pending) = leaf.session.take_birth_death_fallback() else {
         return Ok(BirthDeathLanding::Waiting);
     };
     let Some(answer) = pending.landing.shell.take() else {
-        leaf.session.fall_back(pending);
+        leaf.session.shell_falls_back(pending);
         return Ok(BirthDeathLanding::Waiting);
     };
     let token = match std::mem::take(&mut leaf.child) {
@@ -891,7 +891,7 @@ impl<B: Backend> Runtime<'_, B> {
                     kind,
                     self.sessions.get(&seat).map(
                         |crate::TerminalPane { session: leaf, .. }| {
-                            profiles::identity_mark(&leaf.launch().profile)
+                            profiles::identity_mark(&leaf.launch_facts().profile)
                         },
                     ),
                     bt_render::chrome_palette(),
@@ -945,7 +945,7 @@ impl<B: Backend> Runtime<'_, B> {
         }
         for tab in &mut self.window.tabs {
             for (_, leaf) in tab.leaves_mut() {
-                leaf.set_table_bands(enabled);
+                leaf.model_set_table_bands(enabled);
             }
         }
         self.publish_frame(FrameTrigger {
@@ -1897,7 +1897,7 @@ impl<B: Backend> Runtime<'_, B> {
     pub(in crate::runtime) fn live_stability_deadline(&self) -> Option<Instant> {
         self.window.tabs[self.window.active_tab]
             .leaves()
-            .filter_map(|(_, leaf)| bt_compose::deadlines(leaf.terminal()).live_stability)
+            .filter_map(|(_, leaf)| bt_compose::deadlines(leaf.terminal_model()).live_stability)
             .min()
     }
 
@@ -3777,12 +3777,12 @@ impl<B: Backend> Runtime<'_, B> {
                 // **A typed agent's turns end with its command** (0.4.10 plan row 75): the pane is
                 // the shell's again. Its record ended with the command's run when the drain told
                 // the registry the marks (C1; the note's §2.6).
-                leaf.settle_turn_command();
+                leaf.settle_agent_turn_command();
                 // **A resume whose folder was gone started nothing** (row 195, review F3): the
                 // pane's shell is owed in its place now, with the could-not-resume line — the
                 // effect its not-started child's commit left, taken once.
                 let not_started = committed
-                    .filter(|_| leaf.life().pty().is_none())
+                    .filter(|_| leaf.shell_life().pty().is_none())
                     .and_then(|incarnation| registry.take_effect(identity, incarnation));
                 match not_started {
                     Some(bt_workbench::session::ChildEnd::HandBack {
@@ -3799,10 +3799,10 @@ impl<B: Backend> Runtime<'_, B> {
                 }
                 // A shell still being born is a shell this tab is about to have: the tab has not
                 // ended while one of its panes is in birth.
-                if leaf.life().holds_its_tab() {
+                if leaf.shell_life().holds_its_tab() {
                     any_live = true;
                 }
-                let seen = leaf.life().exit_age();
+                let seen = leaf.shell_life().exit_age();
                 let probe = leaf.probe_exit()?;
                 if probe == crate::session_domain::ExitProbe::NoShell {
                     continue;
@@ -3841,7 +3841,7 @@ impl<B: Backend> Runtime<'_, B> {
                     }
                     crate::session_domain::ExitProbe::Exited { code } => {
                         let elapsed = seen.unwrap_or_else(|| {
-                            leaf.life()
+                            leaf.shell_life()
                                 .pty()
                                 .expect("the probe found a pseudoconsole")
                                 .age_at(now)
@@ -3854,9 +3854,9 @@ impl<B: Backend> Runtime<'_, B> {
                         if let Some(incarnation) = committed {
                             registry.child_exited(identity, incarnation, exit_cause(code));
                         }
-                        let program = leaf.launch().program.clone();
+                        let program = leaf.launch_facts().program.clone();
                         let had_output = leaf
-                            .life()
+                            .shell_life()
                             .pty()
                             .is_some_and(|pty| pty.output_bytes_received() != 0);
                         // **A shell the system ended is not an edit** (B-ENDSESSION ruling 2,
@@ -3866,8 +3866,12 @@ impl<B: Backend> Runtime<'_, B> {
                         // no pane closes, no tab goes into Recent, nothing is recorded, and the
                         // layout the question then writes is the one the reader left.
                         if ended_by_the_system(code) {
-                            if !leaf.life().pty().is_some_and(PtySession::output_is_drained) {
-                                leaf.exit_draining(elapsed);
+                            if !leaf
+                                .shell_life()
+                                .pty()
+                                .is_some_and(PtySession::output_is_drained)
+                            {
+                                leaf.shell_exit_draining(elapsed);
                                 any_live = true;
                                 continue;
                             }
@@ -3879,7 +3883,7 @@ impl<B: Backend> Runtime<'_, B> {
                                 tab_id.0,
                                 exit_diagnostics::ShellExitDisposition::SystemEndedPaneKept,
                             );
-                            leaf.release_dead_shell();
+                            leaf.retire_dead_shell();
                             keep_system_ended_face(leaf, had_output)?;
                             exits.push((index, exit));
                             any_live = true;
@@ -3924,20 +3928,24 @@ impl<B: Backend> Runtime<'_, B> {
                         if let Some(birth_death) = birth_death_disposition(
                             elapsed,
                             had_output,
-                            leaf.life()
+                            leaf.shell_life()
                                 .pty()
                                 .is_some_and(PtySession::has_birth_fallback),
                         ) {
                             // The reader closes the ring only after it has handed over the last
                             // byte. Wait for that fact and for this turn's drain before deciding
                             // that a birth death was silent or appending its face after output.
-                            if !leaf.life().pty().is_some_and(PtySession::output_is_drained) {
-                                leaf.exit_draining(elapsed);
+                            if !leaf
+                                .shell_life()
+                                .pty()
+                                .is_some_and(PtySession::output_is_drained)
+                            {
+                                leaf.shell_exit_draining(elapsed);
                                 any_live = true;
                                 continue;
                             }
                             let fallback = (birth_death == BirthDeathDisposition::FallBack)
-                                .then(|| leaf.take_birth_fallback())
+                                .then(|| leaf.take_pty_birth_fallback())
                                 .flatten();
                             let mut exit = exit_diagnostics::ShellExit::observed(
                                 seat.0,
@@ -3947,11 +3955,11 @@ impl<B: Backend> Runtime<'_, B> {
                                 tab_id.0,
                                 exit_diagnostics::ShellExitDisposition::BirthDeathPaneKept,
                             );
-                            leaf.release_dead_shell();
+                            leaf.retire_dead_shell();
                             // **The last resort is a new child of this session** (the note's §2.4):
                             // reserved first, so it is told its own capability and never the dead
                             // child's. A session that may not have one now keeps its face.
-                            let wake = leaf.wake().as_ref().map(|wake| wake.output());
+                            let wake = leaf.leaf_wake().as_ref().map(|wake| wake.output());
                             let reserved =
                                 fallback.filter(|_| wake.is_some()).and_then(|fallback| {
                                     reserve_fallback(
@@ -3994,7 +4002,7 @@ impl<B: Backend> Runtime<'_, B> {
                                         );
                                         let pending =
                                             crate::BirthDeathFallback::waiting(leaf, shell, exit);
-                                        leaf.fall_back(pending);
+                                        leaf.shell_falls_back(pending);
                                         *child = crate::PaneChild::Reserved(token);
                                     }
                                     Err(error) => {
@@ -4019,7 +4027,7 @@ impl<B: Backend> Runtime<'_, B> {
                         if index == active {
                             active_exited_panes.push(*seat);
                         }
-                        if leaf.exited(elapsed) {
+                        if leaf.shell_exited(elapsed) {
                             exits.push((
                                 index,
                                 exit_diagnostics::ShellExit::observed(
@@ -4734,7 +4742,7 @@ fn move_seat_content(
 /// the whole point is to reach the tables *after* they have been re-keyed.
 fn forget_work_in_flight_for_seat(tab: &mut TabState, seat: SeatId) {
     if let Some(TerminalPane { session: leaf, .. }) = tab.sessions.get_mut(&seat) {
-        leaf.forget_work_in_flight();
+        leaf.model_forget_work_in_flight();
     }
     if let Some(cache) = tab.file_trees.get_mut(&seat) {
         cache.forget_pending();
@@ -5128,13 +5136,13 @@ fn land_birth_death_fallback_shell(
         ..
     } = landing;
     let seed = LeafSeed {
-        profile: leaf.session.launch().profile.clone(),
+        profile: leaf.session.launch_facts().profile.clone(),
         ..LeafSeed::default()
     };
     finish_leaf_birth(leaf, Some(pty), &decision, &seed, None, false)?;
     // The stale spawn record goes before the apply can fail: a fallback that landed but could
     // not be resized is still a landed fallback, not one still pending.
-    leaf.session.take_spawn_fallback();
+    leaf.session.take_shell_spawn_fallback();
     leaf.session.apply_owed_resize(born_grid, owed_physical)?;
     Ok(())
 }
@@ -5841,19 +5849,19 @@ mod birth_death_tests {
             4,
             Some(23),
             Duration::from_millis(400),
-            leaf.session.launch().program.clone(),
+            leaf.session.launch_facts().program.clone(),
             8,
             exit_diagnostics::ShellExitDisposition::BirthDeathFellBack(bt_pty::LAST_RESORT_SHELL),
         );
         let pending = crate::BirthDeathFallback::waiting(&leaf.session, shell, exit);
-        leaf.session.fall_back(pending);
+        leaf.session.shell_falls_back(pending);
 
         let resized_grid = grid(52, 7);
         let resized_physical = winit::dpi::PhysicalSize::new(777, 333);
         resize_pending_shell(&mut leaf.session, resized_grid, resized_physical);
         assert_eq!(
             leaf.session
-                .life()
+                .shell_life()
                 .falling_back()
                 .and_then(|pending| pending.landing.owed_physical),
             Some(resized_physical),
@@ -5864,7 +5872,7 @@ mod birth_death_tests {
         wait_for_answer(
             &leaf
                 .session
-                .life()
+                .shell_life()
                 .falling_back()
                 .expect("the fallback is pending")
                 .landing
@@ -5891,11 +5899,12 @@ mod birth_death_tests {
         assert!(registry.by_attention(dead).is_none());
         assert!(replay.is_empty());
         assert!(
-            leaf.session.life().pty().is_some() && leaf.session.life().spawn_fallback.is_none()
+            leaf.session.shell_life().pty().is_some()
+                && leaf.session.shell_life().spawn_fallback.is_none()
         );
         let landed_size = leaf
             .session
-            .life()
+            .shell_life()
             .pty()
             .expect("the fallback is seated")
             .size()
@@ -5906,16 +5915,16 @@ mod birth_death_tests {
             "the fallback PTY receives the size released while it was pending"
         );
         assert_eq!(
-            leaf.session.launch().profile,
+            leaf.session.launch_facts().profile,
             profiles::fallback_profile_id()
         );
         assert_eq!(
-            leaf.session.launch().program.as_deref(),
+            leaf.session.launch_facts().program.as_deref(),
             Some(Path::new(bt_pty::LAST_RESORT_SHELL))
         );
         // And the spelling it reads is the one the shell that landed prints.
         assert_eq!(
-            leaf.session.launch().program_kind,
+            leaf.session.launch_facts().program_kind,
             profiles::ShellProgram::Native
         );
         let landed_spelling = profiles::printed_path_namespace(
@@ -5924,11 +5933,11 @@ mod birth_death_tests {
             &bt_pty::SystemShellEnvironment,
         );
         assert_eq!(
-            leaf.session.terminal().printed_path_namespace(),
+            leaf.session.terminal_model().printed_path_namespace(),
             landed_spelling
         );
         assert_eq!(
-            leaf.session.launch().paste_recipient.namespace,
+            leaf.session.launch_facts().paste_recipient.namespace,
             landed_spelling
         );
         let squeeze = |text: &str| -> String {
@@ -5936,7 +5945,12 @@ mod birth_death_tests {
                 .filter(|character| !character.is_whitespace())
                 .collect()
         };
-        let visible = leaf.session.terminal().terminal().visible_text().join("\n");
+        let visible = leaf
+            .session
+            .terminal_model()
+            .terminal()
+            .visible_text()
+            .join("\n");
         // The banner's text, without the dim attribute that wraps it on the wire.
         let shown = banner.replace("\u{1b}[2m", "").replace("\u{1b}[0m", "");
         assert!(squeeze(&visible).contains(&squeeze(&shown)), "{visible:?}");
@@ -5946,7 +5960,7 @@ mod birth_death_tests {
         let reap = test_support::squeezed_body("Runtime", "reap_exited_tabs");
         let decided = reap
             .find(
-                "birth_death_disposition(elapsed,had_output,leaf.life().pty().is_some_and(PtySession::has_birth_fallback),)",
+                "birth_death_disposition(elapsed,had_output,leaf.shell_life().pty().is_some_and(PtySession::has_birth_fallback),)",
             )
             .expect("the reaper asks the birth-death rule of every exited shell");
         let spared = reap
@@ -5954,7 +5968,7 @@ mod birth_death_tests {
             .expect("a birth death leaves the pane live and skips the retirement road");
         assert!(decided < spared, "{reap}");
         assert!(
-            reap.contains("ifleaf.life().holds_its_tab(){any_live=true;}"),
+            reap.contains("ifleaf.shell_life().holds_its_tab(){any_live=true;}"),
             "a pane whose fallback is being born, or which was kept, keeps its tab: {reap}"
         );
         assert!(!tab_has_ended(true, true) && tab_has_ended(true, false));
@@ -5979,7 +5993,7 @@ mod birth_death_tests {
         let born_grid = leaf.session.conpty_grid();
         let decision = crate::BirthDecision {
             started: crate::Started::AsAsked,
-            spawn_profile: leaf.session.launch().profile.clone(),
+            spawn_profile: leaf.session.launch_facts().profile.clone(),
             spawn_place: None,
             at_shell_home: false,
             named: false,
@@ -5988,7 +6002,7 @@ mod birth_death_tests {
             unless_gone: None,
         };
         let seed = crate::LeafSeed {
-            profile: leaf.session.launch().profile.clone(),
+            profile: leaf.session.launch_facts().profile.clone(),
             ..crate::LeafSeed::default()
         };
         let (wake, heard) = waking();
@@ -6016,7 +6030,12 @@ mod birth_death_tests {
         let resized_physical = winit::dpi::PhysicalSize::new(901, 407);
         resize_pending_shell(&mut leaf.session, resized_grid, resized_physical);
         open.release();
-        let landing = match leaf.session.life().birth().map(|birth| &birth.waiting) {
+        let landing = match leaf
+            .session
+            .shell_life()
+            .birth()
+            .map(|birth| &birth.waiting)
+        {
             Some(crate::BirthWait::Shell(landing)) => landing,
             _ => panic!("the fresh shell is pending"),
         };
@@ -6030,7 +6049,7 @@ mod birth_death_tests {
         );
         let landed_size = leaf
             .session
-            .life()
+            .shell_life()
             .pty()
             .expect("the fresh shell is seated")
             .size()
@@ -6066,7 +6085,12 @@ mod birth_death_tests {
             exit_diagnostics::ShellExitDisposition::BirthDeathPaneKept,
         );
         keep_birth_death_face(&mut leaf.session, &exit, true).expect("the face is appended");
-        let visible = leaf.session.terminal().terminal().visible_text().join("\n");
+        let visible = leaf
+            .session
+            .terminal_model()
+            .terminal()
+            .visible_text()
+            .join("\n");
         let compact: String = visible
             .chars()
             .filter(|character| !character.is_whitespace())
@@ -6077,9 +6101,9 @@ mod birth_death_tests {
             "{visible:?}"
         );
         assert!(
-            matches!(leaf.session.life().phase, crate::Phase::Kept)
-                && leaf.session.wake().is_none()
-                && leaf.session.life().pty().is_none()
+            matches!(leaf.session.shell_life().phase, crate::Phase::Kept)
+                && leaf.session.leaf_wake().is_none()
+                && leaf.session.shell_life().pty().is_none()
         );
         assert!(!tab_has_ended(true, true));
 
