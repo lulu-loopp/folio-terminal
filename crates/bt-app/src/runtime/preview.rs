@@ -2678,6 +2678,28 @@ impl<B: Backend> Runtime<'_, B> {
         self.open_preview_image_on(surface, path)
     }
 
+    /// **The person opened `path` onto `surface`** — the preview doors' one line
+    /// into the activity of the tab the surface belongs to (O3a's model,
+    /// T-05-RECENT-MODEL).
+    ///
+    /// The tab is the surface's own, by [`Self::preview_tab_index`]: a seat names
+    /// its tab and a floating window the tab it was torn out of, so a file opened
+    /// in a float is that tab's even while another is in front. A glance card is
+    /// a look, not an open, and is not recorded.
+    fn note_preview_open(&mut self, surface: PreviewSurface, path: &Path) {
+        let pane = match surface {
+            PreviewSurface::Seat(leaf) => Some(leaf.seat),
+            PreviewSurface::Float(_) => None,
+            PreviewSurface::Peek => return,
+        };
+        let index = self.preview_tab_index(surface);
+        self.window.tabs[index].activity.note_person_open(
+            path.to_path_buf(),
+            pane,
+            SystemTime::now(),
+        );
+    }
+
     /// The same, on a surface the caller has already chosen.
     ///
     /// **The split is what a drop needed** (P84): "a preview's centre shows it
@@ -2700,6 +2722,7 @@ impl<B: Backend> Runtime<'_, B> {
         // file's modified time and length since this ticket, so an unchanged
         // file costs one `metadata` on a worker thread and no decode at all.
         self.forget_the_picture_in(&path);
+        self.note_preview_open(surface, &path);
         // The one field of the meta line no decoder can answer, asked on the
         // same lane a document's head goes down.
         let tab = self.id;
@@ -2901,6 +2924,9 @@ impl<B: Backend> Runtime<'_, B> {
                 );
             }
         };
+        // A page that will load is a file the person opened, in the disk's own
+        // spelling; a refusal above opened nothing.
+        self.note_preview_open(surface, &canonical);
         match surface {
             PreviewSurface::Seat(leaf) => self.open_minted_page_on(leaf, mint),
             PreviewSurface::Float(id) => self.open_minted_page_on_float(id, mint),
@@ -3075,6 +3101,15 @@ impl<B: Backend> Runtime<'_, B> {
         // (§7.39) is only the second arm of the same sentence.
         if let Some(path) = source_opens_as_a_page(&source) {
             return self.open_preview_web_file_on(surface, path);
+        }
+        // **A file the person opened**, recorded at this door and not at the
+        // lane below it: [`Self::land_preview_source_on`] is also how a refusal
+        // card and a page's put-back land, and neither is an open. A source with
+        // no file behind it (a revision of one, from the git surfaces) is not a
+        // file this tab touched on the disk.
+        if let Some(path) = source.file_path() {
+            let path = path.to_path_buf();
+            self.note_preview_open(surface, &path);
         }
         self.land_preview_source_on(surface, source, name)
     }

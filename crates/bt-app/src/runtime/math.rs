@@ -1302,12 +1302,33 @@ impl<B: Backend> Runtime<'_, B> {
                 // the directory relative text is measured from is per pane. Unlike the two
                 // above it *is* gated on the tab still being on screen — a pane nobody can
                 // see has no frame to redraw, and the answer is kept either way.
+                //
+                // **And a name that has just become a file is a mention, in the asking tab's
+                // activity** (O3a's model, T-05-RECENT-MODEL): the verdict that makes a printed
+                // name clickable is the recognition the model is told about, once, when the pane's
+                // ledger turns from "not known to be there" to "a file" — a re-check of a name
+                // already linked, or a folder, mentions nothing. Filed in the tab the answer is
+                // routed to, never the tab in front.
                 DecorationWorkerCompletion::VerifiedPath { path, verdict } => target_index
                     .is_some_and(|index| {
-                        let drew = leaf_session_mut(&mut self.window.tabs, index, leaf.seat)
-                            .is_some_and(|session| {
-                                session.complete_path_verification(path, verdict)
-                            });
+                        let mention = (verdict.exists && !verdict.directory)
+                            .then(|| verdict.door_ready.clone().unwrap_or_else(|| path.clone()));
+                        let Some(session) =
+                            leaf_session_mut(&mut self.window.tabs, index, leaf.seat)
+                        else {
+                            return false;
+                        };
+                        let was_a_link = session.path_is_verified(&path);
+                        let drew = session.complete_path_verification(path, verdict);
+                        if let Some(file) = mention
+                            && !was_a_link
+                        {
+                            self.window.tabs[index].activity.note_mention(
+                                file,
+                                leaf.seat,
+                                SystemTime::now(),
+                            );
+                        }
                         target_active && drew
                     }),
             };

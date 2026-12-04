@@ -204,6 +204,7 @@ mod source_pin;
 mod startup;
 mod storage_pass;
 mod storage_watch;
+mod tab_activity;
 mod table_block;
 mod table_merge;
 mod taskbar_lane;
@@ -8829,6 +8830,14 @@ struct TabState {
     /// re-introduce the fork the ruling exists to forbid. It is content, so red
     /// line L1 keeps it out of the layout tree and out of `seats` entirely.
     preview_pool: preview::PreviewPool,
+    /// **Which files this tab's panes touched** (O3a's per-tab activity model,
+    /// T-05-RECENT-MODEL): the names its terminals printed that the disk said are
+    /// files, and the files the person opened onto its preview surfaces.
+    ///
+    /// On the tab for the pool's reason one field up: it is the tab's, so it
+    /// moves with the tab, ends with it, and no other tab's writer reaches it
+    /// without naming this tab. Not in `session.json`.
+    activity: tab_activity::TabActivity,
     /// The surface and block whose thumb is lit because the pointer is over it.
     preview_block_hover: Option<(PreviewSurface, usize)>,
     /// Which bar the pointer is on — the surface *and* the axis, because a
@@ -34989,6 +34998,10 @@ fn assemble_tab_state(
         seat_overflow,
         preview_panes,
         preview_pool,
+        // Every tab starts with an empty model: a tab born, revived from disk or
+        // torn out of another has touched nothing yet, and the model is not
+        // persisted (T-05-RECENT-MODEL).
+        activity: tab_activity::TabActivity::default(),
         preview_edit_focus: None,
         preview_views: PreviewViewStore::default(),
         preview_image_clicks: ImageClicks::default(),
