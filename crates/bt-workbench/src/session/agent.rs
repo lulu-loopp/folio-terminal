@@ -242,7 +242,9 @@ pub struct HeardLines<L> {
 /// run's own (not a foreign or a still-competing one) — judged after the hearing's fold, so a line
 /// of a run that ended in the same hearing is that run's, and a line after it the next run's.
 /// `Pane` for every other line: one at pane level, one whose scope has no run open, one naming a
-/// conversation that is not the run's, one stamped before the end of an earlier hearing's run.
+/// conversation that is not the run's, one stamped before the end of an earlier hearing's run,
+/// one stamped clearly before the run began (the earliest start of its own conversations) — so a
+/// request ahead of a start is the pane's whether the two were heard together or apart.
 #[derive(Debug, Eq, PartialEq)]
 pub struct HeardLine<L> {
     pub line: L,
@@ -347,8 +349,29 @@ pub(super) struct AgentState<L> {
 struct EndedRun {
     scope: RunScope,
     epoch: AgentEpoch,
+    opened: Option<RunOpening>,
     end: Option<SendStamp>,
     fold: Fold,
+}
+
+/// **When a run began**, for whose a line placed in its scope is (A4; the note's §7 item 49): a
+/// line sent clearly before the run began is no line of the run, in whatever hearing it arrives.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum RunOpening {
+    /// An OSC row opened it: it began before any line it holds can be shown to have been sent.
+    Row,
+    /// Its fold opened it: it began at the earliest start of a conversation of its own.
+    At(SendStamp),
+}
+
+impl RunOpening {
+    /// Whether a line sent at `sent` is clearly before the run began.
+    fn after(self, sent: SendStamp) -> bool {
+        match self {
+            Self::Row => false,
+            Self::At(start) => start.clearly_after(sent),
+        }
+    }
 }
 
 /// A line placed in a scope during a hearing, waiting for the fold to say whose it is.
@@ -405,6 +428,8 @@ struct RunSlot {
     /// The end of the last run in this scope (`Left`): a line sent before it, or ambiguous with
     /// it, opens nothing.
     ended_at: Option<SendStamp>,
+    /// When the open run began; `None` while no run is open.
+    opened: Option<RunOpening>,
     fold: Fold,
     /// The resume's record, taken by this run as its fixed facts.
     seeded: Option<AgentRecord>,
@@ -654,6 +679,7 @@ impl<L> AgentState<L> {
             && let Some(epoch) = mint_epoch(last_epoch)
         {
             slot.epoch = Some(epoch);
+            slot.opened = Some(RunOpening::Row);
             events.push(RunEvent::Opened(epoch));
         }
         LinePlace::Scope(scope)
@@ -765,10 +791,15 @@ impl<L> AgentState<L> {
                 .conversation
                 .as_deref()
                 .map(|id| (line.vendor.as_str(), id));
+            // Sent clearly before a run began: no line of that run (the note's §7 item 49), in
+            // whatever hearing the run's start and the line arrived — together, apart, or the
+            // line held and replayed.
+            let before = |opened: Option<RunOpening>| opened.is_some_and(|at| at.after(line.sent));
             let owner = ended
                 .iter()
                 .find(|run| {
                     run.scope == line.scope
+                        && !before(run.opened)
                         && run.end.is_none_or(|end| !line.sent.clearly_after(end))
                 })
                 .map(|run| run_owner(run.epoch, &run.fold, named))
@@ -779,6 +810,9 @@ impl<L> AgentState<L> {
                         .is_some_and(|end| !line.sent.clearly_after(end))
                     {
                         // Stamped before an earlier hearing's run ended: no run's.
+                        return None;
+                    }
+                    if before(slot.opened) {
                         return None;
                     }
                     Some(run_owner(slot.epoch?, &slot.fold, named))
@@ -804,6 +838,7 @@ impl<L> AgentState<L> {
             self.ended.push(EndedRun {
                 scope: slot.scope,
                 epoch,
+                opened: slot.opened,
                 end: None,
                 fold: slot.fold,
             });
@@ -894,11 +929,13 @@ impl<L> AgentState<L> {
                 events.push(RunEvent::Opened(epoch));
                 slot.epoch = Some(epoch);
             }
+            slot.note_the_opening();
             if let Some(epoch) = slot.epoch.take() {
                 events.push(RunEvent::Ended(epoch));
                 ended.push(EndedRun {
                     scope: slot.scope,
                     epoch,
+                    opened: slot.opened,
                     end: Some(end),
                     fold: slot.fold.clone(),
                 });
@@ -941,6 +978,7 @@ impl<L> AgentState<L> {
         {
             slot.seeded = seed.take();
         }
+        slot.note_the_opening();
         false
     }
 }
@@ -1035,6 +1073,7 @@ impl RunSlot {
             checkpoint: Fold::default(),
             checkpoint_at: None,
             ended_at: None,
+            opened: None,
             fold: Fold::default(),
             seeded: None,
         }
@@ -1053,6 +1092,29 @@ impl RunSlot {
             self.checkpoint.prune();
             self.checkpoint_at = Some(oldest.sent);
         }
+    }
+
+    /// **When the open run began**, as its fold now says: the earliest start of a conversation of
+    /// its own (not a foreign one). A line that arrives late may move it earlier, never later;
+    /// a run an OSC row opened began before any line.
+    fn note_the_opening(&mut self) {
+        if self.epoch.is_none() || self.opened == Some(RunOpening::Row) {
+            return;
+        }
+        let Some(start) = self
+            .fold
+            .spans
+            .iter()
+            .filter(|span| !span.foreign)
+            .map(|span| span.started)
+            .min()
+        else {
+            return;
+        };
+        self.opened = Some(match self.opened {
+            Some(RunOpening::At(earlier)) => RunOpening::At(earlier.min(start)),
+            _ => RunOpening::At(start),
+        });
     }
 
     fn refold(&mut self) {

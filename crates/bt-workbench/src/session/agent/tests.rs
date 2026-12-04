@@ -1187,6 +1187,96 @@ fn a_lines_owner_is_the_run_it_was_placed_in_or_the_pane() {
     );
 }
 
+/// RED (A4; the note's §7 item 49; review T-05-05C item 2) — **a request sent before a run began
+/// is the pane's, however it was heard**: ahead of the first start, and between one run's `Left`
+/// and the next run's start, whether the request and the start arrive in one hearing, in two, or
+/// held for their command's mark and replayed together. The run's own lines after its start stay
+/// the run's.
+///
+/// MUTATION: drop the run-start test from `own_lines` (`before`) and the batched and replayed
+/// requests become run 1's (the report's plant 6).
+#[test]
+fn a_request_before_a_run_began_is_the_panes_however_it_was_heard() {
+    // Before the first start: one hearing.
+    {
+        let mut registry = registry();
+        let pane = child(&mut registry, claude(), None);
+        let heard = hear(
+            &mut registry,
+            pane,
+            vec![asks(10), start("A", 20), asks(30)],
+        );
+        assert_eq!(
+            owners(&heard),
+            [WaitOwner::Pane, epoch(1), epoch(1)],
+            "batched: the request ahead of the start is the pane's, the one after it the run's"
+        );
+    }
+    // Before the first start: two hearings.
+    {
+        let mut registry = registry();
+        let pane = child(&mut registry, claude(), None);
+        let first = hear(&mut registry, pane, vec![asks(10)]);
+        let second = hear(&mut registry, pane, vec![start("A", 20), asks(30)]);
+        assert_eq!(
+            (owners(&first), owners(&second)),
+            (vec![WaitOwner::Pane], vec![epoch(1), epoch(1)]),
+            "split: the same owners"
+        );
+    }
+    // Before the first start: held for the command's mark, then replayed with the start.
+    {
+        let mut registry = registry();
+        let shell = child(&mut registry, ChildProgram::Shell, None);
+        let held = hear(&mut registry, shell, vec![in_command(2, asks(10))]);
+        let also_held = hear(&mut registry, shell, vec![in_command(2, start("A", 20))]);
+        assert!(
+            held.delivered.is_empty() && also_held.delivered.is_empty(),
+            "the fixture's own precondition: both wait for command 2's mark"
+        );
+        let replayed = observe(&mut registry, shell, &[command(2, false)]);
+        assert_eq!(
+            owners(&replayed),
+            [WaitOwner::Pane, epoch(1)],
+            "held and replayed: the same owners"
+        );
+    }
+    // Between runs: one hearing.
+    {
+        let mut registry = registry();
+        let pane = child(&mut registry, claude(), None);
+        let heard = hear(
+            &mut registry,
+            pane,
+            vec![
+                start("A", 10),
+                left("A", 20),
+                asks(30),
+                start("B", 40),
+                asks(50),
+            ],
+        );
+        assert_eq!(
+            owners(&heard),
+            [epoch(1), epoch(1), WaitOwner::Pane, epoch(2), epoch(2)],
+            "batched: a request between the Left and the next start is no run's"
+        );
+    }
+    // Between runs: three hearings.
+    {
+        let mut registry = registry();
+        let pane = child(&mut registry, claude(), None);
+        let _ = hear(&mut registry, pane, vec![start("A", 10), left("A", 20)]);
+        let between = hear(&mut registry, pane, vec![asks(30)]);
+        let next = hear(&mut registry, pane, vec![start("B", 40), asks(50)]);
+        assert_eq!(
+            (owners(&between), owners(&next)),
+            (vec![WaitOwner::Pane], vec![epoch(2), epoch(2)]),
+            "split: the same owners"
+        );
+    }
+}
+
 /// A line in a scope whose run has not opened is the pane's, and so is a line at pane level.
 #[test]
 fn a_line_no_run_holds_is_the_panes() {

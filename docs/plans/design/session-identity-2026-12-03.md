@@ -1006,6 +1006,13 @@ does not prove an old path is gone, so the A3b brief lists the deleted items.
     declares, so an end for `other` or for no reason is `EndedUnsaid` (it ends no
     run) and still names the conversation its line's owner is judged by. A
     foreign agent's end of any reason clears only the pane's waits.
+56. Decided by A4 (fix round, review T-05-05C item 2): a run began at the earliest
+    start of a conversation of its own (`RunOpening::At`), or before every line
+    when an OSC row opened it (`RunOpening::Row`). A line sent clearly before the
+    run began is not the run's, so item 49's pre-run `Pane` wait is the pane's
+    whether the request and the start arrive in one hearing, in two, or held and
+    replayed together; a request between one run's `Left` and the next start is
+    no run's.
 
 ## 8. Architecture impact
 
