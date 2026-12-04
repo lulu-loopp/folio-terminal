@@ -599,7 +599,7 @@ impl<L> AgentState<L> {
 
     /// **The child ended**: what its end asks of the pane. The system's end keeps everything,
     /// for the next start; the child's own end consumes the record and the resume.
-    pub(super) fn end(&mut self, cause: ExitCause) -> ChildEnd {
+    pub(super) fn ended_by(&mut self, cause: ExitCause) -> ChildEnd {
         self.held.clear();
         if cause == ExitCause::System {
             return ChildEnd::Unchanged;
@@ -712,7 +712,7 @@ impl<L> AgentState<L> {
         slot.log.insert(at, Entry { sent, seq, event });
         if slot.log.len() > LOG_BOUND {
             let oldest = slot.log.remove(0);
-            slot.checkpoint.step(&oldest);
+            slot.checkpoint.fold_entry(&oldest);
             slot.checkpoint.prune();
             slot.checkpoint_at = Some(oldest.sent);
         }
@@ -851,7 +851,7 @@ impl RunSlot {
     fn refold(&mut self) {
         let mut fold = self.checkpoint.clone();
         for entry in &self.log {
-            fold.step(entry);
+            fold.fold_entry(entry);
         }
         self.fold = fold;
     }
@@ -892,7 +892,7 @@ impl Fold {
             .is_none_or(|boundary| at.clearly_after(boundary))
     }
 
-    fn step(&mut self, entry: &Entry) {
+    fn fold_entry(&mut self, entry: &Entry) {
         if self.left.is_some() {
             return;
         }

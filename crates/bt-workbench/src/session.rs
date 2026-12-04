@@ -572,12 +572,12 @@ impl<L> Registry<L> {
                 ChildState::Current
             }
             ChildLanding::Exited { cause } => ChildState::Exited {
-                effect: Some(agent.end(cause)),
+                effect: Some(agent.ended_by(cause)),
             },
             ChildLanding::NotStarted => {
                 agent.not_started();
                 ChildState::Exited {
-                    effect: Some(agent.end(ExitCause::Own)),
+                    effect: Some(agent.ended_by(ExitCause::Own)),
                 }
             }
         };
@@ -647,7 +647,7 @@ impl<L> Registry<L> {
             ChildState::Current => {
                 unmap(&mut self.attention, &mut self.tools, &child.credentials);
                 child.state = ChildState::Exited {
-                    effect: Some(child.agent.end(cause)),
+                    effect: Some(child.agent.ended_by(cause)),
                 };
                 drop(child.agent.take_events());
                 forget_connections(&mut self.connections, session, incarnation);
