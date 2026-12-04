@@ -387,6 +387,12 @@ pub enum WebEvent {
         uri: String,
         user_initiated: bool,
     },
+    /// **What became of the agent's Blank browser this pane is on** (0.5.0 ticket 6;
+    /// the Codex review of the branch, item 9): a download's outcome under rule A,
+    /// or Folio's own connection lost — on which, as on a download no context
+    /// would cancel, the browser is being closed. Ticket 20's reply and action log
+    /// read it; nothing here acts on it.
+    BlankBrowser(crate::BlankBrowserEvent),
 }
 
 /// **An engine's HTTP status code, as the answer of a server or as none** — `0` (and anything
@@ -816,22 +822,25 @@ pub mod web_mouse_buttons {
 
 /// **What the window thread holds for one Blank environment** beside the map's
 /// entry (BMI §3, *One owner per environment*): its keeper, the creation waiting
-/// for the keeper's record, its own `BrowserProcessExited` subscription, the
-/// browser Folio keeps and the endpoint, once checked.
+/// for the keeper's record, the browser Folio keeps, the endpoint once checked,
+/// and the panes told what becomes of the browser.
 #[cfg(windows)]
 struct BlankOwner {
     /// The map entry this owner is for.
     entry: u64,
-    keeper: std::sync::mpsc::Sender<crate::KeeperCommand>,
+    /// Dropping it tells the keeper it is let go of (Codex review of the branch,
+    /// item 8).
+    keeper: crate::KeeperHandle,
     reports: std::sync::mpsc::Receiver<crate::KeeperReport>,
+    /// When Folio asked for this environment, in file time: a browser created
+    /// earlier is not this one's.
+    asked_at: u64,
     /// The record is on disk: a creation may be made.
     record_written: bool,
     /// The creation owed once the record is written.
     pending: Option<EnvironmentTicket>,
-    /// The environment the owner's exit handler is on, and its token — kept until the
-    /// browser has exited and the folder is gone.
-    exit_subscription: Option<(ICoreWebView2Environment, i64)>,
-    /// The environment lifetime `Identify` was sent for.
+    /// The environment lifetime the browser was kept for, in its first
+    /// controller's completion.
     identified_for: Option<u64>,
     /// The browser the keeper holds a handle to.
     identity: Option<crate::ProcessIdentity>,
@@ -839,13 +848,30 @@ struct BlankOwner {
     endpoint: Option<crate::DebuggingEndpoint>,
     /// The close has been sent to the keeper.
     closing: bool,
+    /// The panes on it, told what becomes of its browser (Codex review of the
+    /// branch, item 9) — weakly, so a closed pane is not kept alive by it.
+    listeners: Vec<std::rc::Weak<Shared>>,
 }
 
-/// **The window thread's environments**: the map, and the Blank owners beside it.
+/// **The owner's own `BrowserProcessExited` on one environment** (Codex review of
+/// the branch, item 7): put on every environment the map adopts, whatever its
+/// profile, beside every pane's, and heard after the last pane has gone.
+#[cfg(windows)]
+struct ExitWatch {
+    /// The map entry it reports for.
+    entry: u64,
+    /// The environment it was added to, held until it is taken off.
+    environment: ICoreWebView2Environment,
+    token: i64,
+}
+
+/// **The window thread's environments**: the map, the Blank owners beside it, and
+/// the owner's exit watch on each environment.
 #[cfg(windows)]
 struct Environments {
     map: EnvironmentMap<ICoreWebView2Environment>,
     blanks: std::collections::BTreeMap<BrowserProfile, BlankOwner>,
+    watches: std::collections::BTreeMap<BrowserProfile, ExitWatch>,
 }
 
 #[cfg(windows)]
@@ -863,6 +889,7 @@ thread_local! {
         RefCell::new(Environments {
             map: EnvironmentMap::new(crate::BLANK_ENVIRONMENT_CAP),
             blanks: std::collections::BTreeMap::new(),
+            watches: std::collections::BTreeMap::new(),
         })
     };
 }
@@ -877,13 +904,18 @@ thread_local! {
 /// stops; what its browser left is the next start's, through its record.
 #[cfg(windows)]
 pub fn forget_web_environment() {
-    let owners = ENVIRONMENTS.with(|cell| {
+    let (owners, watches) = ENVIRONMENTS.with(|cell| {
         let mut environments = cell.borrow_mut();
         environments.map.release_all();
-        std::mem::take(&mut environments.blanks)
+        (
+            std::mem::take(&mut environments.blanks),
+            std::mem::take(&mut environments.watches),
+        )
     });
-    for owner in owners.into_values() {
-        drop_owner(owner);
+    // Each owner's keeper hears that it is let go of as its handle drops.
+    drop(owners);
+    for watch in watches.into_values() {
+        unwatch(watch);
     }
 }
 
@@ -929,18 +961,36 @@ pub fn pump_web_environments() {
     }
 }
 
-/// Take an owner's exit handler off and let go of its keeper.
+/// Take an exit watch off the environment it was put on.
 #[cfg(windows)]
-fn drop_owner(owner: BlankOwner) {
-    if let Some((environment, token)) = owner.exit_subscription
-        && let Ok(environment5) = environment.cast::<ICoreWebView2Environment5>()
-    {
-        let _ = unsafe { environment5.remove_BrowserProcessExited(token) };
+fn unwatch(watch: ExitWatch) {
+    if let Ok(environment5) = watch.environment.cast::<ICoreWebView2Environment5>() {
+        let _ = unsafe { environment5.remove_BrowserProcessExited(watch.token) };
+    }
+}
+
+/// Take `profile`'s exit watch off, if it is entry `entry`'s.
+#[cfg(windows)]
+fn unwatch_entry(profile: &BrowserProfile, entry: u64) {
+    let watch = ENVIRONMENTS.with(|cell| {
+        let mut environments = cell.borrow_mut();
+        let mine = environments
+            .watches
+            .get(profile)
+            .is_some_and(|watch| watch.entry == entry);
+        if mine {
+            environments.watches.remove(profile)
+        } else {
+            None
+        }
+    });
+    if let Some(watch) = watch {
+        unwatch(watch);
     }
 }
 
 /// `profile`'s entry `entry` is done with: erased from the map, its place under the
-/// cap free, its owner let go of.
+/// cap free, its exit watch taken off and its owner let go of.
 #[cfg(windows)]
 fn erase_blank(profile: &BrowserProfile, entry: u64) {
     let owner = ENVIRONMENTS.with(|cell| {
@@ -956,33 +1006,67 @@ fn erase_blank(profile: &BrowserProfile, entry: u64) {
             None
         }
     });
-    if let Some(owner) = owner {
-        drop_owner(owner);
-    }
+    unwatch_entry(profile, entry);
+    drop(owner);
 }
 
 /// **Send the keeper of `profile`'s entry `entry` one command**; answers whether
 /// it was there to hear it.
 #[cfg(windows)]
-fn tell_keeper(profile: &BrowserProfile, entry: u64, command: crate::KeeperCommand) -> bool {
+fn tell_keeper(
+    profile: &BrowserProfile,
+    entry: u64,
+    command: crate::KeeperCommand<crate::KeptBrowser>,
+) -> bool {
     ENVIRONMENTS.with(|cell| {
         cell.borrow()
             .blanks
             .get(profile)
             .filter(|owner| owner.entry == entry)
-            .is_some_and(|owner| owner.keeper.send(command).is_ok())
+            .is_some_and(|owner| owner.keeper.tell(command))
     })
 }
 
+/// **Tell the panes on `profile`'s Blank browser what became of it** (Codex review
+/// of the branch, item 9): ticket 20's reply and action log read it as a
+/// [`WebEvent::BlankBrowser`].
+#[cfg(windows)]
+fn tell_panes(profile: &BrowserProfile, entry: u64, event: &crate::BlankBrowserEvent) {
+    let listeners: Vec<Rc<Shared>> = ENVIRONMENTS.with(|cell| {
+        cell.borrow()
+            .blanks
+            .get(profile)
+            .filter(|owner| owner.entry == entry)
+            .map(|owner| {
+                owner
+                    .listeners
+                    .iter()
+                    .filter_map(std::rc::Weak::upgrade)
+                    .collect()
+            })
+            .unwrap_or_default()
+    });
+    for shared in listeners {
+        shared.push(WebEvent::BlankBrowser(event.clone()));
+    }
+}
+
 /// **End the whole Blank browser of `profile`'s entry `entry`** — once: the
-/// endpoint is no longer told, and the keeper sends `Browser.close` and, past its
-/// bound, ends the process through the kept handle (BMI §3).
+/// endpoint is no longer told, and the keeper sends `Browser.close` and, at the
+/// deadline fixed here — the moment the close is asked for (Codex review of the
+/// branch, item 5) — ends the process through the kept handle (BMI §3). A Blank
+/// whose environment exists and on which no browser started or can still start
+/// (no controller made, none asked for) has nothing to wait for: it is exited
+/// now, since no `BrowserProcessExited` will ever come (item 6).
 #[cfg(windows)]
 fn close_blank(profile: &BrowserProfile, entry: u64) {
-    let due = ENVIRONMENTS.with(|cell| {
+    let deadline = std::time::Instant::now() + crate::BROWSER_CLOSE_BOUND;
+    let (due, nothing_to_wait_for) = ENVIRONMENTS.with(|cell| {
         let mut environments = cell.borrow_mut();
         environments.map.close(profile, entry);
-        match environments
+        let nothing_to_wait_for = environments.map.environment(profile).is_some()
+            && !environments.map.awaits_a_browser(profile, entry);
+        let due = match environments
             .blanks
             .get_mut(profile)
             .filter(|owner| owner.entry == entry)
@@ -993,18 +1077,117 @@ fn close_blank(profile: &BrowserProfile, entry: u64) {
                 true
             }
             _ => false,
-        }
+        };
+        (due, nothing_to_wait_for)
     });
     if due {
-        tell_keeper(profile, entry, crate::KeeperCommand::Close);
+        tell_keeper(profile, entry, crate::KeeperCommand::Close { deadline });
+        if nothing_to_wait_for {
+            browser_exited(profile, entry);
+        }
     }
 }
 
-/// **The Blank browser of `profile`'s entry `entry` has exited** —
-/// `BrowserProcessExited` on the owner's own subscription, the one event that
-/// authorises the folder's deletion (BMI §3).
+/// **What an invalidation leaves to do**: a Blank closes; Folio's own or a named
+/// profile's environment is forgotten, and the owner's watch on it taken off.
 #[cfg(windows)]
-fn blank_browser_exited(profile: &BrowserProfile, entry: u64) {
+fn follow_invalidation(profile: &BrowserProfile, entry: u64, invalidated: Invalidated) {
+    match invalidated {
+        Invalidated::Closing => close_blank(profile, entry),
+        Invalidated::Forgotten => unwatch_entry(profile, entry),
+        Invalidated::Already => {}
+    }
+}
+
+/// **A controller creation on `profile`'s entry `entry` (environment `lifetime`)
+/// answered**, with `made` when it delivered a controller — which started, or
+/// found, the browser (Codex review of the branch, item 6). On a Blank the browser
+/// is kept first, in this very completion (item 2). A closing entry on which no
+/// browser started and no creation is still asked for has nothing to wait for: it
+/// is exited now.
+#[cfg(windows)]
+fn controller_answered(
+    profile: &BrowserProfile,
+    entry: u64,
+    lifetime: u64,
+    made: Option<&ICoreWebView2CompositionController>,
+) {
+    if let Some(controller) = made
+        && profile.is_blank()
+    {
+        keep_the_browser(profile, entry, lifetime, controller);
+    }
+    let nothing_to_wait_for = ENVIRONMENTS.with(|cell| {
+        cell.borrow_mut()
+            .map
+            .controller_answered(profile, entry, made.is_some())
+    });
+    if nothing_to_wait_for {
+        browser_exited(profile, entry);
+    }
+}
+
+/// **Keep the Blank browser the engine has just named** — once per entry, in its
+/// first controller's completion: the earliest moment the engine's word exists,
+/// with nothing in between (Codex review of the branch, item 2). The number is
+/// opened at once and checked ([`crate::KeptBrowser::open`]: the runtime's browser,
+/// created after Folio asked), and the engine is asked again once the handle is
+/// held: the same number from it then is the same process, because a held handle
+/// keeps the number from being reused. The keeper is handed the handle — never the
+/// number — and keeps it even when the pane has already closed, so the close can
+/// still end it.
+#[cfg(windows)]
+fn keep_the_browser(
+    profile: &BrowserProfile,
+    entry: u64,
+    lifetime: u64,
+    controller: &ICoreWebView2CompositionController,
+) {
+    let asked_at = ENVIRONMENTS.with(|cell| {
+        let mut environments = cell.borrow_mut();
+        let owner = environments
+            .blanks
+            .get_mut(profile)
+            .filter(|owner| owner.entry == entry && owner.identified_for.is_none())?;
+        owner.identified_for = Some(lifetime);
+        Some(owner.asked_at)
+    });
+    let Some(asked_at) = asked_at else {
+        return;
+    };
+    let kept = controller
+        .cast::<ICoreWebView2Controller>()
+        .and_then(|controller| unsafe { controller.CoreWebView2() })
+        .map_err(|error| failure("ICoreWebView2Controller::CoreWebView2", &error))
+        .and_then(|webview| {
+            let pid = read::<u32>(|out| unsafe { webview.BrowserProcessId(out) });
+            let kept = crate::KeptBrowser::open(pid, asked_at)?;
+            let again = read::<u32>(|out| unsafe { webview.BrowserProcessId(out) });
+            if again == pid {
+                Ok(kept)
+            } else {
+                Err(format!(
+                    "the engine named process {pid}, then {again}, while it was being kept"
+                ))
+            }
+        });
+    match kept {
+        Ok(browser) => {
+            tell_keeper(profile, entry, crate::KeeperCommand::Identify { browser });
+        }
+        Err(why) => crate::stderr_road::say(format!(
+            "web: {profile}: its browser is not kept, so it has no endpoint and no kill: {why}"
+        )),
+    }
+}
+
+/// **The browser of `profile`'s entry `entry` has exited** — `BrowserProcessExited`
+/// on the owner's own watch, heard for every profile (Codex review of the branch,
+/// item 7), or a Blank closed with no browser able to start (item 6). For a Blank
+/// it is the one event that authorises the folder's deletion (BMI §3); for Folio's
+/// own or a named profile the environment stays, its browser no longer running.
+#[cfg(windows)]
+fn browser_exited(profile: &BrowserProfile, entry: u64) {
     ENVIRONMENTS.with(|cell| {
         let mut environments = cell.borrow_mut();
         environments.map.exited(profile, entry);
@@ -1017,7 +1200,7 @@ fn blank_browser_exited(profile: &BrowserProfile, entry: u64) {
             owner.endpoint = None;
         }
     });
-    if !tell_keeper(profile, entry, crate::KeeperCommand::Exited) {
+    if profile.is_blank() && !tell_keeper(profile, entry, crate::KeeperCommand::Exited) {
         erase_blank(profile, entry);
     }
 }
@@ -1083,11 +1266,9 @@ fn blank_reported(profile: &BrowserProfile, entry: u64, report: crate::KeeperRep
                 owner.identity = Some(identity);
             }
         }),
-        KeeperReport::IdentityRefused(why) => {
-            say(format!(
-                "its browser is not kept, so it has no endpoint: {why}"
-            ));
-        }
+        KeeperReport::IdentityUnrecorded(why) => say(format!(
+            "its browser is kept, but a Folio that dies now leaves it to the folder's lock: {why}"
+        )),
         KeeperReport::EndpointReady { browser, port } => {
             let published = ENVIRONMENTS.with(|cell| {
                 let mut environments = cell.borrow_mut();
@@ -1130,20 +1311,46 @@ fn blank_reported(profile: &BrowserProfile, entry: u64, report: crate::KeeperRep
             }
         }
         KeeperReport::EndpointRefused(why) => say(format!("no debugging endpoint: {why}")),
-        KeeperReport::DownloadRemoved { path, failed } => match failed {
-            None => say(format!(
-                "a download completed before its cancel and was deleted: {}",
-                path.display()
-            )),
-            Some(why) => say(format!(
-                "a download completed before its cancel and could not be deleted: {}: {why}",
-                path.display()
-            )),
-        },
+        KeeperReport::Download(outcome) => {
+            let not_cancelled = matches!(outcome, crate::BlankDownload::NotCancelled { .. });
+            match &outcome {
+                crate::BlankDownload::Cancelled { .. } => {}
+                crate::BlankDownload::NotCancelled { guid, why } => say(format!(
+                    "a download ({guid}) no browser context would cancel ({why}); the browser \
+                     is closed"
+                )),
+                crate::BlankDownload::Landed {
+                    guid,
+                    path,
+                    deleted,
+                } => say(format!(
+                    "a download ({guid}) completed before its cancel: {}, {}",
+                    path.as_ref().map_or_else(
+                        || "the browser named no file".to_owned(),
+                        |path| path.display().to_string()
+                    ),
+                    match deleted {
+                        Ok(()) => "deleted".to_owned(),
+                        Err(why) => format!("not deleted: {why}"),
+                    }
+                )),
+            }
+            tell_panes(profile, entry, &crate::BlankBrowserEvent::Download(outcome));
+            // **Fail closed** (Codex review of the branch, item 1): a download no
+            // context cancels is one the rule no longer stops.
+            if not_cancelled {
+                close_blank(profile, entry);
+            }
+        }
         KeeperReport::ConnectionLost(why) => {
             say(format!(
                 "Folio's own connection to its browser was lost ({why}); the browser is closed"
             ));
+            tell_panes(
+                profile,
+                entry,
+                &crate::BlankBrowserEvent::ConnectionLost(why),
+            );
             close_blank(profile, entry);
         }
         KeeperReport::BrowserEnded { terminated } => {
@@ -1367,10 +1574,19 @@ fn admitted_from_outside(request: &EnvironmentRequest) -> Result<(), String> {
     if !crate::webview2_overrides_cleared() {
         return Err(EnvironmentRefusal::OverridesNotCleared.to_string());
     }
-    if *request.profile() != BrowserProfile::Own
-        && let Some(refusal) = crate::read_webview2_policies().refusal_for(request)
-    {
-        return Err(EnvironmentRefusal::Policy(refusal).to_string());
+    if *request.profile() != BrowserProfile::Own {
+        let findings = crate::read_webview2_policies();
+        if let Some(refusal) = findings.refusal_for(request) {
+            return Err(EnvironmentRefusal::Policy(refusal).to_string());
+        }
+        // A runtime or channel policy refuses nothing by itself: the runtime it picks
+        // is checked once the environment exists (`runtime_floor_held`). It is said.
+        for (policy, root) in findings.reported() {
+            crate::stderr_road::say(format!(
+                "web: {}: a WebView2 policy is set ({policy:?}, {root:?})",
+                request.profile()
+            ));
+        }
     }
     Ok(())
 }
@@ -1473,6 +1689,7 @@ fn start_keeper(
     ticket: &EnvironmentTicket,
     wake: std::sync::Arc<dyn Fn() + Send + Sync>,
 ) -> Result<(), String> {
+    let asked_at = crate::file_time_now();
     let job = crate::KeeperJob {
         record: crate::BlankRecord {
             id: id.to_owned(),
@@ -1482,7 +1699,6 @@ fn start_keeper(
         },
         record_path: record_path.to_path_buf(),
         endpoint: request.endpoint(),
-        asked_at: crate::file_time_now(),
     };
     let (reports_to, reports) = std::sync::mpsc::channel();
     let keeper = crate::spawn_keeper(job, reports_to, wake)?;
@@ -1493,13 +1709,14 @@ fn start_keeper(
                 entry: ticket.entry,
                 keeper,
                 reports,
+                asked_at,
                 record_written: false,
                 pending: Some(ticket.clone()),
-                exit_subscription: None,
                 identified_for: None,
                 identity: None,
                 endpoint: None,
                 closing: false,
+                listeners: Vec::new(),
             },
         );
     });
@@ -1516,21 +1733,47 @@ fn environment_arrived(
     ticket: &EnvironmentTicket,
     result: Result<ICoreWebView2Environment, String>,
 ) {
-    let result = result.and_then(|environment| effective_folder_held(request, environment));
-    let arrival = ENVIRONMENTS.with(|cell| cell.borrow_mut().map.arrived(ticket, result));
     let profile = request.profile();
-    if profile.is_blank() {
+    // The owner's exit watch goes on **before** the environment is adopted, and an
+    // environment it cannot be put on is a failed creation (Codex review of the
+    // branch, items 6 and 7): its browser's exit would never be heard.
+    let watched = result
+        .and_then(|environment| effective_folder_held(request, environment))
+        .and_then(|environment| runtime_floor_held(request, environment))
+        .and_then(|environment| {
+            watch_exits(profile, ticket.entry, &environment).map(|token| (environment, token))
+        });
+    let (result, watch) = match watched {
+        Ok((environment, token)) => (
+            Ok(environment.clone()),
+            Some(ExitWatch {
+                entry: ticket.entry,
+                environment,
+                token,
+            }),
+        ),
+        Err(error) => (Err(error), None),
+    };
+    let arrival = ENVIRONMENTS.with(|cell| cell.borrow_mut().map.arrived(ticket, result));
+    if let Some(watch) = watch {
         if arrival.lifetime.is_some() {
-            if let Err(error) = watch_blank_browser(profile, ticket.entry) {
-                crate::stderr_road::say(format!("web: {profile}: {error}"));
+            let replaced =
+                ENVIRONMENTS.with(|cell| cell.borrow_mut().watches.insert(profile.clone(), watch));
+            if let Some(replaced) = replaced {
+                unwatch(replaced);
             }
-        } else if arrival.error.is_some()
-            && !tell_keeper(profile, ticket.entry, crate::KeeperCommand::Exited)
-        {
-            // A failed creation leaves no browser (S-1): the keeper deletes the folder and
-            // the record; with no keeper to hear it, the entry goes now.
-            erase_blank(profile, ticket.entry);
+        } else {
+            unwatch(watch);
         }
+    }
+    if profile.is_blank()
+        && arrival.lifetime.is_none()
+        && arrival.error.is_some()
+        && !tell_keeper(profile, ticket.entry, crate::KeeperCommand::Exited)
+    {
+        // A failed creation leaves no browser (S-1): the keeper deletes the folder and
+        // the record; with no keeper to hear it, the entry goes now.
+        erase_blank(profile, ticket.entry);
     }
     for answer in arrival.waiting {
         answer(arrival.error.clone());
@@ -1561,15 +1804,41 @@ fn effective_folder_held(
     }
 }
 
-/// **The owner's own `BrowserProcessExited`** on a Blank environment, beside every
-/// pane's: the event that lets the keeper delete the folder, heard even after the
-/// last pane has gone.
+/// **An agent's Blank browser runs on a runtime rule A was measured on** (Codex
+/// review of the branch, item 10): the environment's own version, which a policy
+/// may have pinned, at or above [`crate::BLANK_RUNTIME_FLOOR`]. Other profiles are
+/// not checked: they carry no endpoint and no rule.
 #[cfg(windows)]
-fn watch_blank_browser(profile: &BrowserProfile, entry: u64) -> Result<(), String> {
-    let environment = ENVIRONMENTS
-        .with(|cell| cell.borrow().map.environment(profile))
-        .map(|(environment, _)| environment)
-        .ok_or_else(|| String::from("no environment to watch"))?;
+fn runtime_floor_held(
+    request: &EnvironmentRequest,
+    environment: ICoreWebView2Environment,
+) -> Result<ICoreWebView2Environment, String> {
+    if !request.endpoint() {
+        return Ok(environment);
+    }
+    let version = read_string(|out| unsafe { environment.BrowserVersionString(out) });
+    if crate::runtime_meets_floor(&version, crate::BLANK_RUNTIME_FLOOR) {
+        Ok(environment)
+    } else {
+        Err(format!(
+            "the WebView2 runtime {version} is older than {}, the oldest an agent's Blank \
+             browser is opened on",
+            crate::BLANK_RUNTIME_FLOOR
+                .map(|part| part.to_string())
+                .join(".")
+        ))
+    }
+}
+
+/// **Put the owner's own `BrowserProcessExited` on `environment`**, for `profile`'s
+/// entry `entry`, beside every pane's: heard even after the last pane has gone
+/// (Codex review of the branch, item 7). Answers its token.
+#[cfg(windows)]
+fn watch_exits(
+    profile: &BrowserProfile,
+    entry: u64,
+    environment: &ICoreWebView2Environment,
+) -> Result<i64, String> {
     let environment5: ICoreWebView2Environment5 = environment
         .cast()
         .map_err(|error| failure("ICoreWebView2Environment5", &error))?;
@@ -1578,24 +1847,14 @@ fn watch_blank_browser(profile: &BrowserProfile, entry: u64) -> Result<(), Strin
     unsafe {
         environment5.add_BrowserProcessExited(
             &BrowserProcessExitedEventHandler::create(Box::new(move |_, _| {
-                blank_browser_exited(&watched, entry);
+                browser_exited(&watched, entry);
                 Ok(())
             })),
             &mut token,
         )
     }
     .map_err(|error| failure("add_BrowserProcessExited", &error))?;
-    ENVIRONMENTS.with(|cell| {
-        if let Some(owner) = cell
-            .borrow_mut()
-            .blanks
-            .get_mut(profile)
-            .filter(|owner| owner.entry == entry)
-        {
-            owner.exit_subscription = Some((environment, token));
-        }
-    });
-    Ok(())
+    Ok(token)
 }
 
 /// **The options the process-wide environment is created with: the runtime's
@@ -2438,11 +2697,22 @@ impl WebHost {
             return Ok(environment);
         }
         let profile = self.profile();
+        let listener = Rc::downgrade(&self.shared);
         let adopted = ENVIRONMENTS.with(|cell| {
             let mut environments = cell.borrow_mut();
             let (environment, lifetime) = environments.map.environment(&profile)?;
             let entry = environments.map.entry_id(&profile)?;
             environments.map.attach_pane(&profile, lifetime);
+            if let Some(owner) = environments
+                .blanks
+                .get_mut(&profile)
+                .filter(|owner| owner.entry == entry)
+            {
+                owner
+                    .listeners
+                    .retain(|listener| listener.strong_count() > 0);
+                owner.listeners.push(listener);
+            }
             Some((environment, entry, lifetime))
         });
         let (environment, entry, lifetime) =
@@ -2495,9 +2765,7 @@ impl WebHost {
             Some((profile, entry, lifetime)) => {
                 let invalidated =
                     ENVIRONMENTS.with(|cell| cell.borrow_mut().map.invalidate(&profile, lifetime));
-                if invalidated == Invalidated::Closing {
-                    close_blank(&profile, entry);
-                }
+                follow_invalidation(&profile, entry, invalidated);
             }
             None => {
                 let profile = self.profile();
@@ -2507,22 +2775,29 @@ impl WebHost {
     }
 
     /// **A newer runtime is to be adopted** (the caller's `RebuildForNewVersion`):
-    /// every environment made no later than this host's is invalidated, each once;
-    /// Blank ones close. One a sibling's rebuild already made is left alone.
+    /// the first report from an environment made since the last update taken up
+    /// invalidates **every** environment made before it, each once — whichever was
+    /// made first (Codex review of the branch, item 7); Blank ones close. One made
+    /// after it, on the new runtime, is left alone.
     pub fn invalidate_environment_for_update(&mut self) {
-        let Some((_, _, lifetime)) = self.environment_lifetime.clone() else {
+        let Some((profile, _, lifetime)) = self.environment_lifetime.clone() else {
             self.invalidate_environment();
             return;
         };
-        let invalidated =
-            ENVIRONMENTS.with(|cell| cell.borrow_mut().map.invalidate_from_before(lifetime));
-        for (profile, invalidated) in invalidated {
-            if invalidated == Invalidated::Closing {
-                let entry = ENVIRONMENTS.with(|cell| cell.borrow().map.entry_id(&profile));
-                if let Some(entry) = entry {
-                    close_blank(&profile, entry);
-                }
-            }
+        let invalidated = ENVIRONMENTS.with(|cell| {
+            let mut environments = cell.borrow_mut();
+            environments
+                .map
+                .invalidate_for_update(&profile, lifetime)
+                .into_iter()
+                .filter_map(|(profile, invalidated)| {
+                    let entry = environments.map.entry_id(&profile)?;
+                    Some((profile, entry, invalidated))
+                })
+                .collect::<Vec<_>>()
+        });
+        for (profile, entry, invalidated) in invalidated {
+            follow_invalidation(&profile, entry, invalidated);
         }
     }
 
@@ -2548,39 +2823,6 @@ impl WebHost {
         })
     }
 
-    /// **Tell the Blank profile's keeper which browser the engine started** — once
-    /// per entry, after the first controller exists: the keeper keeps a handle to it,
-    /// and with an endpoint, reads and checks the port (BMI §3).
-    fn identify_the_browser(&self) {
-        let Some((profile, entry, lifetime)) = self.environment_lifetime.clone() else {
-            return;
-        };
-        if !profile.is_blank() {
-            return;
-        }
-        let pid = self.browser_process_id();
-        if pid == 0 {
-            return;
-        }
-        let due = ENVIRONMENTS.with(|cell| {
-            let mut environments = cell.borrow_mut();
-            match environments
-                .blanks
-                .get_mut(&profile)
-                .filter(|owner| owner.entry == entry)
-            {
-                Some(owner) if owner.identified_for.is_none() && !owner.closing => {
-                    owner.identified_for = Some(lifetime);
-                    true
-                }
-                _ => false,
-            }
-        });
-        if due {
-            tell_keeper(&profile, entry, crate::KeeperCommand::Identify { pid });
-        }
-    }
-
     /// Ask for a composition controller on this window, reporting the answer as
     /// a [`WebEvent::Controller`] for this generation.
     ///
@@ -2596,6 +2838,14 @@ impl WebHost {
         let environment3: ICoreWebView2Environment3 = environment
             .cast()
             .map_err(|error| failure("ICoreWebView2Environment3", &error))?;
+        // **Each controller asked for is counted until it answers** (Codex review of
+        // the branch, item 6): until then a browser may still start on the entry.
+        let on = self
+            .environment_lifetime
+            .clone()
+            .ok_or_else(|| String::from("no environment lifetime was adopted"))?;
+        ENVIRONMENTS.with(|cell| cell.borrow_mut().map.controller_asked(&on.0, on.1));
+        let answered_on = on.clone();
         let shared = Rc::clone(&self.shared);
         // **The generation the slot is opened for** (R2-13). A slot already
         // standing here belongs to an attempt this one supersedes, and the
@@ -2606,6 +2856,8 @@ impl WebHost {
         let sink = self.controllers.open(generation, close_orphan);
         let handler = CreateCoreWebView2CompositionControllerCompletedHandler::create(Box::new(
             move |result, controller| {
+                let (profile, entry, lifetime) = &answered_on;
+                controller_answered(profile, *entry, *lifetime, controller.as_ref());
                 let error = match (result, controller) {
                     (Ok(()), Some(controller)) => {
                         // A composition controller is visible by default, independently of
@@ -2645,8 +2897,13 @@ impl WebHost {
             },
         ));
         let hwnd = window.as_hwnd();
-        unsafe { environment3.CreateCoreWebView2CompositionController(hwnd, &handler) }
-            .map_err(|error| failure("CreateCoreWebView2CompositionController", &error))
+        unsafe { environment3.CreateCoreWebView2CompositionController(hwnd, &handler) }.map_err(
+            |error| {
+                // Refused where it stands: no completion will come, so it answered now.
+                controller_answered(&on.0, on.1, on.2, None);
+                failure("CreateCoreWebView2CompositionController", &error)
+            },
+        )
     }
 
     /// Take the controller the last [`WebEvent::Controller`] reported, point it
@@ -2701,7 +2958,6 @@ impl WebHost {
             // anyway, so a build that would not take the switch does not have
             // this gate however well the subscription went.
             guards.script_dialogs &= !unapplied.contains(&WebSetting::DefaultScriptDialogs);
-            self.identify_the_browser();
             return Ok(WebInstallReport { guards, unapplied });
         };
         let owed = install_rollback(failed_at);
@@ -4677,11 +4933,14 @@ mod engine_settings_tests {
     /// and the style comes back as `COREWEBVIEW2_SCROLLBAR_STYLE_DEFAULT`.
     #[test]
     fn the_environment_asks_for_the_overlay_scrollbars_and_for_no_browser_arguments() {
-        let folder = std::path::PathBuf::from("profile");
-        let record = folder.join("b.record");
+        let folder = std::env::temp_dir().join("profile");
+        let blank = |endpoint| {
+            crate::EnvironmentRequest::blank(&folder, "b", endpoint)
+                .expect("a Blank named by its root and a plain id")
+        };
         for quiet in [
             crate::EnvironmentRequest::named("n".into(), folder.clone()),
-            crate::EnvironmentRequest::blank("b".into(), folder.clone(), record.clone(), false),
+            blank(false),
         ] {
             assert_eq!(
                 read_back(&environment_options(&quiet)),
@@ -4692,12 +4951,7 @@ mod engine_settings_tests {
                 quiet.profile()
             );
         }
-        let agents = read_back(&environment_options(&crate::EnvironmentRequest::blank(
-            "b".into(),
-            folder.clone(),
-            record,
-            true,
-        )));
+        let agents = read_back(&environment_options(&blank(true)));
         let built = read_back(&environment_options(&crate::EnvironmentRequest::own(
             folder,
         )));
@@ -5499,12 +5753,8 @@ mod webview2_runtime_probe {
         let folder = root.join(id);
         let record = crate::blank_record_path(root, id);
         let profile = BrowserProfile::Blank(id.to_owned());
-        let request = crate::EnvironmentRequest::blank(
-            id.to_owned(),
-            folder.clone(),
-            record.clone(),
-            endpoint,
-        );
+        let request = crate::EnvironmentRequest::blank(root, id, endpoint)
+            .expect("a Blank named by its root and a plain id");
         let window = HiddenWindow::open();
         let mut host = ClosingHost(WebHost::new(
             Box::new(|_| WebNavigationVerdict::Proceed),
@@ -5595,6 +5845,37 @@ mod webview2_runtime_probe {
             .expect("the endpoint answers on loopback");
             crate::version_answer_matches(&answer, &port_file)
                 .expect("it answers for the browser its port file names");
+            // Codex review of the branch, item 3, on the real engine: the folder a
+            // running browser holds is told by its lock, which the sweep reads
+            // before it deletes anything.
+            assert_eq!(
+                crate::blank_keeper::lock_held(&folder),
+                crate::SweepLiveness::Alive,
+                "the running browser holds its folder's lock"
+            );
+            // Item 1, on the real engine: a download in a browser context an
+            // agent made (Playwright's `newContext`) is cancelled in that context.
+            let agent = a_download_in_a_context_of_its_own(port_file);
+            wait_on_messages(|| {
+                seen.extend(host.drain());
+                seen.iter().any(|event| {
+                    matches!(
+                        event,
+                        WebEvent::BlankBrowser(crate::BlankBrowserEvent::Download(_))
+                    )
+                })
+            });
+            let outcome = seen.iter().find_map(|event| match event {
+                WebEvent::BlankBrowser(crate::BlankBrowserEvent::Download(outcome)) => {
+                    Some(outcome.clone())
+                }
+                _ => None,
+            });
+            assert!(
+                matches!(outcome, Some(crate::BlankDownload::Cancelled { .. })),
+                "the download in the agent's own context was cancelled: {outcome:?}"
+            );
+            drop(agent);
         }
         let recorded = crate::file_reads::read_to_string(crate::file_reads::Lane::Other, &record)
             .ok()
@@ -5609,10 +5890,145 @@ mod webview2_runtime_probe {
             !folder.exists() && !record.exists(),
             "the folder and then the record were deleted"
         );
+        assert_eq!(
+            crate::blank_keeper::lock_held(&folder),
+            crate::SweepLiveness::Dead,
+            "no lock is held once the browser has gone"
+        );
         drop(compositor);
         drop(window);
         turn_the_pump();
         (told, watched, recorded)
+    }
+
+    /// **A Blank whose folder is already there is refused**, the folder left as it
+    /// was and no record written (Codex review of the branch, item 4): a Blank's
+    /// folder is made fresh, so it is never one some other owner holds.
+    fn a_folder_already_there_is_refused(root: &Path, id: &str) {
+        use crate::admission::{admitted, doors};
+        let folder = root.join(id);
+        std::fs::create_dir_all(&folder).expect("someone else's folder");
+        std::fs::write(folder.join("theirs.txt"), b"theirs").expect("someone else's file");
+        let request = crate::EnvironmentRequest::blank(root, id, true)
+            .expect("a Blank named by its root and a plain id");
+        let mut host = ClosingHost(WebHost::new(
+            Box::new(|_| WebNavigationVerdict::Proceed),
+            Box::new(|_| WebRequestVerdict::Allow),
+            wake_this_thread(),
+        ));
+        let mut seen = Vec::new();
+        let asked = admitted::<doors::WebEnvironment, _>(|token| {
+            host.request_environment(token, &request, 1)
+        })
+        .expect("admitted on the window thread");
+        if asked.is_ok() {
+            wait_on_messages(|| {
+                seen.extend(host.drain());
+                seen.iter()
+                    .any(|event| matches!(event, WebEvent::Environment { .. }))
+            });
+            assert!(
+                seen.iter()
+                    .any(|event| matches!(event, WebEvent::Environment { error: Some(_), .. })),
+                "a folder already there is not reserved: {seen:?}"
+            );
+        }
+        drop(host);
+        wait_on_messages(|| {
+            ENVIRONMENTS.with(|cell| {
+                !cell
+                    .borrow()
+                    .blanks
+                    .contains_key(&BrowserProfile::Blank(id.to_owned()))
+            })
+        });
+        assert_eq!(
+            std::fs::read(folder.join("theirs.txt")).expect("their file is still there"),
+            b"theirs"
+        );
+        assert!(
+            !crate::blank_record_path(root, id).exists(),
+            "no record was written"
+        );
+        std::fs::remove_dir_all(&folder).expect("the probe's own stand-in");
+    }
+
+    /// **An agent's own CDP client starts a download in a browser context of its
+    /// own**, as Playwright's `newContext` makes one: `Target.createBrowserContext`,
+    /// a page in it, and a click on a `download` link there. Answers the client's
+    /// connection, which the caller holds until the download's outcome has come: a
+    /// context its client lets go of is disposed with its downloads.
+    fn a_download_in_a_context_of_its_own(port_file: crate::PortFile) -> crate::LoopbackSocket {
+        crate::spawn_at_priority(
+            "blank-probe-agent",
+            crate::ThreadPriority::BelowNormal,
+            move |worker| {
+                let socket =
+                    crate::LoopbackSocket::connect(worker, port_file.port, &port_file.browser_path)
+                        .expect("the agent's connection");
+                let ask = |id: u64, text: String| -> crate::JsonValue {
+                    socket.send(&text).expect("the agent's command was sent");
+                    loop {
+                        let message = socket
+                            .receive()
+                            .expect("the browser's answer")
+                            .expect("the browser kept the connection");
+                        let value = crate::JsonValue::parse(&message).expect("JSON");
+                        if value.field("id").and_then(crate::JsonValue::as_u64) == Some(id) {
+                            assert!(value.field("error").is_none(), "refused: {message}");
+                            return value.field("result").cloned().expect("a result");
+                        }
+                    }
+                };
+                let context = ask(
+                    1,
+                    r#"{"id":1,"method":"Target.createBrowserContext","params":{}}"#.to_owned(),
+                );
+                let context = context
+                    .field("browserContextId")
+                    .and_then(crate::JsonValue::as_str)
+                    .expect("the agent's context")
+                    .to_owned();
+                let target = ask(
+                    2,
+                    format!(
+                        r#"{{"id":2,"method":"Target.createTarget","params":{{"url":"about:blank","browserContextId":{}}}}}"#,
+                        crate::JsonValue::String(context)
+                    ),
+                );
+                let target = target
+                    .field("targetId")
+                    .and_then(crate::JsonValue::as_str)
+                    .expect("the agent's page")
+                    .to_owned();
+                let attached = ask(
+                    3,
+                    format!(
+                        r#"{{"id":3,"method":"Target.attachToTarget","params":{{"targetId":{},"flatten":true}}}}"#,
+                        crate::JsonValue::String(target)
+                    ),
+                );
+                let session = attached
+                    .field("sessionId")
+                    .and_then(crate::JsonValue::as_str)
+                    .expect("the agent's session on its page")
+                    .to_owned();
+                let click = "var a=document.createElement('a');a.href='data:text/plain,folio-probe';\
+                             a.download='folio-blank-probe.txt';document.body.appendChild(a);a.click();";
+                ask(
+                    4,
+                    format!(
+                        r#"{{"id":4,"sessionId":{},"method":"Runtime.evaluate","params":{{"expression":{},"userGesture":true}}}}"#,
+                        crate::JsonValue::String(session),
+                        crate::JsonValue::String(click.to_owned())
+                    ),
+                );
+                socket
+            },
+        )
+        .expect("a worker")
+        .join()
+        .expect("the worker did not panic")
     }
 
     /// RED (0.5.0 ticket 6) — **an agent's Blank browser: its endpoint is told only once
@@ -5661,6 +6077,10 @@ mod webview2_runtime_probe {
             answered.is_err(),
             "the endpoint is gone with its browser: {answered:?}"
         );
+
+        // Item 4, on the real engine: a folder already there is not reserved, and
+        // nothing of it is touched.
+        a_folder_already_there_is_refused(&root.0, "taken");
 
         let (told, browser, recorded) = open_and_close_a_blank_pane(&root.0, "quiet", false);
         assert_eq!(told, None);

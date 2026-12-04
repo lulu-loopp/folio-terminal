@@ -1,42 +1,31 @@
-//! **The keeper of one Blank browser: its record, its kept process handle, Folio's
-//! own CDP connection, its close and its cleanup** (0.5.0 ticket 6, contract C4;
-//! `docs/plans/design/browser-multi-instance-2026-11-30.md`, BMI, §3, §8).
+//! **The Windows arm of a Blank browser's keeper: the kept process handle, the
+//! loopback HTTP and WebSocket, the opener, the reader and the writer of Folio's
+//! own connection, the disk, and the next start's sweep** (0.5.0 ticket 6,
+//! contract C4; `docs/plans/design/browser-multi-instance-2026-11-30.md`, BMI, §3,
+//! §8).
 //!
-//! The Windows arm of what [`crate::browser_environment`] and
-//! [`crate::devtools_endpoint`] state. Everything here that waits — the file
-//! system, a socket, a process's exit — runs on one worker per Blank
-//! environment, started through the thread door, never on the window thread
-//! that pumps COM messages (BMI §8). The window thread's half (the environment's
-//! COM reference and its `BrowserProcessExited` subscription) is `webview.rs`'s;
-//! the two speak through [`KeeperCommand`] and [`KeeperReport`].
-//!
-//! The keeper's steps, each idempotent and recorded as run (BMI §3, *The close,
-//! step by step*):
-//!
-//! 1. the cleanup record is written **before** the environment is created;
-//! 2. once the first controller exists, the browser's process is opened by the id
-//!    the engine reports, checked (alive, the runtime's browser executable,
-//!    created after Folio asked) and **kept** — the kill goes only through this
-//!    handle, never through a later lookup of the number — and the record is
-//!    rewritten with its identity;
-//! 3. with an endpoint: the port is read from `<folder>\EBWebView\DevToolsActivePort`,
-//!    checked by `/json/version` over loopback, Folio's own CDP connection opened
-//!    with the download rule, and only then is the endpoint reported;
-//! 4. at the close: `Browser.close` over that connection, then, past
-//!    [`BROWSER_CLOSE_BOUND`], `TerminateProcess` through the kept handle — which
-//!    only starts the termination;
-//! 5. once the window thread has seen `BrowserProcessExited` — the only event that
-//!    authorises it — the folder is deleted, retried, and the record removed last.
+//! The keeper's rule is [`crate::Keeper`]'s, portable and tested with stand-ins;
+//! this module supplies its effects ([`crate::KeeperEffects`],
+//! [`crate::KeptProcess`]). Everything here that waits — the file system, a socket,
+//! a process's exit — runs on the keeper's worker or on a thread of its own (the
+//! opener, the reader, the writer), started through the thread door, never on the
+//! window thread that pumps COM messages (BMI §8). The one call the window thread
+//! makes here is [`KeptBrowser::open`], in the controller's completion, which opens
+//! and checks a process and waits on nothing. The window thread's half — the
+//! environment's COM reference and its `BrowserProcessExited` subscription — is
+//! `webview.rs`'s; the two speak through [`crate::KeeperCommand`] and
+//! [`crate::KeeperReport`], the window thread through a [`KeeperHandle`].
 
 use std::ffi::c_void;
 use std::os::windows::ffi::OsStringExt as _;
 use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _, OwnedHandle};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use windows::Win32::Foundation::{FILETIME, HANDLE, WAIT_OBJECT_0};
+use windows::Win32::Foundation::{ERROR_INVALID_PARAMETER, FILETIME, HANDLE, WAIT_OBJECT_0};
 use windows::Win32::Networking::WinHttp::{
     WINHTTP_ACCESS_TYPE_NO_PROXY, WINHTTP_DISABLE_REDIRECTS, WINHTTP_OPEN_REQUEST_FLAGS,
     WINHTTP_OPTION_DISABLE_FEATURE, WINHTTP_OPTION_UPGRADE_TO_WEB_SOCKET,
@@ -45,8 +34,8 @@ use windows::Win32::Networking::WinHttp::{
     WINHTTP_WEB_SOCKET_UTF8_FRAGMENT_BUFFER_TYPE, WINHTTP_WEB_SOCKET_UTF8_MESSAGE_BUFFER_TYPE,
     WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryDataAvailable,
     WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest,
-    WinHttpSetOption, WinHttpSetTimeouts, WinHttpWebSocketClose, WinHttpWebSocketCompleteUpgrade,
-    WinHttpWebSocketReceive, WinHttpWebSocketSend,
+    WinHttpSetOption, WinHttpSetTimeouts, WinHttpWebSocketCompleteUpgrade, WinHttpWebSocketReceive,
+    WinHttpWebSocketSend, WinHttpWebSocketShutdown,
 };
 use windows::Win32::System::Threading::{
     GetCurrentProcess, GetProcessTimes, OpenProcess, PROCESS_NAME_WIN32,
@@ -57,14 +46,11 @@ use windows::core::{PCWSTR, PWSTR};
 
 use crate::admission::WorkerCtx;
 use crate::{
-    BlankRecord, BlankSweepMachine, BrowserEnd, CdpAction, CdpSession, PolicyFinding,
-    PolicyFindings, PolicyRoot, PortFile, ProcessIdentity, SweepReport, WEBVIEW2_POLICIES,
-    devtools_port_file, is_the_browser, policy_value_names, version_answer_matches,
+    BlankRecord, BlankSweepMachine, BrowserEnd, Keeper, KeeperCommand, KeeperEffects, KeeperJob,
+    KeeperNext, KeeperReport, KeptProcess, PolicyFinding, PolicyFindings, PolicyRoot, PortFile,
+    ProcessIdentity, SweepLiveness, SweepReport, WEBVIEW2_POLICIES, devtools_port_file,
+    is_the_browser, policy_value_names, version_answer_matches,
 };
-
-/// **How long the browser has to exit on its own after `Browser.close`** before it
-/// is ended through the kept handle (S-1: a clean exit took 170–220 ms).
-pub const BROWSER_CLOSE_BOUND: Duration = Duration::from_millis(1500);
 
 /// How long a loopback request, the WebSocket's upgrade or one send may take.
 pub const LOOPBACK_BOUND: Duration = Duration::from_secs(2);
@@ -78,8 +64,8 @@ const PORT_FILE_LOOK: Duration = Duration::from_millis(50);
 /// How long the sweep waits for a recorded browser it ended to exit.
 const SWEEP_EXIT_BOUND: Duration = Duration::from_secs(5);
 
-/// The pause between two tries of a folder's deletion.
-const DELETION_PAUSE: Duration = Duration::from_millis(200);
+/// The pause between two tries of a folder's deletion by the sweep.
+const DELETION_PAUSE: Duration = crate::DELETION_PAUSE;
 
 /// The most one protocol message may be before the connection is called lost.
 const MESSAGE_CEILING: usize = 1 << 20;
@@ -159,16 +145,35 @@ pub struct KeptBrowser {
     identity: ProcessIdentity,
 }
 
+/// Open the process `pid` with `rights`; on success the handle is owned once.
+fn open_process(
+    pid: u32,
+    rights: windows::Win32::System::Threading::PROCESS_ACCESS_RIGHTS,
+) -> windows::core::Result<OwnedHandle> {
+    // SAFETY: a plain open by id; on success the handle is moved into an
+    // `OwnedHandle`, which closes it once.
+    let handle = unsafe { OpenProcess(rights, false, pid) }?;
+    // SAFETY: `handle` was just returned open and nothing else owns it.
+    Ok(unsafe { OwnedHandle::from_raw_handle(handle.0) })
+}
+
 impl KeptBrowser {
-    /// **Open the browser the engine named by `pid`**, and keep it only if it is
-    /// alive, its image is the runtime's browser and it was created no earlier
-    /// than `asked_at` (the moment Folio asked for its environment). A process that
-    /// fails any of these is not kept, so it is never ended.
+    /// **Open the browser the engine has just named by `pid`**, and keep it only if
+    /// its image is the runtime's browser and it was created no earlier than
+    /// `asked_at` (the moment Folio asked for its environment). A process that
+    /// fails either is not kept, so it is never ended.
+    ///
+    /// Called by the window thread **in the controller's own completion** (Codex
+    /// review of the branch, item 2): the engine has just answered with a
+    /// controller of that browser, and the number is opened before the thread does
+    /// anything else, so the handle — from then on the only way Folio names the
+    /// browser — is taken at the earliest moment the engine's word exists. It opens
+    /// and reads; it waits on nothing.
     ///
     /// # Errors
     ///
     /// Why the process is not the browser, or could not be opened.
-    pub fn open(worker: &WorkerCtx, pid: u32, asked_at: u64) -> Result<Self, String> {
+    pub fn open(pid: u32, asked_at: u64) -> Result<Self, String> {
         let kept = Self::opened(pid)?;
         let image = image(kept.raw())?;
         if !is_the_browser(&image, kept.identity.created, asked_at) {
@@ -177,27 +182,17 @@ impl KeptBrowser {
                 image.display()
             ));
         }
-        if kept.exited_within(worker, Duration::ZERO) {
-            return Err(format!("process {pid} has already exited"));
-        }
         Ok(kept)
     }
 
-    /// **Open the process `pid` without asking what it is** — for watching it, and for
-    /// [`Self::open`] and the sweep to check before either keeps it.
+    /// **Open the process `pid` without asking what it is**, with the rights a kept
+    /// browser needs (read its times and image, wait on it, end it).
     pub(crate) fn opened(pid: u32) -> Result<Self, String> {
-        // SAFETY: rights to read its times and image, wait on it and end it; on
-        // success the handle is moved into an `OwnedHandle`, which closes it once.
-        let handle = unsafe {
-            OpenProcess(
-                PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE | PROCESS_TERMINATE,
-                false,
-                pid,
-            )
-        }
+        let handle = open_process(
+            pid,
+            PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE | PROCESS_TERMINATE,
+        )
         .map_err(|error| format!("OpenProcess({pid}): {error}"))?;
-        // SAFETY: `handle` was just returned open and nothing else owns it.
-        let handle = unsafe { OwnedHandle::from_raw_handle(handle.0) };
         let created = creation_time(HANDLE(handle.as_raw_handle()))?;
         Ok(Self {
             handle,
@@ -223,18 +218,6 @@ impl KeptBrowser {
         // bounded by `milliseconds`.
         let waited = unsafe { WaitForSingleObject(self.raw(), milliseconds) };
         waited == WAIT_OBJECT_0
-    }
-
-    /// **End it, through the kept handle.** This only starts the termination
-    /// (Microsoft's `TerminateProcess` page): its return is not the browser's exit.
-    ///
-    /// # Errors
-    ///
-    /// The system's refusal.
-    pub fn terminate(&self) -> Result<(), String> {
-        // SAFETY: the kept handle is live and has terminate rights.
-        unsafe { TerminateProcess(self.raw(), 1) }
-            .map_err(|error| format!("TerminateProcess: {error}"))
     }
 }
 
@@ -519,11 +502,15 @@ impl LoopbackSocket {
         }
     }
 
-    /// Say goodbye; the far side's answer ends the reader's receive.
-    pub fn close(&self) {
+    /// **Send the WebSocket's close, and nothing after it**; the far side's answer
+    /// ends the reader's receive. Called by the writer, the one thread that sends,
+    /// so it is never beside another send; WinHTTP lets it run beside a receive,
+    /// which `WinHttpWebSocketClose` may not (Codex review of the branch, item 8).
+    /// The handles are closed only when the last holder lets go of the socket.
+    pub fn shutdown(&self) {
         // SAFETY: a live WebSocket handle; no reason bytes.
         let _ = unsafe {
-            WinHttpWebSocketClose(
+            WinHttpWebSocketShutdown(
                 self.socket.0.cast_const(),
                 u16::try_from(WINHTTP_WEB_SOCKET_SUCCESS_CLOSE_STATUS.0).unwrap_or(1000),
                 None,
@@ -533,79 +520,47 @@ impl LoopbackSocket {
     }
 }
 
-// ── The keeper ──────────────────────────────────────────────────────────────
+// ── The keeper's Windows effects ────────────────────────────────────────────
 
-/// **What the window thread tells a keeper.**
-#[derive(Debug)]
-pub enum KeeperCommand {
-    /// The first controller exists and the engine reports this browser process.
-    Identify {
-        /// `ICoreWebView2::BrowserProcessId`.
-        pid: u32,
-    },
-    /// The environment's close has started: end the whole browser.
-    Close,
-    /// `BrowserProcessExited` arrived: the folder may go.
-    Exited,
-    /// Folio's own connection said this (from its reader).
-    Message(String),
-    /// Folio's own connection ended (from its reader).
-    ConnectionLost(String),
+impl KeptProcess for KeptBrowser {
+    fn identity(&self) -> ProcessIdentity {
+        self.identity
+    }
+
+    fn exited_by(&self, worker: &WorkerCtx, deadline: Instant) -> bool {
+        self.exited_within(worker, deadline.saturating_duration_since(Instant::now()))
+    }
+
+    fn terminate(&self) -> Result<(), String> {
+        // SAFETY: the kept handle is live and has terminate rights.
+        unsafe { TerminateProcess(self.raw(), 1) }
+            .map_err(|error| format!("TerminateProcess: {error}"))
+    }
 }
 
-/// **What a keeper tells the window thread**, each once.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum KeeperReport {
-    /// The record is written: the environment may be created.
-    RecordWritten,
-    /// The record could not be written: the environment is not created.
-    RecordRefused(String),
-    /// The browser is kept, under this identity.
-    Identified(ProcessIdentity),
-    /// The browser could not be kept: there will be no endpoint and no kill.
-    IdentityRefused(String),
-    /// The endpoint answered and Folio's own connection holds the download rule.
-    EndpointReady {
-        /// The identity it was checked for.
-        browser: ProcessIdentity,
-        /// The port.
-        port: u16,
-    },
-    /// No endpoint: why.
-    EndpointRefused(String),
-    /// A download completed before its cancel, and its file was removed (or not).
-    DownloadRemoved {
-        /// The file.
-        path: PathBuf,
-        /// `None` when it is gone.
-        failed: Option<String>,
-    },
-    /// Folio's own connection ended while the browser ran: the rule no longer
-    /// holds, so the browser is ended (BMI revision (m)).
-    ConnectionLost(String),
-    /// The browser exited after `Browser.close`, or was ended through its handle.
-    BrowserEnded {
-        /// Whether the kept handle's termination was needed.
-        terminated: bool,
-    },
-    /// The browser could not be ended: no kept handle, or the termination failed.
-    BrowserLeftRunning(String),
-    /// The folder and the record are gone.
-    Cleaned,
-    /// Something is left to the next start, and why.
-    CleanupLeft(String),
+/// **The window thread's side of one keeper**: the commands it sends, and — when
+/// it lets go of the keeper without the browser's exit (an orderly stop, a probe's
+/// teardown) — the explicit [`KeeperCommand::Abandon`] that ends it (Codex review of
+/// the branch, item 8): the keeper's own helpers hold senders into its inbox, so
+/// the inbox closing is never what ends it.
+pub struct KeeperHandle {
+    commands: Sender<KeeperCommand<KeptBrowser>>,
 }
 
-/// **What one keeper is for.**
-pub struct KeeperJob {
-    /// The record to write first.
-    pub record: BlankRecord,
-    /// Where it is written.
-    pub record_path: PathBuf,
-    /// Whether this browser has a debugging endpoint.
-    pub endpoint: bool,
-    /// The moment Folio asked for the environment, in file time.
-    pub asked_at: u64,
+impl KeeperHandle {
+    /// Tell the keeper `command`; answers whether it was there to hear it.
+    pub fn tell(&self, command: KeeperCommand<KeptBrowser>) -> bool {
+        self.commands.send(command).is_ok()
+    }
+}
+
+impl Drop for KeeperHandle {
+    fn drop(&mut self) {
+        // A keeper that already ended (its folder cleaned) is not there to hear it.
+        // Written by its type: the unbounded channel's send, which never waits — not
+        // `SyncSender::send`, which may.
+        let _ = Sender::send(&self.commands, KeeperCommand::Abandon);
+    }
 }
 
 /// **Start a keeper** on a worker of its own. Its reports arrive on `reports`,
@@ -618,277 +573,276 @@ pub fn spawn_keeper(
     job: KeeperJob,
     reports: Sender<KeeperReport>,
     wake: Arc<dyn Fn() + Send + Sync>,
-) -> Result<Sender<KeeperCommand>, String> {
+) -> Result<KeeperHandle, String> {
     let (commands, inbox) = std::sync::mpsc::channel();
-    let own = commands.clone();
+    let into = commands.clone();
     crate::spawn_at_priority(
         "folio-blank-keeper",
         crate::ThreadPriority::BelowNormal,
         move |worker| {
-            Keeper {
-                job,
-                own,
-                reports,
-                wake,
-                browser: None,
-                socket: None,
-                session: CdpSession::new(),
-                identity_asked: false,
-                closing: false,
-            }
-            .run(worker, &inbox);
+            let effects = WindowsKeeper {
+                into,
+                opening: None,
+                writer: None,
+            };
+            let _ = Keeper::new(job, effects, reports, wake).run(worker, &inbox);
         },
     )
     .map_err(|error| format!("the Blank browser's keeper could not start: {error}"))?;
-    Ok(commands)
+    Ok(KeeperHandle { commands })
 }
 
-struct Keeper {
-    job: KeeperJob,
-    /// A sender into its own inbox, for its reader.
-    own: Sender<KeeperCommand>,
-    reports: Sender<KeeperReport>,
-    wake: Arc<dyn Fn() + Send + Sync>,
-    browser: Option<KeptBrowser>,
-    socket: Option<Arc<LoopbackSocket>>,
-    session: CdpSession,
-    /// `Identify` arrived: a browser was started, kept or not.
-    identity_asked: bool,
-    closing: bool,
+/// An endpoint being opened: the opener's stop, and where it leaves the connection
+/// it made.
+struct Opening {
+    stop: Arc<AtomicBool>,
+    made: Arc<Mutex<Option<LoopbackSocket>>>,
 }
 
-impl Keeper {
-    fn report(&self, report: KeeperReport) {
-        let _ = self.reports.send(report);
-        (self.wake)();
+/// What the writer is told.
+enum WriterOrder {
+    /// Send one message.
+    Send(String),
+    /// Send the WebSocket's close and stop: nothing is sent after it.
+    Shutdown,
+}
+
+/// **The keeper's effects on Windows**: the disk, the opener, the reader and the
+/// writer of Folio's own connection, and the clock.
+struct WindowsKeeper {
+    /// A sender into the keeper's own inbox, for the threads it starts.
+    into: Sender<KeeperCommand<KeptBrowser>>,
+    opening: Option<Opening>,
+    writer: Option<Sender<WriterOrder>>,
+}
+
+impl KeeperEffects for WindowsKeeper {
+    type Browser = KeptBrowser;
+
+    fn now(&self) -> Instant {
+        Instant::now()
     }
 
-    /// **The keeper's door**: the record first, then every command until the
-    /// browser's folder is gone or the window thread lets go of it.
-    fn run(mut self, worker: &WorkerCtx, inbox: &Receiver<KeeperCommand>) {
-        match write_record(worker, &self.job.record_path, &self.job.record) {
-            Ok(()) => self.report(KeeperReport::RecordWritten),
-            Err(why) => {
-                self.report(KeeperReport::RecordRefused(why));
-                return;
+    fn next(
+        &mut self,
+        _worker: &WorkerCtx,
+        inbox: &Receiver<KeeperCommand<KeptBrowser>>,
+        deadline: Option<Instant>,
+    ) -> KeeperNext<KeptBrowser> {
+        use std::sync::mpsc::RecvTimeoutError;
+        match deadline {
+            None => inbox
+                .recv()
+                .map_or(KeeperNext::NobodyLeft, KeeperNext::Command),
+            Some(deadline) => {
+                match inbox.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                    Ok(command) => KeeperNext::Command(command),
+                    Err(RecvTimeoutError::Timeout) => KeeperNext::TimedOut,
+                    Err(RecvTimeoutError::Disconnected) => KeeperNext::NobodyLeft,
+                }
             }
         }
-        loop {
-            // The window thread let go without an exit (an orderly stop): what is left is
-            // the next start's, through the record.
-            let Ok(command) = inbox.recv() else {
-                return;
-            };
-            match command {
-                KeeperCommand::Identify { pid } => self.identify(worker, pid, inbox),
-                // Past the opening, an answer to it is late and changes nothing.
-                KeeperCommand::Message(text) => {
-                    let _ = self.told(worker, &text);
-                }
-                KeeperCommand::ConnectionLost(why) => self.lost(why),
-                KeeperCommand::Close => self.close(worker),
-                KeeperCommand::Exited => {
-                    self.clean(worker);
+    }
+
+    fn reserve(
+        &mut self,
+        worker: &WorkerCtx,
+        path: &Path,
+        record: &BlankRecord,
+    ) -> Result<(), String> {
+        write_record(worker, path, record)?;
+        // **Created where nothing was** (Codex review of the branch, item 4): a folder
+        // that already exists — left behind, another's, or another spelling of one in
+        // use — is not this pane's, and is never deleted for it.
+        match std::fs::create_dir(&record.folder) {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                let _ = remove_record(path);
+                Err(format!(
+                    "{} could not be made a fresh folder ({error}), so it is not this pane's",
+                    record.folder.display()
+                ))
+            }
+        }
+    }
+
+    fn rewrite_record(
+        &mut self,
+        worker: &WorkerCtx,
+        path: &Path,
+        record: &BlankRecord,
+    ) -> Result<(), String> {
+        write_record(worker, path, record)
+    }
+
+    fn start_opening(&mut self, _worker: &WorkerCtx, folder: &Path) -> Result<(), String> {
+        let opening = Opening {
+            stop: Arc::new(AtomicBool::new(false)),
+            made: Arc::new(Mutex::new(None)),
+        };
+        let (stop, made, into, folder) = (
+            Arc::clone(&opening.stop),
+            Arc::clone(&opening.made),
+            self.into.clone(),
+            folder.to_path_buf(),
+        );
+        crate::spawn_at_priority(
+            "folio-blank-endpoint-opener",
+            crate::ThreadPriority::BelowNormal,
+            move |worker| {
+                let result = open_connection(worker, &folder, &stop).map(|(port, socket)| {
+                    *made.lock().unwrap_or_else(PoisonError::into_inner) = Some(socket);
+                    port
+                });
+                let _ = into.send(KeeperCommand::Opened(result));
+            },
+        )
+        .map_err(|error| format!("the endpoint's opener could not start: {error}"))?;
+        self.opening = Some(opening);
+        Ok(())
+    }
+
+    fn connect(&mut self, _worker: &WorkerCtx) -> Result<(), String> {
+        let socket = self
+            .opening
+            .take()
+            .and_then(|opening| {
+                opening
+                    .made
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .take()
+            })
+            .ok_or_else(|| "the opener left no connection".to_owned())?;
+        // The two threads end on their own (the far side's close, the shutdown); their
+        // handles are not joined, so a stalled send never holds the keeper.
+        let (writer, _threads) = start_connection(Arc::new(socket), &self.into)?;
+        self.writer = Some(writer);
+        Ok(())
+    }
+
+    fn send(&mut self, text: String) {
+        if let Some(writer) = &self.writer {
+            // A writer that has stopped said why, through the inbox.
+            let _ = writer.send(WriterOrder::Send(text));
+        }
+    }
+
+    fn disconnect(&mut self, _worker: &WorkerCtx) {
+        if let Some(opening) = self.opening.take() {
+            // The opener stops at its next look; a connection it already made is
+            // closed with the last reference to it, which no reader ever had.
+            opening.stop.store(true, Ordering::Release);
+        }
+        if let Some(writer) = self.writer.take() {
+            let _ = writer.send(WriterOrder::Shutdown);
+        }
+    }
+
+    fn remove_download(&mut self, worker: &WorkerCtx, path: &Path) -> Result<(), String> {
+        remove_download(worker, path)
+    }
+
+    fn delete_folder(&mut self, _worker: &WorkerCtx, folder: &Path) -> Result<(), String> {
+        delete_folder(folder)
+    }
+
+    fn pause(&mut self, worker: &WorkerCtx, pause: Duration) {
+        crate::wait::sleep_within(worker, pause);
+    }
+
+    fn remove_record(&mut self, _worker: &WorkerCtx, path: &Path) -> Result<(), String> {
+        remove_record(path)
+    }
+}
+
+/// **Read the port, check it and open Folio's own connection** — the opener's
+/// whole work, off the keeper's thread, looking at `stop` between its steps.
+fn open_connection(
+    worker: &WorkerCtx,
+    folder: &Path,
+    stop: &AtomicBool,
+) -> Result<(u16, LoopbackSocket), String> {
+    let stopped = || {
+        if stop.load(Ordering::Acquire) {
+            Err("the endpoint's opening was let go of".to_owned())
+        } else {
+            Ok(())
+        }
+    };
+    let file = read_port_file(worker, folder, stop)?;
+    stopped()?;
+    let answer = loopback_get(
+        worker,
+        file.port,
+        "/json/version",
+        crate::VERSION_ANSWER_CEILING,
+    )?;
+    version_answer_matches(&answer, &file)?;
+    stopped()?;
+    let socket = LoopbackSocket::connect(worker, file.port, &file.browser_path)?;
+    Ok((file.port, socket))
+}
+
+/// **Start the writer and the reader of one connection**; answers the writer's
+/// orders and the two threads (writer, reader). Each holds the socket; the socket's handles are closed by whichever lets
+/// go of it last, so never while the reader's receive is in flight (WinHTTP allows
+/// one send and one receive at once, and no close beside them).
+///
+/// # Errors
+///
+/// A thread that could not start.
+fn start_connection(
+    socket: Arc<LoopbackSocket>,
+    into: &Sender<KeeperCommand<KeptBrowser>>,
+) -> Result<(Sender<WriterOrder>, [std::thread::JoinHandle<()>; 2]), String> {
+    let (orders, inbox) = std::sync::mpsc::channel();
+    let (writing, lost) = (Arc::clone(&socket), into.clone());
+    let writer = crate::spawn_at_priority(
+        "folio-blank-cdp-writer",
+        crate::ThreadPriority::BelowNormal,
+        move |_| write_connection(&writing, &inbox, &lost),
+    )
+    .map_err(|error| format!("the connection's writer could not start: {error}"))?;
+    let into = into.clone();
+    match crate::spawn_at_priority(
+        "folio-blank-cdp-reader",
+        crate::ThreadPriority::BelowNormal,
+        move |_| read_connection(&socket, &into),
+    ) {
+        Ok(reader) => Ok((orders, [writer, reader])),
+        Err(error) => {
+            let _ = orders.send(WriterOrder::Shutdown);
+            Err(format!("the connection's reader could not start: {error}"))
+        }
+    }
+}
+
+/// The writer of Folio's own connection: each message in order, then the close.
+fn write_connection(
+    socket: &LoopbackSocket,
+    orders: &Receiver<WriterOrder>,
+    into: &Sender<KeeperCommand<KeptBrowser>>,
+) {
+    for order in orders {
+        match order {
+            WriterOrder::Send(text) => {
+                if let Err(why) = socket.send(&text) {
+                    let _ = into.send(KeeperCommand::ConnectionLost(why));
                     return;
                 }
             }
-        }
-    }
-
-    fn identify(&mut self, worker: &WorkerCtx, pid: u32, inbox: &Receiver<KeeperCommand>) {
-        if self.identity_asked || self.closing {
-            return;
-        }
-        self.identity_asked = true;
-        let kept = match KeptBrowser::open(worker, pid, self.job.asked_at) {
-            Ok(kept) => kept,
-            Err(why) => {
-                self.report(KeeperReport::IdentityRefused(why));
+            WriterOrder::Shutdown => {
+                socket.shutdown();
                 return;
             }
-        };
-        let identity = kept.identity();
-        self.browser = Some(kept);
-        let mut record = self.job.record.clone();
-        record.browser = Some(identity);
-        if let Err(why) = write_record(worker, &self.job.record_path, &record) {
-            self.report(KeeperReport::IdentityRefused(format!(
-                "the cleanup record could not name the browser: {why}"
-            )));
-            return;
-        }
-        self.job.record = record;
-        self.report(KeeperReport::Identified(identity));
-        if self.job.endpoint {
-            match self.open_endpoint(worker, inbox) {
-                Ok(port) => self.report(KeeperReport::EndpointReady {
-                    browser: identity,
-                    port,
-                }),
-                Err(why) => self.report(KeeperReport::EndpointRefused(why)),
-            }
-        }
-    }
-
-    /// **Read the port, check it, open Folio's own connection with the download
-    /// rule, and only then answer the port** (BMI §3; rule A).
-    fn open_endpoint(
-        &mut self,
-        worker: &WorkerCtx,
-        inbox: &Receiver<KeeperCommand>,
-    ) -> Result<u16, String> {
-        let file = read_port_file(worker, &self.job.record.folder)?;
-        let answer = loopback_get(
-            worker,
-            file.port,
-            "/json/version",
-            crate::VERSION_ANSWER_CEILING,
-        )?;
-        version_answer_matches(&answer, &file)?;
-        let socket = Arc::new(LoopbackSocket::connect(
-            worker,
-            file.port,
-            &file.browser_path,
-        )?);
-        let reader = Arc::clone(&socket);
-        let into = self.own.clone();
-        crate::spawn_at_priority(
-            "folio-blank-cdp-reader",
-            crate::ThreadPriority::BelowNormal,
-            move |_| {
-                read_connection(&reader, &into);
-            },
-        )
-        .map_err(|error| format!("the connection's reader could not start: {error}"))?;
-        socket.send(&CdpSession::open_message())?;
-        self.socket = Some(socket);
-        let deadline = Instant::now() + LOOPBACK_BOUND;
-        while !self.session.is_open() {
-            let left = deadline.saturating_duration_since(Instant::now());
-            match inbox.recv_timeout(left) {
-                Ok(KeeperCommand::Message(text)) => {
-                    if let Some(refused) = self.told(worker, &text) {
-                        return Err(refused);
-                    }
-                }
-                Ok(KeeperCommand::ConnectionLost(why)) => return Err(why),
-                Ok(KeeperCommand::Close) => {
-                    self.close(worker);
-                    return Err("the pane closed before its endpoint was ready".to_owned());
-                }
-                Ok(KeeperCommand::Identify { .. }) => {}
-                Ok(KeeperCommand::Exited) => {
-                    self.clean(worker);
-                    return Err("the browser exited before its endpoint was ready".to_owned());
-                }
-                Err(_) => return Err("Folio's own connection was not answered in time".to_owned()),
-            }
-        }
-        Ok(file.port)
-    }
-
-    /// One message of Folio's own connection; answers a refusal of the opening.
-    fn told(&mut self, worker: &WorkerCtx, text: &str) -> Option<String> {
-        let actions = match self.session.on_message(text) {
-            Ok(actions) => actions,
-            Err(why) => {
-                self.lost(format!("an unreadable message: {why}"));
-                return None;
-            }
-        };
-        let mut refused = None;
-        for action in actions {
-            match action {
-                CdpAction::Send(message) => {
-                    if let Some(socket) = &self.socket
-                        && let Err(why) = socket.send(&message)
-                    {
-                        self.lost(why);
-                    }
-                }
-                CdpAction::Opened => {}
-                CdpAction::OpenRefused(why) => refused = Some(why),
-                CdpAction::RemoveCompleted(path) => {
-                    let failed = remove_download(worker, &path).err();
-                    self.report(KeeperReport::DownloadRemoved { path, failed });
-                }
-            }
-        }
-        refused
-    }
-
-    fn lost(&mut self, why: String) {
-        self.socket = None;
-        if !self.closing && self.session.is_open() {
-            self.report(KeeperReport::ConnectionLost(why));
-        }
-    }
-
-    /// **End the whole browser**: `Browser.close`, then the kept handle past the
-    /// bound. Idempotent.
-    fn close(&mut self, worker: &WorkerCtx) {
-        if self.closing {
-            return;
-        }
-        self.closing = true;
-        if let Some(socket) = &self.socket {
-            let _ = socket.send(&self.session.close_message());
-        }
-        let Some(browser) = &self.browser else {
-            // No controller was ever made, so no browser was started (S-1): nothing to end.
-            // A browser that started and could not be kept is said so.
-            if self.identity_asked {
-                self.report(KeeperReport::BrowserLeftRunning(
-                    "the browser was never kept, so it is not ended".to_owned(),
-                ));
-            }
-            return;
-        };
-        if browser.exited_within(worker, BROWSER_CLOSE_BOUND) {
-            self.report(KeeperReport::BrowserEnded { terminated: false });
-            return;
-        }
-        match browser.terminate() {
-            Ok(()) => self.report(KeeperReport::BrowserEnded { terminated: true }),
-            Err(why) => self.report(KeeperReport::BrowserLeftRunning(why)),
-        }
-    }
-
-    /// **The browser has exited**: its connection and handle go, then the folder,
-    /// retried, then the record — last.
-    fn clean(&mut self, worker: &WorkerCtx) {
-        if let Some(socket) = self.socket.take() {
-            socket.close();
-        }
-        self.browser = None;
-        let folder = self.job.record.folder.clone();
-        let mut deleted = Err(String::new());
-        for attempt in 0..crate::FOLDER_DELETION_TRIES {
-            if attempt > 0 {
-                crate::wait::sleep_within(worker, DELETION_PAUSE);
-            }
-            deleted = delete_folder(&folder);
-            if deleted.is_ok() {
-                break;
-            }
-        }
-        if let Err(why) = deleted {
-            self.report(KeeperReport::CleanupLeft(format!(
-                "{} could not be deleted ({why}); the next start deletes it",
-                folder.display()
-            )));
-            return;
-        }
-        match remove_record(&self.job.record_path) {
-            Ok(()) => self.report(KeeperReport::Cleaned),
-            Err(why) => self.report(KeeperReport::CleanupLeft(why)),
         }
     }
 }
 
 /// The reader of Folio's own connection: every message into the keeper's inbox,
 /// then the end.
-fn read_connection(socket: &LoopbackSocket, into: &Sender<KeeperCommand>) {
+fn read_connection(socket: &LoopbackSocket, into: &Sender<KeeperCommand<KeptBrowser>>) {
     loop {
         match socket.receive() {
             Ok(Some(text)) => {
@@ -910,11 +864,19 @@ fn read_connection(socket: &LoopbackSocket, into: &Sender<KeeperCommand>) {
     }
 }
 
-/// **The port file, once it is there**, bounded by [`PORT_FILE_PATIENCE`].
-fn read_port_file(worker: &WorkerCtx, folder: &Path) -> Result<PortFile, String> {
+/// **The port file, once it is there**, bounded by [`PORT_FILE_PATIENCE`] and let
+/// go of as soon as `stop` is set.
+fn read_port_file(
+    worker: &WorkerCtx,
+    folder: &Path,
+    stop: &AtomicBool,
+) -> Result<PortFile, String> {
     let path = devtools_port_file(folder);
     let deadline = Instant::now() + PORT_FILE_PATIENCE;
     loop {
+        if stop.load(Ordering::Acquire) {
+            return Err("the endpoint's opening was let go of".to_owned());
+        }
         match crate::file_reads::read(crate::file_reads::Lane::Other, &path) {
             Ok(bytes) if bytes.len() <= crate::PORT_FILE_CEILING => {
                 let text = String::from_utf8(bytes)
@@ -1006,24 +968,40 @@ impl BlankSweepMachine for WindowsSweep<'_> {
         read_records(worker, self.root)
     }
 
-    fn instance_running(&mut self, worker: &WorkerCtx, folio: ProcessIdentity) -> bool {
-        KeptBrowser::opened(folio.pid).is_ok_and(|process| {
-            process.identity().created == folio.created
-                && !process.exited_within(worker, Duration::ZERO)
-        })
+    fn instance(&mut self, worker: &WorkerCtx, folio: ProcessIdentity) -> SweepLiveness {
+        observe(worker, folio).0
+    }
+
+    fn folder_in_use(&mut self, _worker: &WorkerCtx, folder: &Path) -> SweepLiveness {
+        lock_held(folder)
     }
 
     fn end_browser(&mut self, worker: &WorkerCtx, browser: ProcessIdentity) -> BrowserEnd {
-        let Ok(process) = KeptBrowser::opened(browser.pid) else {
-            return BrowserEnd::NotRunning;
+        let watched = match observe(worker, browser) {
+            (SweepLiveness::Dead, _) => return BrowserEnd::NotRunning,
+            (SweepLiveness::Unknown(why), _) => return BrowserEnd::Unknown(why),
+            (SweepLiveness::Alive, watched) => watched.expect("an alive process was opened"),
         };
-        let same = process.identity().created == browser.created
-            && image(process.raw()).is_ok_and(|image| {
-                is_the_browser(&image, process.identity().created, browser.created)
-            });
-        if !same || process.exited_within(worker, Duration::ZERO) {
-            return BrowserEnd::NotRunning;
+        match image(HANDLE(watched.as_raw_handle())) {
+            Ok(image) if is_the_browser(&image, browser.created, browser.created) => {}
+            Ok(image) => {
+                return BrowserEnd::Unknown(format!(
+                    "process {} has the recorded identity but runs {}",
+                    browser.pid,
+                    image.display()
+                ));
+            }
+            Err(why) => return BrowserEnd::Unknown(why),
         }
+        // The handle held above keeps the number from being reused, so this second
+        // open, with the right to end it, is of the same process; it is checked again.
+        let process = match KeptBrowser::opened(browser.pid) {
+            Ok(process) if process.identity() == browser => process,
+            Ok(_) => return BrowserEnd::Unknown("the process changed while held".to_owned()),
+            Err(why) => {
+                return BrowserEnd::StillRunning(format!("it could not be ended: {why}"));
+            }
+        };
         if let Err(why) = process.terminate() {
             return BrowserEnd::StillRunning(why);
         }
@@ -1047,6 +1025,66 @@ impl BlankSweepMachine for WindowsSweep<'_> {
 
     fn remove_record(&mut self, record: &Path) -> Result<(), String> {
         remove_record(record)
+    }
+}
+
+/// **Whether the process `who` names still runs**, asked with the least rights that
+/// answer it — to read its creation time and to wait on it (Codex review of the
+/// branch, item 3) — and the handle, when it runs. No process with that id, or one
+/// created at another time, is the recorded one gone; any other failure to look
+/// is not known, never dead.
+fn observe(worker: &WorkerCtx, who: ProcessIdentity) -> (SweepLiveness, Option<OwnedHandle>) {
+    let handle = match open_process(
+        who.pid,
+        PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
+    ) {
+        Ok(handle) => handle,
+        Err(error) if error.code() == ERROR_INVALID_PARAMETER.to_hresult() => {
+            return (SweepLiveness::Dead, None);
+        }
+        Err(error) => {
+            return (
+                SweepLiveness::Unknown(format!("OpenProcess({}): {error}", who.pid)),
+                None,
+            );
+        }
+    };
+    let raw = HANDLE(handle.as_raw_handle());
+    match creation_time(raw) {
+        Err(why) => (SweepLiveness::Unknown(why), None),
+        Ok(created) if created != who.created => (SweepLiveness::Dead, None),
+        Ok(_) => {
+            let watched = KeptBrowser {
+                handle,
+                identity: who,
+            };
+            if watched.exited_within(worker, Duration::ZERO) {
+                (SweepLiveness::Dead, None)
+            } else {
+                (SweepLiveness::Alive, Some(watched.handle))
+            }
+        }
+    }
+}
+
+/// **Whether a browser still runs on `folder`**: Chromium keeps
+/// `<folder>\EBWebView\lockfile` open for writing, shared for reading only and
+/// deleted on close, while it runs (its process singleton on Windows). Opened here
+/// sharing nothing: a sharing violation is a browser holding it; no file is none;
+/// a file opened is one nobody holds.
+pub(crate) fn lock_held(folder: &Path) -> SweepLiveness {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+    let lock = folder.join("EBWebView").join("lockfile");
+    match std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&lock)
+    {
+        Ok(_) => SweepLiveness::Dead,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => SweepLiveness::Dead,
+        Err(error) if error.raw_os_error() == Some(ERROR_SHARING_VIOLATION) => SweepLiveness::Alive,
+        Err(error) => SweepLiveness::Unknown(format!("{}: {error}", lock.display())),
     }
 }
 

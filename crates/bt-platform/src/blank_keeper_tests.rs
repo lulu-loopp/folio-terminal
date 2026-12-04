@@ -36,11 +36,10 @@ fn this_instance_is_named_by_its_id_and_its_creation_time() {
 /// kept is never ended.
 #[test]
 fn a_process_that_is_not_the_browser_is_not_kept() {
-    let refused = on_a_worker(|worker| KeptBrowser::open(worker, std::process::id(), 0))
-        .expect_err("not the browser");
+    let refused = KeptBrowser::open(std::process::id(), 0).expect_err("not the browser");
     assert!(refused.contains("is not the browser"), "{refused}");
     assert!(
-        on_a_worker(|worker| KeptBrowser::open(worker, 0, 0)).is_err(),
+        KeptBrowser::open(0, 0).is_err(),
         "no process has id 0 to keep"
     );
 }
@@ -48,9 +47,9 @@ fn a_process_that_is_not_the_browser_is_not_kept() {
 /// RED (plant 2) — **the browser is ended only through the handle kept when it was
 /// known to be the browser**, never through a process opened later by its number:
 /// by then the number may be another program's (BMI §3; Codex finding 3).
-/// `TerminateProcess` is called in one place, [`KeptBrowser::terminate`], on its
-/// own handle; the keeper's close ends `self.browser`, the one it kept, and opens
-/// nothing.
+/// `TerminateProcess` is called in one place, the kept browser's own
+/// [`KeptProcess::terminate`], on its own handle; the keeper's close ends the one
+/// it was handed and opens nothing.
 ///
 /// Windows only (there is no Blank keeper on macOS until ticket 14).
 #[test]
@@ -61,27 +60,140 @@ fn the_browser_is_ended_only_through_the_handle_kept_when_it_was_known() {
         Scope::Module("crate::blank_keeper".to_owned()),
     )
     .in_the_product(source_test::index());
+    let owners = terminations.owners(source_test::index());
     assert_eq!(terminations.len(), 1, "one termination, in one place");
-    let terminate = source_test::body(
-        &ItemQuery::method("KeptBrowser", "terminate").in_module("crate::blank_keeper"),
-    );
     assert!(
-        terminate.contains("TerminateProcess(self.raw()"),
-        "the termination is of the kept handle"
+        owners
+            .keys()
+            .all(|owner| owner.type_owner.as_deref() == Some("KeptBrowser")
+                && owner.trait_name.as_deref() == Some("KeptProcess")
+                && owner.name == "terminate"),
+        "the termination is the kept browser's own: {owners:?}"
     );
-    let close =
-        source_test::body(&ItemQuery::method("Keeper", "close").in_module("crate::blank_keeper"));
-    for opened in ["OpenProcess", "KeptBrowser::open", "opened(", ".pid"] {
+    let finish = source_test::body(
+        &ItemQuery::method("Keeper", "finish_close").in_module("crate::blank_keeping"),
+    );
+    for opened in ["OpenProcess", "open(", "opened(", ".pid"] {
         assert!(
-            !close.contains(opened),
-            "the keeper's close looks the browser up again ({opened}) instead of ending the one it kept"
+            !finish.contains(opened),
+            "the keeper's close looks the browser up again ({opened}) instead of ending the one it was handed"
         );
     }
     assert!(
-        close.contains("let Some(browser) = &self.browser")
-            && close.contains("browser.terminate()"),
-        "the keeper's close ends the browser it kept"
+        finish.contains("&self.browser") && finish.contains("browser.terminate()"),
+        "the keeper's close ends the browser it was handed"
     );
+}
+
+/// RED (plant 10) — Codex review of the branch, item 2: **the browser reaches the
+/// keeper as the handle the controller's own completion opened**, never as a
+/// number a worker opens later. `KeptBrowser::open` is called in one place,
+/// `keep_the_browser`, and that only from `controller_answered`, which the
+/// completion calls before it does anything else; the keeper's command carries the
+/// kept browser, and no number.
+#[test]
+fn the_browser_reaches_the_keeper_as_the_handle_its_controllers_completion_opened() {
+    let callers = |pattern: Pattern| -> Vec<String> {
+        source_test::found(Needle::new(pattern), View::Identifiers, Scope::Everything)
+            .in_the_product(source_test::index())
+            .owners(source_test::index())
+            .into_keys()
+            .map(|owner| format!("{}::{}", owner.module_path, owner.name))
+            .collect()
+    };
+    assert_eq!(
+        callers(Pattern::path("KeptBrowser::open")),
+        vec!["crate::webview::keep_the_browser".to_owned()]
+    );
+    // `keep_the_browser(` is also its own declaration, which owns itself.
+    assert_eq!(
+        callers(Pattern::call("keep_the_browser")),
+        vec![
+            "crate::webview::controller_answered".to_owned(),
+            "crate::webview::keep_the_browser".to_owned()
+        ]
+    );
+    let request = source_test::body(
+        &ItemQuery::method("WebHost", "request_controller").in_module("crate::webview"),
+    );
+    let answered = request
+        .find("controller_answered(")
+        .expect("the completion answers the controller");
+    let delivered = request
+        .find("sink.deliver(")
+        .expect("the completion delivers the controller");
+    assert!(
+        answered < delivered,
+        "the browser is kept before the controller is handed on"
+    );
+    let keep = source_test::squeezed_body(
+        &ItemQuery::function("keep_the_browser").in_module("crate::webview"),
+    );
+    assert!(
+        keep.contains("KeeperCommand::Identify{browser}") && keep.contains("ifagain==pid"),
+        "the handle is handed over, once the engine named the same number again"
+    );
+    let command = source_test::squeezed(source_test::body(
+        &ItemQuery::type_item("KeeperCommand").in_module("crate::blank_keeping"),
+    ));
+    assert!(command.contains("Identify{"), "{command}");
+    assert!(
+        !command.contains("pid"),
+        "a number in the keeper's command: {command}"
+    );
+}
+
+/// Codex review of the branch, item 3: **a Folio is looked at with the least
+/// rights that answer**, and what it answers is told apart: this process runs; no
+/// process has id 0; this process's id with another creation time is another
+/// process — the recorded one is gone.
+#[test]
+fn a_recorded_process_is_alive_dead_or_unknown() {
+    let me = this_instance().expect("this process's times");
+    let (alive, dead, other) = on_a_worker(move |worker| {
+        (
+            observe(worker, me).0,
+            observe(worker, ProcessIdentity { pid: 0, created: 1 }).0,
+            observe(
+                worker,
+                ProcessIdentity {
+                    pid: me.pid,
+                    created: me.created + 1,
+                },
+            )
+            .0,
+        )
+    });
+    assert_eq!(alive, SweepLiveness::Alive);
+    assert_eq!(dead, SweepLiveness::Dead);
+    assert_eq!(other, SweepLiveness::Dead);
+}
+
+/// Codex review of the branch, item 3: **a folder a browser still runs on is told
+/// by its lock** — `EBWebView\lockfile`, held open for writing and shared for
+/// reading only, as Chromium holds it — and one nobody holds is not.
+#[test]
+fn a_folder_whose_lock_is_held_is_in_use() {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    const FILE_SHARE_READ: u32 = 1;
+    let folder = bt_testpath::temp_path("bt-platform-blank-lock");
+    std::fs::create_dir_all(folder.join("EBWebView")).expect("the folder");
+    assert_eq!(lock_held(&folder), SweepLiveness::Dead, "no lock file");
+    let held = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(folder.join("EBWebView").join("lockfile"))
+        .expect("the lock, held as a browser holds it");
+    assert_eq!(lock_held(&folder), SweepLiveness::Alive);
+    drop(held);
+    assert_eq!(
+        lock_held(&folder),
+        SweepLiveness::Dead,
+        "a lock file nobody holds"
+    );
+    std::fs::remove_dir_all(&folder).expect("the test's own folder");
 }
 
 /// The next start's sweep on a real folder: a record of a Folio that is not
@@ -263,4 +375,188 @@ fn folios_connection_carries_a_message_each_way_and_the_close() {
     assert_eq!(received.as_deref(), Some("world"));
     assert_eq!(closed, None, "the far side's close ends the reader");
     assert_eq!(server.join().expect("the server did not panic"), "hello");
+}
+
+/// The upgrade of one connection on `listener`, answered; the stream after it.
+fn accept_upgrade(listener: &std::net::TcpListener) -> std::net::TcpStream {
+    use std::io::{Read, Write};
+    let (mut stream, _) = listener.accept().expect("a connection");
+    let mut request = Vec::new();
+    let mut byte = [0u8; 1];
+    while !request.ends_with(b"\r\n\r\n") {
+        stream.read_exact(&mut byte).expect("the upgrade request");
+        request.push(byte[0]);
+    }
+    let request = String::from_utf8(request).expect("the request is text");
+    let key = request
+        .lines()
+        .find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.trim()
+                .eq_ignore_ascii_case("sec-websocket-key")
+                .then(|| value.trim().to_owned())
+        })
+        .expect("the client's key");
+    let accept = base64_padded(&sha1_digest(format!("{key}{WEBSOCKET_GUID}").as_bytes()));
+    write!(
+        stream,
+        "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n"
+    )
+    .expect("the upgrade's answer");
+    stream
+}
+
+/// One frame the client sent: its opcode and its unmasked payload.
+fn read_frame(stream: &mut std::net::TcpStream) -> (u8, Vec<u8>) {
+    use std::io::Read;
+    let mut head = [0u8; 2];
+    stream.read_exact(&mut head).expect("a frame's head");
+    assert_eq!(head[1] & 0x80, 0x80, "a client's frame is masked");
+    let length = usize::from(head[1] & 0x7f);
+    assert!(length < 126, "a short frame");
+    let mut mask = [0u8; 4];
+    stream.read_exact(&mut mask).expect("the mask");
+    let mut body = vec![0u8; length];
+    stream.read_exact(&mut body).expect("the body");
+    for (at, byte) in body.iter_mut().enumerate() {
+        *byte ^= mask[at % 4];
+    }
+    (head[0] & 0x0f, body)
+}
+
+/// One short server frame.
+fn write_frame(stream: &mut std::net::TcpStream, fin: bool, opcode: u8, payload: &[u8]) {
+    use std::io::Write;
+    let length = u8::try_from(payload.len()).expect("a short frame");
+    assert!(length < 126);
+    stream
+        .write_all(&[if fin { 0x80 } else { 0 } | opcode, length])
+        .expect("the head");
+    stream.write_all(payload).expect("the payload");
+}
+
+/// Codex review of the branch, item 8: **a message in fragments, with a ping
+/// between them, is read whole**, and the stack answers the ping itself.
+#[test]
+fn a_fragmented_message_with_a_ping_between_its_pieces_is_read_whole() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a loopback port");
+    let port = listener.local_addr().expect("its address").port();
+    let server = crate::spawn_at_priority(
+        "blank-keeper-test-server",
+        crate::ThreadPriority::BelowNormal,
+        move |_| {
+            let mut stream = accept_upgrade(&listener);
+            write_frame(&mut stream, false, 0x1, b"hel");
+            write_frame(&mut stream, true, 0x9, b"p");
+            write_frame(&mut stream, true, 0x0, b"lo");
+            let pong = read_frame(&mut stream);
+            write_frame(&mut stream, true, 0x8, &[0x03, 0xE8]);
+            pong
+        },
+    )
+    .expect("the door starts a thread");
+    let (message, closed) = on_a_worker(move |worker| {
+        let socket = LoopbackSocket::connect(worker, port, "/devtools/browser/test")
+            .expect("the upgrade went through");
+        (socket.receive(), socket.receive())
+    });
+    assert_eq!(message, Ok(Some("hello".to_owned())));
+    assert_eq!(closed, Ok(None));
+    assert_eq!(
+        server.join().expect("the server did not panic"),
+        (0xA, b"p".to_vec()),
+        "the ping was answered with its own payload"
+    );
+}
+
+/// RED (plant 12) — Codex review of the branch, item 8: **the socket's handles are
+/// closed only once its reader has let go** — the keeper's teardown asks the writer
+/// for the WebSocket's close and never closes the socket under a receive in flight;
+/// the far side's answer ends the reader, and the last holder closes it.
+#[test]
+fn the_socket_is_closed_only_after_its_reader_let_go() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a loopback port");
+    let port = listener.local_addr().expect("its address").port();
+    let (got_close, close_heard) = std::sync::mpsc::channel();
+    let (answer, answer_now) = std::sync::mpsc::channel::<()>();
+    let server = crate::spawn_at_priority(
+        "blank-keeper-test-server",
+        crate::ThreadPriority::BelowNormal,
+        move |_| {
+            let mut stream = accept_upgrade(&listener);
+            let (opcode, _) = read_frame(&mut stream);
+            got_close.send(opcode).expect("the test listens");
+            answer_now.recv().expect("the test answers");
+            write_frame(&mut stream, true, 0x8, &[0x03, 0xE8]);
+        },
+    )
+    .expect("the door starts a thread");
+    let socket = Arc::new(
+        on_a_worker(move |worker| LoopbackSocket::connect(worker, port, "/devtools/browser/test"))
+            .expect("the upgrade went through"),
+    );
+    let watched = Arc::downgrade(&socket);
+    let (into, inbox) = std::sync::mpsc::channel();
+    let (writer, [writing, reading]) = start_connection(socket, &into).expect("two threads");
+    writer
+        .send(WriterOrder::Shutdown)
+        .expect("the writer listens");
+    assert_eq!(
+        close_heard.recv().expect("the server heard"),
+        0x8,
+        "the WebSocket's close"
+    );
+    writing.join().expect("the writer ended");
+    assert!(
+        watched.upgrade().is_some(),
+        "the reader, still receiving, holds the socket: it is not closed under it"
+    );
+    answer.send(()).expect("the server answers");
+    assert!(matches!(
+        inbox.recv().expect("the reader said"),
+        KeeperCommand::ConnectionLost(_)
+    ));
+    reading.join().expect("the reader ended");
+    assert!(
+        watched.upgrade().is_none(),
+        "closed by the last holder, once the reader let go"
+    );
+    server.join().expect("the server did not panic");
+}
+
+/// Codex review of the branch, item 8: **the browser vanishing during a receive
+/// ends the reader with the loss said**, once.
+#[test]
+fn the_far_side_vanishing_during_a_receive_ends_the_reader() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a loopback port");
+    let port = listener.local_addr().expect("its address").port();
+    let (vanish, vanish_now) = std::sync::mpsc::channel::<()>();
+    let server = crate::spawn_at_priority(
+        "blank-keeper-test-server",
+        crate::ThreadPriority::BelowNormal,
+        move |_| {
+            let stream = accept_upgrade(&listener);
+            vanish_now.recv().expect("the test says when");
+            stream
+                .shutdown(std::net::Shutdown::Both)
+                .expect("the far side goes");
+        },
+    )
+    .expect("the door starts a thread");
+    let socket = Arc::new(
+        on_a_worker(move |worker| LoopbackSocket::connect(worker, port, "/devtools/browser/test"))
+            .expect("the upgrade went through"),
+    );
+    let (into, inbox) = std::sync::mpsc::channel();
+    let (writer, [writing, reading]) = start_connection(socket, &into).expect("two threads");
+    vanish.send(()).expect("the server listens");
+    assert!(matches!(
+        inbox.recv().expect("the reader said"),
+        KeeperCommand::ConnectionLost(_)
+    ));
+    reading.join().expect("the reader ended");
+    drop(writer);
+    writing.join().expect("the writer ended");
+    assert!(inbox.try_recv().is_err(), "the loss is said once");
+    server.join().expect("the server did not panic");
 }

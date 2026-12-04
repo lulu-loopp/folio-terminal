@@ -227,12 +227,86 @@ impl EndpointClaim {
 /// The id of the one command the connection opens with.
 const OPEN_ID: u64 = 1;
 
+/// **What became of one download in an agent's Blank browser** under rule A (BMI
+/// revision (m)) — the typed outcome the host seam carries to ticket 20's reply
+/// and action log.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum BlankDownload {
+    /// A browser context's download manager cancelled it.
+    Cancelled {
+        /// The download's guid.
+        guid: String,
+    },
+    /// No browser context cancelled it — not the default one, and not any the
+    /// browser listed: the rule no longer holds, so the Blank browser is closed.
+    NotCancelled {
+        /// The download's guid.
+        guid: String,
+        /// Every refusal, in the order they came.
+        why: String,
+    },
+    /// It completed before its cancel: the file got through. Recovery, not a
+    /// cancel — the file and the downloads bubble may already have been seen.
+    Landed {
+        /// The download's guid.
+        guid: String,
+        /// The file the browser named; `None` when it named none (the field is
+        /// optional in the protocol), so there is nothing Folio can delete.
+        path: Option<PathBuf>,
+        /// `Ok` once the file is gone; otherwise why it is not.
+        deleted: Result<(), String>,
+    },
+}
+
+/// **What became of an agent's Blank browser, told to the panes on it** (Codex
+/// review of the branch, item 9): the typed outcome ticket 20's reply and action
+/// log read, carried as `WebEvent::BlankBrowser`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum BlankBrowserEvent {
+    /// One download's outcome under rule A.
+    Download(BlankDownload),
+    /// Folio's own connection ended while the browser ran: the rule no longer held,
+    /// so the browser is being closed. Why it ended.
+    ConnectionLost(String),
+}
+
+/// A command whose answer the connection waits for.
+#[derive(Debug)]
+enum Awaited {
+    /// `Browser.cancelDownload` for this guid, in one browser context.
+    Cancel(String),
+    /// `Target.getBrowserContexts`, asked for this guid's cancel.
+    Contexts(String),
+}
+
+/// One download's cancel, until a context cancels it or every one has refused.
+#[derive(Debug, Default)]
+struct PendingCancel {
+    /// Cancels sent and not answered.
+    outstanding: usize,
+    /// Whether the browser has said which contexts it has.
+    contexts_answered: bool,
+    /// The refusals so far.
+    refusals: Vec<String>,
+}
+
 /// **Folio's own CDP connection to a Blank browser**, as messages: what it sends,
 /// and what it does with what it is told (rule A, BMI §3 revision (m)).
+///
+/// A download's `Browser.downloadWillBegin` names no browser context, and
+/// `Browser.cancelDownload` without one looks only in the default context's
+/// download manager (Chromium's `BrowserHandler::CancelDownload`); a download in
+/// a context an agent made with `newContext` answers "No download item found"
+/// there. So each download is cancelled in the default context **and**, once the
+/// browser has listed its contexts (`Target.getBrowserContexts`, asked at the same
+/// moment), in every other; one acceptance cancels it, and a download no context
+/// cancels is [`BlankDownload::NotCancelled`], on which the browser is closed.
 #[derive(Debug, Default)]
 pub struct CdpSession {
     next_id: u64,
     opened: bool,
+    awaited: std::collections::BTreeMap<u64, Awaited>,
+    cancels: std::collections::BTreeMap<String, PendingCancel>,
 }
 
 /// What the connection owes after a message it was told.
@@ -245,8 +319,16 @@ pub enum CdpAction {
     Opened,
     /// The opening command was refused: the endpoint is never told.
     OpenRefused(String),
-    /// A download completed before its cancel: delete this file and report it.
-    RemoveCompleted(PathBuf),
+    /// A download completed before its cancel: delete this file, then report it
+    /// as [`BlankDownload::Landed`].
+    RemoveCompleted {
+        /// The download's guid.
+        guid: String,
+        /// Its file.
+        path: PathBuf,
+    },
+    /// A download's outcome, to report as it is.
+    Download(BlankDownload),
 }
 
 impl CdpSession {
@@ -256,6 +338,8 @@ impl CdpSession {
         Self {
             next_id: OPEN_ID + 1,
             opened: false,
+            awaited: std::collections::BTreeMap::new(),
+            cancels: std::collections::BTreeMap::new(),
         }
     }
 
@@ -275,24 +359,119 @@ impl CdpSession {
         self.opened
     }
 
-    fn command(&mut self, method: &str, params: &str) -> String {
+    fn command(&mut self, method: &str, params: &str) -> (u64, String) {
         let id = self.next_id;
         self.next_id += 1;
-        format!(r#"{{"id":{id},"method":"{method}","params":{params}}}"#)
+        (
+            id,
+            format!(r#"{{"id":{id},"method":"{method}","params":{params}}}"#),
+        )
     }
 
     /// **`Browser.close`**: the whole browser, windows the agent opened through the
     /// endpoint included (S-1).
     pub fn close_message(&mut self) -> String {
-        self.command("Browser.close", "{}")
+        self.command("Browser.close", "{}").1
+    }
+
+    /// `Browser.cancelDownload` for `guid`, in `context` (the default one when
+    /// `None`), awaited.
+    fn cancel(&mut self, guid: &str, context: Option<&str>) -> CdpAction {
+        let guid_text = JsonValue::String(guid.to_owned());
+        let params = match context {
+            None => format!(r#"{{"guid":{guid_text}}}"#),
+            Some(context) => format!(
+                r#"{{"guid":{guid_text},"browserContextId":{}}}"#,
+                JsonValue::String(context.to_owned())
+            ),
+        };
+        let (id, text) = self.command("Browser.cancelDownload", &params);
+        self.awaited.insert(id, Awaited::Cancel(guid.to_owned()));
+        if let Some(pending) = self.cancels.get_mut(guid) {
+            pending.outstanding += 1;
+        }
+        CdpAction::Send(text)
+    }
+
+    /// A download's cancel has no answer left to wait for and none accepted it.
+    fn settle(&mut self, guid: &str) -> Option<CdpAction> {
+        let pending = self.cancels.get(guid)?;
+        if pending.outstanding > 0 || !pending.contexts_answered {
+            return None;
+        }
+        let pending = self.cancels.remove(guid)?;
+        Some(CdpAction::Download(BlankDownload::NotCancelled {
+            guid: guid.to_owned(),
+            why: pending.refusals.join("; "),
+        }))
+    }
+
+    /// The answer to command `id`, `Ok(result)` or `Err(error)`.
+    fn answered(&mut self, id: u64, answer: Result<&JsonValue, String>) -> Vec<CdpAction> {
+        let Some(awaited) = self.awaited.remove(&id) else {
+            return Vec::new();
+        };
+        match awaited {
+            Awaited::Cancel(guid) => {
+                let Some(pending) = self.cancels.get_mut(&guid) else {
+                    // Already cancelled in another context, or already settled.
+                    return Vec::new();
+                };
+                pending.outstanding -= 1;
+                match answer {
+                    Ok(_) => {
+                        self.cancels.remove(&guid);
+                        vec![CdpAction::Download(BlankDownload::Cancelled { guid })]
+                    }
+                    Err(why) => {
+                        pending.refusals.push(why);
+                        self.settle(&guid).into_iter().collect()
+                    }
+                }
+            }
+            Awaited::Contexts(guid) => {
+                let Some(pending) = self.cancels.get_mut(&guid) else {
+                    return Vec::new();
+                };
+                pending.contexts_answered = true;
+                let contexts: Vec<String> = match answer {
+                    Ok(result) => match result.field("browserContextIds") {
+                        Some(JsonValue::Array(ids)) => ids
+                            .iter()
+                            .filter_map(JsonValue::as_str)
+                            .map(str::to_owned)
+                            .collect(),
+                        _ => {
+                            pending
+                                .refusals
+                                .push("the browser listed no contexts".to_owned());
+                            Vec::new()
+                        }
+                    },
+                    Err(why) => {
+                        pending.refusals.push(why);
+                        Vec::new()
+                    }
+                };
+                let mut actions: Vec<CdpAction> = contexts
+                    .iter()
+                    .map(|context| self.cancel(&guid, Some(context)))
+                    .collect();
+                actions.extend(self.settle(&guid));
+                actions
+            }
+        }
     }
 
     /// **What one message the browser sent asks of the connection.**
     ///
-    /// A `Browser.downloadWillBegin` is cancelled by its guid, whoever set the
-    /// download behaviour since; a `Browser.downloadProgress` that says
-    /// `completed` names a file that got through before its cancel, and the file
-    /// is removed. Anything else asks nothing.
+    /// A `Browser.downloadWillBegin` is cancelled by its guid in every browser
+    /// context, whoever set the download behaviour since; each cancel's answer is
+    /// read, and a download no context cancelled is said
+    /// ([`BlankDownload::NotCancelled`]). A `Browser.downloadProgress` that says
+    /// `completed` got through before its cancel: its file, when the browser names
+    /// one, is removed; when it names none, that is said too. Anything else asks
+    /// nothing.
     ///
     /// # Errors
     ///
@@ -301,39 +480,59 @@ impl CdpSession {
     pub fn on_message(&mut self, text: &str) -> Result<Vec<CdpAction>, String> {
         let message = JsonValue::parse(text)?;
         if let Some(id) = message.field("id").and_then(JsonValue::as_u64) {
+            let answer = match (message.field("error"), message.field("result")) {
+                (Some(error), _) => Err(error.to_string()),
+                (None, Some(result)) => Ok(result),
+                (None, None) => Err("an answer with neither a result nor an error".to_owned()),
+            };
             if id == OPEN_ID && !self.opened {
-                if let Some(error) = message.field("error") {
-                    return Ok(vec![CdpAction::OpenRefused(error.to_string())]);
-                }
-                self.opened = true;
-                return Ok(vec![CdpAction::Opened]);
+                return Ok(vec![match answer {
+                    Ok(_) => {
+                        self.opened = true;
+                        CdpAction::Opened
+                    }
+                    Err(why) => CdpAction::OpenRefused(why),
+                }]);
             }
-            return Ok(Vec::new());
+            return Ok(self.answered(id, answer));
         }
         let method = message.field("method").and_then(JsonValue::as_str);
         let params = message.field("params");
         let guid = params
             .and_then(|params| params.field("guid"))
             .and_then(JsonValue::as_str);
-        match (method, guid) {
-            (Some("Browser.downloadWillBegin"), Some(guid)) => {
-                let params = format!(r#"{{"guid":{}}}"#, JsonValue::String(guid.to_owned()));
-                Ok(vec![CdpAction::Send(
-                    self.command("Browser.cancelDownload", &params),
-                )])
+        match (method, guid, params) {
+            (Some("Browser.downloadWillBegin"), Some(guid), _) => {
+                if self.cancels.contains_key(guid) {
+                    return Ok(Vec::new());
+                }
+                self.cancels
+                    .insert(guid.to_owned(), PendingCancel::default());
+                // The default context's cancel first, then the question that
+                // names the others: two commands sent at once, answered in any order.
+                let cancel = self.cancel(guid, None);
+                let (id, contexts) = self.command("Target.getBrowserContexts", "{}");
+                self.awaited.insert(id, Awaited::Contexts(guid.to_owned()));
+                Ok(vec![cancel, CdpAction::Send(contexts)])
             }
-            (Some("Browser.downloadProgress"), Some(_)) => {
-                let params = params.expect("a guid was read from them");
-                let completed =
-                    params.field("state").and_then(JsonValue::as_str) == Some("completed");
+            (Some("Browser.downloadProgress"), Some(guid), Some(params))
+                if params.field("state").and_then(JsonValue::as_str) == Some("completed") =>
+            {
                 let path = params
                     .field("filePath")
                     .and_then(JsonValue::as_str)
                     .filter(|path| !path.is_empty());
-                Ok(match (completed, path) {
-                    (true, Some(path)) => vec![CdpAction::RemoveCompleted(PathBuf::from(path))],
-                    _ => Vec::new(),
-                })
+                Ok(vec![match path {
+                    Some(path) => CdpAction::RemoveCompleted {
+                        guid: guid.to_owned(),
+                        path: PathBuf::from(path),
+                    },
+                    None => CdpAction::Download(BlankDownload::Landed {
+                        guid: guid.to_owned(),
+                        path: None,
+                        deleted: Err("the browser named no file".to_owned()),
+                    }),
+                }])
             }
             _ => Ok(Vec::new()),
         }

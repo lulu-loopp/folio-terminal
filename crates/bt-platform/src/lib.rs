@@ -10298,6 +10298,10 @@ mod webview;
 /// handle, Folio's own CDP connection, its close and its cleanup — the Windows arm.
 #[cfg(windows)]
 mod blank_keeper;
+/// **The rule of one Blank browser's keeper** (0.5.0 ticket 6, contract C4): its
+/// record, the browser it keeps, Folio's own connection, its close and its cleanup,
+/// against the effects a platform supplies — portable, and tested with stand-ins.
+mod blank_keeping;
 /// **One web environment per open browser profile** (0.5.0 ticket 6, contract C4):
 /// the map from profile to environment, the overrides from outside Folio, the Blank
 /// pane's cleanup record and the next start's sweep — the portable rules.
@@ -10308,26 +10312,29 @@ mod devtools_endpoint;
 
 #[cfg(windows)]
 pub use blank_keeper::{
-    BROWSER_CLOSE_BOUND, KeeperCommand, KeeperJob, KeeperReport, KeptBrowser, LOOPBACK_BOUND,
-    LoopbackSocket, PORT_FILE_PATIENCE, file_time_now, loopback_get, read_webview2_policies,
-    spawn_keeper, sweep_blank_browsers, this_instance,
+    KeeperHandle, KeptBrowser, LOOPBACK_BOUND, LoopbackSocket, PORT_FILE_PATIENCE, file_time_now,
+    loopback_get, read_webview2_policies, spawn_keeper, sweep_blank_browsers, this_instance,
+};
+pub use blank_keeping::{
+    BROWSER_CLOSE_BOUND, CDP_OPENING_BOUND, DELETION_PAUSE, Keeper, KeeperCommand, KeeperEffects,
+    KeeperJob, KeeperNext, KeeperReport, KeptProcess,
 };
 #[cfg(not(windows))]
 pub use browser_environment::sweep_blank_browsers;
 pub use browser_environment::{
-    BLANK_ENVIRONMENT_CAP, BlankRecord, BlankSweepMachine, BrowserEnd, BrowserProfile,
-    ENDPOINT_BROWSER_ARGUMENT, EnvironmentLife, EnvironmentMap, EnvironmentRefusal,
-    EnvironmentRequest, EnvironmentTicket, FOLDER_DELETION_TRIES, Invalidated, MapArrival, MapAsk,
-    PaneLeft, PolicyFinding, PolicyFindings, PolicyRefusal, PolicyRoot, ProcessIdentity,
-    RemovalRefusal, SweepReport, WEBVIEW2_BROWSER_EXECUTABLE, WEBVIEW2_OVERRIDE_VARIABLES,
-    WEBVIEW2_POLICIES, WebPolicy, blank_record_path, clear_webview2_overrides,
-    effective_folder_refusal, is_the_browser, policy_value_names, sweep_blank_records,
-    webview2_overrides_cleared,
+    BLANK_ENVIRONMENT_CAP, BLANK_RUNTIME_FLOOR, BlankRecord, BlankSweepMachine, BrowserEnd,
+    BrowserProfile, ENDPOINT_BROWSER_ARGUMENT, EnvironmentLife, EnvironmentMap, EnvironmentRefusal,
+    EnvironmentRequest, EnvironmentTicket, FOLDER_DELETION_TRIES, FolderKey, Invalidated,
+    MapArrival, MapAsk, PaneLeft, PolicyFinding, PolicyFindings, PolicyRefusal, PolicyRoot,
+    ProcessIdentity, RemovalRefusal, SweepLiveness, SweepReport, WEBVIEW2_BROWSER_EXECUTABLE,
+    WEBVIEW2_OVERRIDE_VARIABLES, WEBVIEW2_POLICIES, WebPolicy, blank_record_path,
+    clear_webview2_overrides, effective_folder_refusal, is_blank_id, is_the_browser,
+    policy_value_names, runtime_meets_floor, sweep_blank_records, webview2_overrides_cleared,
 };
 pub use devtools_endpoint::{
-    CdpAction, CdpSession, DebuggingEndpoint, EndpointClaim, EndpointNow, JSON_DEPTH, JsonValue,
-    PORT_FILE_CEILING, PortFile, VERSION_ANSWER_CEILING, devtools_port_file, is_browser_path,
-    version_answer_matches,
+    BlankBrowserEvent, BlankDownload, CdpAction, CdpSession, DebuggingEndpoint, EndpointClaim,
+    EndpointNow, JSON_DEPTH, JsonValue, PORT_FILE_CEILING, PortFile, VERSION_ANSWER_CEILING,
+    devtools_port_file, is_browser_path, version_answer_matches,
 };
 
 pub use web_environment::{

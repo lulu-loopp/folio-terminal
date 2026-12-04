@@ -90,6 +90,106 @@ pub const ENDPOINT_BROWSER_ARGUMENT: &str = "--remote-debugging-port=0";
 /// closing whose browser has not exited both count.
 pub const BLANK_ENVIRONMENT_CAP: usize = 4;
 
+// ── A folder's identity ────────────────────────────────────────────────────
+
+/// **A folder, named so that two spellings of one folder are one key** (Codex
+/// review of the branch, item 4): absolute, its separators one kind, its verbatim
+/// prefix (`\\?\`, `\\?\UNC\`) dropped, `.` and `..` resolved, each
+/// component's trailing dots and spaces dropped and its case folded — as Windows
+/// resolves a path before it reaches a file system that ignores case. Two keys
+/// **overlap** when they are equal or one is inside the other: a profile's folder
+/// is its own only when no other profile's is the same, inside it, or around it.
+///
+/// It reads nothing from the disk: a junction or a short (8.3) name of another
+/// folder is not seen through here. That is why a Blank folder is **reserved
+/// fresh** by its keeper (created where nothing was, before its environment is
+/// asked for; see `blank_keeper`): a folder that did not exist cannot already be
+/// another environment's under any name.
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
+pub struct FolderKey(Vec<String>);
+
+impl FolderKey {
+    /// The key of `folder`.
+    ///
+    /// # Errors
+    ///
+    /// A folder that is not Unicode, not absolute, or climbs above its root.
+    pub fn of(folder: &Path) -> Result<Self, String> {
+        let text = folder
+            .to_str()
+            .ok_or_else(|| format!("{} is not a Unicode path", folder.display()))?
+            .replace('/', "\\");
+        let text = if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+            format!(r"\\{rest}")
+        } else if let Some(rest) = text.strip_prefix(r"\\?\") {
+            rest.to_owned()
+        } else {
+            text
+        };
+        let bytes = text.as_bytes();
+        let (root, rest) = if let Some(unc) = text.strip_prefix(r"\\") {
+            let mut parts = unc.splitn(3, '\\');
+            match (parts.next(), parts.next()) {
+                (Some(server), Some(share)) if !server.is_empty() && !share.is_empty() => (
+                    format!(r"\\{server}\{share}"),
+                    parts.next().unwrap_or_default(),
+                ),
+                _ => return Err(format!("{} names no share", folder.display())),
+            }
+        } else if bytes.len() >= 3
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && bytes[2] == b'\\'
+        {
+            (text[..2].to_owned(), &text[3..])
+        } else if let (Some(rest), false) = (text.strip_prefix('\\'), cfg!(windows)) {
+            // Rooted where a root is a slash; on Windows a slash with no drive is
+            // relative to the current drive, so it is not absolute there.
+            (String::new(), rest)
+        } else {
+            return Err(format!("{} is not an absolute folder", folder.display()));
+        };
+        let mut parts = vec![root.to_lowercase()];
+        for part in rest.split('\\') {
+            match part {
+                "" | "." => {}
+                ".." => {
+                    if parts.len() == 1 {
+                        return Err(format!("{} climbs above its root", folder.display()));
+                    }
+                    parts.pop();
+                }
+                part => {
+                    let trimmed = part.trim_end_matches(['.', ' ']);
+                    if trimmed.is_empty() {
+                        return Err(format!("{} has a name of dots", folder.display()));
+                    }
+                    parts.push(trimmed.to_lowercase());
+                }
+            }
+        }
+        Ok(Self(parts))
+    }
+
+    /// Whether the two keys are one folder, or one is inside the other.
+    #[must_use]
+    pub fn overlaps(&self, other: &Self) -> bool {
+        self.0.starts_with(&other.0) || other.0.starts_with(&self.0)
+    }
+}
+
+/// **Whether `id` may name a Blank profile**: one plain name of ASCII letters,
+/// digits, `-` and `_`, at most 64 — so its folder and its record are always
+/// exactly `<root>\<id>` and `<root>\<id>.record`, and no id names another's.
+#[must_use]
+pub fn is_blank_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+}
+
 /// **What a page asks an environment for**: the profile, its folder, whether it
 /// carries a debugging endpoint, and — for a Blank profile — where its cleanup
 /// record is written before anything is created.
@@ -114,16 +214,26 @@ impl EnvironmentRequest {
         }
     }
 
-    /// A Blank profile `id` over `folder`, its cleanup record at `record`, with a
-    /// debugging endpoint when `endpoint` (an agent opened the pane; Q34).
-    #[must_use]
-    pub const fn blank(id: String, folder: PathBuf, record: PathBuf, endpoint: bool) -> Self {
-        Self {
-            profile: BrowserProfile::Blank(id),
-            folder,
-            endpoint,
-            record: Some(record),
+    /// A Blank profile `id` under the Blank `root`, with a debugging endpoint when
+    /// `endpoint` (an agent opened the pane; Q34). Its folder is `<root>\<id>` and
+    /// its cleanup record `<root>\<id>.record`, always (Codex review of the branch,
+    /// item 4): a caller names the root and the id, never the folder or the record.
+    ///
+    /// # Errors
+    ///
+    /// An id that is not a plain name ([`is_blank_id`]) or a root that is not an
+    /// absolute folder.
+    pub fn blank(root: &Path, id: &str, endpoint: bool) -> Result<Self, String> {
+        if !is_blank_id(id) {
+            return Err(format!("{id:?} cannot name a Blank browser profile"));
         }
+        FolderKey::of(root)?;
+        Ok(Self {
+            profile: BrowserProfile::Blank(id.to_owned()),
+            folder: root.join(id),
+            endpoint,
+            record: Some(blank_record_path(root, id)),
+        })
     }
 
     /// A named profile `id` over `folder`. A named profile has no endpoint in
@@ -183,8 +293,12 @@ pub enum EnvironmentRefusal {
     /// The same profile asked for with other options or another folder: two
     /// environments over one folder must have equal options (`0x8007139F`).
     OptionsDiffer(BrowserProfile),
-    /// Another profile's environment already uses this folder: each profile has
-    /// a folder of its own, and a Blank folder is deleted with its pane.
+    /// The folder cannot be named as one folder: not absolute, not Unicode, or
+    /// climbing above its root.
+    FolderUnnamed(String),
+    /// Another profile's environment already uses this folder, one inside it or one
+    /// around it, under whatever spelling ([`FolderKey`]): each profile has a folder
+    /// of its own, and a Blank folder is deleted with its pane.
     FolderInUse {
         /// The profile that holds it.
         holder: BrowserProfile,
@@ -216,9 +330,12 @@ impl fmt::Display for EnvironmentRefusal {
                 f,
                 "{profile} is already open with other options or another folder"
             ),
-            Self::FolderInUse { holder } => {
-                write!(f, "this folder is already the user data folder of {holder}")
-            }
+            Self::FolderUnnamed(why) => write!(f, "the browser's data folder: {why}"),
+            Self::FolderInUse { holder } => write!(
+                f,
+                "this folder, or one inside or around it, is already the user data folder of \
+                 {holder}"
+            ),
             Self::CapReached { count, limit } => write!(
                 f,
                 "{count} Blank browsers are open and the limit is {limit}: close one of your own \
@@ -352,11 +469,23 @@ struct Entry<E> {
     /// This entry's lifetime: erased and inserted again is a new one.
     id: u64,
     request: EnvironmentRequest,
+    /// Its folder's key, which no other entry's may overlap.
+    key: FolderKey,
     slot: EnvironmentSlot<E>,
     /// The current environment's lifetime, once it exists.
     lifetime: Option<u64>,
+    /// The runtime-update generation the current environment was made in.
+    made_in: u64,
     life: EnvironmentLife,
     panes: usize,
+    /// Controller creations asked for on this entry and not answered yet: each may
+    /// still start a browser.
+    controllers: usize,
+    /// A controller was made on this entry, so a browser was started.
+    browser_started: bool,
+    /// Its browser runs: a controller was made since the last
+    /// `BrowserProcessExited` the owner heard.
+    browser_running: bool,
 }
 
 /// **The process's environments, one per open browser profile** — the map the
@@ -372,6 +501,9 @@ pub struct EnvironmentMap<E> {
     /// had, through an entry made again after one was erased.
     retired: BTreeMap<BrowserProfile, u64>,
     released: u64,
+    /// How many runtime updates have been taken up: an environment made before the
+    /// last one is on the runtime it replaced.
+    update_generation: u64,
 }
 
 impl<E: Clone> Default for EnvironmentMap<E> {
@@ -390,6 +522,7 @@ impl<E: Clone> EnvironmentMap<E> {
             cap,
             retired: BTreeMap::new(),
             released: 0,
+            update_generation: 0,
         }
     }
 
@@ -411,7 +544,13 @@ impl<E: Clone> EnvironmentMap<E> {
     ///
     /// The refusal, with its reason.
     pub fn admit(&self, request: &EnvironmentRequest) -> Result<(), EnvironmentRefusal> {
+        self.admitted_key(request).map(|_| ())
+    }
+
+    /// The admission, answering the folder's key.
+    fn admitted_key(&self, request: &EnvironmentRequest) -> Result<FolderKey, EnvironmentRefusal> {
         let profile = request.profile();
+        let key = FolderKey::of(request.folder()).map_err(EnvironmentRefusal::FolderUnnamed)?;
         if let Some(entry) = self.entries.get(profile) {
             if entry.request != *request {
                 return Err(EnvironmentRefusal::OptionsDiffer(profile.clone()));
@@ -422,12 +561,12 @@ impl<E: Clone> EnvironmentMap<E> {
             ) {
                 return Err(EnvironmentRefusal::Closing(profile.clone()));
             }
-            return Ok(());
+            return Ok(key);
         }
         if let Some((holder, _)) = self
             .entries
             .iter()
-            .find(|(_, entry)| entry.request.folder() == request.folder())
+            .find(|(_, entry)| entry.key.overlaps(&key))
         {
             return Err(EnvironmentRefusal::FolderInUse {
                 holder: holder.clone(),
@@ -440,10 +579,10 @@ impl<E: Clone> EnvironmentMap<E> {
                 limit: self.cap,
             });
         }
-        Ok(())
+        Ok(key)
     }
 
-    fn entry_for(&mut self, request: &EnvironmentRequest) -> &mut Entry<E> {
+    fn entry_for(&mut self, request: &EnvironmentRequest, key: FolderKey) -> &mut Entry<E> {
         if !self.entries.contains_key(request.profile()) {
             let id = self.mint();
             self.entries.insert(
@@ -451,10 +590,15 @@ impl<E: Clone> EnvironmentMap<E> {
                 Entry {
                     id,
                     request: request.clone(),
+                    key,
                     slot: EnvironmentSlot::new(),
                     lifetime: None,
+                    made_in: 0,
                     life: EnvironmentLife::Creating,
                     panes: 0,
+                    controllers: 0,
+                    browser_started: false,
+                    browser_running: false,
                 },
             );
         }
@@ -490,8 +634,8 @@ impl<E: Clone> EnvironmentMap<E> {
         request: &EnvironmentRequest,
         answer: EnvironmentAnswer,
     ) -> Result<MapAsk, EnvironmentRefusal> {
-        self.admit(request)?;
-        let entry = self.entry_for(request);
+        let key = self.admitted_key(request)?;
+        let entry = self.entry_for(request, key);
         let id = entry.id;
         let asked = entry.slot.ask(answer);
         Ok(Self::mapped(request.profile(), id, asked))
@@ -508,8 +652,8 @@ impl<E: Clone> EnvironmentMap<E> {
         request: &EnvironmentRequest,
         answer: EnvironmentAnswer,
     ) -> Result<MapAsk, EnvironmentRefusal> {
-        self.admit(request)?;
-        let entry = self.entry_for(request);
+        let key = self.admitted_key(request)?;
+        let entry = self.entry_for(request, key);
         let id = entry.id;
         let asked = entry.slot.warm(answer);
         Ok(Self::mapped(request.profile(), id, asked))
@@ -520,6 +664,7 @@ impl<E: Clone> EnvironmentMap<E> {
     /// not adopted.
     pub fn arrived(&mut self, ticket: &EnvironmentTicket, result: Result<E, String>) -> MapArrival {
         let fresh = self.next;
+        let generation = self.update_generation;
         let Some(entry) = self
             .entries
             .get_mut(&ticket.profile)
@@ -557,6 +702,7 @@ impl<E: Clone> EnvironmentMap<E> {
         }
         let lifetime = if adopted {
             entry.lifetime = Some(fresh);
+            entry.made_in = generation;
             entry.life = EnvironmentLife::Live;
             Some(fresh)
         } else {
@@ -655,19 +801,31 @@ impl<E: Clone> EnvironmentMap<E> {
         }
     }
 
-    /// **A runtime update, reported by a pane on `lifetime`**: every environment
-    /// made no later than it is invalidated, each once; one made after it (by an
-    /// earlier pane's rebuild) is left alone. Answers how many were invalidated.
-    pub fn invalidate_from_before(&mut self, lifetime: u64) -> Vec<(BrowserProfile, Invalidated)> {
+    /// **A runtime update, reported by a pane on `profile`'s environment of
+    /// `lifetime`** (Codex review of the branch, item 7): the first report from an
+    /// environment made since the last update taken up starts a new update
+    /// generation, and **every** environment made before it is invalidated, each
+    /// once — whichever was made first, and whichever reported it. A report from an
+    /// environment that update already replaced, or one no longer current, does
+    /// nothing; an environment made after it, on the new runtime, is left alone.
+    pub fn invalidate_for_update(
+        &mut self,
+        profile: &BrowserProfile,
+        lifetime: u64,
+    ) -> Vec<(BrowserProfile, Invalidated)> {
+        let fresh = self.entries.get(profile).is_some_and(|entry| {
+            entry.lifetime == Some(lifetime) && entry.made_in == self.update_generation
+        });
+        if !fresh {
+            return Vec::new();
+        }
+        self.update_generation += 1;
+        let generation = self.update_generation;
         let due: Vec<(BrowserProfile, u64)> = self
             .entries
             .iter()
-            .filter_map(|(profile, entry)| {
-                entry
-                    .lifetime
-                    .filter(|current| *current <= lifetime)
-                    .map(|current| (profile.clone(), current))
-            })
+            .filter(|(_, entry)| entry.made_in < generation)
+            .filter_map(|(profile, entry)| entry.lifetime.map(|current| (profile.clone(), current)))
             .collect();
         due.into_iter()
             .map(|(profile, current)| {
@@ -686,6 +844,59 @@ impl<E: Clone> EnvironmentMap<E> {
             }
             _ => false,
         }
+    }
+
+    /// **A controller creation was asked for on `profile`'s entry `entry_id`**: until
+    /// it answers, a browser may still start (Codex review of the branch, item 6).
+    pub fn controller_asked(&mut self, profile: &BrowserProfile, entry_id: u64) {
+        if let Some(entry) = self
+            .entries
+            .get_mut(profile)
+            .filter(|entry| entry.id == entry_id)
+        {
+            entry.controllers += 1;
+        }
+    }
+
+    /// **A controller creation on `profile`'s entry `entry_id` answered**, with a
+    /// controller when `made` — which started (or found) the browser. Answers
+    /// whether the entry is closing and **no browser can start on it any more**: no
+    /// controller was ever made and none is still asked for, so no
+    /// `BrowserProcessExited` will ever come, and the caller treats it as exited.
+    pub fn controller_answered(
+        &mut self,
+        profile: &BrowserProfile,
+        entry_id: u64,
+        made: bool,
+    ) -> bool {
+        let Some(entry) = self
+            .entries
+            .get_mut(profile)
+            .filter(|entry| entry.id == entry_id)
+        else {
+            return false;
+        };
+        entry.controllers = entry.controllers.saturating_sub(1);
+        if made {
+            entry.browser_started = true;
+            entry.browser_running = true;
+        }
+        entry.life == EnvironmentLife::Closing && !Self::may_start_a_browser(entry)
+    }
+
+    fn may_start_a_browser(entry: &Entry<E>) -> bool {
+        entry.browser_started || entry.controllers > 0
+    }
+
+    /// **Whether `profile`'s entry `entry_id` has, or may still get, a browser** —
+    /// a controller was made on it, or one is still asked for. A Blank closed while
+    /// this is `false` has nothing to wait for (Codex review of the branch, item 6).
+    #[must_use]
+    pub fn awaits_a_browser(&self, profile: &BrowserProfile, entry_id: u64) -> bool {
+        self.entries
+            .get(profile)
+            .filter(|entry| entry.id == entry_id)
+            .is_some_and(Self::may_start_a_browser)
     }
 
     /// **A pane on `profile`'s environment of `lifetime` has gone.** The last pane
@@ -759,17 +970,24 @@ impl<E: Clone> EnvironmentMap<E> {
         self.entries.get(profile).map_or(0, |entry| entry.panes)
     }
 
-    /// **`profile`'s browser has exited** — `BrowserProcessExited`, the only
-    /// event that authorises a folder's deletion (BMI §3).
+    /// **`profile`'s browser has exited** — `BrowserProcessExited` on the owner's
+    /// own subscription, heard for every profile (Codex review of the branch, item
+    /// 7). A Blank environment is done: the event is the only one that authorises
+    /// its folder's deletion (BMI §3). Folio's own and a named profile's
+    /// environment stays for the next page, its browser no longer running — which
+    /// is what lets a named profile be removed ([`Self::may_remove`]).
     pub fn exited(&mut self, profile: &BrowserProfile, entry_id: u64) {
         if let Some(entry) = self
             .entries
             .get_mut(profile)
             .filter(|entry| entry.id == entry_id)
         {
-            entry.life = EnvironmentLife::Exited;
-            entry.lifetime = None;
-            entry.slot.forget();
+            entry.browser_running = false;
+            if profile.is_blank() {
+                entry.life = EnvironmentLife::Exited;
+                entry.lifetime = None;
+                entry.slot.forget();
+            }
         }
     }
 
@@ -804,6 +1022,7 @@ impl<E: Clone> EnvironmentMap<E> {
             None => Ok(()),
             Some(entry) if entry.panes > 0 => Err(RemovalRefusal::InUse { panes: entry.panes }),
             Some(entry) if entry.life == EnvironmentLife::Exited => Ok(()),
+            Some(entry) if !profile.is_blank() && !entry.browser_running => Ok(()),
             Some(_) => Err(RemovalRefusal::BrowserRunning),
         }
     }
@@ -1105,6 +1324,35 @@ pub fn effective_folder_refusal(passed: &Path, effective: &Path) -> Option<Polic
     })
 }
 
+// ── The runtime's floor ─────────────────────────────────────────────────────
+
+/// **The oldest runtime an agent's Blank browser is opened on** (Codex review of
+/// the branch, item 10): `158.0.4370.45`, the one runtime on which spike S-8
+/// measured rule A — Folio's own connection told of every download, and each
+/// cancelled — and spike S-1 the port file, the endpoint and `Browser.close`. A
+/// policy can pin an older runtime (`BrowserExecutableFolder`, `ReleaseChannels`),
+/// so the environment's own version is read once it exists, and an older one is
+/// refused rather than trusted to keep a rule nobody measured on it.
+pub const BLANK_RUNTIME_FLOOR: [u32; 4] = [158, 0, 4370, 45];
+
+/// **Whether the runtime `version` names is at or above `floor`**: its first four
+/// dotted numbers, a channel's word after them ignored (`"159.0.1.2 beta"`). A
+/// version that does not read as four numbers is below every floor.
+#[must_use]
+pub fn runtime_meets_floor(version: &str, floor: [u32; 4]) -> bool {
+    let numbers: Vec<Option<u32>> = version
+        .split_whitespace()
+        .next()
+        .unwrap_or_default()
+        .split('.')
+        .map(|part| part.parse().ok())
+        .collect();
+    match numbers.as_slice() {
+        [Some(a), Some(b), Some(c), Some(d)] => [*a, *b, *c, *d] >= floor,
+        _ => false,
+    }
+}
+
 // ── The browser's identity ──────────────────────────────────────────────────
 
 /// **A process, named so that a later program reusing its number is not it**
@@ -1228,15 +1476,17 @@ impl BlankRecord {
     }
 
     /// **Whether the record names the folder its id is given under `root`** — the
-    /// one folder the sweep may delete for it. A record naming any other folder
-    /// (a named profile's, another instance's, one outside the root) deletes
-    /// nothing.
+    /// one folder the sweep, or the keeper's own cleanup, may delete for it. The id
+    /// is a plain name ([`is_blank_id`]) and the folder is `<root>\<id>` under any
+    /// spelling of either ([`FolderKey`]); a record naming any other folder (a named
+    /// profile's, another instance's, one outside the root) deletes nothing.
     #[must_use]
     pub fn folder_is_its_own(&self, root: &Path) -> bool {
-        !self.id.contains(['\\', '/', ':'])
-            && self.id != "."
-            && self.id != ".."
-            && self.folder == root.join(&self.id)
+        is_blank_id(&self.id)
+            && matches!(
+                (FolderKey::of(&self.folder), FolderKey::of(&root.join(&self.id))),
+                (Ok(folder), Ok(own)) if folder == own
+            )
     }
 }
 
@@ -1247,6 +1497,21 @@ pub fn blank_record_path(root: &Path, id: &str) -> PathBuf {
     root.join(format!("{id}.record"))
 }
 
+/// **What the sweep could tell of a process or a folder** (Codex review of the
+/// branch, item 3): an inaccessible live process is not a dead one, so a check that
+/// could not be made is its own answer, and on it nothing is deleted.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum SweepLiveness {
+    /// It runs (or a browser holds the folder).
+    Alive,
+    /// It does not: no process has that id, or the one that has it is another
+    /// (another creation time), or it has exited; no browser holds the folder.
+    Dead,
+    /// The check could not be made — access refused, the identity not readable:
+    /// the record and its folder are left, and said.
+    Unknown(String),
+}
+
 /// **What the next start's sweep needs of the machine** — a trait so the rule is
 /// tested with stand-ins (BMI §10, *Folio's own crash*).
 pub trait BlankSweepMachine {
@@ -1255,13 +1520,23 @@ pub trait BlankSweepMachine {
         &mut self,
         worker: &crate::admission::WorkerCtx,
     ) -> Vec<(PathBuf, Result<String, String>)>;
-    /// Whether the Folio instance named is still running (same id, same creation
-    /// time).
-    fn instance_running(
+    /// Whether the Folio instance named still runs (same id, same creation time),
+    /// asked with the least rights that answer it.
+    fn instance(
         &mut self,
         worker: &crate::admission::WorkerCtx,
         folio: ProcessIdentity,
-    ) -> bool;
+    ) -> SweepLiveness;
+    /// Whether a browser still holds `folder` — its `EBWebView\lockfile`, which
+    /// Chromium keeps open, unshared, while it runs on the folder. Asked of every
+    /// record before its folder is deleted, and the only check a record that names
+    /// no browser can have (Folio died after the browser started and before the
+    /// record named it).
+    fn folder_in_use(
+        &mut self,
+        worker: &crate::admission::WorkerCtx,
+        folder: &Path,
+    ) -> SweepLiveness;
     /// End the browser named, **only** if a handle opened now shows the same id,
     /// the same creation time and the runtime's browser executable; answer how it
     /// went.
@@ -1289,6 +1564,9 @@ pub enum BrowserEnd {
     Ended,
     /// It was the browser and did not exit within the bound.
     StillRunning(String),
+    /// Whether it is the browser, or runs, could not be told (Codex review of the
+    /// branch, item 3): left.
+    Unknown(String),
 }
 
 /// **What one sweep did** — every record, by its file, and what came of it.
@@ -1334,15 +1612,45 @@ pub fn sweep_blank_records(
             ));
             continue;
         }
-        if machine.instance_running(worker, record.folio) {
-            report.another_instance.push(file);
-            continue;
+        match machine.instance(worker, record.folio) {
+            SweepLiveness::Alive => {
+                report.another_instance.push(file);
+                continue;
+            }
+            SweepLiveness::Unknown(why) => {
+                report.left.push((
+                    file,
+                    format!("whether the Folio that wrote it still runs is not known: {why}"),
+                ));
+                continue;
+            }
+            SweepLiveness::Dead => {}
         }
         if let Some(browser) = record.browser
-            && let BrowserEnd::StillRunning(why) = machine.end_browser(worker, browser)
+            && let BrowserEnd::StillRunning(why) | BrowserEnd::Unknown(why) =
+                machine.end_browser(worker, browser)
         {
             report.left.push((file, why));
             continue;
+        }
+        match machine.folder_in_use(worker, &record.folder) {
+            SweepLiveness::Dead => {}
+            SweepLiveness::Alive => {
+                report.left.push((
+                    file,
+                    "a browser still holds the folder (its identity was never recorded, or \
+                     it is not the one recorded)"
+                        .to_owned(),
+                ));
+                continue;
+            }
+            SweepLiveness::Unknown(why) => {
+                report.left.push((
+                    file,
+                    format!("whether a browser still holds the folder is not known: {why}"),
+                ));
+                continue;
+            }
         }
         let mut deleted = Err(String::new());
         for _ in 0..FOLDER_DELETION_TRIES {

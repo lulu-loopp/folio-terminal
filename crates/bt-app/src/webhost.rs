@@ -3298,6 +3298,18 @@ impl WebSeat {
                 )));
                 WebEffect::Ignore
             }
+            // **What became of an agent's Blank browser** (0.5.0 ticket 6): ticket 20's
+            // reply and action log are its readers; until then it is a trace line. The
+            // browser's close, when the outcome asks for one, is the platform's own.
+            WebEvent::BlankBrowser(event) => {
+                crate::web_trace::line(|| {
+                    format!(
+                        "blank_browser {} {event:?}",
+                        crate::web_trace::seat(self.address.page),
+                    )
+                });
+                WebEffect::Ignore
+            }
             WebEvent::DownloadStarting { uri, file_name } => {
                 crate::web_trace::line(|| {
                     format!(

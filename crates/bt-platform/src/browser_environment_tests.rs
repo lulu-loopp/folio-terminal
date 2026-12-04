@@ -9,25 +9,25 @@ use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
+/// An absolute folder no test touches on disk: the map reads no file.
+fn base() -> PathBuf {
+    std::env::temp_dir().join("bt-environments")
+}
+
 fn root() -> PathBuf {
-    PathBuf::from("profiles-root").join("Blank")
+    base().join("BrowserProfiles").join("Blank")
 }
 
 fn own() -> EnvironmentRequest {
-    EnvironmentRequest::own(PathBuf::from("folio-web"))
+    EnvironmentRequest::own(base().join("folio-web"))
 }
 
 fn blank(id: &str, endpoint: bool) -> EnvironmentRequest {
-    EnvironmentRequest::blank(
-        id.to_owned(),
-        root().join(id),
-        blank_record_path(&root(), id),
-        endpoint,
-    )
+    EnvironmentRequest::blank(&root(), id, endpoint).expect("a plain id under an absolute root")
 }
 
 fn named(id: &str) -> EnvironmentRequest {
-    EnvironmentRequest::named(id.to_owned(), PathBuf::from("named").join(id))
+    EnvironmentRequest::named(id.to_owned(), base().join("named").join(id))
 }
 
 /// Who heard what, in order.
@@ -108,24 +108,100 @@ fn a_second_profile_reusing_the_first_folder_is_refused() {
     let mut map = EnvironmentMap::<u32>::new(BLANK_ENVIRONMENT_CAP);
     let heard: Heard = Rc::default();
     created(map.ask(&own(), listener(&heard, "own")));
-    let thief = EnvironmentRequest::named("thief".into(), PathBuf::from("folio-web"));
+    let thief = EnvironmentRequest::named("thief".into(), base().join("folio-web"));
     assert_eq!(
         map.admit(&thief),
         Err(EnvironmentRefusal::FolderInUse {
             holder: BrowserProfile::Own
         })
     );
-    let blank_thief = EnvironmentRequest::blank(
-        "b".into(),
-        PathBuf::from("folio-web"),
-        blank_record_path(&root(), "b"),
-        true,
-    );
+    // A Blank whose root is Folio's own folder would sit inside it.
+    let blank_thief = EnvironmentRequest::blank(&base().join("folio-web"), "b", true)
+        .expect("a plain id under an absolute root");
     assert!(matches!(
         map.ask(&blank_thief, listener(&heard, "blank")),
         Err(EnvironmentRefusal::FolderInUse { .. })
     ));
     assert_eq!(map.blank_count(), 0, "a refused ask leaves no entry behind");
+}
+
+/// RED (plant 8) — Codex review of the branch, item 4: **another spelling of a
+/// folder in use is the same folder** — its case, a `..` through a sibling, a
+/// trailing separator or dot, the verbatim prefix — and a folder inside or around
+/// it is not one of its own either.
+///
+/// Run on macOS too: `cargo test -p bt-platform browser_environment::tests::another_spelling_of_a_folder_in_use_is_refused`.
+#[test]
+fn another_spelling_of_a_folder_in_use_is_refused() {
+    let mut map = EnvironmentMap::<u32>::new(BLANK_ENVIRONMENT_CAP);
+    let heard: Heard = Rc::default();
+    created(map.ask(&own(), listener(&heard, "own")));
+    let held = base().join("folio-web");
+    let text = held.to_str().expect("a Unicode test path").to_owned();
+    let mut spellings = vec![
+        PathBuf::from(text.to_uppercase()),
+        base().join("x").join("..").join("folio-web"),
+        base().join(".").join("folio-web"),
+        PathBuf::from(format!("{text}{}", std::path::MAIN_SEPARATOR)),
+        held.join("inside"),
+        base(),
+    ];
+    if cfg!(windows) {
+        spellings.push(PathBuf::from(format!("{text}.")));
+        spellings.push(PathBuf::from(format!(r"\\?\{text}")));
+        spellings.push(PathBuf::from(text.replace('\\', "/")));
+    }
+    for spelling in spellings {
+        let thief = EnvironmentRequest::named("thief".into(), spelling.clone());
+        assert_eq!(
+            map.admit(&thief),
+            Err(EnvironmentRefusal::FolderInUse {
+                holder: BrowserProfile::Own
+            }),
+            "{}",
+            spelling.display()
+        );
+    }
+    assert_eq!(
+        map.admit(&EnvironmentRequest::named(
+            "relative".into(),
+            PathBuf::from("folio-web")
+        ))
+        .map_err(|refusal| matches!(refusal, EnvironmentRefusal::FolderUnnamed(_))),
+        Err(true),
+        "a folder that is not absolute is no folder of its own"
+    );
+    assert_eq!(map.admit(&named("beside")), Ok(()), "a sibling is its own");
+}
+
+/// Codex review of the branch, item 4: **a Blank profile is asked for by its root
+/// and its id, never by a folder**: the id is one plain name, and its folder and
+/// record are always `<root>\<id>` and `<root>\<id>.record`.
+#[test]
+fn a_blank_is_named_by_its_root_and_a_plain_id() {
+    let request = blank("b1", true);
+    assert_eq!(request.folder(), root().join("b1"));
+    assert_eq!(
+        request.record(),
+        Some(blank_record_path(&root(), "b1").as_path())
+    );
+    for id in [
+        "",
+        "..",
+        ".",
+        "a/b",
+        "a\\b",
+        "c:",
+        "a b",
+        "x".repeat(65).as_str(),
+    ] {
+        assert!(
+            EnvironmentRequest::blank(&root(), id, true).is_err(),
+            "{id:?} names a Blank"
+        );
+    }
+    assert!(EnvironmentRequest::blank(Path::new("relative"), "b", true).is_err());
+    assert!(is_blank_id("agent-7_b"));
 }
 
 #[test]
@@ -262,35 +338,43 @@ fn a_crashed_blank_environment_closes_rather_than_being_made_again() {
     ));
 }
 
-/// A runtime update reported by one pane invalidates every environment made no
-/// later than that pane's, each once; an environment a sibling's rebuild already
-/// made is left alone.
+/// RED (plant 11) — Codex review of the branch, item 7: **a runtime update
+/// invalidates every environment made before it was taken up, each once** —
+/// whichever was made first and whichever reports it: a Blank made after the
+/// reporter still runs the old runtime. An environment made after the update is
+/// left alone, and the same update reported again by a pane whose environment it
+/// already replaced does nothing.
+///
+/// Run on macOS too: `cargo test -p bt-platform browser_environment::tests::a_runtime_update_invalidates_every_environment_made_before_it_once`.
 #[test]
-fn a_runtime_update_invalidates_every_older_environment_once() {
+fn a_runtime_update_invalidates_every_environment_made_before_it_once() {
     let mut map = EnvironmentMap::<u32>::new(BLANK_ENVIRONMENT_CAP);
     let own_lifetime = live(&mut map, &own(), 1);
     let named_lifetime = live(&mut map, &named("n"), 2);
     let blank_lifetime = live(&mut map, &blank("b", false), 3);
-    let invalidated = map.invalidate_from_before(named_lifetime);
+    assert!(own_lifetime < named_lifetime && named_lifetime < blank_lifetime);
+    let invalidated = map.invalidate_for_update(&BrowserProfile::Named("n".into()), named_lifetime);
     assert_eq!(
         invalidated,
         vec![
             (BrowserProfile::Own, Invalidated::Forgotten),
+            (BrowserProfile::Blank("b".into()), Invalidated::Closing),
             (BrowserProfile::Named("n".into()), Invalidated::Forgotten),
-        ]
-    );
-    assert!(own_lifetime < named_lifetime && named_lifetime < blank_lifetime);
-    assert!(
-        map.environment(&BrowserProfile::Blank("b".into()))
-            .is_some(),
-        "an environment made after the reporter's is not its to invalidate"
+        ],
+        "the Blank made after the reporter is on the old runtime too"
     );
     let rebuilt = live(&mut map, &own(), 4);
     assert!(
-        map.invalidate_from_before(named_lifetime).is_empty(),
-        "a second report of the same update finds nothing older left"
+        map.invalidate_for_update(&BrowserProfile::Own, own_lifetime)
+            .is_empty(),
+        "a second report of the same update, from a lifetime it replaced, does nothing"
     );
-    assert!(map.environment(&BrowserProfile::Own) == Some((4, rebuilt)));
+    assert_eq!(map.environment(&BrowserProfile::Own), Some((4, rebuilt)));
+    // A later update, reported from the environment made after the first.
+    assert_eq!(
+        map.invalidate_for_update(&BrowserProfile::Own, rebuilt),
+        vec![(BrowserProfile::Own, Invalidated::Forgotten)]
+    );
 }
 
 /// The spare compares the epoch it was made under (0.4.5 ticket 60): **a
@@ -349,6 +433,54 @@ fn the_last_pane_on_a_blank_environment_starts_its_close_and_a_kept_one_stays() 
         PaneLeft::LastOfKept
     );
     assert_eq!(map.life(&BrowserProfile::Own), Some(EnvironmentLife::Live));
+}
+
+/// Codex review of the branch, item 6: **a Blank closed before any controller is
+/// asked for has no browser to wait for**; one with a controller still asked for
+/// waits for its answer, and one whose controller was made waits for its browser's
+/// exit.
+///
+/// Run on macOS too: `cargo test -p bt-platform browser_environment::tests::a_blank_that_never_got_a_controller_has_nothing_to_wait_for`.
+#[test]
+fn a_blank_that_never_got_a_controller_has_nothing_to_wait_for() {
+    let mut map = EnvironmentMap::<u32>::new(BLANK_ENVIRONMENT_CAP);
+    let profile = BrowserProfile::Blank("b".into());
+    live(&mut map, &blank("b", true), 1);
+    let entry = map.entry_id(&profile).expect("an entry");
+    assert!(map.close(&profile, entry));
+    assert!(
+        !map.awaits_a_browser(&profile, entry),
+        "no controller was asked for: no browser can start"
+    );
+
+    let mut map = EnvironmentMap::<u32>::new(BLANK_ENVIRONMENT_CAP);
+    live(&mut map, &blank("b", true), 1);
+    map.controller_asked(&profile, entry_of(&map, &profile));
+    let entry = entry_of(&map, &profile);
+    assert!(map.close(&profile, entry));
+    assert!(map.awaits_a_browser(&profile, entry), "its answer is owed");
+    assert!(
+        map.controller_answered(&profile, entry, false),
+        "a refused controller was the last chance: nothing to wait for now"
+    );
+
+    let mut map = EnvironmentMap::<u32>::new(BLANK_ENVIRONMENT_CAP);
+    live(&mut map, &blank("b", true), 1);
+    let entry = entry_of(&map, &profile);
+    map.controller_asked(&profile, entry);
+    assert!(
+        !map.controller_answered(&profile, entry, true),
+        "not closing"
+    );
+    assert!(map.close(&profile, entry));
+    assert!(
+        map.awaits_a_browser(&profile, entry),
+        "a browser started: its exit is what the close waits for"
+    );
+}
+
+fn entry_of(map: &EnvironmentMap<u32>, profile: &BrowserProfile) -> u64 {
+    map.entry_id(profile).expect("an entry")
 }
 
 #[test]
@@ -465,6 +597,12 @@ fn the_cap_refuses_the_new_blank_and_closes_nobody_else() {
 
 // ── Removal ─────────────────────────────────────────────────────────────────
 
+/// Codex review of the branch, item 7: **a named profile may be removed once no
+/// pane uses it and its browser has exited** — the browser's run told by the
+/// controllers made on it and the owner's own exit watch — and its environment
+/// stays for the next page; Folio's own never.
+///
+/// Run on macOS too: `cargo test -p bt-platform browser_environment::tests::a_profile_is_never_removed_while_in_use_or_running`.
 #[test]
 fn a_profile_is_never_removed_while_in_use_or_running() {
     let mut map = EnvironmentMap::<u32>::new(BLANK_ENVIRONMENT_CAP);
@@ -477,17 +615,31 @@ fn a_profile_is_never_removed_while_in_use_or_running() {
     let lifetime = live(&mut map, &named("n"), 1);
     assert_eq!(
         map.may_remove(&profile),
-        Err(RemovalRefusal::BrowserRunning)
+        Ok(()),
+        "an environment alone starts no browser (S-1)"
     );
     assert!(map.attach_pane(&profile, lifetime));
+    let entry = map.entry_id(&profile).expect("an entry");
+    map.controller_asked(&profile, entry);
+    map.controller_answered(&profile, entry, true);
     assert_eq!(
         map.may_remove(&profile),
         Err(RemovalRefusal::InUse { panes: 1 })
     );
-    let entry = map.entry_id(&profile).expect("an entry");
     map.detach_pane(&profile, entry);
+    assert_eq!(
+        map.may_remove(&profile),
+        Err(RemovalRefusal::BrowserRunning),
+        "the last pane gone, its browser still runs"
+    );
     map.exited(&profile, entry);
     assert_eq!(map.may_remove(&profile), Ok(()));
+    assert_eq!(
+        map.life(&profile),
+        Some(EnvironmentLife::Live),
+        "a named profile's environment stays for the next page"
+    );
+    assert_eq!(map.environment(&profile), Some((1, lifetime)));
 }
 
 // ── Overrides from outside Folio ────────────────────────────────────────────
@@ -661,11 +813,17 @@ fn a_record_reads_back_what_it_wrote() {
 fn a_record_owns_only_its_own_folder_under_the_root() {
     assert!(record("b1", None).folder_is_its_own(&root()));
     let mut elsewhere = record("b1", None);
-    elsewhere.folder = PathBuf::from("named").join("work");
+    elsewhere.folder = base().join("named").join("work");
     assert!(!elsewhere.folder_is_its_own(&root()));
     let mut climbing = record("..", None);
     climbing.folder = root().join("..");
     assert!(!climbing.folder_is_its_own(&root()));
+    let mut spelled = record("b1", None);
+    spelled.folder = root().join("x").join("..").join("B1");
+    assert!(
+        spelled.folder_is_its_own(&root()),
+        "its own folder under another spelling"
+    );
 }
 
 // ── The next start's sweep ──────────────────────────────────────────────────
@@ -675,6 +833,10 @@ fn a_record_owns_only_its_own_folder_under_the_root() {
 struct Machine {
     records: Vec<(PathBuf, Result<String, String>)>,
     running_instances: Vec<ProcessIdentity>,
+    /// Instances whose liveness cannot be told.
+    unknown_instances: Vec<ProcessIdentity>,
+    /// Folders a browser still holds.
+    held_folders: BTreeSet<PathBuf>,
     browsers: Vec<ProcessIdentity>,
     folders: BTreeSet<PathBuf>,
     /// How many deletions of a folder fail before one succeeds.
@@ -718,8 +880,21 @@ impl BlankSweepMachine for Machine {
     fn records(&mut self, _: &WorkerCtx) -> Vec<(PathBuf, Result<String, String>)> {
         self.records.clone()
     }
-    fn instance_running(&mut self, _: &WorkerCtx, folio: ProcessIdentity) -> bool {
-        self.running_instances.contains(&folio)
+    fn instance(&mut self, _: &WorkerCtx, folio: ProcessIdentity) -> SweepLiveness {
+        if self.unknown_instances.contains(&folio) {
+            SweepLiveness::Unknown("access is denied".into())
+        } else if self.running_instances.contains(&folio) {
+            SweepLiveness::Alive
+        } else {
+            SweepLiveness::Dead
+        }
+    }
+    fn folder_in_use(&mut self, _: &WorkerCtx, folder: &Path) -> SweepLiveness {
+        if self.held_folders.contains(folder) {
+            SweepLiveness::Alive
+        } else {
+            SweepLiveness::Dead
+        }
     }
     fn end_browser(&mut self, _: &WorkerCtx, browser: ProcessIdentity) -> BrowserEnd {
         if self.browsers.contains(&browser) {
@@ -787,7 +962,7 @@ fn a_record_of_a_folio_still_running_is_left_alone() {
 #[test]
 fn a_record_naming_a_folder_that_is_not_its_own_deletes_nothing() {
     let mut foreign = record("b1", None);
-    foreign.folder = PathBuf::from("named").join("work");
+    foreign.folder = base().join("named").join("work");
     let machine = Machine::with(std::slice::from_ref(&foreign));
     let (report, machine) = swept(machine);
     assert_eq!(report.left.len(), 1);
@@ -837,8 +1012,11 @@ fn a_recorded_browser_that_will_not_exit_leaves_its_folder() {
         fn records(&mut self, worker: &WorkerCtx) -> Vec<(PathBuf, Result<String, String>)> {
             self.0.records(worker)
         }
-        fn instance_running(&mut self, worker: &WorkerCtx, folio: ProcessIdentity) -> bool {
-            self.0.instance_running(worker, folio)
+        fn instance(&mut self, worker: &WorkerCtx, folio: ProcessIdentity) -> SweepLiveness {
+            self.0.instance(worker, folio)
+        }
+        fn folder_in_use(&mut self, worker: &WorkerCtx, folder: &Path) -> SweepLiveness {
+            self.0.folder_in_use(worker, folder)
         }
         fn end_browser(&mut self, _: &WorkerCtx, _: ProcessIdentity) -> BrowserEnd {
             BrowserEnd::StillRunning("did not exit".into())
@@ -861,4 +1039,118 @@ fn a_recorded_browser_that_will_not_exit_leaves_its_folder() {
     let (report, machine) = swept(machine);
     assert_eq!(report.left.len(), 1);
     assert_eq!(machine.0.deletions, 0);
+}
+
+/// RED (plant 6) — Codex review of the branch, item 3: **a Folio whose liveness
+/// cannot be told is not taken for dead** — an inaccessible live process is not a
+/// dead one: its record and folder are left, and said.
+///
+/// Run on macOS too: `cargo test -p bt-platform browser_environment::tests::a_folio_that_cannot_be_looked_at_is_not_taken_for_dead`.
+#[test]
+fn a_folio_that_cannot_be_looked_at_is_not_taken_for_dead() {
+    let theirs = record("theirs", None);
+    let mut machine = Machine::with(std::slice::from_ref(&theirs));
+    machine.unknown_instances.push(theirs.folio);
+    let (report, machine) = swept(machine);
+    assert_eq!(report.left.len(), 1, "{report:?}");
+    assert!(report.left[0].1.contains("access is denied"));
+    assert_eq!(machine.deletions, 0);
+    assert!(machine.removed.is_empty());
+}
+
+/// Codex review of the branch, item 3: **a browser that cannot be told to be the
+/// recorded one, or that runs on the folder though its identity was never
+/// recorded** (Folio died between the browser's start and the record's rewrite),
+/// leaves the folder and the record.
+///
+/// Run on macOS too: `cargo test -p bt-platform browser_environment::tests::a_folder_a_browser_still_holds_is_left`.
+#[test]
+fn a_folder_a_browser_still_holds_is_left() {
+    let unrecorded = record("unrecorded", None);
+    let mut machine = Machine::with(std::slice::from_ref(&unrecorded));
+    machine.held_folders.insert(unrecorded.folder.clone());
+    let (report, machine) = swept(machine);
+    assert_eq!(report.left.len(), 1, "{report:?}");
+    assert_eq!(machine.deletions, 0);
+
+    struct Unreadable(Machine);
+    impl BlankSweepMachine for Unreadable {
+        fn records(&mut self, worker: &WorkerCtx) -> Vec<(PathBuf, Result<String, String>)> {
+            self.0.records(worker)
+        }
+        fn instance(&mut self, worker: &WorkerCtx, folio: ProcessIdentity) -> SweepLiveness {
+            self.0.instance(worker, folio)
+        }
+        fn folder_in_use(&mut self, worker: &WorkerCtx, folder: &Path) -> SweepLiveness {
+            self.0.folder_in_use(worker, folder)
+        }
+        fn end_browser(&mut self, _: &WorkerCtx, _: ProcessIdentity) -> BrowserEnd {
+            BrowserEnd::Unknown("access is denied".into())
+        }
+        fn delete_folder(&mut self, worker: &WorkerCtx, folder: &Path) -> Result<(), String> {
+            self.0.delete_folder(worker, folder)
+        }
+        fn remove_record(&mut self, record: &Path) -> Result<(), String> {
+            self.0.remove_record(record)
+        }
+    }
+    let recorded = record(
+        "recorded",
+        Some(ProcessIdentity {
+            pid: 20,
+            created: 2000,
+        }),
+    );
+    let (report, machine) = swept(Unreadable(Machine::with(&[recorded])));
+    assert_eq!(report.left.len(), 1, "{report:?}");
+    assert_eq!(machine.0.deletions, 0);
+}
+
+/// RED (brief plant: release the environment before `BrowserProcessExited`) — **a
+/// Blank environment is held until its browser has exited**: its last pane leaving,
+/// or a close for any other reason, starts the close and lets go of nothing; only
+/// the exit does.
+///
+/// Run on macOS too: `cargo test -p bt-platform browser_environment::tests::a_closing_blank_holds_its_environment_until_its_browser_exits`.
+#[test]
+fn a_closing_blank_holds_its_environment_until_its_browser_exits() {
+    let mut map = EnvironmentMap::<u32>::new(BLANK_ENVIRONMENT_CAP);
+    let profile = BrowserProfile::Blank("b".into());
+    let lifetime = live(&mut map, &blank("b", true), 7);
+    assert!(map.attach_pane(&profile, lifetime));
+    let entry = entry_of(&map, &profile);
+    assert_eq!(map.detach_pane(&profile, entry), PaneLeft::LastOfBlank);
+    assert_eq!(map.life(&profile), Some(EnvironmentLife::Closing));
+    assert_eq!(
+        map.environment(&profile),
+        Some((7, lifetime)),
+        "held while its browser may run"
+    );
+    assert!(!map.close(&profile, entry), "already closing");
+    assert_eq!(map.environment(&profile), Some((7, lifetime)));
+    map.exited(&profile, entry);
+    assert_eq!(map.environment(&profile), None, "let go of once exited");
+}
+
+/// The runtime's floor (Codex review of the branch, item 10): the four numbers,
+/// a channel's word after them ignored; anything else below every floor.
+#[test]
+fn a_runtime_below_the_floor_is_refused() {
+    assert_eq!(BLANK_RUNTIME_FLOOR, [158, 0, 4370, 45]);
+    for (version, meets) in [
+        ("158.0.4370.45", true),
+        ("158.0.4370.46", true),
+        ("159.0.1.0 beta", true),
+        ("158.0.4370.44", false),
+        ("120.0.2210.91", false),
+        ("158.0.4370", false),
+        ("", false),
+        ("x.y.z.w", false),
+    ] {
+        assert_eq!(
+            runtime_meets_floor(version, BLANK_RUNTIME_FLOOR),
+            meets,
+            "{version:?}"
+        );
+    }
 }

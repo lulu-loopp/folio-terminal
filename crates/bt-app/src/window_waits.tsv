@@ -302,8 +302,7 @@ bt-platform	[target_os = "macos"]	crate::macos_watch::DirWatchSet::retire_within
 bt-platform	[target_os = "macos"]	crate::macos_watch::resolve	std::fs::canonicalize 1, std::fs::metadata 1	worker-door-body	WorkerCtx	
 bt-platform	[target_os = "macos"]	crate::webview::macos::WebHost::request_environment	std::fs::create_dir_all 1	owner-door-body	WaitToken	WebEnvironment
 bt-platform	[windows]	crate::blank_keeper::read_records	std::fs::read_dir 1	worker-door-body	WorkerCtx	
-bt-platform	[windows]	crate::blank_keeper::Keeper::open_endpoint	std::sync::mpsc::Receiver::recv_timeout 1	worker-door-body	WorkerCtx	
-bt-platform	[windows]	crate::blank_keeper::Keeper::run	std::sync::mpsc::Receiver::recv 1	worker-door-body	WorkerCtx	
+bt-platform	[windows]	crate::blank_keeper::<WindowsKeeper as KeeperEffects>::next	std::sync::mpsc::Receiver::recv 1, std::sync::mpsc::Receiver::recv_timeout 1	worker-door-body	WorkerCtx	
 bt-platform	[windows]	crate::blank_keeper::KeptBrowser::exited_within	windows::Win32::System::Threading::WaitForSingleObject 1	worker-door-body	WorkerCtx	
 bt-platform	[windows]	crate::blank_keeper::write_record	std::fs::create_dir_all 1, std::fs::rename 1, std::fs::write 1	worker-door-body	WorkerCtx	
 bt-render	-	crate::WindowRenderer::compose_frame	wgpu::Queue::present 1, wgpu::Queue::submit 1	owner-door-body	WaitToken	PresentFrame

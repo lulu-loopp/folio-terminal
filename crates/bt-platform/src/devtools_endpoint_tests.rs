@@ -203,41 +203,172 @@ fn the_endpoint_waits_for_the_opening_to_be_answered() {
     assert!(!refused.is_open());
 }
 
+/// The commands `actions` sends, read back: method, id and params.
+fn sent(actions: &[CdpAction]) -> Vec<(String, u64, JsonValue)> {
+    actions
+        .iter()
+        .filter_map(|action| match action {
+            CdpAction::Send(text) => Some(JsonValue::parse(text).expect("JSON")),
+            _ => None,
+        })
+        .map(|command| {
+            (
+                command
+                    .field("method")
+                    .and_then(JsonValue::as_str)
+                    .expect("a method")
+                    .to_owned(),
+                command
+                    .field("id")
+                    .and_then(JsonValue::as_u64)
+                    .expect("an id"),
+                command.field("params").cloned().expect("params"),
+            )
+        })
+        .collect()
+}
+
+fn will_begin(guid: &str) -> String {
+    format!(
+        r#"{{"method":"Browser.downloadWillBegin","params":{{"frameId":"F","guid":"{guid}","url":"https://example.test/a.exe","suggestedFilename":"a.exe"}}}}"#
+    )
+}
+
+/// The context a cancel is sent to, `None` for the default one.
+fn context_of(params: &JsonValue) -> Option<&str> {
+    params.field("browserContextId").and_then(JsonValue::as_str)
+}
+
 /// Rule A (BMI revision (m)): **every download Folio's connection is told of is
-/// cancelled by its guid**, whoever set the behaviour since.
+/// cancelled by its guid**, whoever set the behaviour since — in the default
+/// context at once, with the browser's contexts asked for at the same moment.
 #[test]
 fn every_download_it_is_told_of_is_cancelled() {
     let mut session = CdpSession::new();
-    let actions = session
-        .on_message(
-            r#"{"method":"Browser.downloadWillBegin","params":{"frameId":"F","guid":"g-1","url":"https://example.test/a.exe","suggestedFilename":"a.exe"}}"#,
-        )
-        .expect("JSON");
-    let [CdpAction::Send(cancel)] = actions.as_slice() else {
-        panic!("no cancel: {actions:?}");
+    let actions = session.on_message(&will_begin("g-1")).expect("JSON");
+    let commands = sent(&actions);
+    let [(cancel, cancel_id, params), (contexts, _, _)] = commands.as_slice() else {
+        panic!("a cancel and the contexts' question: {actions:?}");
     };
-    let cancel = JsonValue::parse(cancel).expect("JSON");
+    assert_eq!(cancel, "Browser.cancelDownload");
     assert_eq!(
-        cancel.field("method").and_then(JsonValue::as_str),
-        Some("Browser.cancelDownload")
-    );
-    assert_eq!(
-        cancel
-            .field("params")
-            .and_then(|params| params.field("guid"))
-            .and_then(JsonValue::as_str),
+        params.field("guid").and_then(JsonValue::as_str),
         Some("g-1")
     );
-    let second = session
-        .on_message(r#"{"method":"Browser.downloadWillBegin","params":{"guid":"g-2"}}"#)
-        .expect("JSON");
-    let [CdpAction::Send(second)] = second.as_slice() else {
-        panic!("no second cancel");
-    };
-    assert_ne!(
-        JsonValue::parse(second).expect("JSON").field("id"),
-        cancel.field("id"),
+    assert_eq!(context_of(params), None, "the default context first");
+    assert_eq!(contexts, "Target.getBrowserContexts");
+    let second = sent(&session.on_message(&will_begin("g-2")).expect("JSON"));
+    assert!(
+        second.iter().all(|(_, id, _)| id != cancel_id),
         "each command has an id of its own"
+    );
+    // The default context accepts it: cancelled, and said.
+    assert_eq!(
+        session.on_message(&format!(r#"{{"id":{cancel_id},"result":{{}}}}"#)),
+        Ok(vec![CdpAction::Download(BlankDownload::Cancelled {
+            guid: "g-1".to_owned()
+        })])
+    );
+}
+
+/// RED (plant 5) — Codex review of the branch, item 1: **a download in a context an
+/// agent made (`newContext`) is cancelled in that context.** The default context's
+/// manager answers "No download item found"; the browser's list of contexts
+/// brings a cancel naming each, and the one that holds the download accepts.
+#[test]
+fn a_download_in_another_browser_context_is_cancelled_in_that_context() {
+    let mut session = CdpSession::new();
+    let first = sent(&session.on_message(&will_begin("g")).expect("JSON"));
+    let [(_, default_id, _), (_, contexts_id, _)] = first.as_slice() else {
+        panic!("{first:?}");
+    };
+    assert_eq!(
+        session.on_message(&format!(
+            r#"{{"id":{default_id},"error":{{"code":-32602,"message":"No download item found for the given GUID"}}}}"#
+        )),
+        Ok(Vec::new()),
+        "one refusal is not the end while the contexts are still to come"
+    );
+    let actions = session
+        .on_message(&format!(
+            r#"{{"id":{contexts_id},"result":{{"browserContextIds":["C-agent","C-other"]}}}}"#
+        ))
+        .expect("JSON");
+    let cancels = sent(&actions);
+    assert_eq!(
+        cancels
+            .iter()
+            .map(|(method, _, params)| (method.as_str(), context_of(params)))
+            .collect::<Vec<_>>(),
+        vec![
+            ("Browser.cancelDownload", Some("C-agent")),
+            ("Browser.cancelDownload", Some("C-other")),
+        ],
+        "a cancel in every context the browser listed"
+    );
+    assert_eq!(
+        session.on_message(&format!(
+            r#"{{"id":{},"error":{{"code":-32602,"message":"No download item found for the given GUID"}}}}"#,
+            cancels[1].1
+        )),
+        Ok(Vec::new())
+    );
+    assert_eq!(
+        session.on_message(&format!(r#"{{"id":{},"result":{{}}}}"#, cancels[0].1)),
+        Ok(vec![CdpAction::Download(BlankDownload::Cancelled {
+            guid: "g".to_owned()
+        })])
+    );
+}
+
+/// Codex review of the branch, item 1: **a download no context cancels is said,
+/// not dropped** — the rule no longer holds, and the keeper closes the browser on
+/// it. The same when the browser will not list its contexts.
+#[test]
+fn a_download_no_context_cancels_is_said() {
+    let refusal =
+        r#""error":{"code":-32602,"message":"No download item found for the given GUID"}"#;
+    let mut session = CdpSession::new();
+    let first = sent(&session.on_message(&will_begin("g")).expect("JSON"));
+    let (default_id, contexts_id) = (first[0].1, first[1].1);
+    let listed = session
+        .on_message(&format!(
+            r#"{{"id":{contexts_id},"result":{{"browserContextIds":["C"]}}}}"#
+        ))
+        .expect("JSON");
+    let context_id = sent(&listed)[0].1;
+    assert_eq!(
+        session.on_message(&format!(r#"{{"id":{default_id},{refusal}}}"#)),
+        Ok(Vec::new())
+    );
+    let actions = session
+        .on_message(&format!(r#"{{"id":{context_id},{refusal}}}"#))
+        .expect("JSON");
+    let [CdpAction::Download(BlankDownload::NotCancelled { guid, why })] = actions.as_slice()
+    else {
+        panic!("{actions:?}");
+    };
+    assert_eq!(guid, "g");
+    assert!(why.contains("No download item found"), "{why}");
+
+    let mut unlisted = CdpSession::new();
+    let first = sent(&unlisted.on_message(&will_begin("h")).expect("JSON"));
+    assert_eq!(
+        unlisted.on_message(&format!(r#"{{"id":{},{refusal}}}"#, first[0].1)),
+        Ok(Vec::new())
+    );
+    let actions = unlisted
+        .on_message(&format!(
+            r#"{{"id":{},"error":{{"code":-32601,"message":"not allowed"}}}}"#,
+            first[1].1
+        ))
+        .expect("JSON");
+    assert!(
+        matches!(
+            actions.as_slice(),
+            [CdpAction::Download(BlankDownload::NotCancelled { .. })]
+        ),
+        "{actions:?}"
     );
 }
 
@@ -248,18 +379,42 @@ fn a_download_that_completed_before_its_cancel_is_removed() {
         session.on_message(
             r#"{"method":"Browser.downloadProgress","params":{"guid":"g","state":"completed","filePath":"C:\\Users\\x\\Downloads\\a.exe"}}"#
         ),
-        Ok(vec![CdpAction::RemoveCompleted(PathBuf::from(
-            r"C:\Users\x\Downloads\a.exe"
-        ))])
+        Ok(vec![CdpAction::RemoveCompleted {
+            guid: "g".to_owned(),
+            path: PathBuf::from(r"C:\Users\x\Downloads\a.exe")
+        }])
     );
     for quiet in [
         r#"{"method":"Browser.downloadProgress","params":{"guid":"g","state":"canceled"}}"#,
         r#"{"method":"Browser.downloadProgress","params":{"guid":"g","state":"inProgress","filePath":"x"}}"#,
-        r#"{"method":"Browser.downloadProgress","params":{"guid":"g","state":"completed","filePath":""}}"#,
         r#"{"method":"Target.targetCreated","params":{}}"#,
         r#"{"id":5,"result":{}}"#,
     ] {
         assert_eq!(session.on_message(quiet), Ok(Vec::new()), "{quiet}");
+    }
+}
+
+/// Codex review of the branch, item 9: **a completed download whose file the
+/// browser does not name is said** — `filePath` is optional in the protocol, and
+/// a file Folio cannot find is one it cannot delete.
+#[test]
+fn a_completed_download_without_its_file_is_said() {
+    for completed in [
+        r#"{"method":"Browser.downloadProgress","params":{"guid":"g","state":"completed","filePath":""}}"#,
+        r#"{"method":"Browser.downloadProgress","params":{"guid":"g","state":"completed"}}"#,
+    ] {
+        let actions = CdpSession::new().on_message(completed).expect("JSON");
+        assert!(
+            matches!(
+                actions.as_slice(),
+                [CdpAction::Download(BlankDownload::Landed {
+                    path: None,
+                    deleted: Err(_),
+                    ..
+                })]
+            ),
+            "{completed}: {actions:?}"
+        );
     }
 }
 
