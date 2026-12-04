@@ -5683,8 +5683,8 @@ impl<B: Backend> Runtime<'_, B> {
         // card that scrolled by a different number of pixels per notch than the
         // pane it mirrors would be lying about being the same document.
         // The two overlays below are asked where one hand stands: nothing between them moves it.
-        let hand = self.window.pointer_position;
-        if let Some(position) = hand
+        let hand_at = self.window.pointer_position;
+        if let Some(position) = hand_at
             && self.file_peek_holds([position.x as f32, position.y as f32])
             && let Some(body) = self.window.file_peek.as_ref().and_then(|peek| peek.body)
         {
@@ -5702,7 +5702,7 @@ impl<B: Backend> Runtime<'_, B> {
         // **A notch over a page's browser profile list scrolls it** (Codex review of
         // T-05-BROWSER-PROFILES, P2; the dropdown rule): the smallest scroller under the hand
         // takes the notch, and the list stands over whatever is under it.
-        if let Some(position) = hand
+        if let Some(position) = hand_at
             && let Some(frame) = self
                 .preview_menu_layout()
                 .and_then(|layout| layout.profile_list_frame())
