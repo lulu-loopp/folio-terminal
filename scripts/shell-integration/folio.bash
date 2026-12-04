@@ -193,23 +193,75 @@ __bt_previous_debug=''
 __bt_a=$'\033]133;A\007'
 __bt_b=$'\033]133;B\007'
 # The number of the last command this shell ran, counted from 1 (C1, the
-# session-identity note's §2.6). Each command is given the next one twice,
-# before it runs: as `FOLIO_COMMAND` in the environment, which an agent it
-# starts and that agent's hooks inherit, and as the `folio=` option of its
-# `133;C`. Folio places a hook line in the command whose mark carries the
-# line's number, whatever order the hook's pipe and the terminal's stream
-# deliver them in. Exported here, from the DEBUG trap, because the trap runs in
-# the shell itself before the command's first simple command is started.
+# session-identity note's §2.6). Each command is given its number twice, before
+# it runs: as `FOLIO_COMMAND` in the environment, which an agent it starts and
+# that agent's hooks inherit, and as the `folio=` option of its `133;C`. Folio
+# places a hook line in the command whose mark carries the line's number,
+# whatever order the hook's pipe and the terminal's stream deliver them in.
+#
+# **The number is exported by the prompt, before the line is read** — the last
+# act of the prompt hook exports the *next* number — and not by the DEBUG trap.
+# The trap does not run before a command that starts in a subshell: `( claude )`
+# would run with the previous command's number, or none, and its hooks would be
+# placed in the wrong command. Exported by the prompt, everything on the line
+# inherits it, whatever its shape.
+#
+# **Where the `133;C` comes from depends on the bash**, and that is the one
+# thing the version decides:
+#
+#   * bash 4.4 and later: from `PS0`, which bash prints after it has read a
+#     line and before it runs any of it — so the mark precedes the output of a
+#     subshell as it does every other command's. Whether a line was read at all
+#     is told by `PS0` itself: its expansion assigns `__bt_read` (see
+#     `__bt_ps0_read`), and bash expands `PS0` for a line it is about to run and
+#     not for an empty one — an empty line is no command, takes no number and
+#     draws no region. A reader who turned `promptvars` off has a `PS0` that is
+#     printed but not expanded; that shell is marked the 4.3 way below.
+#   * bash 3.2 to 4.3 (macOS's `/bin/bash` is 3.2): there is no `PS0`, and the
+#     mark comes from the DEBUG trap, as it always has. Such a bash cannot tell
+#     the prompt whether a line was read, so **every prompt takes the next
+#     number**, whether a command ran or not: numbers then have gaps, which is
+#     harmless, because Folio asks only that they rise, and no two lines ever
+#     share one. The trap does not fire for a line that starts with a subshell,
+#     so on these bashes such a line is marked by the first command the prompt
+#     hook runs after it: its `133;C` carries its own number and arrives after
+#     the subshell's output. Its agent's hook lines carry that number too, are
+#     held until the mark is parsed (the note's §2.6), and land in the right
+#     command; what is lost is only the region's start. An empty line is
+#     marked as a command, as it was before numbering.
 __bt_command=0
+__bt_next=1
+if [ "${BASH_VERSINFO[0]}" -gt 4 ] ||
+    { [ "${BASH_VERSINFO[0]}" -eq 4 ] && [ "${BASH_VERSINFO[1]}" -ge 4 ]; }; then
+    __bt_ps0=1
+else
+    __bt_ps0=''
+fi
+# The `PS0` prefix this file put in front of the reader's own, so the next
+# prompt can take exactly it off again and leave theirs as it is.
+__bt_ps0_mark=''
+# Raised by the expansion of `PS0` when bash has read a line, lowered by the
+# prompt that follows it. The expansion is an array subscript, which bash
+# evaluates as arithmetic — in the shell itself, not in a subshell as `$( )`
+# would be — and which names an element of an array never assigned, so it
+# prints nothing.
+__bt_read=0
+__bt_ps0_read='${__bt_ps0_sink[__bt_read=1]}'
+# Whether this prompt's line is marked by `PS0`: a 4.4 bash whose `promptvars`
+# is on (decided again at every prompt, since the reader may turn it off).
+__bt_ps0_on=''
+# Whether a prompt has been drawn: before the first one no line was read.
+__bt_prompted=''
 
 __bt_preexec() {
     [ "$__bt_between" = 0 ] || return 0
     __bt_between=1
+    # A `PS0` bash marked the line when it read it; the prompt counts it.
+    [ -z "$__bt_ps0_on" ] || return 0
     __bt_ran=1
-    __bt_command=$((__bt_command + 1))
-    export FOLIO_COMMAND=$__bt_command
-    printf '\033]133;C;folio=%s\007' "$__bt_command"
+    printf '\033]133;C;folio=%s\007' "$__bt_next"
 }
+
 
 # A DEBUG trap already installed by something else is kept and run first, rather
 # than replaced — and it is read at the **first prompt** rather than here.
@@ -228,8 +280,12 @@ __bt_preexec() {
 # out there, at the top level; the parsing happens in here, where `set --`
 # writes this function's own positional parameters and leaves the shell's alone.
 # `.  folio.bash` from a script that was passed arguments must not take them away.
+#
+# The trap itself is installed out there too, from `__bt_debug_handler`: a bash
+# before 4.0 puts back, when a function returns, the DEBUG trap that was in
+# effect when it was called, so a trap set in here would replace the reader's
+# only until this function returned — measured on macOS's bash 3.2.
 __bt_adopt_debug_trap() {
-    [ -z "$__bt_debug_adopted" ] || return 0
     __bt_debug_adopted=1
     # `trap -p` prints `trap -- 'command' DEBUG`, and the shell's own quoting is
     # what `set --` removes, so the command comes back as `$3`.
@@ -237,10 +293,10 @@ __bt_adopt_debug_trap() {
     case ${3-} in
         # Nothing there, or something that already calls us — a session that
         # re-entered this file would otherwise chain its own handler to itself.
-        ''|*__bt_preexec*) trap '__bt_preexec' DEBUG ;;
+        ''|*__bt_preexec*) __bt_debug_handler='__bt_preexec' ;;
         *)
             __bt_previous_debug=$3
-            trap 'eval "$__bt_previous_debug"; __bt_preexec' DEBUG
+            __bt_debug_handler='eval "$__bt_previous_debug"; __bt_preexec'
             ;;
     esac
 }
@@ -289,6 +345,17 @@ __bt_wrap_ps1() {
 # would have seen if this file were not here.
 __bt_prompt_begin() {
     local status=$1
+    # The line the last prompt offered took its number: on a `PS0` bash if `PS0`
+    # said a line was read, on any other at every prompt after the first.
+    if [ -n "$__bt_ps0_on" ]; then
+        if [ "$__bt_read" = 1 ]; then
+            __bt_ran=1
+            __bt_command=$__bt_next
+        fi
+    elif [ -n "$__bt_prompted" ]; then
+        __bt_command=$__bt_next
+    fi
+    __bt_read=0
     if [ "$__bt_ran" = 1 ]; then
         printf '\033]133;D;%s\007' "$status"
         __bt_ran=0
@@ -311,6 +378,24 @@ __bt_prompt_end() {
     # otherwise drop A and B after the first line, and the region markers would
     # simply stop arriving with nothing to show why.
     __bt_wrap_ps1
+    # The next line's number, exported before bash reads it (see "the number").
+    __bt_next=$((__bt_command + 1))
+    export FOLIO_COMMAND=$__bt_next
+    __bt_prompted=1
+    if [ -n "$__bt_ps0" ]; then
+        # The prefix this file put there last time comes off first, so the
+        # reader's own `PS0` is kept as they left it and the prefix never piles up.
+        PS0=${PS0-}
+        PS0=${PS0#"$__bt_ps0_mark"}
+        if shopt -q promptvars; then
+            __bt_ps0_on=1
+            __bt_ps0_mark=$'\033]133;C;folio='$__bt_next$'\007'$__bt_ps0_read
+            PS0=$__bt_ps0_mark$PS0
+        else
+            __bt_ps0_on=''
+            __bt_ps0_mark=''
+        fi
+    fi
     __bt_between=0
 }
 
@@ -331,15 +416,28 @@ __bt_wrap_ps1
 # The first thing every prompt runs, whichever shape it is: the exit status the
 # command left, taken before anything else can overwrite it, and the one reading
 # of the DEBUG trap. Both are spelled here as *text* rather than folded into a
-# function, because both have to happen at the top level — `$?` is the shell's
-# and `$(trap -p DEBUG)` answers only out here.
+# function, because both have to happen at the top level — `$?` is the shell's,
+# `$(trap -p DEBUG)` answers only out here, and a bash before 4.0 keeps a DEBUG
+# trap only if it was set out here.
 #
 # The guard is in front of the substitution rather than inside the function it
 # calls, and that is the whole reason it is written twice: `$( )` is a fork, a
 # fork on MSYS costs about 20ms, and this line runs on every prompt. Guarded
 # here, the fork happens on the first prompt of the session and never again.
 __bt_lead='__bt_status=$?; [ -n "$__bt_debug_adopted" ] ||'
-__bt_lead=$__bt_lead' __bt_adopt_debug_trap "$(trap -p DEBUG)"'
+__bt_lead=$__bt_lead' { __bt_adopt_debug_trap "$(trap -p DEBUG)";'
+__bt_lead=$__bt_lead' trap "$__bt_debug_handler" DEBUG; }'
+
+# Only a bash that runs the array as a list (5.1 and later) takes the array path.
+# An older bash runs element 0 alone, as the scalar it is to that bash, so its
+# array is chained as that scalar: the elements after it never ran and still
+# do not.
+if [ "${BASH_VERSINFO[0]}" -lt 5 ] ||
+    { [ "${BASH_VERSINFO[0]}" -eq 5 ] && [ "${BASH_VERSINFO[1]}" -lt 1 ]; }; then
+    case $__bt_prompt_command_shape in
+        -*a*) __bt_prompt_command_shape=-- ;;
+    esac
+fi
 
 case $__bt_prompt_command_shape in
     -*a*)

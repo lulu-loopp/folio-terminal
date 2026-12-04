@@ -203,8 +203,9 @@ fn git_bash_reports_its_working_directory_as_the_windows_directory_it_is_in() {
 /// `exit` 3.
 ///
 /// Red gate for each half separately: without the `PS1` wrapping there is no A
-/// or B and every prompt is indistinguishable from output; without the `DEBUG`
-/// trap there is no C and the command line is never closed; without the
+/// or B and every prompt is indistinguishable from output; without the `PS0`
+/// mark (the `DEBUG` trap's, on a bash before 4.4) there is no C and the command
+/// line is never closed; without the
 /// `PROMPT_COMMAND` hook there is no D and nothing ever reports success or
 /// failure. Each of those is a shell that still works perfectly for the person
 /// typing in it, which is why none of them would be noticed by hand.
