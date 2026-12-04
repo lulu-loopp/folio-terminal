@@ -857,6 +857,30 @@ does not prove an old path is gone, so the A3b brief lists the deleted items.
     the id and writing it at the next save) needs the persisted id, which is A3d's
     (§4); A3b's panes are all `New`, `Rebuild` or `Successor`, and `restore` is
     tested in the registry only.
+34. Decided by A3 (A3b, fix round): a restart gives up only a *reservation* the
+    pane holds; a committed predecessor stays the pane's child — its attention
+    still reaches it, the reaper reports its exit — until a successor takes the
+    seat (`take_the_seat`), or for good if the successor is refused.
+35. Decided by A3 (A3b, fix round): a child committed ended (its landing found it
+    exited or not started) hands back none of its parked lines: `commit_child`
+    drops and counts them, as a line arriving after its end is refused, so a
+    parked `SessionStart` neither opens a run nor writes a record its end
+    already settled.
+36. Decided by A3 (A3b, fix round): a predecessor that exits while its
+    successor is being born is reported (`child_exited`, its effect taken once;
+    a hand-back it asks for is the restart already on its way), and neither its
+    pane nor its tab is retired by the reaper: the successor's reservation
+    stands and commits later (case 5).
+37. Decided by A3 (A3b, fix round): the variables a child's reservation owns
+    (`FOLIO_PANE`, `FOLIO_ATTENTION_PIPE`, `FOLIO_ATTENTION`) are a layer of
+    their own (`bt_pty::PaneVariables`), laid over every other — the account's,
+    a launch's, Folio's, the profile's — at the final composition
+    (`PtyCommand::composed_environment`), names compared as the platform
+    compares them; a name with no value (no endpoint) is taken off, the
+    inherited environment included. The immediate stand-in for a shell that
+    would not start is the same child and is told the same layer, and none of
+    the failed program's other variables; the retained birth fallback is told
+    a new reservation's at `spawn_last_resort`.
 
 ## 8. Architecture impact
 

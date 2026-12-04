@@ -765,7 +765,11 @@ impl<B: Backend> Runtime<'_, B> {
         // last resort being started — is given up here, so the successor is the session's next
         // child. The abandoned birth, if it answers, is retired and never installed
         // (`land_shell_birth`, `land_birth_death_fallback`).
+        // Only a reservation is given up: a committed predecessor stays the pane's child — its
+        // attention still reaches it, the reaper reports its exit, and `take_the_seat` retires it
+        // when the successor takes the seat.
         if let Some(pane) = self.window.tabs[tab_index].sessions.get_mut(&seat)
+            && matches!(pane.child, crate::PaneChild::Reserved(_))
             && let crate::PaneChild::Reserved(token) = std::mem::take(&mut pane.child)
         {
             let _ = self.app.session_registry.abort_child(token);

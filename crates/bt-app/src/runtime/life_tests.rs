@@ -770,6 +770,333 @@ fn a_restart_over_a_reserved_birth_supersedes_it() {
     );
 }
 
+// ── The registry under a restart (T-05-SESSION-REGISTRY fix round) ──────────────────────────
+
+/// **The pane's child, committed running in the application's registry** — the pane as a landed
+/// birth leaves it — and the capability that child was told.
+fn commit_a_child(
+    registry: &mut crate::SessionRegistry,
+    pane: &mut TerminalPane,
+) -> bt_workbench::session::AttentionCap {
+    let token = registry
+        .reserve_child(
+            pane.identity,
+            bt_workbench::session::ChildPurpose::Spawn,
+            crate::fresh_child_credentials(),
+        )
+        .expect("the pane's session takes a child");
+    let capability = registry.attention_of(&token).expect("reserved");
+    let committed = registry
+        .commit_child(token, bt_workbench::session::ChildLanding::Running, || {
+            crate::agent_resume::Ended::Unchanged
+        })
+        .expect("the token is the reservation");
+    pane.child = crate::PaneChild::Committed(committed.incarnation);
+    capability
+}
+
+/// Where `capability` stands in `registry`: its child's number and phase, or nothing.
+fn standing(
+    registry: &crate::SessionRegistry,
+    capability: bt_workbench::session::AttentionCap,
+) -> Option<(
+    bt_workbench::session::Incarnation,
+    bt_workbench::session::ChildPhase,
+)> {
+    registry
+        .by_attention(capability)
+        .map(|resolved| (resolved.incarnation, resolved.phase))
+}
+
+/// **The pane's replacement, swapped for one born of `shell`**, standing for the child the
+/// restart reserved, as [`answered_in_place_of`] does for an answered one.
+fn born_in_place_of(
+    registry: &mut crate::SessionRegistry,
+    pane: &mut TerminalPane,
+    shell: pty_door::ShellBirth,
+) {
+    let asked = pane
+        .take_successor()
+        .map(|mut asked| std::mem::take(&mut asked.child));
+    let mut next = leaf_saying("");
+    crate::await_shell(&mut next.session, shell, decision(), &LeafSeed::default());
+    next.identity = pane.identity;
+    next.child = match asked {
+        Some(crate::PaneChild::Reserved(token)) => crate::PaneChild::Reserved(token),
+        _ => crate::PaneChild::Reserved(
+            registry
+                .reserve_child(
+                    pane.identity,
+                    bt_workbench::session::ChildPurpose::Spawn,
+                    crate::fresh_child_credentials(),
+                )
+                .expect("the pane's session takes its next child"),
+        ),
+    };
+    pane.await_successor(Box::new(next));
+}
+
+/// A shell asked of `bt-pty-birth` that the worker refuses, already answered.
+fn refused() -> pty_door::ShellBirth {
+    let (wake, heard) = waking();
+    let shell = pty_door::request(
+        |_| {
+            Err::<PtySession, _>(bt_pty::PtyError::Backend(
+                "拒绝 refused by the test".to_owned(),
+            ))
+        },
+        wake,
+    )
+    .expect("the birth worker starts");
+    while !shell.answered() {
+        crate::lane::receive(&heard, "the birth's wake");
+    }
+    shell
+}
+
+/// RED (T-05-SESSION-REGISTRY fix round, review item 1) — ***Restart shell* leaves the committed
+/// predecessor the pane's child** until a successor takes its seat, through the product's own
+/// `restart_shell`: while the successor is born, and after it is refused, the pane still shows
+/// its child and that child's capability still answers as current; a replacement with no child
+/// that takes the seat ends the predecessor, whose capability then names nothing.
+///
+/// MUTATION (plant-05-05-P10): take the pane's child in `Runtime::bear_successor` whatever it is
+/// (`std::mem::take(&mut pane.child)` before the `Reserved` match) — the predecessor is lost.
+#[test]
+fn a_restart_keeps_the_committed_predecessor_until_a_successor_takes_the_seat() {
+    // Pending, then refused.
+    let mut folio = window_with("session-restart-predecessor", Name::Live);
+    let mut runtime = folio.runtime();
+    let seat = runtime.seats.identity();
+    let (old, capability) = {
+        let (pane, registry) = pane_and_registry(&mut runtime, seat);
+        let capability = commit_a_child(registry, pane);
+        (pane.child_key(), capability)
+    };
+    let shown = old.incarnation.expect("a committed child");
+    runtime
+        .restart_shell(seat)
+        .expect("the restart is asked for");
+    let (pane, registry) = pane_and_registry(&mut runtime, seat);
+    assert!(pane.restart_in_flight(), "the successor is being born");
+    assert_eq!(
+        pane.child_key(),
+        old,
+        "the predecessor is still the pane's child"
+    );
+    assert_eq!(
+        standing(registry, capability),
+        Some((shown, bt_workbench::session::ChildPhase::Current)),
+        "and its capability still answers while the successor is born"
+    );
+    born_in_place_of(registry, pane, refused());
+    runtime
+        .land_births()
+        .expect("the refusal is said, not failed");
+    let (pane, registry) = pane_and_registry(&mut runtime, seat);
+    assert!(!pane.restart_in_flight(), "the refused successor is gone");
+    assert_eq!(
+        pane.child_key(),
+        old,
+        "a refused restart leaves the predecessor"
+    );
+    assert_eq!(
+        standing(registry, capability),
+        Some((shown, bt_workbench::session::ChildPhase::Current)),
+        "still answering"
+    );
+
+    // A replacement with no child.
+    let mut folio = window_with("session-restart-childless", Name::Live);
+    let mut runtime = folio.runtime();
+    let seat = runtime.seats.identity();
+    let capability = {
+        let (pane, registry) = pane_and_registry(&mut runtime, seat);
+        commit_a_child(registry, pane)
+    };
+    runtime
+        .restart_shell(seat)
+        .expect("the restart is asked for");
+    let childless = {
+        let (pane, registry) = pane_and_registry(&mut runtime, seat);
+        if let Some(crate::PaneChild::Reserved(token)) = pane
+            .take_successor()
+            .map(|mut asked| std::mem::take(&mut asked.child))
+        {
+            registry
+                .abort_child(token)
+                .expect("the restart's reservation");
+        }
+        let mut childless = leaf_saying("横幅 a banner");
+        childless.identity = pane.identity;
+        childless
+    };
+    runtime
+        .replace_restarted_shell(seat, childless)
+        .expect("the replacement takes the seat");
+    let (_, registry) = pane_and_registry(&mut runtime, seat);
+    assert_eq!(
+        standing(registry, capability),
+        None,
+        "the predecessor a childless replacement retired names nothing"
+    );
+}
+
+/// RED (T-05-SESSION-REGISTRY fix round, review item 3; the note's case 5) — **a predecessor that
+/// ends while its successor is being born ends nothing else**: the reaper reports its exit, so its
+/// capability names nothing from then on, but it neither closes the pane nor retires the tab, on
+/// every pass; the successor, held at its worker's gate meanwhile, then lands under the
+/// reservation the restart made.
+///
+/// MUTATION (plant-05-05-P11): drop the `restarting` arm of `Runtime::reap_exited_tabs` — the
+/// exited predecessor closes its tab and the successor with it.
+#[test]
+fn a_predecessor_that_exits_while_its_successor_is_born_ends_nothing_else() {
+    let mut folio = window_with("session-predecessor-exits", Name::Live);
+    let mut runtime = folio.runtime();
+    let seat = runtime.seats.identity();
+    let tab = runtime.window.tabs[runtime.window.active_tab].id;
+    let (old, capability) = {
+        let (pane, registry) = pane_and_registry(&mut runtime, seat);
+        let capability = commit_a_child(registry, pane);
+        (pane.child_key(), capability)
+    };
+    runtime
+        .restart_shell(seat)
+        .expect("the restart is asked for");
+    let gate = Arc::new(Hold::default());
+    gate.hold();
+    let (shell, heard) = asked(Arc::clone(&gate));
+    {
+        let (pane, registry) = pane_and_registry(&mut runtime, seat);
+        born_in_place_of(registry, pane, shell);
+    }
+    for pass in 0..2 {
+        runtime
+            .reap_exited_tabs(Instant::now())
+            .expect("the reaper's pass");
+        assert_eq!(
+            runtime
+                .window
+                .tabs
+                .iter()
+                .map(|tab| tab.id)
+                .collect::<Vec<_>>(),
+            [tab],
+            "pass {pass}: the tab stays"
+        );
+        let (pane, registry) = pane_and_registry(&mut runtime, seat);
+        assert!(
+            pane.restart_in_flight(),
+            "pass {pass}: the pane waits for its successor"
+        );
+        assert_eq!(
+            standing(registry, capability),
+            None,
+            "pass {pass}: the predecessor's exit is reported"
+        );
+    }
+    gate.release();
+    loop {
+        let answered = runtime.sessions[&seat]
+            .successor
+            .as_deref()
+            .is_some_and(|successor| successor.session.shell_answered());
+        if answered {
+            break;
+        }
+        crate::lane::receive(&heard, "the successor's wake");
+    }
+    runtime.land_births().expect("the successor lands");
+    let pane = &runtime.sessions[&seat];
+    assert!(!pane.restart_in_flight(), "the successor took the seat");
+    assert!(
+        matches!(pane.child, crate::PaneChild::Committed(_)) && pane.child_key() != old,
+        "under the reservation the restart made: {:?}",
+        pane.child_key()
+    );
+}
+
+/// RED (T-05-SESSION-REGISTRY fix round, review item 2; the note's case 3) — **a child dead at its
+/// landing replays nothing it parked**: a resumed Claude Code pane's `SessionStart`, sent while its
+/// child was being born and parked in the reservation, is dropped when the landing finds the child
+/// exited — the end the commit computed cleared the record, and no replayed start writes it
+/// again, at the landing or on any reaper pass after it.
+///
+/// MUTATION (plant-05-05-P9): hand a dead child's parked lines back at `Registry::commit_child` —
+/// the replayed start records the agent again.
+#[test]
+fn a_child_dead_at_its_landing_replays_no_start_it_parked() {
+    let seed = crate::agent_resume::SeedAgent::Resume(crate::agent_resume::Resume {
+        record: bt_persist::AgentRecordV1 {
+            vendor: crate::attention_map::CLAUDE_CODE.to_owned(),
+            resume_id: "0b9c7e1a-4f3d-4c2b-9a8e-5d6f7a8b9c0d".to_owned(),
+            cwd: r"C:\work\resume".to_owned(),
+            home: None,
+            launch: None,
+        },
+        hand_back: Some(crate::profiles::fallback_profile_id().to_owned()),
+    });
+    let mut leaf = leaf_saying("");
+    leaf.session.launch.program = Some(PathBuf::from("claude.exe"));
+    leaf.session.agent = crate::agent_resume::AgentAccount::born(&seed, true);
+    let mut folio = HeadlessFolio::with_tabs("session-dead-replay", vec![tab_holding(leaf)], 0);
+    let mut runtime = folio.runtime();
+    let seat = runtime.seats.identity();
+    {
+        let (pane, registry) = pane_and_registry(&mut runtime, seat);
+        let token = registry
+            .reserve_child(
+                pane.identity,
+                bt_workbench::session::ChildPurpose::Spawn,
+                crate::fresh_child_credentials(),
+            )
+            .expect("the pane's session takes its child");
+        let capability = registry.attention_of(&token).expect("reserved");
+        pane.child = crate::PaneChild::Reserved(token);
+        // The child is already dead when the worker answers (`fake`: exited, code 23).
+        pane.session
+            .life
+            .begin_birth(birth(BirthWait::Shell(landing(answered()))));
+        let start = crate::attention_wire::message_for(
+            capability.to_string(),
+            crate::attention_map::CLAUDE_CODE,
+            "SessionStart",
+            Some(&serde_json::json!({
+                "session_id": "0b9c7e1a-4f3d-4c2b-9a8e-5d6f7a8b9c0d",
+                "transcript_path": r"C:\work\resume\0b9c7e1a-4f3d-4c2b-9a8e-5d6f7a8b9c0d.jsonl",
+                "cwd": r"C:\work\resume",
+                "hook_event_name": "SessionStart",
+                "source": "resume",
+            })),
+        );
+        assert!(
+            crate::resolve_attention(registry, vec![start]).is_empty(),
+            "the start waits in the reservation"
+        );
+        assert!(pane.session.agent.record().is_some(), "the resume's record");
+    }
+    runtime.land_births().expect("the dead child lands");
+    let pane = &runtime.sessions[&seat];
+    assert!(
+        matches!(pane.child, crate::PaneChild::Committed(_)),
+        "committed, ended"
+    );
+    assert_eq!(
+        pane.session.agent.record(),
+        None,
+        "the end cleared the record, and the parked start did not write it again"
+    );
+    for pass in 0..2 {
+        runtime
+            .reap_exited_tabs(Instant::now())
+            .expect("the reaper's pass");
+        if let Some(pane) = runtime.sessions.get(&seat) {
+            assert_eq!(pane.session.agent.record(), None, "pass {pass}");
+        }
+    }
+}
+
 // ── A shell the system ends is not an edit (plan row 191) ─────────────────────────────────────
 //
 // The owner's three shutdowns of 2026-11-02 (0.4.8): every pane's shell ended with

@@ -249,9 +249,12 @@ pub struct ChildCommit<L> {
     /// credentials are refused from the commit on, and its effect waits for [`Registry::take_effect`].
     pub ended: bool,
     /// The lines its capability brought while it was reserved, oldest first, for the adapter to
-    /// deliver now that the child has a place.
+    /// deliver now that the child has a place. Empty for a child committed ended: what it said is
+    /// refused as a line arriving after its end is, so none can open a run or change a record its
+    /// end already settled.
     pub replay: Vec<L>,
-    /// How many lines the bound pushed out while it was reserved.
+    /// How many lines the bound pushed out while it was reserved, and, for a child committed
+    /// ended, every line it had parked.
     pub dropped: usize,
 }
 
@@ -488,8 +491,9 @@ impl<L, E> Registry<L, E> {
     /// its credentials refused, and the lines parked for it are handed back to be delivered.
     ///
     /// A landing that found the child exited or not started commits it ended in the same step:
-    /// `outcome` runs once, here, and what it answers is the child's pending effect. A running
-    /// child's commit never runs `outcome`.
+    /// `outcome` runs once, here, and what it answers is the child's pending effect; its parked
+    /// lines are dropped and counted, never replayed (the note's §2.3: "no parked line can open a
+    /// run"). A running child's commit never runs `outcome`.
     pub fn commit_child(
         &mut self,
         token: Reservation,
@@ -523,12 +527,17 @@ impl<L, E> Registry<L, E> {
             credentials: reserved.credentials,
             state,
         });
+        let (replay, dropped) = if ended {
+            (Vec::new(), reserved.dropped + reserved.parked.len())
+        } else {
+            (reserved.parked.into(), reserved.dropped)
+        };
         Ok(ChildCommit {
             incarnation: reserved.incarnation,
             superseded,
             ended,
-            replay: reserved.parked.into(),
-            dropped: reserved.dropped,
+            replay,
+            dropped,
         })
     }
 

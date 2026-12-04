@@ -33793,18 +33793,34 @@ fn child_pane_environment(
     pane: LeafId,
     registry: &SessionRegistry,
     token: &Reservation,
-) -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
-    let Some(capability) = registry.attention_of(token) else {
-        return Vec::new();
-    };
-    attention_wire::pane_environment(
-        endpoint,
-        std::ffi::OsString::from(format!("{}.{}", pane.tab.0, pane.seat.0)),
-        std::ffi::OsString::from(capability.to_string()),
-        std::ffi::OsString::from,
-    )
+) -> bt_pty::PaneVariables {
+    let told = registry
+        .attention_of(token)
+        .map(|capability| {
+            attention_wire::pane_environment(
+                endpoint,
+                std::ffi::OsString::from(format!("{}.{}", pane.tab.0, pane.seat.0)),
+                std::ffi::OsString::from(capability.to_string()),
+                std::ffi::OsString::from,
+            )
+        })
+        .unwrap_or_default();
+    // **Every name the reservation owns, said or taken off** (review item 5): a name with no value
+    // here — no endpoint opened — must not reach the child from a profile or the environment it
+    // inherits either.
+    [
+        attention_wire::PANE_VARIABLE,
+        attention_wire::ENDPOINT_VARIABLE,
+        attention_wire::CAPABILITY_VARIABLE,
+    ]
     .into_iter()
-    .map(|(name, value)| (std::ffi::OsString::from(name), value))
+    .map(|name| {
+        let value = told
+            .iter()
+            .find(|(said, _)| *said == name)
+            .map(|(_, value)| value.clone());
+        (std::ffi::OsString::from(name), value)
+    })
     .collect()
 }
 
@@ -34047,21 +34063,19 @@ fn create_leaf_session(
                 anyhow::bail!("the session may not have a child now ({refusal:?})");
             }
         };
-        // **The two variables that make an agent in this pane able to say something.**
+        // **The variables that make an agent in this pane able to say something**, owned by the
+        // reservation (review item 5). They travel as their own layer, which the spawn lays over
+        // every other — the account's, a launch's, this terminal's and the profile's, which bt-pty
+        // writes last of the rest — because they are not a property of the profile: every shell of
+        // every kind gets them, and a user who set one by hand in a profile, or a Folio that was
+        // itself started from a Folio pane, would otherwise hand the child a capability for a
+        // child that is not this one.
         //
-        // They are added here, after the profile's own environment, because they are not a property
-        // of the profile: every shell of every kind gets them, and a user who set one by hand in a
-        // profile is setting a capability for a child that does not exist yet.
-        //
-        // The endpoint may be absent — a machine where it would not open — and then none is
-        // written (`attention_wire::pane_environment`). The Profiles page lists the same three
-        // (`shell_integration::declared_environment`).
-        command.environment.extend(child_pane_environment(
-            attention_wire::endpoint_name(),
-            pane,
-            registry,
-            &token,
-        ));
+        // The endpoint may be absent — a machine where it would not open — and then the three are
+        // taken off instead (`attention_wire::pane_environment`). The Profiles page lists the same
+        // three (`shell_integration::declared_environment`).
+        let pane_variables =
+            child_pane_environment(attention_wire::endpoint_name(), pane, registry, &token);
         child = PaneChild::Reserved(token);
         resolved_program = Some(PathBuf::from(&program));
         resolved_shell = program_kind;
@@ -34078,6 +34092,7 @@ fn create_leaf_session(
                 environment_derivation: command.environment_derivation,
                 folio_environment: command.environment,
                 profile_environment: command.profile_environment,
+                pane_variables,
                 carried_environment: seed.carried_environment.clone(),
                 size: pty_size(grid, PhysicalSize::new(body.width, body.height)),
                 working_directory: place.working_directory,

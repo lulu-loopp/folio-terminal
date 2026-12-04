@@ -1411,6 +1411,7 @@ impl TestShell {
                     wake,
                     working_directory,
                     &PtyRecording::none(),
+                    &[],
                     spawn,
                 )
             }),
@@ -1456,7 +1457,7 @@ impl TestShell {
         rows: NonZeroU16,
         wake: OutputWake,
         why: String,
-        pane_environment: Vec<(OsString, OsString)>,
+        pane_environment: crate::PaneVariables,
     ) -> Result<(PtySession, Hygiene), PtyError> {
         birth_fallback_through(
             fallback,
@@ -1718,7 +1719,7 @@ fn birth_fallback_through(
     rows: NonZeroU16,
     wake: OutputWake,
     why: String,
-    pane_environment: Vec<(OsString, OsString)>,
+    pane_environment: crate::PaneVariables,
     spawn: impl FnOnce(PtyCommand, PtySize, OutputWake) -> Result<PtySession, PtyError>,
 ) -> Result<(PtySession, Hygiene), PtyError> {
     let hygiene = Hygiene::new().never_typed();
@@ -2387,21 +2388,39 @@ mod tests {
             .expect("the fake retains its one last-resort command")
     }
 
+    /// The variables `command` hands its child, every layer composed: each name with every value
+    /// it is given (more than one would be a name set twice), and the names taken off an inherited
+    /// environment.
+    fn told(command: &PtyCommand, name: &str) -> (Vec<OsString>, bool) {
+        let (environment, removed) = command.composed_environment();
+        let named = |held: &OsStr| crate::same_environment_name(held, OsStr::new(name));
+        (
+            environment
+                .iter()
+                .filter(|(held, _)| named(held))
+                .map(|(_, value)| value.clone())
+                .collect(),
+            removed.iter().any(|held| named(held)),
+        )
+    }
+
     /// RED (T-05-SESSION-REGISTRY, the note's case 12, `bt-pty`'s half) — **the last resort is told
-    /// the replacement pane variables, not the dead child's**: each variable the caller hands
-    /// `spawn_last_resort` replaces the kept command's variable of its name, once, and one the
-    /// command did not have is added. The shared start both roads take (`spawn_through`), driven
-    /// against a scripted `spawn`, so nothing is started.
+    /// the replacement pane variables, not the dead child's**: the reservation's variables are laid
+    /// over every layer of the kept command — its own, a profile's — a name it must not see is
+    /// taken off, and a name the reservation does not own is untouched. The shared start both roads
+    /// take (`spawn_through`), driven against a scripted `spawn`, so nothing is started.
     ///
     /// MUTATION (plant-05-05-P4): leave the kept command's environment as it was and the dead
     /// child's capability is what the scripted spawn is handed.
     #[test]
     fn the_last_resort_is_told_the_replacement_pane_variables() {
         let mut fallback = fallback_a_test_made();
-        fallback.command.environment.extend([
-            (OsString::from("FOLIO_ATTENTION"), OsString::from("dead")),
-            (OsString::from("FOLIO_PANE"), OsString::from("1.1")),
-        ]);
+        fallback.command = fallback
+            .command
+            .env("FOLIO_ATTENTION", "dead")
+            .env("FOLIO_PANE", "1.1")
+            .env("KEPT", "yes")
+            .profile_env("FOLIO_ATTENTION", "profile's");
         let mut started = None;
         let _session = fallback
             .spawn_through(
@@ -2410,8 +2429,15 @@ mod tests {
                 quiet(),
                 "exited".to_owned(),
                 vec![
-                    (OsString::from("FOLIO_ATTENTION"), OsString::from("born")),
-                    (OsString::from("FOLIO_ENDPOINT"), OsString::from("pipe")),
+                    (
+                        OsString::from("FOLIO_ATTENTION"),
+                        Some(OsString::from("born")),
+                    ),
+                    (
+                        OsString::from("FOLIO_ENDPOINT"),
+                        Some(OsString::from("pipe")),
+                    ),
+                    (OsString::from("FOLIO_PANE"), None),
                 ],
                 |command, _, _| {
                     started = Some(command);
@@ -2420,17 +2446,150 @@ mod tests {
             )
             .expect("the scripted spawn's answer");
         let command = started.expect("one spawn");
-        let told = |key: &str| {
-            command
-                .environment
-                .iter()
-                .filter(|(name, _)| name == key)
-                .map(|(_, value)| value.clone())
-                .collect::<Vec<_>>()
+        assert_eq!(
+            told(&command, "FOLIO_ATTENTION"),
+            (vec![OsString::from("born")], false)
+        );
+        assert_eq!(
+            told(&command, "FOLIO_ENDPOINT"),
+            (vec![OsString::from("pipe")], false)
+        );
+        assert_eq!(
+            told(&command, "FOLIO_PANE"),
+            (Vec::new(), true),
+            "a name the reservation says nothing for is taken off"
+        );
+        assert_eq!(
+            told(&command, "KEPT"),
+            (vec![OsString::from("yes")], false),
+            "untouched"
+        );
+    }
+
+    /// The reservation a scripted first spawn below is made under: a capability, an endpoint, and
+    /// a pane name the child must not see.
+    fn reserved() -> crate::PaneVariables {
+        vec![
+            (
+                OsString::from("FOLIO_ATTENTION"),
+                Some(OsString::from("reserved")),
+            ),
+            (
+                OsString::from("FOLIO_ENDPOINT"),
+                Some(OsString::from("endpoint")),
+            ),
+            (OsString::from("FOLIO_PANE"), None),
+        ]
+    }
+
+    /// Every command the spawn door makes of one birth, the first `failures` of them refused.
+    fn attempts_of(
+        folio: &[(OsString, OsString)],
+        profile: &[(OsString, OsString)],
+        refresh: Option<crate::EnvironmentRefresh>,
+        failures: usize,
+    ) -> Vec<PtyCommand> {
+        let mut attempts = Vec::new();
+        let _ = PtySession::spawn_interactive_with(
+            OsString::from("missing-shell.exe"),
+            &[],
+            folio,
+            profile,
+            refresh,
+            PtySize::cells(cells(80), cells(24)),
+            quiet(),
+            None,
+            &PtyRecording::none(),
+            Some(&crate::last_resort_arguments),
+            &reserved(),
+            |command, _, _| {
+                attempts.push(command);
+                if attempts.len() <= failures {
+                    Err(PtyError::Backend("refused by the test".into()))
+                } else {
+                    Ok(PtySession::fake_exited(Duration::ZERO, 0, b"", false))
+                }
+            },
+        );
+        attempts
+    }
+
+    /// RED (T-05-SESSION-REGISTRY fix round, review item 4) — **the stand-in for a shell that
+    /// would not start is the same child, told the same reservation**: the immediate retry carries
+    /// the reservation's capability and endpoint, keeps a name the reservation removes off, and
+    /// none of the variables chosen for the program that failed.
+    ///
+    /// MUTATION (plant-05-05-P7): build the immediate retry without
+    /// `told_by_its_reservation` — the retry is told no capability.
+    #[test]
+    fn the_immediate_stand_in_is_told_the_reservation() {
+        let os = |name: &str, value: &str| (OsString::from(name), OsString::from(value));
+        let attempts = attempts_of(&[os("FAILED_PROGRAM_ONLY", "1")], &[], None, 1);
+        assert_eq!(attempts.len(), 2, "one attempt and its stand-in");
+        for attempt in &attempts {
+            assert_eq!(
+                told(attempt, "FOLIO_ATTENTION"),
+                (vec![OsString::from("reserved")], false)
+            );
+            assert_eq!(
+                told(attempt, "FOLIO_ENDPOINT"),
+                (vec![OsString::from("endpoint")], false)
+            );
+            assert_eq!(told(attempt, "FOLIO_PANE"), (Vec::new(), true));
+        }
+        assert_eq!(
+            told(&attempts[1], "FAILED_PROGRAM_ONLY"),
+            (Vec::new(), false),
+            "the failed program's own variables stay with it"
+        );
+    }
+
+    /// RED (T-05-SESSION-REGISTRY fix round, review item 5) — **the reservation's variables are the
+    /// last word**, on both composition roads: over an account environment refreshed at the spawn,
+    /// and over the inherited one, a profile — or the account, or this terminal's own layer —
+    /// naming a reserved variable never reaches the child; on Windows a name spelled in another
+    /// case is the same variable and is replaced too.
+    ///
+    /// MUTATION (plant-05-05-P8): apply the profile's layer after the reservation's in
+    /// `PtyCommand::composed_environment` — the profile's capability reaches the child.
+    #[test]
+    fn a_profile_naming_a_reserved_variable_never_reaches_the_child() {
+        let os = |name: &str, value: &str| (OsString::from(name), OsString::from(value));
+        let spelled = if cfg!(windows) {
+            "folio_attention"
+        } else {
+            "FOLIO_ATTENTION"
         };
-        assert_eq!(told("FOLIO_ATTENTION"), [OsString::from("born")]);
-        assert_eq!(told("FOLIO_ENDPOINT"), [OsString::from("pipe")]);
-        assert_eq!(told("FOLIO_PANE"), [OsString::from("1.1")], "untouched");
+        let profile = [
+            os(spelled, "the profile's"),
+            os("FOLIO_ENDPOINT", "the profile's"),
+            os("FOLIO_PANE", "the profile's"),
+        ];
+        let folio = [os("FOLIO_ATTENTION", "an old child's")];
+        let account = crate::EnvironmentRefresh::new(
+            vec![
+                os("FOLIO_ATTENTION", "the account's"),
+                os("FOLIO_PANE", "the account's"),
+            ],
+            vec![os("FOLIO_ENDPOINT", "a launch's")],
+        );
+        for (road, refresh) in [("refreshed", Some(account)), ("inherited", None)] {
+            let attempts = attempts_of(&folio, &profile, refresh, 0);
+            let [attempt] = attempts.as_slice() else {
+                panic!("{road}: one attempt, which started");
+            };
+            assert_eq!(
+                told(attempt, "FOLIO_ATTENTION"),
+                (vec![OsString::from("reserved")], false),
+                "{road}"
+            );
+            assert_eq!(
+                told(attempt, "FOLIO_ENDPOINT"),
+                (vec![OsString::from("endpoint")], false),
+                "{road}"
+            );
+            assert_eq!(told(attempt, "FOLIO_PANE"), (Vec::new(), true), "{road}");
+        }
     }
 
     /// What the product's road answers `fallback`: `BirthFallback::last_resort_through`, which

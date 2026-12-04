@@ -232,8 +232,11 @@ fn a_token_naming_the_current_child_is_stale() {
 }
 
 /// **Case 3** — exit before commit: a successor that is dead at its landing commits as ended, its
-/// capability refused from the commit on; what it parked is handed back once, and it supersedes
-/// its predecessor all the same.
+/// capability refused from the commit on; what it parked is dropped and counted, never handed
+/// back (so a parked `SessionStart` opens nothing), and it supersedes its predecessor all the same.
+///
+/// MUTATION (plant-05-05-P9): hand a dead child's parked lines back at its commit — the replay is
+/// not empty.
 #[test]
 fn a_child_dead_at_its_landing_commits_ended_and_answers_nothing() {
     let mut registry = registry();
@@ -250,7 +253,12 @@ fn a_child_dead_at_its_landing_commits_ended_and_answers_nothing() {
         .commit_child(token, ChildLanding::Exited { code: Some(1) }, || "ended")
         .expect("committed");
     assert!(commit.ended);
-    assert_eq!(commit.replay, vec![7]);
+    assert_eq!(
+        commit.replay,
+        Vec::<u32>::new(),
+        "a dead child's lines are not replayed"
+    );
+    assert_eq!(commit.dropped, 1, "they are counted");
     assert_eq!(commit.superseded, Some(number(1)));
     assert_eq!(
         registry.by_attention(attention(102)),

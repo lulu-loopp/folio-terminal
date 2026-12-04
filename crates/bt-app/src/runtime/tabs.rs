@@ -157,10 +157,7 @@ pub(crate) fn reserve_fallback(
     registry: &mut crate::SessionRegistry,
     session: bt_workbench::session::SessionId,
     pane: crate::LeafId,
-) -> Option<(
-    bt_workbench::session::Reservation,
-    Vec<(std::ffi::OsString, std::ffi::OsString)>,
-)> {
+) -> Option<(bt_workbench::session::Reservation, bt_pty::PaneVariables)> {
     let token = registry
         .reserve_child(
             session,
@@ -3778,6 +3775,8 @@ impl<B: Backend> Runtime<'_, B> {
             let mut any_pty = false;
             let tab_id = tab.id;
             for (seat, pane) in tab.panes_mut() {
+                // Asked of the record, which alone moves its successor.
+                let restarting = pane.restart_in_flight();
                 let crate::TerminalPane {
                     identity,
                     child,
@@ -3828,6 +3827,28 @@ impl<B: Backend> Runtime<'_, B> {
                     None => any_live = true,
                     // **A shell is on its way into this pane's place** (row 195): it holds its tab.
                     Some(_) if leaf.agent.handing_back() => any_live = true,
+                    // **A predecessor may end while its successor is being born** (the note's
+                    // case 5): the registry hears the exit and its effect is taken once — the
+                    // successor's reservation stands and commits later — but the pane is the
+                    // successor's to land into, so neither it nor its tab is retired here. Its
+                    // shell is retired with it when the successor takes the seat
+                    // (`take_the_seat`); a hand-back its end asks for is the restart already on
+                    // its way.
+                    Some(status) if restarting => {
+                        if let Some(incarnation) = committed {
+                            let code = status.signal().is_none().then(|| status.exit_code());
+                            let agent = &mut leaf.agent;
+                            registry.child_exited(identity, incarnation, || {
+                                child_end_outcome(agent, code)
+                            });
+                            if let Some(crate::agent_resume::Ended::Cleared) =
+                                registry.take_effect(identity, incarnation)
+                            {
+                                records_ended = true;
+                            }
+                        }
+                        any_live = true;
+                    }
                     Some(status) => {
                         let elapsed = seen.unwrap_or_else(|| pty.age_at(now));
                         let code = status.signal().is_none().then(|| status.exit_code());
@@ -5773,7 +5794,7 @@ mod birth_death_tests {
         assert!(
             environment.contains(&(
                 std::ffi::OsString::from(crate::attention_wire::CAPABILITY_VARIABLE),
-                std::ffi::OsString::from(told.to_string()),
+                Some(std::ffi::OsString::from(told.to_string())),
             )),
             "{environment:?}"
         );
