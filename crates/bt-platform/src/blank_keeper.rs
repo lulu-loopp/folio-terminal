@@ -678,7 +678,9 @@ impl KeeperEffects for WindowsKeeper {
         record: &BlankRecord,
         beside: &[PathBuf],
     ) -> Result<(), String> {
-        reserve_fresh(worker, path, record, beside, &mut || {})
+        reserve_fresh(worker, path, record, beside, &mut || {}, &|at| {
+            std::fs::canonicalize(at)
+        })
     }
 
     fn rewrite_record(
@@ -918,10 +920,12 @@ fn read_port_file(
 /// stop anywhere:
 ///
 /// 1. the folder's path is resolved through the file system — its deepest
-///    ancestor that exists, by its final path — and so is each of `beside`; one it
+///    ancestor that exists, by its final path (`final_path`: `std::fs::canonicalize`
+///    in the product, a stand-in in the tests) — and so is each of `beside`; one it
 ///    lies in or around is another profile's folder under another name (a
 ///    junction, a symbolic link, a short name), and the reservation is refused
-///    before anything is made;
+///    before anything is made. An ancestor that exists but cannot be resolved
+///    refuses it too: its final path, and so what it overlaps, is unknown;
 /// 2. the folder is created **where nothing was**: one that is there — left
 ///    behind, another's, or reached by another name — is not this pane's, and the
 ///    reservation is refused with nothing written;
@@ -941,8 +945,9 @@ pub(crate) fn reserve_fresh(
     record: &BlankRecord,
     beside: &[PathBuf],
     between: &mut dyn FnMut(),
+    final_path: &dyn Fn(&Path) -> std::io::Result<PathBuf>,
 ) -> Result<(), String> {
-    aliased_beside(worker, &record.folder, beside)?;
+    aliased_beside(worker, &record.folder, beside, final_path)?;
     if let Some(root) = path.parent() {
         std::fs::create_dir_all(root).map_err(|error| format!("{}: {error}", root.display()))?;
     }
@@ -987,23 +992,50 @@ fn write_new_record(_worker: &WorkerCtx, path: &Path, record: &BlankRecord) -> R
 }
 
 /// **`folder` as the file system names it**: its deepest ancestor that exists,
-/// resolved to its final path — junctions, symbolic links and short names seen
-/// through (`std::fs::canonicalize`, which is `GetFinalPathNameByHandleW` on the
-/// opened directory) — with the components below it that do not exist yet put
-/// back. A path with no ancestor that resolves is answered as it was given.
-fn resolved_folder(_worker: &WorkerCtx, folder: &Path) -> PathBuf {
+/// resolved to its final path by `final_path` — junctions, symbolic links and
+/// short names seen through (`std::fs::canonicalize` in the product, which is
+/// `GetFinalPathNameByHandleW` on the opened directory) — with the components
+/// below it that do not exist yet put back. A path none of whose components exist
+/// is answered as it was given: nothing there can be another's under another name.
+///
+/// The walk climbs past a component only when it is confirmed missing: its final
+/// path is not found **and** the component itself is not there
+/// (`std::fs::symlink_metadata`, which does not follow a link, answers not
+/// found). A component that is there — a link whose target is gone, a directory
+/// this account may not open — and cannot be resolved is refused (Codex third
+/// pass on the branch): answering a spelling above it would let a junction hide
+/// another profile's folder.
+///
+/// # Errors
+///
+/// The existing component that could not be resolved, and why.
+fn resolved_folder(
+    _worker: &WorkerCtx,
+    folder: &Path,
+    final_path: &dyn Fn(&Path) -> std::io::Result<PathBuf>,
+) -> Result<PathBuf, String> {
     let mut below = Vec::new();
     let mut at = folder;
     loop {
-        if let Ok(real) = std::fs::canonicalize(at) {
-            return below.iter().rev().fold(real, |path, name| path.join(name));
+        let unresolved = match final_path(at) {
+            Ok(real) => return Ok(below.iter().rev().fold(real, |path, name| path.join(name))),
+            Err(error) => error,
+        };
+        let missing = unresolved.kind() == std::io::ErrorKind::NotFound
+            && std::fs::symlink_metadata(at)
+                .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound);
+        if !missing {
+            return Err(format!(
+                "{} is there but could not be resolved through the file system ({unresolved}),                  so what it lies in is unknown and it is not this pane's",
+                at.display()
+            ));
         }
         match (at.parent(), at.file_name()) {
             (Some(parent), Some(name)) => {
                 below.push(name.to_owned());
                 at = parent;
             }
-            _ => return folder.to_path_buf(),
+            _ => return Ok(folder.to_path_buf()),
         }
     }
 }
@@ -1015,11 +1047,17 @@ fn resolved_folder(_worker: &WorkerCtx, folder: &Path) -> PathBuf {
 ///
 /// # Errors
 ///
-/// The other profile's folder it overlaps, or a folder that cannot be named.
-fn aliased_beside(worker: &WorkerCtx, folder: &Path, beside: &[PathBuf]) -> Result<(), String> {
-    let mine = FolderKey::of(&resolved_folder(worker, folder))?;
+/// The other profile's folder it overlaps, or a folder that cannot be named or
+/// resolved.
+fn aliased_beside(
+    worker: &WorkerCtx,
+    folder: &Path,
+    beside: &[PathBuf],
+    final_path: &dyn Fn(&Path) -> std::io::Result<PathBuf>,
+) -> Result<(), String> {
+    let mine = FolderKey::of(&resolved_folder(worker, folder, final_path)?)?;
     for other in beside {
-        let theirs = FolderKey::of(&resolved_folder(worker, other))?;
+        let theirs = FolderKey::of(&resolved_folder(worker, other, final_path)?)?;
         if theirs.overlaps(&mine) {
             return Err(format!(
                 "{} is, through the file system, in or around {}, another profile's folder, so \

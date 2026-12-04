@@ -318,11 +318,18 @@ fn the_folder_is_made_before_any_record_names_it() {
     let (folder, path) = (record.folder.clone(), record_path.clone());
     let (between, done) = on_a_worker(move |worker| {
         let mut between = None;
-        let done = reserve_fresh(worker, &record_path, &record, &[], &mut || {
-            let empty =
-                std::fs::read_dir(&folder).is_ok_and(|mut entries| entries.next().is_none());
-            between = Some((folder.is_dir(), empty, record_path.exists()));
-        });
+        let done = reserve_fresh(
+            worker,
+            &record_path,
+            &record,
+            &[],
+            &mut || {
+                let empty =
+                    std::fs::read_dir(&folder).is_ok_and(|mut entries| entries.next().is_none());
+                between = Some((folder.is_dir(), empty, record_path.exists()));
+            },
+            &final_path_of,
+        );
         (between, done)
     });
     assert_eq!(done, Ok(()));
@@ -350,9 +357,14 @@ fn an_interrupted_reservation_leaves_a_folder_nothing_deletes() {
         "blank-keeper-test",
         crate::ThreadPriority::BelowNormal,
         move |worker| {
-            let _ = reserve_fresh(worker, &record_path, &record, &[], &mut || {
-                panic!("the process stops between the two writes")
-            });
+            let _ = reserve_fresh(
+                worker,
+                &record_path,
+                &record,
+                &[],
+                &mut || panic!("the process stops between the two writes"),
+                &final_path_of,
+            );
         },
     )
     .expect("the door starts a thread")
@@ -370,8 +382,9 @@ fn an_interrupted_reservation_leaves_a_folder_nothing_deletes() {
         folder.is_dir(),
         "the sweep deletes only what a record names"
     );
-    let refused =
-        on_a_worker(move |worker| reserve_fresh(worker, &again_path, &again, &[], &mut || {}));
+    let refused = on_a_worker(move |worker| {
+        reserve_fresh(worker, &again_path, &again, &[], &mut || {}, &final_path_of)
+    });
     assert!(refused.is_err(), "the same id again is not a fresh folder");
     assert!(
         !crate::blank_record_path(&root, "cut").exists(),
@@ -400,7 +413,9 @@ fn an_existing_record_is_another_owners_and_never_replaced() {
     .expect("writable");
     std::fs::write(&record_path, &theirs).expect("another owner's record");
     let path = record_path.clone();
-    let refused = on_a_worker(move |worker| reserve_fresh(worker, &path, &record, &[], &mut || {}));
+    let refused = on_a_worker(move |worker| {
+        reserve_fresh(worker, &path, &record, &[], &mut || {}, &final_path_of)
+    });
     let why = refused.expect_err("a record already there is refused");
     assert!(why.contains("another id"), "{why}");
     assert_eq!(
@@ -449,8 +464,9 @@ fn a_blank_root_through_a_junction_into_another_profiles_folder_is_refused() {
     );
     let beside = vec![named.clone()];
     let (path, mine) = (record_path.clone(), record.clone());
-    let refused =
-        on_a_worker(move |worker| reserve_fresh(worker, &path, &mine, &beside, &mut || {}));
+    let refused = on_a_worker(move |worker| {
+        reserve_fresh(worker, &path, &mine, &beside, &mut || {}, &final_path_of)
+    });
     let why = refused.expect_err("an aliased root is refused");
     assert!(why.contains("another profile"), "{why}");
     assert!(!named.join("blanks").exists(), "nothing was made inside it");
@@ -458,7 +474,14 @@ fn a_blank_root_through_a_junction_into_another_profiles_folder_is_refused() {
 
     let elsewhere = vec![base.join("other")];
     let reserved = on_a_worker(move |worker| {
-        reserve_fresh(worker, &record_path, &record, &elsewhere, &mut || {})
+        reserve_fresh(
+            worker,
+            &record_path,
+            &record,
+            &elsewhere,
+            &mut || {},
+            &final_path_of,
+        )
     });
     assert_eq!(
         reserved,
@@ -466,6 +489,54 @@ fn a_blank_root_through_a_junction_into_another_profiles_folder_is_refused() {
         "beside an unrelated folder it is reserved"
     );
     std::fs::remove_dir(&link).expect("the junction itself");
+    std::fs::remove_dir_all(&base).expect("the test's own folder");
+}
+
+/// The product's resolver, for the reservations these tests make through it.
+fn final_path_of(at: &Path) -> std::io::Result<PathBuf> {
+    std::fs::canonicalize(at)
+}
+
+/// RED (plant 19) — Codex third pass on the branch: **an ancestor that is there but
+/// cannot be resolved refuses the reservation, with nothing made or written.** The
+/// resolver answers "access denied" for the Blank root, which exists (a directory
+/// this account may not open, or a junction it may not follow, would answer so); a
+/// walk that took every failure for a missing component would climb above it and
+/// compare a spelling that may hide another profile's folder. A component that is
+/// truly missing is still climbed past: the same reservation under a root not made
+/// yet is answered by the root's existing parent.
+#[test]
+fn an_ancestor_that_cannot_be_resolved_refuses_the_reservation() {
+    let base = bt_testpath::temp_path("bt-platform-blank-unresolved");
+    let root = base.join("blanks");
+    std::fs::create_dir_all(&root).expect("the Blank root");
+    let (record, record_path) = record_under(&root, "hidden");
+    let (path, mine, denied) = (record_path.clone(), record.clone(), root.clone());
+    let refused = on_a_worker(move |worker| {
+        reserve_fresh(worker, &path, &mine, &[], &mut || {}, &|at: &Path| {
+            if at == denied {
+                Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
+            } else {
+                std::fs::canonicalize(at)
+            }
+        })
+    });
+    let why = refused.expect_err("an existing root that cannot be resolved is refused");
+    assert!(why.contains("could not be resolved"), "{why}");
+    assert!(!record.folder.exists(), "no folder was made");
+    assert!(!record_path.exists(), "and no record written");
+
+    let unmade = base.join("not-yet").join("blanks");
+    let (later, later_path) = record_under(&unmade, "climbed");
+    let (folder, path) = (later.folder.clone(), later_path.clone());
+    let reserved = on_a_worker(move |worker| {
+        reserve_fresh(worker, &later_path, &later, &[], &mut || {}, &final_path_of)
+    });
+    assert_eq!(reserved, Ok(()), "missing components are climbed past");
+    assert!(
+        folder.is_dir() && path.exists(),
+        "the folder and its record are made"
+    );
     std::fs::remove_dir_all(&base).expect("the test's own folder");
 }
 
