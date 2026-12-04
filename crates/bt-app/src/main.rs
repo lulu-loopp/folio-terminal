@@ -63032,8 +63032,17 @@ mod palette_wiring_tests {
             text.contains("Ime::Preedit(text, _) => state.field_mut().set_preedit(text)"),
             "a pre-edit is set, never inserted"
         );
+        // The arm is a block since `insert` answers whether a masked field had room
+        // (T-05-CONNECTOR-ACCOUNTS); the palette's field is never masked, so the answer is
+        // dropped and the commit is still an ordinary insert.
+        let commit = text
+            .find("Ime::Commit(text) => {")
+            .expect("and a commit has its arm");
         assert!(
-            text.contains("Ime::Commit(text) => state.field_mut().insert(text)"),
+            text[commit..]
+                .trim_start_matches("Ime::Commit(text) => {")
+                .trim_start()
+                .starts_with("state.field_mut().insert(text);"),
             "and a commit is an ordinary insert"
         );
         // **The re-query is unconditional and below the whole `match`.** Asked

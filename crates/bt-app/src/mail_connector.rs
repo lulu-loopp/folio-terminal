@@ -187,7 +187,7 @@ impl Drop for MailSecret {
         // buffer a masked field held, which is larger than the password.
         let room = self.0.capacity();
         self.0.clear();
-        self.0.resize(room, 0);
+        self.0.extend(std::iter::repeat_n(0, room));
         std::hint::black_box(&self.0);
     }
 }
