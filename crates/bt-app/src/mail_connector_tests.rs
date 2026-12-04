@@ -119,7 +119,6 @@ fn frozen_send(generation: u64) -> SendRecord {
 
 /// The door's own cap: one errand more than [`ERRANDS_CEILING`] is refused at once, and a
 /// place is given back when its errand ends.
-#[cfg(any(windows, target_os = "macos"))]
 #[test]
 fn the_door_refuses_one_errand_past_its_ceiling() {
     // A listener that never accepts: each connection waits in its backlog, so every errand
@@ -202,7 +201,6 @@ fn credentials_print_without_their_password() {
     assert!(printed.contains("<app password>"));
 }
 
-#[cfg(any(windows, target_os = "macos"))]
 mod against_loopback_servers {
     use std::io::{Read, Write};
     use std::net::TcpStream;

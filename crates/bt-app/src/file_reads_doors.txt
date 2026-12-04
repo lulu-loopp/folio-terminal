@@ -172,3 +172,6 @@ update_homes.rs: sweep_recorded_homes: UpdateHomesRecord::read
 # (`exclusive_create::Directory::open`) for the archive reader to create each
 # member in — a write-only open of a folder, not a content read.
 expand_release: Directory::open
+# The mail clients' wire (T-05-MAIL-CLIENTS, 0.5.0 plan ticket 12): `TlsStream::read`, a
+# network read on the folio-mail worker through the TLS socket, no file.
+Wire::wire_available: .read

@@ -722,7 +722,6 @@ mod tests {
             "ab and c"
         );
         assert_eq!(decode_header_value(b"plain =?bogus"), "plain =?bogus");
-        #[cfg(any(windows, target_os = "macos"))]
         {
             assert_eq!(decode_header_value(b"=?GBK?B?1tDOxA==?="), "中文");
             assert_eq!(decode_header_value(b"=?gb2312?Q?=D6=D0=CE=C4?="), "中文");
@@ -788,7 +787,6 @@ epilogue\r\n";
     /// charset the model has no reader for is read as UTF-8 and marked lossy.
     #[test]
     fn a_gbk_part_reads_and_an_unknown_charset_is_marked_lossy() {
-        #[cfg(any(windows, target_os = "macos"))]
         {
             let message = b"Content-Type: text/plain; charset=GBK\r\n\
 Content-Transfer-Encoding: 8bit\r\n\
