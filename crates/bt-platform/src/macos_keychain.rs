@@ -562,7 +562,7 @@ impl Place {
         if path.exists() {
             return Err(format!("{} is still there", path.display()));
         }
-        if search_list_paths().contains(&path) {
+        if fixture::search_list_paths().contains(&path) {
             return Err(format!("{} is still in the search list", path.display()));
         }
         Ok(())
