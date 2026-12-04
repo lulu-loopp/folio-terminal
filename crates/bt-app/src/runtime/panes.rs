@@ -278,17 +278,6 @@ impl<B: Backend> Runtime<'_, B> {
         let Some(birth) = leaf.birth_at(at) else {
             return Ok(());
         };
-        // **A pane's own birth is abandoned once a restart's successor stands beside it** (O-4b's
-        // rule, which the registry now makes a fact: one reservation per session, and the
-        // successor's is the one). Made again, it would ask the session for a second child the
-        // successor is already being; it leaves the pane, which waits with no shell for the
-        // successor to take its place.
-        if at == BirthAt::Pane && leaf.successor.is_some() {
-            if let Some(leaf) = self.window.tabs[tab_index].sessions.get_mut(&seat) {
-                drop(leaf.session.life.take_birth());
-            }
-            return Ok(());
-        }
         let held_seed = birth.seed.clone();
         let probe_input = birth.probe_input.clone();
         // **The same session, made again** (the note's §2.4): its child is reserved now, if this
@@ -7560,6 +7549,12 @@ fn birth_due(
 /// **The one scan of a pane's births** (round 2): both places a birth can sit — the pane's own
 /// and a *Restart shell* successor's — in each of its waits, so no birth is one no landing pass
 /// looks at.
+///
+/// The pane's own birth is not due while a successor stands beside it (T-05-SESSION-REGISTRY,
+/// O-4b's rule as a registry fact): the restart gave up the session's one reservation for the
+/// successor, so the pane's birth, made again or landed, would be a child the session never
+/// reserved. It waits, and is abandoned with the pane when the successor takes the seat; a
+/// successor refused leaves it due again, its rows rebuilt under a reservation of their own.
 pub(crate) fn births_due(
     leaf: &TerminalPane,
     rows_decide: &dyn Fn(&LeafSeed) -> bool,
@@ -7567,6 +7562,7 @@ pub(crate) fn births_due(
 ) -> Vec<(BirthAt, BirthDue)> {
     [BirthAt::Pane, BirthAt::Successor]
         .into_iter()
+        .filter(|at| *at == BirthAt::Successor || !leaf.restart_in_flight())
         .filter_map(|at| {
             leaf.birth_at(at)
                 .and_then(|birth| birth_due(birth, rows_decide, locale_settled))

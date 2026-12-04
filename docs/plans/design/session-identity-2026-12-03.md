@@ -825,8 +825,11 @@ does not prove an old path is gone, so the A3b brief lists the deleted items.
 29. Decided by A3 (A3b): one reservation per session holds across the pane's own
     birth and a restart's successor. *Restart shell* borne over a birth still
     pending aborts the pane's reservation first (O-4b's "a restart over a pending
-    birth abandons the old birth", made a registry fact); a pane's own birth whose
-    rows land while a successor stands is dropped, not made again; and a landing
+    birth abandons the old birth", made a registry fact); a pane's own birth is
+    not due while a successor stands (`births_due`), so it is neither made again
+    nor landed, and it is abandoned with the pane when the successor takes the
+    seat, or due again, under a reservation of its own, if the successor is
+    refused; and a landing
     the pane holds no reservation for — the abandoned birth's shell, or an
     abandoned last resort — is retired through the door and never installed. A
     restart whose construction then fails leaves the pane with no shell.

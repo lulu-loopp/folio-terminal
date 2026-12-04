@@ -1676,8 +1676,9 @@ fn a_session_ends_without_reading_its_view() {
 /// `ShellSession`'s by the contract's M8 rename (O-5a, 2026-10-27), less the two O-5b moved to
 /// the pane (2026-10-28, rulings E2 and E5): `view` and `successor`, and with `agent`, the account
 /// of the agent the pane runs and the session it named (0.4.9 plan row 195), and `turn_account`,
-/// the account of that agent's turns its blue dot reads (0.4.10 plan row 75). Twenty-two.
-const SHELL_SESSION_FIELDS: [&str; 22] = [
+/// the account of that agent's turns its blue dot reads (0.4.10 plan row 75), less `incarnation`,
+/// which the session registry holds (T-05-SESSION-REGISTRY, 2026-12-03). Twenty-one.
+const SHELL_SESSION_FIELDS: [&str; 21] = [
     "agent",
     "attention",
     "attention_ended",
@@ -1685,7 +1686,6 @@ const SHELL_SESSION_FIELDS: [&str; 22] = [
     "foreground_program_cadence",
     "grid",
     "has_rail",
-    "incarnation",
     "last_finished_command",
     "last_seen_revision",
     "launch",
@@ -1703,8 +1703,9 @@ const SHELL_SESSION_FIELDS: [&str; 22] = [
 ];
 
 /// The pane's fields (O-5b, ruling E2): the session record, its view, and a *Restart shell*
-/// successor, which is a whole pane (E5).
-const TERMINAL_PANE_FIELDS: [&str; 3] = ["session", "successor", "view"];
+/// successor, which is a whole pane (E5); and, from T-05-SESSION-REGISTRY (2026-12-03), the
+/// session it is (`identity`) and the child of it the pane waits for or shows (`child`).
+const TERMINAL_PANE_FIELDS: [&str; 5] = ["child", "identity", "session", "successor", "view"];
 
 /// The proven writes and lends (every row that is not a read) of one census fact, sorted, as
 /// `(column, function)`.
@@ -1789,7 +1790,7 @@ fn the_session_record_is_shell_session() {
         out.sort();
         out
     };
-    let table: [(&str, Vec<(&'static str, String)>); 16] = [
+    let table: [(&str, Vec<(&'static str, String)>); 15] = [
         ("attention_ended", expected(&[("write", "end_leaves_of")])),
         (
             "conpty_grid",
@@ -1814,7 +1815,6 @@ fn the_session_record_is_shell_session() {
             "has_rail",
             expected(&[("write", "ShellSession::hear_first_mark")]),
         ),
-        ("incarnation", expected(&[])),
         (
             "last_finished_command",
             expected(&[("write", "drain_leaf_pty")]),

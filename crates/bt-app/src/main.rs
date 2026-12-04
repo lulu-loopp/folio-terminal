@@ -33588,6 +33588,24 @@ mod shell_birth_tests {
             [(BirthAt::Successor, BirthDue::Rows)],
             "the walk answered: the successor is due to be made again"
         );
+        let mut superseded = bare(&decision, &seed);
+        superseded.session.life.begin_birth(PaneBirth {
+            seed: seed_of(profiles::DEFAULT_IDENTITY),
+            probe_input: None,
+            typed: std::cell::RefCell::default(),
+            waiting: BirthWait::Locale,
+        });
+        assert_eq!(
+            births_due(&superseded, &|_| true, true),
+            [(BirthAt::Pane, BirthDue::Rows)],
+            "a pane's own birth is due on its own"
+        );
+        superseded.await_successor(Box::new(bare(&decision, &seed)));
+        assert_eq!(
+            births_due(&superseded, &|_| true, true),
+            [],
+            "and not while a successor holds the session's reservation"
+        );
 
         // What `Runtime::land_pane_birth` puts back for a successor whose rows decided it: a
         // pane in birth for its shell.
