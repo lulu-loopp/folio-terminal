@@ -224,6 +224,8 @@ fn every_fixed_layer_up(kept: &mut Kept, facts: &mut PointerFacts) {
                     text: "changed on disk",
                     verbs: &[],
                     shape: notice::NoticeShape::Band,
+                    closable: true,
+                    drops: notice::NoticeDrops::LeftmostFirst,
                 },
                 &[],
                 scale,

@@ -1010,6 +1010,9 @@ pub const UPDATE_CHECK_MIGRATIONS: &[(u32, MigrationStep)] = &[(1, migrate_updat
 /// Migration table for `release-keys.json` (0.4.10 plan row 102). Empty: v1 is the first version.
 pub const RELEASE_KEYS_MIGRATIONS: &[(u32, MigrationStep)] = &[];
 
+/// Migration table for `grants.json` (0.5.0 T-05-CARD). Empty: v1 is the first version.
+pub const GRANTS_MIGRATIONS: &[(u32, MigrationStep)] = &[];
+
 /// v1 -> v2: the version the reader skipped, written **`null`**.
 ///
 /// [`migrate_settings_v3_to_v4`]'s shape — the absence of a choice — for its

@@ -132,6 +132,21 @@ pub(crate) enum NoExchange {
     PlainWriter,
 }
 
+/// **What a `Merge` request does with a hand edit that crossed its exchange and will not read**
+/// ([`settle_exchange`]).
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum UnreadableEdit {
+    /// It stays beside the file under its own name, never merged and never removed, and the file
+    /// keeps Folio's bytes (§3.3) — the four hand-editable documents and every request that is
+    /// not a store's.
+    KeptBeside,
+    /// **It is put back under the file's name**, as `Restore` puts back every edit, and the answer
+    /// is a conflict: the store refuses a file it cannot read and never leaves its own bytes over
+    /// one (`grants.json`, T-05-CARD, Codex second pass 2026-12-04). `reads` is the document's
+    /// own parse.
+    PutBack { reads: fn(&[u8]) -> bool },
+}
+
 /// **A drive, as a landing names it**: the identity of the volume the file is
 /// on (`bt_platform::volume_identity`), or `None` when the volume would not
 /// say. Two files on one drive name the same drive.
@@ -211,6 +226,8 @@ pub(crate) struct DocumentJob {
     pub(crate) mode: Mode,
     pub(crate) link_policy: LinkPolicy,
     pub(crate) no_exchange: NoExchange,
+    /// `Merge`: what a crossing hand edit that will not read comes to.
+    pub(crate) unreadable_edit: UnreadableEdit,
     /// Opaque to the worker and echoed on the answer: the preview's body
     /// revision, `0` for a store.
     pub(crate) asker: u64,
@@ -297,6 +314,7 @@ fn copy_back(
         mode: Mode::Restore,
         link_policy: LinkPolicy::Refuse,
         no_exchange: NoExchange::Refuse,
+        unreadable_edit: UnreadableEdit::KeptBeside,
         asker: 0,
         kept: Vec::new(),
         answer,
@@ -749,8 +767,12 @@ pub(crate) fn settle_exchange(
             left: None,
         };
     }
+    let puts_back = match job.unreadable_edit {
+        UnreadableEdit::KeptBeside => false,
+        UnreadableEdit::PutBack { reads } => !reads(&theirs),
+    };
     match job.mode {
-        Mode::Merge => Served {
+        Mode::Merge if !puts_back => Served {
             outcome: Outcome::Displaced {
                 bytes: theirs,
                 kept: displaced.to_path_buf(),
@@ -758,7 +780,7 @@ pub(crate) fn settle_exchange(
             not_durable,
             left: None,
         },
-        Mode::Restore => {
+        Mode::Merge | Mode::Restore => {
             let mut restored = restore(worker, volume, job, displaced, theirs);
             restored.not_durable = restored.not_durable.or(not_durable);
             restored
@@ -1351,6 +1373,97 @@ impl StoredDocument for PinsV1 {
     }
 }
 
+/// The key a `grants.json` row is one answer by: program, root, resource and class
+/// (`bt_persist::GrantRecordV1::key`), owned.
+type GrantRowKey = (
+    String,
+    String,
+    bt_persist::GrantResourceV1,
+    bt_persist::GrantOperationV1,
+);
+
+/// **`grants.json`'s reader**: a row per key — a file with two under one key does not parse
+/// (`bt_persist::GrantsV1`'s *one row per key*), so the first row under a key is the only one;
+/// every row is usable.
+fn grant_reader() -> First<
+    impl Fn(&bt_persist::GrantRecordV1) -> GrantRowKey,
+    impl Fn(&bt_persist::GrantRecordV1) -> bool,
+> {
+    First {
+        key: |row: &bt_persist::GrantRecordV1| {
+            (
+                row.program.clone(),
+                row.root.clone(),
+                row.resource.clone(),
+                row.operation,
+            )
+        },
+        usable: |_: &bt_persist::GrantRecordV1| true,
+    }
+}
+
+/// `grants.json` (0.5.0 T-05-CARD) on the storage worker, as the hand-editable documents are: one
+/// writer, a write landed only over the bytes the store read, and a file changed beside it merged
+/// by its rows' keys (`grant_records::merge_grants`).
+impl StoredDocument for bt_persist::GrantsV1 {
+    fn to_bytes(&self) -> Result<Vec<u8>, String> {
+        bt_persist::serialize_grants(self).map_err(|error| error.to_string())
+    }
+
+    fn from_bytes(bytes: &[u8]) -> Result<Self, FallbackReason> {
+        bt_persist::parse_grants(bytes)
+    }
+
+    /// The unit is the grant, by its key; a top-level key of the file's own the press changed is a
+    /// unit too.
+    fn apply_press(desired: &mut Self, before: &Self, after: &Self) {
+        if desired == before {
+            *desired = after.clone();
+            return;
+        }
+        desired.schema_version = after.schema_version;
+        for (name, value) in &after.extra {
+            if before.extra.get(name) != Some(value) {
+                desired.extra.insert(name.clone(), value.clone());
+            }
+        }
+        for name in before.extra.keys() {
+            if !after.extra.contains_key(name) {
+                desired.extra.remove(name);
+            }
+        }
+        let reader = grant_reader();
+        apply_keyed_press(
+            &mut desired.grants,
+            &before.grants,
+            &after.grants,
+            |row| (reader.key)(row),
+            &reader,
+        );
+    }
+
+    /// The unit is the grant, by its key — never a secret, there being none in it — and each
+    /// top-level key of the file's own.
+    fn units(desired: &Self, on_disk: &Self) -> Vec<String> {
+        let mut units: Vec<String> = keys_differing(&desired.grants, &on_disk.grants, |row| {
+            format!(
+                "{} {} {:?}:{} {:?}",
+                row.program, row.root, row.resource.kind, row.resource.id, row.operation
+            )
+        });
+        units.extend(
+            desired
+                .extra
+                .keys()
+                .chain(on_disk.extra.keys())
+                .filter(|name| desired.extra.get(*name) != on_disk.extra.get(*name))
+                .cloned(),
+        );
+        units.dedup();
+        units
+    }
+}
+
 /// **What a stable read came to, parsed on the worker.**
 #[derive(Debug)]
 pub(crate) enum ReadAnswer<T> {
@@ -1524,6 +1637,13 @@ pub(crate) struct DocumentState<T> {
     /// **Keep current** (row 68d, R8): the document is written once at this build's version
     /// although nothing in it changed — the write that ends the offer's case.
     rewrite: bool,
+    /// **Writes withheld by the store** ([`Self::withhold_writes`]): nothing is sent until the
+    /// store lets them go — `grants.json` while the file on disk is refused, so a refused file is
+    /// never written over.
+    withheld: bool,
+    /// What a hand edit that crosses this document's write and will not read comes to
+    /// ([`Self::put_back_unreadable_edits`]).
+    unreadable_edit: UnreadableEdit,
 }
 
 /// **One answer a store took below a drain's mark** ([`DocumentState::answered`]), heard in the
@@ -1584,6 +1704,8 @@ impl<T: StoredDocument> DocumentState<T> {
             copy_back: None,
             copy_back_done: None,
             rewrite: false,
+            withheld: false,
+            unreadable_edit: UnreadableEdit::KeptBeside,
         }
     }
 
@@ -1625,6 +1747,22 @@ impl<T: StoredDocument> DocumentState<T> {
     pub(crate) fn write_at_this_version(&mut self) {
         self.rewrite = true;
         self.send_owed();
+    }
+
+    /// **Withhold this document's writes, or let them go** (0.5.0 T-05-CARD fix round): while
+    /// withheld, [`Self::send_owed`] sends nothing — a press, an ear pass and a landing alike.
+    /// Reads go on. Let go, what is owed is sent at the next trigger.
+    pub(crate) fn withhold_writes(&mut self, withheld: bool) {
+        self.withheld = withheld;
+    }
+
+    /// **A hand edit that crosses this document's write and will not read is put back** under
+    /// the file's name, and the write is answered as a conflict ([`UnreadableEdit::PutBack`]):
+    /// for a store that refuses a file it cannot read, so its bytes are never left over one.
+    pub(crate) fn put_back_unreadable_edits(&mut self) {
+        self.unreadable_edit = UnreadableEdit::PutBack {
+            reads: |bytes| T::from_bytes(bytes).is_ok(),
+        };
     }
 
     /// The document readers read.
@@ -1739,6 +1877,7 @@ impl<T: StoredDocument> DocumentState<T> {
     /// (C2): the answer reaches the store the way the worker's would.
     pub(crate) fn send_owed(&mut self) {
         if !self.writer_of_record
+            || self.withheld
             || self.held_for_merge
             || crate::update_trial::defer(self.deferral)
         {
@@ -1778,6 +1917,7 @@ impl<T: StoredDocument> DocumentState<T> {
             mode: self.mode,
             link_policy: LinkPolicy::Refuse,
             no_exchange: NoExchange::Refuse,
+            unreadable_edit: self.unreadable_edit,
             asker: 0,
             kept: self.kept.clone(),
             answer,
@@ -2105,6 +2245,7 @@ impl<T: StoredDocument> DocumentState<T> {
                 return true;
             }
             Outcome::Moved { bytes } => {
+                self.found_unreadable(bytes.as_deref());
                 crate::diagnostics::stderr_line(format!(
                     "BT_PERSIST {file} changed on disk; the change is kept in memory and not \
                      written over it (generation {})",
@@ -2142,6 +2283,7 @@ impl<T: StoredDocument> DocumentState<T> {
                 return true;
             }
             Outcome::Conflict { theirs, kept } => {
+                self.found_unreadable(Some(&theirs));
                 self.keep_for_the_merge(PendingMerge {
                     base: flight.base,
                     theirs: Some(Arc::clone(&theirs)),
@@ -2184,6 +2326,15 @@ impl<T: StoredDocument> DocumentState<T> {
         false
     }
 
+    /// **A write's answer found the file holding bytes that will not read** — a `Moved` or a
+    /// `Conflict`: the same news a re-read that found them gives its reader ([`ReadNews`]), so a
+    /// store that refuses such a file hears it before the storage watch reads the file again.
+    fn found_unreadable(&mut self, bytes: Option<&[u8]>) {
+        if bytes.is_some_and(|bytes| T::from_bytes(bytes).is_err()) {
+            self.news.unreadable = Some(true);
+        }
+    }
+
     /// A refused write: the streak, or at once ((b)7).
     fn refused(&mut self, cause: &Refusal) {
         self.retry_on_ear = true;
@@ -2202,6 +2353,11 @@ impl<T: StoredDocument> DocumentState<T> {
     /// after it, and the merges run in order, each folding into `desired` what
     /// the next one is measured with.
     ///
+    /// **A file that would not read is replaced by the next look at the file**,
+    /// whatever that look was measured against, and keeps its own base: the
+    /// file went from that base through bytes with nothing in them to merge to
+    /// what it holds now, so the merge is measured from where it started.
+    ///
     /// **A store that merges holds its writes until the merge has folded the
     /// file in**: a write sent now would be conditional on a file that is no
     /// longer there, and would answer `Moved` (§3.3: an owed edit waits).
@@ -2212,10 +2368,18 @@ impl<T: StoredDocument> DocumentState<T> {
         if merge.kept.is_none()
             && let Some(last) = self.merges.last_mut()
             && last.kept.is_none()
-            && last.base == merge.base
         {
-            *last = merge;
-            return;
+            let unreadable = last
+                .theirs
+                .as_deref()
+                .is_some_and(|bytes| T::from_bytes(bytes).is_err());
+            if last.base == merge.base || unreadable {
+                *last = PendingMerge {
+                    base: last.base.clone(),
+                    ..merge
+                };
+                return;
+            }
         }
         self.merges.push(merge);
     }
@@ -2618,6 +2782,7 @@ mod tests {
             mode: Mode::Restore,
             link_policy: LinkPolicy::Refuse,
             no_exchange: super::NoExchange::Refuse,
+            unreadable_edit: super::UnreadableEdit::KeptBeside,
             asker: 0,
             kept: Vec::new(),
             answer,

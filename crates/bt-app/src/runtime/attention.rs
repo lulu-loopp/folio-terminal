@@ -553,10 +553,22 @@ impl<B: Backend> Runtime<'_, B> {
                 .then(|| self.preview_pill_say(self.notice_surface(host), now))
                 .flatten();
             let standing = (!floats).then(|| self.notice_on(host)).flatten();
-            let saying = match (&floating, standing) {
-                (Some((words, verbs)), _) => notice::NoticeSay::pill(words, verbs),
-                (None, Some(state)) => notice::NoticeSay::band(state),
-                (None, None) => continue,
+            // **A terminal's band is its agent's grant strip** (0.5.0 T-05-CARD, option A): the
+            // words are the desk's, settled by `settle_pane_notices` with the row they take.
+            let grant = match host {
+                NoticeHost::Seat(seat) if !floats => self.window.grant_strips.get(&seat).cloned(),
+                NoticeHost::Seat(_) | NoticeHost::Float(_) => None,
+            };
+            let saying = match (&floating, standing, &grant) {
+                (Some((words, verbs)), _, _) => notice::NoticeSay::pill(words, verbs),
+                (None, Some(state), _) => notice::NoticeSay::band(state),
+                (None, None, Some(strip)) => notice::NoticeSay::grant(
+                    &strip.sentence,
+                    &strip.verbs,
+                    !strip.record.is_empty(),
+                    !strip.put_away,
+                ),
+                (None, None, None) => continue,
             };
             let verbs = saying.verbs;
             // Measured against the font that will draw them, which is what keeps
@@ -567,9 +579,16 @@ impl<B: Backend> Runtime<'_, B> {
             let widths: Vec<f32> = verbs
                 .iter()
                 .map(|verb| {
-                    self.window
-                        .renderer
-                        .measure_chrome_text(&mut self.app.gpu, verb.text(), font)
+                    if verb.is_mark() {
+                        // A mark, not a word: the close tool's own box.
+                        notice::tool_verb_width(scale)
+                    } else {
+                        self.window.renderer.measure_chrome_text(
+                            &mut self.app.gpu,
+                            verb.text(),
+                            font,
+                        )
+                    }
                 })
                 .collect();
             // Each host's own rectangle: a terminal's is the complement of the
@@ -598,7 +617,63 @@ impl<B: Backend> Runtime<'_, B> {
             let Some(strip) = strip else {
                 continue;
             };
-            let bar = notice::lay_out(strip, saying, &widths, scale);
+            let mut bar = notice::lay_out(strip, saying, &widths, scale);
+            // **The record its `⌄` opened**, under the strip and over the pane's body — only while
+            // the `⌄` itself is still on the row, so a pane too narrow to offer it shows none. The
+            // whole of the record, wrapped to the panel and paged (the fix round of 2026-12-04),
+            // and in its foot every answer the row had no room for.
+            if let (NoticeHost::Seat(seat), Some(strip)) = (host, &grant)
+                && bar
+                    .verbs
+                    .iter()
+                    .any(|(verb, _)| *verb == notice::NoticeVerb::GrantRecord)
+                && let Some(body) =
+                    seats::pane_below_notice(&self.seats, &self.seat_layout, seat, scale)
+                && self
+                    .window
+                    .grant_record_open
+                    .as_ref()
+                    .is_some_and(|view| view.id == strip.id)
+            {
+                let spill: Vec<(notice::NoticeVerb, f32)> = bar
+                    .dropped
+                    .iter()
+                    .map(|verb| {
+                        let width = if verb.is_mark() {
+                            notice::tool_verb_width(scale)
+                        } else {
+                            self.window.renderer.measure_chrome_text(
+                                &mut self.app.gpu,
+                                verb.text(),
+                                font,
+                            )
+                        };
+                        (*verb, width)
+                    })
+                    .collect();
+                let width = notice::record_text_width(&bar, scale);
+                let at = (width.to_bits(), font.to_bits());
+                let (gpu, renderer) = (&mut self.app.gpu, &mut self.window.renderer);
+                if let Some(view) = self.window.grant_record_open.as_mut() {
+                    if view.wrapped.as_ref().is_none_or(|wrapped| wrapped.at != at) {
+                        let lines =
+                            notice::wrap_record(&strip.record, width, font, &mut |text, size| {
+                                renderer.measure_chrome_text(gpu, text, size)
+                            });
+                        view.wrapped = Some(crate::grant_card::WrappedRecord { at, lines });
+                    }
+                    let wrapped = view
+                        .wrapped
+                        .as_ref()
+                        .map_or(&[][..], |wrapped| wrapped.lines.as_slice());
+                    let record =
+                        notice::lay_out_record(&bar, body, wrapped, view.page, &spill, scale);
+                    if let Some(record) = &record {
+                        view.page = record.page;
+                    }
+                    bar.record = record;
+                }
+            }
             // **And the sentence, cut to the row it was left** (§7.43). The
             // words keep their whole boxes and the prose is what gives way, so
             // what is drawn is the longest prefix of it that fits with a `…` —
@@ -695,6 +770,53 @@ impl<B: Backend> Runtime<'_, B> {
         // below that needs a seat is an arm a float's strip cannot show.
         match element {
             notice::NoticeElement::Close => self.close_pane_notice(host)?,
+            // **The grant strip's answers, by the pointer only** (option A, 2026-12-04): a press is
+            // the one road to an answer, and it is taken once — the desk forgets the ask as it
+            // answers it, so a second press finds nothing to answer.
+            notice::NoticeElement::Verb(notice::NoticeVerb::Grant(verb)) => {
+                if let NoticeHost::Seat(seat) = host {
+                    self.press_grant_strip(seat, verb)?;
+                }
+            }
+            notice::NoticeElement::Verb(notice::NoticeVerb::GrantRecord) => {
+                if let NoticeHost::Seat(seat) = host
+                    && let Some(id) = self.window.grant_strips.get(&seat).map(|strip| strip.id)
+                {
+                    let open = self
+                        .window
+                        .grant_record_open
+                        .as_ref()
+                        .is_some_and(|view| view.id == id);
+                    self.window.grant_record_open =
+                        (!open).then(|| crate::grant_card::GrantRecordView::opened(id));
+                    if self.refresh_overlay() {
+                        self.present_chrome_change()?;
+                    }
+                }
+            }
+            // **The record's pager**: a page back or on, never past either end (the layout clamps
+            // the last).
+            notice::NoticeElement::Verb(
+                pager @ (notice::NoticeVerb::RecordEarlier | notice::NoticeVerb::RecordLater),
+            ) => {
+                if let Some(view) = self.window.grant_record_open.as_mut() {
+                    view.page = if pager == notice::NoticeVerb::RecordEarlier {
+                        view.page.saturating_sub(1)
+                    } else {
+                        view.page + 1
+                    };
+                    if self.refresh_overlay() {
+                        self.present_chrome_change()?;
+                    }
+                }
+            }
+            // **Show**: the oldest question this pane's agent put away comes back in its place; its
+            // asker hears nothing (the fix round of 2026-12-04).
+            notice::NoticeElement::Verb(notice::NoticeVerb::GrantReopen) => {
+                if let NoticeHost::Seat(seat) = host {
+                    self.reopen_grant_strip(seat)?;
+                }
+            }
             notice::NoticeElement::Verb(notice::NoticeVerb::ReloadFromDisk) => {
                 self.reload_preview_from_disk(host)?;
             }
@@ -714,6 +836,50 @@ impl<B: Backend> Runtime<'_, B> {
             notice::NoticeElement::Body => {}
         }
         Ok(true)
+    }
+
+    /// **A record stays open only on the card it was opened on**: once that card has left every
+    /// strip in `grants`, the `⌄` it was opened with is gone too.
+    pub(in crate::runtime) fn close_grant_record_unless_shown(
+        &mut self,
+        grants: &std::collections::BTreeMap<SeatId, crate::grant_card::GrantStrip>,
+    ) {
+        if self
+            .window
+            .grant_record_open
+            .as_ref()
+            .is_some_and(|open| !grants.values().any(|strip| strip.id == open.id))
+        {
+            self.window.grant_record_open = None;
+        }
+    }
+
+    /// **The person asks for the questions this pane's agent put away**: the oldest of them is
+    /// shown again in its own place in the queue, through the process's desk, and the strips are
+    /// settled again. Its asker hears nothing.
+    pub(in crate::runtime) fn reopen_grant_strip(&mut self, seat: SeatId) -> Result<()> {
+        let Some(session) = self.sessions.get(&seat).map(|pane| pane.identity) else {
+            return Ok(());
+        };
+        let _ = self.app.reopen_grant_card(session);
+        self.settle_pane_notices()
+    }
+
+    /// **A press on a pane's grant strip**: `verb` on the card that pane shows, through the
+    /// process's desk — the asker settled against the session registry first, an *Always allow*
+    /// handed to `grants.json`'s owner with this second as its date — and the strips settled
+    /// again, which is what takes an answered card off the row in this window. Another window
+    /// showing the same card meets the answer at its own next settle.
+    pub(in crate::runtime) fn press_grant_strip(
+        &mut self,
+        seat: SeatId,
+        verb: crate::grant_card::GrantVerb,
+    ) -> Result<()> {
+        let Some(id) = self.window.grant_strips.get(&seat).map(|strip| strip.id) else {
+            return Ok(());
+        };
+        let _ = self.app.press_grant_card(id, verb);
+        self.settle_pane_notices()
     }
 
     /// **Which strip — and which part of it — owns this point**, asked of the
@@ -1849,3 +2015,7 @@ pub(crate) fn answer_attention_in(
 #[cfg(test)]
 #[path = "attention_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "grant_strip_tests.rs"]
+mod grant_strip_tests;

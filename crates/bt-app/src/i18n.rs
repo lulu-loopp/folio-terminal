@@ -3649,6 +3649,33 @@ text_entries! {
     BrowserProfileNameTaken,
     /// The name row's line when every profile number has been handed out.
     BrowserProfileNoNumber,
+
+    // ── the grant card: Allow · Deny · Always allow (0.5.0 T-05-CARD, V6a and C5) ──
+    /// Its first answer: this operation, once.
+    GrantCardAllow,
+    /// Its second answer.
+    GrantCardDeny,
+    /// Its third answer, offered only where nothing bars it: recorded until revoked.
+    GrantCardAlwaysAllow,
+    /// Folio's statement for a read: `{agent}` the program's name, `{resource}` the resource's
+    /// label.
+    GrantCardAsksRead,
+    /// Folio's statement for an operation (open, click, type): `{agent}`, `{resource}`.
+    GrantCardAsksOperate,
+    /// Folio's statement for a write: `{agent}`, `{resource}`.
+    GrantCardAsksWrite,
+    /// The agent's reason, marked as the agent's words: `{agent}`, `{reason}`.
+    GrantCardReason,
+    /// The asker when no program is established.
+    GrantCardAnAgent,
+    /// The line of a card whose asker withdrew or went.
+    GrantCardNoLongerAsked,
+    /// The grant strip's count of the same agent's questions waiting behind the one it shows.
+    GrantStripMore,
+    /// The strip a pane wears while every question its agent asked was put away: `{agent}`.
+    GrantStripWaiting,
+    /// That strip's one verb, which shows the oldest of the questions put away again.
+    GrantStripShow,
 }
 
 impl Text {
@@ -7261,6 +7288,36 @@ impl Text {
                 "No more profiles can be added.",
                 "No more profiles can be added.",
             ),
+            // The three answers' words are the owner's (C5, 2026-11-03: 允许 · 拒绝 · 始终允许);
+            // the rest of the card's Chinese is drafted for the Chinese pass.
+            Self::GrantCardAllow => pick(lang, "Allow", "允许"),
+            Self::GrantCardDeny => pick(lang, "Deny", "拒绝"),
+            Self::GrantCardAlwaysAllow => pick(lang, "Always allow", "始终允许"),
+            Self::GrantCardAsksRead => pick(
+                lang,
+                "{agent} asks to read {resource}",
+                "{agent} 请求读取「{resource}」",
+            ),
+            Self::GrantCardAsksOperate => pick(
+                lang,
+                "{agent} asks to use {resource}",
+                "{agent} 请求使用「{resource}」",
+            ),
+            Self::GrantCardAsksWrite => pick(
+                lang,
+                "{agent} asks to write through {resource}",
+                "{agent} 请求通过「{resource}」写入",
+            ),
+            Self::GrantCardReason => pick(lang, "{agent} says: {reason}", "{agent} 说：{reason}"),
+            Self::GrantCardAnAgent => pick(lang, "An agent", "一个 agent"),
+            Self::GrantCardNoLongerAsked => pick(lang, "No longer asked", "已不再询问"),
+            Self::GrantStripMore => pick(lang, "{n} more", "还有 {n} 个"),
+            Self::GrantStripWaiting => pick(
+                lang,
+                "{agent} is waiting for your answer",
+                "{agent} 在等你的回答",
+            ),
+            Self::GrantStripShow => pick(lang, "Show", "显示"),
             Self::UpdateCardRestartMissed => {
                 pick(lang, "The restart did not happen.", "未能重启。")
             }
@@ -10071,6 +10128,19 @@ fn profiles_file_unreadable_in(lang: Lang, file: &str) -> String {
             format!("{file} could not be read; the profiles this build ships are in force")
         }
         Lang::Chinese => format!("{file} 无法读取；现在生效的是随程序自带的配置文件"),
+    }
+}
+
+/// `grants.json` refusing to parse (0.5.0 T-05-CARD), at startup or while Folio runs: no grant is
+/// used from it and nothing is written over it until it reads again, so every request asks the
+/// person, and the sentence says so.
+#[must_use]
+pub fn grants_file_unreadable(file: &str) -> String {
+    match current() {
+        Lang::English => format!(
+            "{file} could not be read; Folio will ask your permission again for each request until it is fixed"
+        ),
+        Lang::Chinese => format!("{file} 无法读取；修好之前，每次请求都会重新征求你的许可"),
     }
 }
 

@@ -1051,7 +1051,26 @@ impl<B: Backend> Runtime<'_, B> {
     /// they now have. That is why this ends in `commit_seat_geometry` and why
     /// nothing else has to remember to.
     pub(crate) fn settle_pane_notices(&mut self) -> Result<()> {
-        let presence = std::collections::BTreeSet::new();
+        // **A terminal's band is its agent's grant strip** (0.5.0 T-05-CARD; the coordinator's
+        // ruling of 2026-12-04, option A): the pane whose session asked wears the house's band at
+        // the top of its body, and the body yields its row as it does for any band. One card per
+        // pane — that agent's oldest — and the desk is the process's, so a card answered in one
+        // window is gone from every other at its next settle.
+        let mut presence = std::collections::BTreeSet::new();
+        let mut grants = std::collections::BTreeMap::new();
+        // *Always allow* is offered only while `grants.json` can keep it (the fix round of
+        // 2026-12-04): a refused file asks every time.
+        let keeps = self.app.grant_store.keeps_grants();
+        for seat in self.seats.terminals() {
+            let Some(pane) = self.sessions.get(&seat) else {
+                continue;
+            };
+            if let Some(strip) = self.app.grant_desk.grant_strip_of(pane.identity, keeps) {
+                presence.insert(seat);
+                grants.insert(seat, strip);
+            }
+        }
+        self.close_grant_record_unless_shown(&grants);
         let mut states: std::collections::BTreeMap<NoticeHost, notice::Notice> =
             std::collections::BTreeMap::new();
         // **And the previews, on exactly the same terms** (user ruling
@@ -1105,8 +1124,10 @@ impl<B: Backend> Runtime<'_, B> {
         // *wears* a strip decides the pane's height, so a change to that set is a layout change
         // and re-solves. A content-only change repaints the overlay and moves no rectangle.
         let geometry_moved = self.seats.set_notices(presence);
-        let content_changed = self.window.notice_states != states;
+        let content_changed =
+            self.window.notice_states != states || self.window.grant_strips != grants;
         self.window.notice_states = states;
+        self.window.grant_strips = grants;
         if geometry_moved {
             self.commit_seat_geometry()?;
             self.refresh_chrome();
@@ -1129,6 +1150,18 @@ impl<B: Backend> Runtime<'_, B> {
         // **And a torn-off window's `×` is the same sentence** (B1,
         // 2026-09-01): `notice_surface` is what makes the two hosts spend one
         // verb on one buffer.
+        //
+        // **And a grant strip's `×` puts the card away** (0.5.0 T-05-CARD): the request keeps
+        // waiting, its asker hears nothing, and it is never a Deny.
+        // The strip that only says the agent is waiting has nothing left to put away.
+        if let NoticeHost::Seat(seat) = host
+            && let Some(strip) = self.window.grant_strips.get(&seat)
+        {
+            if strip.put_away {
+                return Ok(());
+            }
+            return self.press_grant_strip(seat, crate::grant_card::GrantVerb::PutAway);
+        }
         let surface = self.notice_surface(host);
         if !self
             .preview_buffer_on_mut(surface)

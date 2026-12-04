@@ -71,21 +71,31 @@ use crate::watch_clock::WatchClock;
 use crate::watch_steward::{Depth, EarHandle, Listener, MemberReport};
 use crate::{AppEvent, persist, pins};
 
-/// One of the storage folder's four hand-editable documents.
+/// How many documents the storage folder's watch follows.
+pub(crate) const DOCUMENTS: usize = 5;
+
+/// The stores' write generations, in [`Document`] order.
+pub(crate) type WriteGenerations = [u64; DOCUMENTS];
+
+/// One of the storage folder's four hand-editable documents — **and `grants.json`** (0.5.0
+/// T-05-CARD fix round), followed on the same clock: a grant edited or deleted beside Folio must
+/// stop standing as soon as the file says so.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Document {
     Settings,
     Keybindings,
     Profiles,
     Pins,
+    Grants,
 }
 
 impl Document {
-    const ALL: [Self; 4] = [
+    const ALL: [Self; DOCUMENTS] = [
         Self::Settings,
         Self::Keybindings,
         Self::Profiles,
         Self::Pins,
+        Self::Grants,
     ];
 
     const fn index(self) -> usize {
@@ -94,6 +104,7 @@ impl Document {
             Self::Keybindings => 1,
             Self::Profiles => 2,
             Self::Pins => 3,
+            Self::Grants => 4,
         }
     }
 
@@ -107,6 +118,7 @@ impl Document {
             Self::Keybindings => persist::KEYBINDINGS_FILE_NAME,
             Self::Profiles => persist::PROFILES_FILE_NAME,
             Self::Pins => pins::PINS_FILE_NAME,
+            Self::Grants => crate::grant_records::GRANTS_FILE_NAME,
         }
     }
 }
@@ -117,7 +129,7 @@ impl Document {
 pub(crate) struct DocumentSet(u8);
 
 impl DocumentSet {
-    const ALL: Self = Self(0b1111);
+    const ALL: Self = Self(0b1_1111);
 
     fn insert(&mut self, document: Document) {
         self.0 |= document.bit();
@@ -180,7 +192,7 @@ fn is_short_json_name(name: &str) -> bool {
 
 /// The latest time each document was named, written on the watcher thread.
 #[derive(Clone, Copy, Debug, Default)]
-struct Mailbox([Option<Instant>; 4]);
+struct Mailbox([Option<Instant>; DOCUMENTS]);
 
 impl Mailbox {
     fn stamp(&mut self, documents: DocumentSet, at: Instant) {
@@ -211,13 +223,13 @@ pub struct StorageWatch {
     /// while the folder is heard, `Some(false)` while it is not.
     heard: Option<bool>,
     /// The four stores' write generations as last seen, in [`Document`] order.
-    write_generations: [u64; 4],
+    write_generations: WriteGenerations,
 }
 
 impl StorageWatch {
     /// Open the folder's ear, once, after the four stores have opened.
     /// `write_generations` are the stores' generations at that moment.
-    pub fn arm(&mut self, proxy: &LoopProxy, write_generations: [u64; 4]) {
+    pub fn arm(&mut self, proxy: &LoopProxy, write_generations: WriteGenerations) {
         let directory = persist::storage_dir();
         let news = Arc::clone(&self.news);
         let proxy = proxy.clone();
@@ -237,7 +249,7 @@ impl StorageWatch {
     fn arm_with(
         &mut self,
         directory: &Path,
-        write_generations: [u64; 4],
+        write_generations: WriteGenerations,
         open_ear: impl FnOnce() -> EarHandle,
     ) {
         self.write_generations = write_generations;
@@ -249,7 +261,7 @@ impl StorageWatch {
     /// A moved write generation while the folder is unheard is the
     /// reader-triggered event the steward's `Failed` rule waits for: the member
     /// is tried again once.
-    fn reader_writes(&mut self, write_generations: [u64; 4]) {
+    fn reader_writes(&mut self, write_generations: WriteGenerations) {
         if !self.retry_owed(write_generations) {
             return;
         }
@@ -262,7 +274,7 @@ impl StorageWatch {
 
     /// Whether these generations owe the unheard folder a retry: a turn whose
     /// generations did not move owes nothing, and neither does a heard folder.
-    fn retry_owed(&mut self, write_generations: [u64; 4]) -> bool {
+    fn retry_owed(&mut self, write_generations: WriteGenerations) -> bool {
         let moved = self.write_generations != write_generations;
         self.write_generations = write_generations;
         moved && self.heard == Some(false)
@@ -278,7 +290,7 @@ impl StorageWatch {
     /// while the folder is unheard retries it), then the mailbox, then the
     /// clock. Hearing first is what lets the write that arrives in the same
     /// turn as a just-published `Failed` retry it.
-    pub fn advance(&mut self, now: Instant, write_generations: [u64; 4]) -> DocumentSet {
+    pub fn advance(&mut self, now: Instant, write_generations: WriteGenerations) -> DocumentSet {
         self.hear_the_steward(now);
         self.reader_writes(write_generations);
         let news = std::mem::take(&mut *lock(&self.news));
@@ -418,7 +430,7 @@ mod tests {
         /// How many times the listener woke the loop.
         loop_wakes: Arc<AtomicUsize>,
         /// The four stores' write generations a turn hands over.
-        generations: [u64; 4],
+        generations: WriteGenerations,
     }
 
     impl Rig {
@@ -440,11 +452,11 @@ mod tests {
                     .join("folio 笔记"),
                 listener_now: Arc::new(Mutex::new(start)),
                 loop_wakes: Arc::new(AtomicUsize::new(0)),
-                generations: [0; 4],
+                generations: [0; DOCUMENTS],
             }
         }
 
-        fn arm(&mut self, generations: [u64; 4]) {
+        fn arm(&mut self, generations: WriteGenerations) {
             let steward = self.steward;
             let news = Arc::clone(&self.watch.news);
             let listener_now = Arc::clone(&self.listener_now);
@@ -467,7 +479,7 @@ mod tests {
         /// at `start + WATCH_QUIET`.
         fn armed_and_settled(start: Instant) -> Self {
             let mut rig = Self::new(start);
-            rig.arm([0; 4]);
+            rig.arm([0; DOCUMENTS]);
             wait_for_a_wake(&rig.wakes, "the storage ear arming");
             assert_eq!(rig.due(start), DocumentSet::default());
             assert_eq!(rig.due(start + WATCH_QUIET), DocumentSet::ALL);
@@ -545,7 +557,7 @@ mod tests {
     fn a_first_armed_reads_all_four() {
         let start = Instant::now();
         let mut rig = Rig::new(start);
-        rig.arm([0; 4]);
+        rig.arm([0; DOCUMENTS]);
         wait_for_a_wake(&rig.wakes, "the storage ear arming");
         assert_eq!(rig.due(start), DocumentSet::default());
         assert!(rig.watch.is_armed());
@@ -563,7 +575,7 @@ mod tests {
     fn hearing_armed_leaves_the_mailbox_to_the_listener() {
         let start = Instant::now();
         let mut rig = Rig::new(start);
-        rig.arm([0; 4]);
+        rig.arm([0; DOCUMENTS]);
         wait_for_a_wake(&rig.wakes, "the storage ear arming");
         rig.watch.hear_the_steward(start);
         assert!(lock(&rig.watch.news).0.iter().all(Option::is_none));
@@ -582,7 +594,7 @@ mod tests {
         assert_eq!(rig.door.attempts(&rig.directory), 1);
         rig.door.end(&rig.directory);
         wait_for_a_wake(&rig.wakes, "the storage watch ending on its own");
-        rig.generations = [0, 0, 0, 1];
+        rig.generations = [0, 0, 0, 1, 0];
         assert_eq!(rig.due(start + WATCH_QUIET), DocumentSet::default());
         wait_for_a_wake(&rig.wakes, "the retry by the same turn's write");
         let _ = rig.due(start + WATCH_QUIET);
@@ -685,12 +697,13 @@ mod tests {
                 DocumentSet::default(),
             ),
             (
-                "a git checkout of all four",
+                "a git checkout of all five",
                 &[
                     "keybindings.json",
                     "pins.json",
                     "profiles.json",
                     "settings.json",
+                    "grants.json",
                     ".git",
                 ],
                 DocumentSet::ALL,
@@ -703,9 +716,10 @@ mod tests {
         assert_eq!(documents_named(DirChange::Ended), DocumentSet::default());
     }
 
-    /// RED (T-STORAGE-EAR-NAMED) — a `git checkout` of all four documents (E-4:
+    /// RED (T-STORAGE-EAR-NAMED) — a `git checkout` of every document (E-4:
     /// remove, add and modify per document, about 1 ms apart, then `.git`) is
-    /// ONE pass, a quiet window after its last name, owing all four.
+    /// ONE pass, a quiet window after its last name, owing them all (five since
+    /// `grants.json` is followed, 0.5.0 T-05-CARD).
     /// MUTATION: one clock per document (each document's pass falls due a
     /// quiet window after its own last stamp).
     #[test]
@@ -719,6 +733,7 @@ mod tests {
             "pins.json",
             "profiles.json",
             "settings.json",
+            "grants.json",
         ] {
             for _ in ["removed", "added", "modified"] {
                 rig.kernel_names(at, &[document]);
@@ -750,15 +765,15 @@ mod tests {
         let start = Instant::now();
         let mut rig = Rig::new(start);
         rig.door.refuse(&rig.directory);
-        rig.arm([0; 4]);
+        rig.arm([0; DOCUMENTS]);
         wait_for_a_wake(&rig.wakes, "the storage ear's refusal");
         assert_eq!(rig.due(start), DocumentSet::default());
         assert!(!rig.watch.is_armed());
         assert_eq!(rig.door.attempts(&rig.directory), 1);
 
-        assert!(!rig.watch.retry_owed([0; 4]), "a turn is no retry");
+        assert!(!rig.watch.retry_owed([0; DOCUMENTS]), "a turn is no retry");
         rig.door.admit(&rig.directory);
-        rig.generations = [0, 0, 1, 0];
+        rig.generations = [0, 0, 1, 0, 0];
         assert_eq!(rig.due(start), DocumentSet::default());
         wait_for_a_wake(&rig.wakes, "the reader-triggered retry");
         assert_eq!(rig.due(start), DocumentSet::default());
@@ -778,7 +793,7 @@ mod tests {
         let mut watch = StorageWatch::default();
         assert!(!watch.is_armed());
         assert_eq!(
-            watch.advance(Instant::now(), [0; 4]),
+            watch.advance(Instant::now(), [0; DOCUMENTS]),
             DocumentSet::default()
         );
         assert_eq!(watch.deadline(), None);

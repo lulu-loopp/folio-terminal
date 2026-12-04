@@ -95,6 +95,8 @@ mod git_panel;
 mod git_watch;
 mod glyph_trace;
 mod gpu_door;
+mod grant_card;
+mod grant_records;
 mod handoff_lane;
 mod hang_watch;
 /// **The headless backend** (T-HEADLESS-RUNTIME-SEAM): `App`, `WindowRuntime`, `Runtime` and
@@ -9412,6 +9414,11 @@ struct App<B: Backend = Native> {
     /// Whether the last re-read of `pins.json` found a file that would not
     /// parse, so that it is said once — [`Self::profiles_file_broken`]'s rule.
     pins_file_broken: bool,
+    /// `grants.json` — the person's *Always allow* answers (0.5.0 T-05-CARD), read at start.
+    grant_store: grant_records::GrantStore,
+    /// The grant cards waiting for an answer, and where each answer goes (0.5.0 T-05-CARD): one
+    /// object per card across every window.
+    grant_desk: grant_card::GrantDesk,
     /// Whether the last re-read of `settings.json` found a file that would not
     /// parse, so that it is said once — [`Self::profiles_file_broken`]'s rule.
     settings_file_broken: bool,
@@ -9781,6 +9788,7 @@ struct AppParts<B: Backend> {
     profiles_fault: Option<String>,
     pins_store: pins::PinsStore,
     pins_fault: Option<String>,
+    grant_store: grant_records::GrantStore,
     settings_fault: Option<String>,
     session_fault: Option<String>,
     recent: seed::SeedVault,
@@ -9836,6 +9844,7 @@ impl<B: Backend> App<B> {
             profiles_fault,
             pins_store,
             pins_fault,
+            grant_store,
             settings_fault,
             session_fault,
             recent,
@@ -9890,6 +9899,8 @@ impl<B: Backend> App<B> {
             profiles_fault,
             pins_store,
             pins_fault,
+            grant_store,
+            grant_desk: grant_card::GrantDesk::default(),
             settings_fault,
             session_fault,
             recent,
@@ -11625,6 +11636,12 @@ struct WindowRuntime<B: Backend = Native> {
     /// projection. The presence half lives on `Seats`, because that is the half a body's height
     /// reads; for a float it lives nowhere because its body is derived from its frame.
     notice_states: std::collections::BTreeMap<NoticeHost, notice::Notice>,
+    /// **The grant strip each terminal seat of the tab in front wears** (0.5.0 T-05-CARD, option
+    /// A), settled with the notice states (`settle_pane_notices`) from the process's grant desk.
+    grant_strips: std::collections::BTreeMap<SeatId, grant_card::GrantStrip>,
+    /// The grant strip whose `⌄` has its record open, if one has: which card, which page, and its
+    /// lines as last wrapped.
+    grant_record_open: Option<grant_card::GrantRecordView>,
     /// **Who has just tried to edit a page that will not take it, and when**
     /// (owner's ruling 2026-09-12).
     ///
@@ -15433,6 +15450,7 @@ struct TrialStores<'a> {
     keybindings: &'a mut persist::KeybindingsStore,
     profiles: &'a mut persist::ProfilesStore,
     pins: &'a mut pins::PinsStore,
+    grants: &'a mut grant_records::GrantStore,
     /// **The system's restart registration asked for** ([`register_restart_now`] through the
     /// loop's backend, [`update_trial::Writer::RestartRegistration`]): the one released writer
     /// that is not a store's, and whose door is the backend's.
@@ -15480,6 +15498,7 @@ fn release_trial_writer(writer: update_trial::Writer, stores: &mut TrialStores<'
         Writer::Keybindings => stores.keybindings.release_trial(),
         Writer::Profiles => stores.profiles.release_trial(),
         Writer::Pins => stores.pins.release_trial(),
+        Writer::Grants => stores.grants.release_trial(),
         Writer::UpdateCheck => update::release_trial(),
         // The carry pass's `$PROFILE` member, which the trial held back (0.4.10 plan row 68c).
         Writer::ProfileMigration => carry_pass::begin_carry_pass(CarryAsk::OLD_PROFILE_LINES),
@@ -35106,6 +35125,8 @@ fn new_window_runtime<B: Backend>(parts: NewWindowParts<B>) -> WindowRuntime<B> 
         notice_layouts: std::collections::BTreeMap::new(),
         notice_hover: None,
         notice_states: std::collections::BTreeMap::new(),
+        grant_strips: std::collections::BTreeMap::new(),
+        grant_record_open: None,
         preview_refusal: None,
         video_meta: std::collections::BTreeMap::new(),
         search_hover: None,
@@ -35771,6 +35792,10 @@ impl Runtime<'_, Native> {
         // to fit a list it is not showing.
         let mut pins_store = pins::PinsStore::open(session_store.lane());
         let pins_fault = pins_store.take_fault();
+        // `grants.json`, read at start (0.5.0 T-05-CARD): a grant the person gave is in force from
+        // the first call. A file it could not read is said in `diagnostics.log` by the read, and
+        // to the person on Settings ▸ Agents (V9b), which takes the store's fault.
+        let grant_store = grant_records::GrantStore::open(session_store.lane());
         // Defaults, then the file, then whatever the file could not be honoured
         // for — reported rather than repaired, because the file is the user's
         // own words and a build that silently rewrote one it could not read
@@ -36546,6 +36571,7 @@ impl Runtime<'_, Native> {
             profiles_fault,
             pins_store,
             pins_fault,
+            grant_store,
             settings_fault: settings_fault.take(),
             session_fault: session_fault.take(),
             recent,
@@ -36875,6 +36901,11 @@ impl<B: Backend> Runtime<'_, B> {
         }
         if documents.contains(storage_watch::Document::Pins) {
             self.app.pins_store.ask_reread();
+        }
+        // **And `grants.json`, on the same clock** (0.5.0 T-05-CARD fix round): what its re-read
+        // finds is merged and put in force when the drain hears it (`GrantStore::answers_heard`).
+        if documents.contains(storage_watch::Document::Grants) {
+            self.app.ask_grants_reread();
         }
         // **A pass is an ear event for the session too** (the side-effects contract's C5): a
         // session document a refusal left owed is handed over once more.
@@ -37735,13 +37766,68 @@ impl<B: Backend> App<B> {
     /// **The four hand-editable documents' write generations**, in
     /// `storage_watch::Document` order — what the storage watch reads to learn
     /// that the reader asked for a document write.
-    fn storage_write_generations(&self) -> [u64; 4] {
+    fn storage_write_generations(&self) -> storage_watch::WriteGenerations {
         [
             self.settings_store.write_generation(),
             self.keybindings_store.write_generation(),
             self.profiles_store.write_generation(),
             self.pins_store.write_generation(),
+            self.grant_store.write_generation(),
         ]
+    }
+
+    /// **Every grant card whose asker is no longer the running one, taken away unanswered**
+    /// ([`grant_card::GrantDesk::settle_gone`] against the session registry) — its strip reads
+    /// *No longer asked* until its `×`; **and a card no longer asked whose pane has closed,
+    /// retired**, since there is nowhere left to read it.
+    fn settle_grant_cards(&mut self) {
+        let registry = &self.session_registry;
+        let _ = self
+            .grant_desk
+            .settle_gone(|requester| grant_card::asker_is_live(registry, requester));
+        let _ = self
+            .grant_desk
+            .retire_unseen_grants(|session| registry.is_live(session));
+    }
+
+    /// **A press on a grant card**, wherever a window shows it: `verb` on ask `id`, settled
+    /// against the session registry first, an *Always allow* handed to `grants.json`'s owner with
+    /// this second as its date ([`grant_card::GrantDesk::press_grant_verb`]). Answers whether the
+    /// card changed.
+    fn press_grant_card(
+        &mut self,
+        id: bt_workbench::grant::AskId,
+        verb: grant_card::GrantVerb,
+    ) -> bool {
+        let granted_at = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |since| since.as_secs());
+        let registry = &self.session_registry;
+        self.grant_desk.press_grant_verb(
+            id,
+            verb,
+            |requester| grant_card::asker_is_live(registry, requester),
+            &mut self.grant_store,
+            granted_at,
+        )
+    }
+
+    /// **The person asks for what `session`'s agent put away**: the oldest of its questions put
+    /// away is shown again in its own place in the queue ([`grant_card::GrantDesk::reopen_grant`]).
+    /// Its asker hears nothing. Answers the ask shown again.
+    fn reopen_grant_card(
+        &mut self,
+        session: bt_workbench::session::SessionId,
+    ) -> Option<bt_workbench::grant::AskId> {
+        self.grant_desk.reopen_grant(session)
+    }
+
+    /// **The process is going: every grant question still waiting ends**, and each asker hears
+    /// *no longer asked* exactly once, in the order they asked
+    /// ([`grant_card::GrantDesk::end_every_grant_ask`]) — before anything that carries the replies
+    /// is taken down.
+    fn end_every_grant_card(&mut self) {
+        let _ = self.grant_desk.end_every_grant_ask();
     }
 
     fn decoration_senders(&self) -> DecorationSenders {
@@ -37764,6 +37850,7 @@ impl<B: Backend> App<B> {
             keybindings: &mut self.keybindings_store,
             profiles: &mut self.profiles_store,
             pins: &mut self.pins_store,
+            grants: &mut self.grant_store,
             restart,
         };
         for writer in writers {
@@ -37879,6 +37966,10 @@ impl<B: Backend> App<B> {
     /// window's [`Runtime::close_window`] has taken its picture, and never per
     /// window, because a second window's shut is not this process ending.
     fn finish(&mut self) {
+        // **Every grant question still waiting is answered *no longer asked* first** (0.5.0
+        // T-05-CARD, the fix round of 2026-12-04): once each, on every road to the end this is the
+        // seam of, while whatever carries the replies to their askers is still standing.
+        self.end_every_grant_card();
         // The process is ending: the session's last write and its writer's retirement are exit
         // doors (§5.3 rows 16 and 16b).
         bt_platform::admission::exiting();
@@ -37971,6 +38062,7 @@ impl<B: Backend> App<B> {
                 keybindings: &mut self.keybindings_store,
                 profiles: &mut self.profiles_store,
                 pins: &mut self.pins_store,
+                grants: &mut self.grant_store,
                 restart,
             },
         );
@@ -52345,6 +52437,13 @@ impl<B: Backend> FolioApp<B> {
         // has already hidden the windows.
         let quit = self.app.as_ref().and_then(|app| app.quit.as_ref());
         launch_wire::set_admitting(quit.is_none_or(quit::Quit::admits_launches));
+        // **A grant card whose asker went is taken away unanswered** (0.5.0 T-05-CARD; the owner's
+        // packet Q2, assumed): once a turn, against the session registry the turn's events moved,
+        // so a session that ended, a child that was replaced or a run that ended leaves no card a
+        // person could still answer, and its asker hears that it went unanswered.
+        if let Some(app) = self.app.as_mut() {
+            app.settle_grant_cards();
+        }
         // **The retirement's own turn, and nothing else's** (multiwindow slice
         // E2 phase ④). Past this point every window is hidden, its shells are
         // shut and its picture is on the disk; the only thing the loop is still
