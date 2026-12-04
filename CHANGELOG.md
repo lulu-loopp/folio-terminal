@@ -8,6 +8,7 @@ All notable changes to Folio are recorded here. The format follows
 
 ### Changed
 
+- When Folio saves settings.json, keybindings.json, profiles.json or pins.json and finds that the file has been changed into one it cannot read, it now shows the same card it shows when it reads such a file, instead of waiting until it next reads the file. <!-- zh: Folio 保存 settings.json、keybindings.json、profiles.json 或 pins.json 时，如果发现文件已被改成无法读取的内容，现在会显示与读到这种文件时相同的提示，不再等到下次读取文件时才提示。 -->
 - An agent typed into PowerShell, zsh or bash is now matched to the command it was typed as by the number Folio's shell integration gives each command, so what the agent says is filed under the right command even when it arrives before or after the shell's own marks. A fork of a conversation no longer replaces the conversation the pane brings back; `/clear` and `/resume` still do. <!-- zh: 在 PowerShell、zsh 或 bash 中输入命令启动的 agent，现在按 Folio 的 shell 整合给每条命令的编号对应到启动它的那条命令，因此即使 agent 发出的消息比 shell 自己的标记先到或后到，也会归到正确的命令下。从一段对话分叉出的对话不再取代窗格恢复时接着的那段对话；`/clear` 和 `/resume` 仍会取代。 -->
 
 ## 0.4.11-preview — 2026-12-01
