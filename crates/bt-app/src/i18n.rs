@@ -3519,8 +3519,8 @@ text_entries! {
     AgentHooksBeingRepaired,
     // ── Settings ▸ Connectors (0.5.0 T-05-CONNECTOR-ACCOUNTS) ─────────────────
     //
-    // The owner's packet Q14 drafted the page's words with their Chinese; the rest stand
-    // on the English until the Chinese pass (`CHINESE_PENDING`).
+    // The owner's packet Q14 drafted the page's words with their Chinese; the Chinese pass
+    // wrote the rest.
     /// Settings ▸ Connectors: the page heading.
     CategoryConnectors,
     /// The word in the rail.
@@ -7076,11 +7076,10 @@ impl Text {
             Self::CategoryConnectors => pick(lang, "CONNECTORS", "连接器"),
             Self::NavConnectors => pick(lang, "Connectors", "连接器"),
             Self::RowMailAccounts => pick(lang, "Mail accounts", "邮件账户"),
-            // zh: pending T-05-CONNECTOR-ACCOUNTS
             Self::DescMailAccounts => pick(
                 lang,
                 "The accounts Folio reads and sends mail with. Their app passwords are kept in the system's secret store.",
-                "The accounts Folio reads and sends mail with. Their app passwords are kept in the system's secret store.",
+                "收发邮件所用的账户。应用密码保存在系统的凭据存储中。",
             ),
             Self::MailAddAccount => pick(lang, "Add account…", "添加账户…"),
             Self::MailRemove => pick(lang, "Remove", "移除"),
@@ -7089,122 +7088,93 @@ impl Text {
             Self::MailOutcomeRefused => pick(lang, "Refused", "被拒绝"),
             Self::MailOutcomeNoTls => pick(lang, "No TLS", "无 TLS"),
             Self::MailOutcomeUnreachable => pick(lang, "Unreachable", "无法连接"),
-            // zh: pending T-05-CONNECTOR-ACCOUNTS
-            Self::MailNoteTesting => pick(lang, "Testing…", "Testing…"),
-            // zh: pending T-05-CONNECTOR-ACCOUNTS
-            Self::MailNoteRemoving => pick(lang, "Removing…", "Removing…"),
-            // zh: pending T-05-CONNECTOR-ACCOUNTS
+            Self::MailNoteTesting => pick(lang, "Testing…", "正在测试…"),
+            Self::MailNoteRemoving => pick(lang, "Removing…", "正在移除…"),
             Self::MailNoteNotRemoved => pick(
                 lang,
                 "The app password could not be removed, so the account stays.",
-                "The app password could not be removed, so the account stays.",
+                "应用密码无法移除，账户保留。",
             ),
-            // zh: pending T-05-CONNECTOR-ACCOUNTS
-            Self::RowMailName => pick(lang, "Name", "Name"),
-            // zh: pending T-05-CONNECTOR-ACCOUNTS
+            Self::RowMailName => pick(lang, "Name", "名称"),
             Self::DescMailName => pick(
                 lang,
                 "Shown in the list. The address when empty.",
-                "Shown in the list. The address when empty.",
+                "显示在账户列表中。留空时显示邮件地址。",
             ),
-            // zh: pending T-05-CONNECTOR-ACCOUNTS
-            Self::RowMailAddress => pick(lang, "Address", "Address"),
-            // zh: pending T-05-CONNECTOR-ACCOUNTS
-            Self::DescMailAddress => pick(
-                lang,
-                "The account's mail address.",
-                "The account's mail address.",
-            ),
-            // zh: pending T-05-CONNECTOR-ACCOUNTS
-            Self::RowMailLogin => pick(lang, "User name", "User name"),
-            // zh: pending T-05-CONNECTOR-ACCOUNTS
+            Self::RowMailAddress => pick(lang, "Address", "邮件地址"),
+            Self::DescMailAddress => {
+                pick(lang, "The account's mail address.", "此账户的邮件地址。")
+            }
+            Self::RowMailLogin => pick(lang, "User name", "用户名"),
             Self::DescMailLogin => pick(
                 lang,
                 "The name both servers log in with. The address when empty.",
-                "The name both servers log in with. The address when empty.",
+                "登录收信与发信服务器时使用的名称。留空时使用邮件地址。",
             ),
             Self::RowMailIncoming => pick(lang, "Incoming (IMAP)", "收信 (IMAP)"),
-            // zh: pending T-05-CONNECTOR-ACCOUNTS
             Self::DescMailIncoming => pick(
                 lang,
                 "Host and port, such as imap.example.com:993.",
-                "Host and port, such as imap.example.com:993.",
+                "主机名和端口，例如 imap.example.com:993。",
             ),
-            // zh: pending T-05-CONNECTOR-ACCOUNTS
-            Self::RowMailIncomingTls => pick(lang, "Incoming TLS", "Incoming TLS"),
+            Self::RowMailIncomingTls => pick(lang, "Incoming TLS", "收信 TLS"),
             Self::RowMailOutgoing => pick(lang, "Outgoing (SMTP)", "发信 (SMTP)"),
-            // zh: pending T-05-CONNECTOR-ACCOUNTS
             Self::DescMailOutgoing => pick(
                 lang,
                 "Host and port, such as smtp.example.com:465.",
-                "Host and port, such as smtp.example.com:465.",
+                "主机名和端口，例如 smtp.example.com:465。",
             ),
-            // zh: pending T-05-CONNECTOR-ACCOUNTS
-            Self::RowMailOutgoingTls => pick(lang, "Outgoing TLS", "Outgoing TLS"),
-            // zh: pending T-05-CONNECTOR-ACCOUNTS
+            Self::RowMailOutgoingTls => pick(lang, "Outgoing TLS", "发信 TLS"),
             Self::DescMailTls => pick(
                 lang,
                 "TLS from the first byte, or STARTTLS after the greeting.",
-                "TLS from the first byte, or STARTTLS after the greeting.",
+                "选 TLS 时连接一开始就加密；选 STARTTLS 时在服务器问候后加密。",
             ),
             Self::RowMailPassword => pick(lang, "App password", "应用密码"),
-            // zh: pending T-05-CONNECTOR-ACCOUNTS
             Self::DescMailPassword => pick(
                 lang,
                 "Issued by the provider for mail programs. Never shown.",
-                "Issued by the provider for mail programs. Never shown.",
+                "由邮件服务商为邮件程序生成。始终不显示。",
             ),
-            // zh: pending T-05-CONNECTOR-ACCOUNTS
-            Self::MailAddVerb => pick(lang, "Add", "Add"),
-            // zh: pending T-05-CONNECTOR-ACCOUNTS
-            Self::MailNoteAdding => pick(lang, "Adding…", "Adding…"),
-            // zh: pending T-05-CONNECTOR-ACCOUNTS
+            Self::MailAddVerb => pick(lang, "Add", "添加"),
+            Self::MailNoteAdding => pick(lang, "Adding…", "正在添加…"),
             Self::MailKeepRefused => pick(
                 lang,
                 "The app password could not be kept. Nothing was added.",
-                "The app password could not be kept. Nothing was added.",
+                "应用密码无法保存，账户未添加。",
             ),
-            // zh: pending T-05-CONNECTOR-ACCOUNTS
-            Self::MailRefusalMissing => pick(lang, "Required.", "Required."),
-            // zh: pending T-05-CONNECTOR-ACCOUNTS
+            Self::MailRefusalMissing => pick(lang, "Required.", "此项必填。"),
             Self::MailRefusalHostPort => {
-                pick(lang, "Write it as host:port.", "Write it as host:port.")
+                pick(lang, "Write it as host:port.", "按 host:port 格式填写。")
             }
-            // zh: pending T-05-CONNECTOR-ACCOUNTS
-            Self::MailRefusalAddress => {
-                pick(lang, "Write it as name@domain.", "Write it as name@domain.")
-            }
-            // zh: pending T-05-CONNECTOR-ACCOUNTS
+            Self::MailRefusalAddress => pick(
+                lang,
+                "Write it as name@domain.",
+                "按 name@domain 格式填写。",
+            ),
             Self::MailAddNotWritten => pick(
                 lang,
                 "Settings could not be saved. Nothing was added.",
-                "Settings could not be saved. Nothing was added.",
+                "设置无法保存，账户未添加。",
             ),
-            // zh: pending T-05-CONNECTOR-ACCOUNTS
-            Self::MailAddNoNumber => pick(
-                lang,
-                "No more accounts can be added.",
-                "No more accounts can be added.",
-            ),
-            // zh: pending T-05-CONNECTOR-ACCOUNTS
-            Self::MailNoteChecking => pick(lang, "Checking…", "Checking…"),
-            // zh: pending T-05-CONNECTOR-ACCOUNTS
+            Self::MailAddNoNumber => {
+                pick(lang, "No more accounts can be added.", "无法再添加账户。")
+            }
+            Self::MailNoteChecking => pick(lang, "Checking…", "正在检查…"),
             Self::MailNoteNotKept => pick(
                 lang,
                 "No app password is kept. Remove the account and add it again.",
-                "No app password is kept. Remove the account and add it again.",
+                "未保存应用密码。移除此账户后重新添加。",
             ),
-            // zh: pending T-05-CONNECTOR-ACCOUNTS
             Self::MailNoteUnfinished => pick(
                 lang,
                 "Did not finish. Folio checks again at its next start.",
-                "Did not finish. Folio checks again at its next start.",
+                "未完成。Folio 下次启动时重新检查。",
             ),
-            // zh: pending T-05-CONNECTOR-ACCOUNTS
             Self::CleanupMailRevoke => pick(
                 lang,
                 "Its app password still works at the provider until you revoke it there.",
-                "Its app password still works at the provider until you revoke it there.",
+                "应用密码在邮件服务商处撤销前仍然有效。",
             ),
             Self::MailOptionTls => pick(lang, "TLS", "TLS"),
             Self::MailOptionStartTls => pick(lang, "STARTTLS", "STARTTLS"),
@@ -7495,92 +7465,6 @@ impl Text {
             (Text::CleanupMarkSecrets, Windows),
             (Text::CleanupMarkSecrets, MacOs),
             (Text::CleanupMarkSecrets, OtherUnix),
-            // Settings ▸ Connectors (0.5.0 T-05-CONNECTOR-ACCOUNTS): every word of the page the
-            // owner's packet did not draft.
-            (Text::DescMailAccounts, Windows),
-            (Text::DescMailAccounts, MacOs),
-            (Text::DescMailAccounts, OtherUnix),
-            (Text::MailNoteTesting, Windows),
-            (Text::MailNoteTesting, MacOs),
-            (Text::MailNoteTesting, OtherUnix),
-            (Text::MailNoteRemoving, Windows),
-            (Text::MailNoteRemoving, MacOs),
-            (Text::MailNoteRemoving, OtherUnix),
-            (Text::MailNoteNotRemoved, Windows),
-            (Text::MailNoteNotRemoved, MacOs),
-            (Text::MailNoteNotRemoved, OtherUnix),
-            (Text::RowMailName, Windows),
-            (Text::RowMailName, MacOs),
-            (Text::RowMailName, OtherUnix),
-            (Text::DescMailName, Windows),
-            (Text::DescMailName, MacOs),
-            (Text::DescMailName, OtherUnix),
-            (Text::RowMailAddress, Windows),
-            (Text::RowMailAddress, MacOs),
-            (Text::RowMailAddress, OtherUnix),
-            (Text::DescMailAddress, Windows),
-            (Text::DescMailAddress, MacOs),
-            (Text::DescMailAddress, OtherUnix),
-            (Text::RowMailLogin, Windows),
-            (Text::RowMailLogin, MacOs),
-            (Text::RowMailLogin, OtherUnix),
-            (Text::DescMailLogin, Windows),
-            (Text::DescMailLogin, MacOs),
-            (Text::DescMailLogin, OtherUnix),
-            (Text::DescMailIncoming, Windows),
-            (Text::DescMailIncoming, MacOs),
-            (Text::DescMailIncoming, OtherUnix),
-            (Text::RowMailIncomingTls, Windows),
-            (Text::RowMailIncomingTls, MacOs),
-            (Text::RowMailIncomingTls, OtherUnix),
-            (Text::DescMailOutgoing, Windows),
-            (Text::DescMailOutgoing, MacOs),
-            (Text::DescMailOutgoing, OtherUnix),
-            (Text::RowMailOutgoingTls, Windows),
-            (Text::RowMailOutgoingTls, MacOs),
-            (Text::RowMailOutgoingTls, OtherUnix),
-            (Text::DescMailTls, Windows),
-            (Text::DescMailTls, MacOs),
-            (Text::DescMailTls, OtherUnix),
-            (Text::DescMailPassword, Windows),
-            (Text::DescMailPassword, MacOs),
-            (Text::DescMailPassword, OtherUnix),
-            (Text::MailAddVerb, Windows),
-            (Text::MailAddVerb, MacOs),
-            (Text::MailAddVerb, OtherUnix),
-            (Text::MailNoteAdding, Windows),
-            (Text::MailNoteAdding, MacOs),
-            (Text::MailNoteAdding, OtherUnix),
-            (Text::MailKeepRefused, Windows),
-            (Text::MailKeepRefused, MacOs),
-            (Text::MailKeepRefused, OtherUnix),
-            (Text::MailRefusalMissing, Windows),
-            (Text::MailRefusalMissing, MacOs),
-            (Text::MailRefusalMissing, OtherUnix),
-            (Text::MailRefusalHostPort, Windows),
-            (Text::MailRefusalHostPort, MacOs),
-            (Text::MailRefusalHostPort, OtherUnix),
-            (Text::MailRefusalAddress, Windows),
-            (Text::MailRefusalAddress, MacOs),
-            (Text::MailRefusalAddress, OtherUnix),
-            (Text::MailAddNotWritten, Windows),
-            (Text::MailAddNotWritten, MacOs),
-            (Text::MailAddNotWritten, OtherUnix),
-            (Text::MailAddNoNumber, Windows),
-            (Text::MailAddNoNumber, MacOs),
-            (Text::MailAddNoNumber, OtherUnix),
-            (Text::MailNoteChecking, Windows),
-            (Text::MailNoteChecking, MacOs),
-            (Text::MailNoteChecking, OtherUnix),
-            (Text::MailNoteNotKept, Windows),
-            (Text::MailNoteNotKept, MacOs),
-            (Text::MailNoteNotKept, OtherUnix),
-            (Text::MailNoteUnfinished, Windows),
-            (Text::MailNoteUnfinished, MacOs),
-            (Text::MailNoteUnfinished, OtherUnix),
-            (Text::CleanupMailRevoke, Windows),
-            (Text::CleanupMailRevoke, MacOs),
-            (Text::CleanupMailRevoke, OtherUnix),
         ]
     };
 }
