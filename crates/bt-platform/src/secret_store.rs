@@ -80,10 +80,16 @@
 //! upgrades too) and an app dragged to the Trash. The Keychain items stay in the login keychain
 //! after them; they are removed by running the cleanup before the app goes
 //! (`Folio.app/Contents/MacOS/folio --uninstall-cleanup`, or `brew uninstall --zap folio`), or
-//! afterwards by `security delete-generic-password -s io.github.lulu-loopp.folio.secrets`, once
-//! per item until it answers that none is left (observed against an unlocked test keychain,
-//! with no prompt; a locked login keychain asks for its password first), or in Keychain Access
-//! by the items labelled `Folio: `.
+//! afterwards by
+//! `security delete-generic-password -s io.github.lulu-loopp.folio.secrets "$HOME/Library/Keychains/login.keychain-db"`
+//! — the login keychain named, as the store names it, since without it `security` searches only
+//! the account's search list, which may leave the login keychain out and then reports no item
+//! while every one remains. Run it again while it answers 0 (one item deleted each time) until it
+//! answers 44 (`The specified item could not be found in the keychain.`); any other answer — a
+//! locked keychain, a refused authorization — is an error, and the items may remain. (The test
+//! runs this shape against a test keychain: unlocked, it deleted each item with no prompt; a
+//! locked login keychain asks for its password first.) Or in Keychain Access, the items labelled
+//! `Folio: `.
 
 use crate::admission::WorkerCtx;
 use std::{fmt, path::Path};
