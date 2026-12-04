@@ -4,7 +4,7 @@
 # name) with the number of calls behind it. Held equal to the tree by bt-source's call_graph test;
 # shrink-only against the merge base by scripts/ci/check-unfollowed-edges.ps1 - a key added or grown
 # carries a reason 'YYYY-MM-DD: <why>'. Never edit a key or a count by hand.
-# Ambiguous calls with exactly one candidate, not listed by site above or below (bt_source::call_graph::Unresolved::sole_candidate; a guard naming a callee's callers counts each as a call of its one candidate): 1845. A call whose name is renamed to one only one item declares leaves the list and is counted here.
+# Ambiguous calls with exactly one candidate, not listed by site above or below (bt_source::call_graph::Unresolved::sole_candidate; a guard naming a callee's callers counts each as a call of its one candidate): 1852. A call whose name is renamed to one only one item declares leaves the list and is counted here.
 file	item	kind	name	sites	reason
 crates/bt-app/src/agent_hooks_step.rs	bt-app crate::agent_hooks_step::AgentHooksStep::say_changed	Ambiguous	as_deref	1	2026-11-08: T-UPDATE-CARRIES-EVERYTHING-FOLIO-WROTE (0.4.10 plan row 68a, R-D); a family's line compared with the last one said for it in this process, under the memory's lock (Option::as_deref, String::as_str, clone, iter_mut, zip, the lock's unwrap_or_else for a poisoned lock); in-memory, no wait
 crates/bt-app/src/agent_hooks_step.rs	bt-app crate::agent_hooks_step::AgentHooksStep::say_changed	Ambiguous	as_str	1	2026-11-08: T-UPDATE-CARRIES-EVERYTHING-FOLIO-WROTE (0.4.10 plan row 68a, R-D); a family's line compared with the last one said for it in this process, under the memory's lock (Option::as_deref, String::as_str, clone, iter_mut, zip, the lock's unwrap_or_else for a poisoned lock); in-memory, no wait
@@ -2583,6 +2583,8 @@ crates/bt-app/src/main.rs	bt-app crate::apply_stored_terminal_font	Ambiguous	is_
 crates/bt-app/src/main.rs	bt-app crate::apply_stored_terminal_font	Ambiguous	len	1	
 crates/bt-app/src/main.rs	bt-app crate::birth_unless_gone	Ambiguous	then	1	2026-11-03: T-AGENT-RESUME-AFTER-RESTART (plan row 195, review folds); a gone folder's alternative is composed only for a birth that is not a resume (bool::then, review F3); an in-memory read of values the call already holds, no wait
 crates/bt-app/src/main.rs	bt-app crate::birth_unless_gone	Dynamic	compose	1	2026-11-03: T-AGENT-RESUME-AFTER-RESTART (plan row 195, review folds); the gone folder's alternative composed by the caller's closure, the composition create_leaf_session already did inline before the fold (shell_integration shell_command over the row's own facts); an in-memory read of values the call already holds, no wait
+crates/bt-app/src/main.rs	bt-app crate::child_pane_environment	Ambiguous	collect	1	2026-12-03: T-05-SESSION-REGISTRY (0.5.0 plan ticket 5, A3b); the pane variables a reserved child is told: its pane, the endpoint and the capability, mapped into the environment pairs
+crates/bt-app/src/main.rs	bt-app crate::child_pane_environment	Ambiguous	map	1	2026-12-03: T-05-SESSION-REGISTRY (0.5.0 plan ticket 5, A3b); the pane variables a reserved child is told: its pane, the endpoint and the capability, mapped into the environment pairs
 crates/bt-app/src/main.rs	bt-app crate::choose_restored_placement	Ambiguous	height	1	
 crates/bt-app/src/main.rs	bt-app crate::choose_restored_placement	Ambiguous	map	1	
 crates/bt-app/src/main.rs	bt-app crate::choose_restored_placement	Ambiguous	or_else	1	
@@ -2594,7 +2596,7 @@ crates/bt-app/src/main.rs	bt-app crate::clean_title_capped	Ambiguous	collect	2
 crates/bt-app/src/main.rs	bt-app crate::clean_title_capped	Ambiguous	take	1	
 crates/bt-app/src/main.rs	bt-app crate::commit_leaf_resize	Ambiguous	context	1	
 crates/bt-app/src/main.rs	bt-app crate::conpty_source_of	Ambiguous	unwrap_or_else	1	
-crates/bt-app/src/main.rs	bt-app crate::create_leaf_session	Ambiguous	map	1	
+crates/bt-app/src/main.rs	bt-app crate::create_leaf_session	Ambiguous	is_some	2	2026-12-03: T-05-SESSION-REGISTRY (0.5.0 plan ticket 5, A3b); the construction reserves its child only when it composes a spawn (Option::is_some on the composed command and the endpoint)
 crates/bt-app/src/main.rs	bt-app crate::create_leaf_session	Ambiguous	then_some	1	
 crates/bt-app/src/main.rs	bt-app crate::create_leaf_session	Ambiguous	to_owned	1	
 crates/bt-app/src/main.rs	bt-app crate::create_tab_state	Ambiguous	collect	1	
@@ -4072,6 +4074,8 @@ crates/bt-app/src/runtime/attention.rs	bt-app crate::runtime::attention::Runtime
 crates/bt-app/src/runtime/attention.rs	bt-app crate::runtime::attention::Runtime::raise_notification_refusal	Ambiguous	text	2	
 crates/bt-app/src/runtime/attention.rs	bt-app crate::runtime::attention::Runtime::raise_notification_refusal	Ambiguous	to_owned	1	
 crates/bt-app/src/runtime/attention.rs	bt-app crate::runtime::attention::Runtime::replace_contradicted_flash	Ambiguous	then_some	1	
+crates/bt-app/src/runtime/attention.rs	bt-app crate::runtime::attention::Runtime::replay_attention	Ambiguous	collect	1	2026-12-03: T-05-SESSION-REGISTRY (0.5.0 plan ticket 5, A3b); a landed child's parked attention lines, mapped into arrivals for the delivery door
+crates/bt-app/src/runtime/attention.rs	bt-app crate::runtime::attention::Runtime::replay_attention	Ambiguous	map	1	2026-12-03: T-05-SESSION-REGISTRY (0.5.0 plan ticket 5, A3b); a landed child's parked attention lines, mapped into arrivals for the delivery door
 crates/bt-app/src/runtime/attention.rs	bt-app crate::runtime::attention::Runtime::tell_the_first_put_away	Ambiguous	text	2	2026-11-19: T-TRAY-87D-SETTINGS-AND-TEXTS (0.4.10 plan row 87, part 87d); the first put-away notification's title and body, read from the i18n table (Text::text over a constant entry); in-memory, no wait
 crates/bt-app/src/runtime/attention.rs	bt-app crate::runtime::attention::Runtime::toast_anchor_rect	Ambiguous	flatten	1	
 crates/bt-app/src/runtime/attention.rs	bt-app crate::runtime::attention::raise_cancelled_quit_card_on	Ambiguous	text	1	2026-10-25: T-SPLIT-2B batch 4; the same site, moved with `raise_cancelled_quit_card_on` from main.rs into runtime/attention.rs: K2 moves the item, not the call
@@ -4573,7 +4577,7 @@ crates/bt-app/src/runtime/panes.rs	bt-app crate::runtime::panes::Runtime::head_t
 crates/bt-app/src/runtime/panes.rs	bt-app crate::runtime::panes::Runtime::hovered_pane_path_namespace	Ambiguous	unwrap_or_default	1	
 crates/bt-app/src/runtime/panes.rs	bt-app crate::runtime::panes::Runtime::land_births	Ambiguous	map	1	
 crates/bt-app/src/runtime/panes.rs	bt-app crate::runtime::panes::Runtime::land_births	Ambiguous	then_some	1	
-crates/bt-app/src/runtime/panes.rs	bt-app crate::runtime::panes::Runtime::land_pane_birth	Ambiguous	map_or	1	
+crates/bt-app/src/runtime/panes.rs	bt-app crate::runtime::panes::Runtime::land_pane_birth	Ambiguous	map_or	2	2026-12-03: T-05-SESSION-REGISTRY (0.5.0 plan ticket 5, A3b); the rebuilt birth's session and text scale, read from the successor when it is the one made again (Option::map_or)
 crates/bt-app/src/runtime/panes.rs	bt-app crate::runtime::panes::Runtime::land_restart	Ambiguous	and_then	1	
 crates/bt-app/src/runtime/panes.rs	bt-app crate::runtime::panes::Runtime::land_restart	Ambiguous	as_deref	1	
 crates/bt-app/src/runtime/panes.rs	bt-app crate::runtime::panes::Runtime::pane_draws	Ambiguous	collect	1	
@@ -4621,8 +4625,10 @@ crates/bt-app/src/runtime/panes.rs	bt-app crate::runtime::panes::births_due	Ambi
 crates/bt-app/src/runtime/panes.rs	bt-app crate::runtime::panes::deliver_held_input	Dynamic	note	1	2026-10-28: T-SPLIT-2B batch 25; the same site, moved by K2 batch 25 with `deliver_held_input` from main.rs into runtime/panes.rs: K2 moves the item, not the call
 crates/bt-app/src/runtime/panes.rs	bt-app crate::runtime::panes::dump_focus_thumb_frame	Ambiguous	as_deref	1	2026-10-26: T-SPLIT-2B batch 22; the same site, moved by K2 batch 22 with `dump_focus_thumb_frame` from main.rs into runtime/panes.rs: K2 moves the item, not the call; the finding stands: T-DIAGNOSTIC-DOORS-AT-THE-ENTRY; a standard-library method (Option, Iterator, OsStr, Path) on a receiver the grammar does not type, which reaches no door
 crates/bt-app/src/runtime/panes.rs	bt-app crate::runtime::panes::end_leaves_of	Dynamic	reach	1	2026-10-25: T-SPLIT-2B batch 12; the same site, moved by K2 batch 12 with `end_leaves_of` from main.rs into runtime/panes.rs: K2 moves the item, not the call
+crates/bt-app/src/runtime/panes.rs	bt-app crate::runtime::panes::land_shell_birth	Dynamic	note	1	2026-12-03: T-05-SESSION-REGISTRY (0.5.0 plan ticket 5, A3b); the landing's note callback (an impl FnMut its caller passes) says the fallback line, as before; the landing now commits or aborts its reservation
 crates/bt-app/src/runtime/panes.rs	bt-app crate::runtime::panes::leaf_resize_plan	Ambiguous	collect	1	2026-10-26: T-SPLIT-2B batch 18; the same site, moved by K2 batch 18 with `leaf_resize_plan` from main.rs into runtime/panes.rs: K2 moves the item, not the call
 crates/bt-app/src/runtime/panes.rs	bt-app crate::runtime::panes::leaf_resize_plan	Ambiguous	filter_map	1	2026-10-26: T-SPLIT-2B batch 18; the same site, moved by K2 batch 18 with `leaf_resize_plan` from main.rs into runtime/panes.rs: K2 moves the item, not the call
+crates/bt-app/src/runtime/panes.rs	bt-app crate::runtime::panes::probe_landing	Ambiguous	then	1	2026-12-03: T-05-SESSION-REGISTRY (0.5.0 plan ticket 5, A3b); the landed shell's probe input, kept only when the probe asked for one (bool::then)
 crates/bt-app/src/runtime/panes.rs	bt-app crate::runtime::panes::rail_overlay_layer	Ambiguous	collect	2	2026-10-25: T-SPLIT-2B batch 14; the same site, moved by K2 batch 14 with `rail_overlay_layer` from main.rs into runtime/panes.rs: K2 moves the item, not the call
 crates/bt-app/src/runtime/panes.rs	bt-app crate::runtime::panes::rail_overlay_layer	Ambiguous	map	2	2026-10-25: T-SPLIT-2B batch 14; the same site, moved by K2 batch 14 with `rail_overlay_layer` from main.rs into runtime/panes.rs: K2 moves the item, not the call
 crates/bt-app/src/runtime/peek.rs	bt-app crate::runtime::peek::Runtime::dwell_file_peek	Ambiguous	clone	2	
@@ -5126,12 +5132,15 @@ crates/bt-app/src/runtime/tabs.rs	bt-app crate::runtime::tabs::Runtime::measure_
 crates/bt-app/src/runtime/tabs.rs	bt-app crate::runtime::tabs::Runtime::move_pane_across_tabs	Ambiguous	push	1	
 crates/bt-app/src/runtime/tabs.rs	bt-app crate::runtime::tabs::Runtime::move_tab_with_flip	Ambiguous	enumerate	1	
 crates/bt-app/src/runtime/tabs.rs	bt-app crate::runtime::tabs::Runtime::move_tab_with_flip	Ambiguous	into_iter	1	
+crates/bt-app/src/runtime/tabs.rs	bt-app crate::runtime::tabs::Runtime::reap_exited_tabs	Ambiguous	and_then	3	2026-12-03: T-05-SESSION-REGISTRY (0.5.0 plan ticket 5, A3b); the reaper reports each exit to the session registry and takes its effect (Option and_then, unwrap_or and is_some over the pane's child and the effect)
 crates/bt-app/src/runtime/tabs.rs	bt-app crate::runtime::tabs::Runtime::reap_exited_tabs	Ambiguous	clone	1	
 crates/bt-app/src/runtime/tabs.rs	bt-app crate::runtime::tabs::Runtime::reap_exited_tabs	Ambiguous	flatten	1	
+crates/bt-app/src/runtime/tabs.rs	bt-app crate::runtime::tabs::Runtime::reap_exited_tabs	Ambiguous	is_some	1	2026-12-03: T-05-SESSION-REGISTRY (0.5.0 plan ticket 5, A3b); the reaper reports each exit to the session registry and takes its effect (Option and_then, unwrap_or and is_some over the pane's child and the effect)
 crates/bt-app/src/runtime/tabs.rs	bt-app crate::runtime::tabs::Runtime::reap_exited_tabs	Ambiguous	map_or_else	1	
 crates/bt-app/src/runtime/tabs.rs	bt-app crate::runtime::tabs::Runtime::reap_exited_tabs	Ambiguous	rev	1	
 crates/bt-app/src/runtime/tabs.rs	bt-app crate::runtime::tabs::Runtime::reap_exited_tabs	Ambiguous	then	1	
 crates/bt-app/src/runtime/tabs.rs	bt-app crate::runtime::tabs::Runtime::reap_exited_tabs	Ambiguous	to_string	1	
+crates/bt-app/src/runtime/tabs.rs	bt-app crate::runtime::tabs::Runtime::reap_exited_tabs	Ambiguous	unwrap_or	1	2026-12-03: T-05-SESSION-REGISTRY (0.5.0 plan ticket 5, A3b); the reaper reports each exit to the session registry and takes its effect (Option and_then, unwrap_or and is_some over the pane's child and the effect)
 crates/bt-app/src/runtime/tabs.rs	bt-app crate::runtime::tabs::Runtime::row_adopt_fits	Ambiguous	is_some	2	2026-10-26: T-SPLIT-2B batch 16; the same site, moved by K2 batch 16 with `row_adopt_fits` from main.rs into runtime/tabs.rs: K2 moves the item, not the call
 crates/bt-app/src/runtime/tabs.rs	bt-app crate::runtime::tabs::Runtime::settle_home	Ambiguous	len	1	2026-10-26: T-SPLIT-2B batch 17; the same site, moved by K2 batch 17 with `settle_home` from main.rs into runtime/tabs.rs: K2 moves the item, not the call
 crates/bt-app/src/runtime/tabs.rs	bt-app crate::runtime::tabs::Runtime::settled_tab_ink	Ambiguous	collect	2	
@@ -13024,6 +13033,20 @@ crates/bt-workbench/src/attention.rs	bt-workbench crate::attention::AttentionLed
 crates/bt-workbench/src/attention.rs	bt-workbench crate::attention::AttentionLedger::strong_clear	Dynamic	removes	2	
 crates/bt-workbench/src/attention.rs	bt-workbench crate::attention::wait_key_is_well_formed	Ambiguous	all	1	
 crates/bt-workbench/src/attention.rs	bt-workbench crate::attention::wait_key_is_well_formed	Ambiguous	is_ascii_alphanumeric	1	
+crates/bt-workbench/src/session.rs	bt-workbench crate::session::Registry::abort_child	Ambiguous	len	1	2026-12-03: T-05-SESSION-REGISTRY (0.5.0 plan ticket 5, A3b); the registry drops the aborted reservation's parked lines (VecDeque::len)
+crates/bt-workbench/src/session.rs	bt-workbench crate::session::Registry::child_exited	Dynamic	outcome	1	2026-12-03: T-05-SESSION-REGISTRY (0.5.0 plan ticket 5, A3b); an exit's outcome, a field of the caller's report the graph reads as a call
+crates/bt-workbench/src/session.rs	bt-workbench crate::session::Registry::commit_child	Dynamic	outcome	1	2026-12-03: T-05-SESSION-REGISTRY (0.5.0 plan ticket 5, A3b); a commit's outcome, a field of the caller's report the graph reads as a call
+crates/bt-workbench/src/session.rs	bt-workbench crate::session::Registry::park	Ambiguous	len	1	2026-12-03: T-05-SESSION-REGISTRY (0.5.0 plan ticket 5, A3b); a bounded queue of lines for a child still being landed (VecDeque len, pop_front, push_back)
+crates/bt-workbench/src/session.rs	bt-workbench crate::session::Registry::park	Ambiguous	pop_front	1	2026-12-03: T-05-SESSION-REGISTRY (0.5.0 plan ticket 5, A3b); a bounded queue of lines for a child still being landed (VecDeque len, pop_front, push_back)
+crates/bt-workbench/src/session.rs	bt-workbench crate::session::Registry::park	Ambiguous	push_back	1	2026-12-03: T-05-SESSION-REGISTRY (0.5.0 plan ticket 5, A3b); a bounded queue of lines for a child still being landed (VecDeque len, pop_front, push_back)
+crates/bt-workbench/src/session.rs	bt-workbench crate::session::Registry::reserve_child	Ambiguous	and_then	1	2026-12-03: T-05-SESSION-REGISTRY (0.5.0 plan ticket 5, A3b); a reservation is refused while one is held (Option get, and_then, is_some_and over the session's record)
+crates/bt-workbench/src/session.rs	bt-workbench crate::session::Registry::reserve_child	Ambiguous	get	1	2026-12-03: T-05-SESSION-REGISTRY (0.5.0 plan ticket 5, A3b); a reservation is refused while one is held (Option get, and_then, is_some_and over the session's record)
+crates/bt-workbench/src/session.rs	bt-workbench crate::session::Registry::reserve_child	Ambiguous	is_some_and	1	2026-12-03: T-05-SESSION-REGISTRY (0.5.0 plan ticket 5, A3b); a reservation is refused while one is held (Option get, and_then, is_some_and over the session's record)
+crates/bt-workbench/src/session.rs	bt-workbench crate::session::hex_128	Ambiguous	all	1	2026-12-03: T-05-SESSION-REGISTRY (0.5.0 plan ticket 5, A3b); a capability or id read from 32 hex digits (char and iterator calls)
+crates/bt-workbench/src/session.rs	bt-workbench crate::session::hex_128	Ambiguous	contains	1	2026-12-03: T-05-SESSION-REGISTRY (0.5.0 plan ticket 5, A3b); a capability or id read from 32 hex digits (char and iterator calls)
+crates/bt-workbench/src/session.rs	bt-workbench crate::session::hex_128	Ambiguous	flatten	1	2026-12-03: T-05-SESSION-REGISTRY (0.5.0 plan ticket 5, A3b); a capability or id read from 32 hex digits (char and iterator calls)
+crates/bt-workbench/src/session.rs	bt-workbench crate::session::hex_128	Ambiguous	is_ascii_digit	1	2026-12-03: T-05-SESSION-REGISTRY (0.5.0 plan ticket 5, A3b); a capability or id read from 32 hex digits (char and iterator calls)
+crates/bt-workbench/src/session.rs	bt-workbench crate::session::hex_128	Ambiguous	ok	1	2026-12-03: T-05-SESSION-REGISTRY (0.5.0 plan ticket 5, A3b); a capability or id read from 32 hex digits (char and iterator calls)
 vendor/alacritty_terminal/src/grid/mod.rs	alacritty_terminal crate::grid::Grid::clear_viewport	Ambiguous	is_empty	1	
 vendor/alacritty_terminal/src/grid/mod.rs	alacritty_terminal crate::grid::Grid::clear_viewport	Ambiguous	map	1	
 vendor/alacritty_terminal/src/grid/mod.rs	alacritty_terminal crate::grid::Grid::clear_viewport	Ambiguous	reset	1	
