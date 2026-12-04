@@ -198,7 +198,9 @@ fn git_bash_reports_its_working_directory_as_the_windows_directory_it_is_in() {
 }
 
 /// PIN — A, B, C and D all arrive, in that order, and D carries the exit code
-/// the command actually returned.
+/// the command actually returned. Each C carries its command's number, from 1
+/// (`folio=<n>`, the session-identity note's §2.6): `true` is 1, `false` 2 and
+/// `exit` 3.
 ///
 /// Red gate for each half separately: without the `PS1` wrapping there is no A
 /// or B and every prompt is indistinguishable from output; without the `DEBUG`
@@ -215,7 +217,9 @@ fn git_bash_marks_every_command_region_and_reports_the_exit_code() {
     for marker in [
         "\u{1b}]133;A\u{7}",
         "\u{1b}]133;B\u{7}",
-        "\u{1b}]133;C\u{7}",
+        "\u{1b}]133;C;folio=1\u{7}",
+        "\u{1b}]133;C;folio=2\u{7}",
+        "\u{1b}]133;C;folio=3\u{7}",
     ] {
         assert!(text.contains(marker), "{marker:?} never arrived: {text:?}");
     }

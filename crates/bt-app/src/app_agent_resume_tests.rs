@@ -44,7 +44,7 @@ fn saved_agent_tab(profile: &str, last_command: &str, agent: Option<AgentRecordV
     let mut tab = saved_tab(profile, r"C:\work\elsewhere", None, true);
     if let LayoutNodeV1::Leaf(LeafNodeV1::Term(leaf)) = &mut tab.root {
         leaf.last_command = last_command.to_owned();
-        leaf.agent = agent;
+        leaf.agent = agent.map(Box::new);
     }
     tab
 }
@@ -1417,7 +1417,7 @@ fn the_layout_writes_a_panes_record_and_the_shell_it_was() {
         .profile = "claude".to_owned();
     let saved =
         crate::test_support::with_attended(|registry| tabs[0].term_leaf(registry, seat, false));
-    assert_eq!(saved.agent, Some(claude_record()));
+    assert_eq!(saved.agent.as_deref(), Some(&claude_record()));
     assert_eq!(saved.profile_id, "gitbash");
     let identity = tabs[0].sessions[&seat].identity;
     assert_eq!(

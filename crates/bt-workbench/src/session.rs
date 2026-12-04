@@ -568,7 +568,7 @@ impl<L> Registry<L> {
         let state = match landing {
             ChildLanding::Running => ChildState::Current,
             ChildLanding::StoodIn => {
-                agent.stand_in();
+                agent.replaced_by_a_stand_in();
                 ChildState::Current
             }
             ChildLanding::Exited { cause } => ChildState::Exited {

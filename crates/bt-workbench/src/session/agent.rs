@@ -487,7 +487,7 @@ impl<L> AgentState<L> {
     }
 
     /// **A stand-in ran in the resume's place**: no agent this child can account for.
-    pub(super) fn stand_in(&mut self) {
+    pub(super) fn replaced_by_a_stand_in(&mut self) {
         self.program = ChildProgram::Shell;
         self.resumed = None;
         self.seed = None;

@@ -15172,7 +15172,8 @@ impl TabState {
             agent: self
                 .sessions
                 .get(&seat)
-                .and_then(|pane| pane.agent_record(registry)),
+                .and_then(|pane| pane.agent_record(registry))
+                .map(Box::new),
             // **The pane's session** (C1; the session-identity note's §2.7, schema 18): the id the
             // registry issued it, which a restore will ask the registry to readmit.
             session: self
@@ -30193,7 +30194,7 @@ fn revive_plan_with(
                 Some(leaf.cwd.as_str())
                     .filter(|cwd| !cwd.is_empty())
                     .map(PathBuf::from),
-                leaf.agent.as_ref(),
+                leaf.agent.as_deref(),
                 restore,
             );
             let resuming = matches!(agent, agent_resume::SeedAgent::Resume(_));

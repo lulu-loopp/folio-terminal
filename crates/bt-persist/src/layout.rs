@@ -161,8 +161,12 @@ pub struct TermLeafV1 {
     /// and every pane without an agent writes exactly the bytes it used to. A record whose id is
     /// not UUID-shaped is dropped on the way in ([`LayoutNodeV1::degrade_in_place`]) and the pane
     /// is kept.
+    ///
+    /// Boxed: most panes have none, and a record held in place would make every layout leaf as
+    /// large as one that has (the leaf is a variant of [`LayoutNodeV1`]). The box changes nothing
+    /// on disk.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub agent: Option<AgentRecordV1>,
+    pub agent: Option<Box<AgentRecordV1>>,
     /// **The pane's session id** — session schema v18 (C1; the session-identity note's §2.7):
     /// thirty-two lowercase hex digits, the id the application's session registry issued the pane
     /// and will be asked to readmit at a restore.

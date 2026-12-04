@@ -1082,7 +1082,7 @@ mod tests {
     /// One terminal leaf carrying `agent`.
     fn agent_leaf(agent: Option<crate::layout::AgentRecordV1>) -> LayoutNodeV1 {
         LayoutNodeV1::Leaf(crate::layout::LeafNodeV1::Term(crate::layout::TermLeafV1 {
-            agent,
+            agent: agent.map(Box::new),
             ..match term_leaf("") {
                 LayoutNodeV1::Leaf(crate::layout::LeafNodeV1::Term(leaf)) => leaf,
                 _ => unreachable!("term_leaf builds a term leaf"),
@@ -1105,7 +1105,9 @@ mod tests {
             .tabs
             .iter()
             .map(|tab| match &tab.root {
-                LayoutNodeV1::Leaf(crate::layout::LeafNodeV1::Term(leaf)) => leaf.agent.clone(),
+                LayoutNodeV1::Leaf(crate::layout::LeafNodeV1::Term(leaf)) => {
+                    leaf.agent.as_deref().cloned()
+                }
                 other => panic!("a term leaf, not {other:?}"),
             })
             .collect()

@@ -66,7 +66,11 @@ mod tests {
     /// RED (C1; the note's §2.6) — **the count only rises**, read after read and across threads:
     /// the reader orders lines by it, and a count that stepped back would put a later line first.
     ///
-    /// MUTATION: `read` answering a constant — the strict rise after a sleep goes red.
+    /// The rise is awaited, not timed: the test reads until the count moves, with no deadline and
+    /// no sleep, so its verdict does not depend on how much time passes.
+    ///
+    /// MUTATION: `read` answering a constant — the count never moves, and the test watchdog ends
+    /// the test red.
     #[test]
     fn the_machines_ticks_only_rise() {
         let system_ticks = || system_ticks().expect("this machine's clock answers");
@@ -85,7 +89,9 @@ mod tests {
             other >= first,
             "another thread's reading is on the same count"
         );
-        std::thread::sleep(std::time::Duration::from_millis(5));
-        assert!(system_ticks() > first, "five milliseconds are some ticks");
+        let risen = std::iter::repeat_with(system_ticks)
+            .find(|&now| now > first)
+            .expect("an endless reading has no last");
+        assert!(risen > first);
     }
 }

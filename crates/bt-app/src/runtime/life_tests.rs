@@ -1595,7 +1595,8 @@ fn an_agent_pane_the_systems_end_kept_keeps_its_session_record() {
     assert_eq!(
         runtime.window.tabs[0]
             .term_leaf(&runtime.app.session_registry, seat, false)
-            .agent,
+            .agent
+            .map(|agent| *agent),
         Some(recorded),
         "which the layout writes"
     );
