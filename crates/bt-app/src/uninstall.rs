@@ -852,6 +852,9 @@ struct Scope {
     journal: Option<PathBuf>,
     /// The system's temporary directory (`Base::Temp`'s head).
     temp: PathBuf,
+    /// The account's home (`USERPROFILE`, `HOME`): on macOS the login keychain the connector
+    /// secrets are in is in its `Library/Keychains` (`SecretStore::for_account`).
+    home: PathBuf,
     /// A private random child directory is made below this per-user root for
     /// the native remover ([`REMOVER_HOME`]). It is inside no purge root: the
     /// remover is running from it when the purge runs. In a sandbox the
@@ -1015,6 +1018,7 @@ impl Scope {
             remover_home,
             sandbox: sandbox.then(|| temp.clone()),
             temp,
+            home,
             lang: Lang::English,
         })
     }
@@ -1793,10 +1797,10 @@ fn system_remove(worker: &WorkerCtx, remover: Remover, exe: &Path, lang: Lang) -
 
 /// **The connector secrets' row, run**: the store of the data folder `data` cleared on the door's
 /// worker (`bt_platform::secret_store::SecretStore::clear_secrets`), said by [`secret_entries`].
-fn secret_entries_in(worker: &WorkerCtx, data: &Path, lang: Lang) -> Vec<Entry> {
+fn secret_entries_in(worker: &WorkerCtx, data: &Path, home: &Path, lang: Lang) -> Vec<Entry> {
     secret_entries(
         lang,
-        bt_platform::secret_store::SecretStore::for_data_folder(data).clear_secrets(worker),
+        bt_platform::secret_store::SecretStore::for_account(data, home).clear_secrets(worker),
     )
 }
 
@@ -1995,10 +1999,12 @@ fn run_within(worker: &WorkerCtx, door: crate::cli::UninstallDoor) -> i32 {
         Err(e) => Report::new(vec![Entry::new("Folio", Fate::Refused(Why::of(&e)))]),
         Ok(scope) => {
             let system = |scope: &Scope, remover| {
-                if scope.sandbox.is_some() {
+                if remover == Remover::Secrets {
+                    // In a sandbox too: the store's places are the sandbox's data folder and
+                    // home, so the door the package managers run is the one a test runs.
+                    secret_entries_in(worker, &scope.data[0], &scope.home, scope.lang)
+                } else if scope.sandbox.is_some() {
                     vec![Entry::new(format!("{remover:?} (sandbox)"), Fate::Absent)]
-                } else if remover == Remover::Secrets {
-                    secret_entries_in(worker, &scope.data[0], scope.lang)
                 } else if remover == Remover::UpdateHome {
                     // The recorded update homes, beside this copy's own (row 68e).
                     recorded_update_homes(
