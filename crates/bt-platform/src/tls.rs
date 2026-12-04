@@ -38,8 +38,18 @@
 //!   ([`TlsError::Unreachable`]).
 //! - **Bounded.** Every wait has a deadline ([`TlsTimeouts`], whose standard values are
 //!   the named constants below), a read hands back at most the caller's buffer, and the
-//!   plaintext phase holds at most [`PLAINTEXT_CEILING`] bytes unread. A stream that
-//!   timed out or failed is done: every later call answers the same error.
+//!   plaintext phase holds at most [`PLAINTEXT_CEILING`] bytes unread — more is refused
+//!   as it arrives ([`TlsError::PlaintextTooLong`]), not after it is kept. A deadline
+//!   bounds a call as a whole, from its start: progress does not extend it, and the
+//!   work a read does for the connection's own sake (a TLS 1.3 server's session
+//!   ticket, a key update) is inside the read's deadline. A stream that timed out or
+//!   failed is done: every later call answers the same error. Two waits are the
+//!   system's and take no deadline, and both are named here as limits: on Windows the
+//!   name's resolution (`getaddrinfo`, which cannot be cancelled) is answered when it
+//!   returns, a resolution past the connect deadline as [`TlsError::TimedOut`]; on
+//!   macOS the call returns at its deadline, but an evaluation of the chain already
+//!   under way (`SecTrustEvaluateWithError`, synchronous on its own queue) runs to its
+//!   end there, and its verdict goes nowhere.
 //! - **On a worker.** Every call that can wait — the resolution, the connection, the
 //!   handshake, a read, a write, the close — takes the [`WorkerCtx`] a worker body is
 //!   lent (`crate::spawn_at_priority`), and a stream borrows it for its life, so no
@@ -67,7 +77,8 @@ use std::time::Duration;
 
 use crate::admission::WorkerCtx;
 
-/// **How long connecting may take**, per address the host resolves to.
+/// **How long connecting may take** in all: the name's resolution, then every address
+/// it resolves to in turn, each with what is left.
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// **How long the handshake and the certificate check may take together**, from the
@@ -75,8 +86,9 @@ pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 /// fetches included).
 pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// **How long one read or one write may wait** for the peer after the handshake, and in
-/// the plaintext dialogue before it.
+/// **How long one read, one write or the close may take** after the handshake, and one
+/// read or write in the plaintext dialogue before it — the call as a whole: a peer that
+/// sends a little at a time, or records with nothing in them, does not extend it.
 pub const IO_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// **The most the plaintext phase holds unread** before the caller reads it. A server
@@ -111,11 +123,11 @@ pub enum TlsTrust {
 /// uses; a test names shorter ones.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TlsTimeouts {
-    /// Per address, to connect ([`CONNECT_TIMEOUT`]).
+    /// Connecting, resolution included ([`CONNECT_TIMEOUT`]).
     pub connect: Duration,
     /// The handshake and the certificate check ([`HANDSHAKE_TIMEOUT`]).
     pub handshake: Duration,
-    /// One read or one write ([`IO_TIMEOUT`]).
+    /// One read, one write or the close, whole ([`IO_TIMEOUT`]).
     pub io: Duration,
 }
 
@@ -282,6 +294,17 @@ pub struct TlsPlaintext<'w> {
     start: usize,
     /// The first failure, answered again by every later call.
     broken: Option<TlsError>,
+}
+
+#[cfg(test)]
+impl TlsPlaintext<'_> {
+    /// **Tests only: whether the server's next bytes have reached the arm** — the
+    /// socket on Windows, the framer's queue on macOS — waited for up to the I/O
+    /// deadline and left where they are, so a test can make the arm's own check of
+    /// pending input the one that meets them.
+    pub(crate) fn input_has_arrived(&mut self) -> bool {
+        self.plain.input_has_arrived(self.worker)
+    }
 }
 
 impl TlsPlaintext<'_> {
@@ -560,6 +583,11 @@ pub(crate) mod arm {
             _worker: &WorkerCtx,
             _out: &mut [u8],
         ) -> Result<usize, TlsError> {
+            match *self {}
+        }
+
+        #[cfg(test)]
+        pub(crate) fn input_has_arrived(&mut self, _worker: &WorkerCtx) -> bool {
             match *self {}
         }
 

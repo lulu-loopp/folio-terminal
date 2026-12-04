@@ -66,7 +66,29 @@ pub fn accept(connection: &TcpStream, identity: &TestIdentity) -> Result<TestSes
     let socket = connection
         .try_clone()
         .expect("a second handle on the connection being served");
-    arm::accept(socket, &identity.inner).map(TestSession)
+    arm::accept(socket, &identity.inner, false).map(TestSession)
+}
+
+/// **Accept a TLS handshake and hold its last flight** until the first data goes
+/// with it, in one write: on Windows a TLS 1.3 server's session tickets, so that a
+/// client meets a post-handshake message and data in one read. Secure Transport's
+/// server speaks TLS 1.2 and has no such flight: there this is [`accept`].
+///
+/// # Errors
+///
+/// As [`accept`].
+///
+/// # Panics
+///
+/// As [`accept`].
+pub fn accept_holding_last_flight(
+    connection: &TcpStream,
+    identity: &TestIdentity,
+) -> Result<TestSession, TlsError> {
+    let socket = connection
+        .try_clone()
+        .expect("a second handle on the connection being served");
+    arm::accept(socket, &identity.inner, true).map(TestSession)
 }
 
 impl TestSession {
@@ -114,6 +136,14 @@ impl TestSession {
     /// The failure to send the alert.
     pub fn close_notify(&mut self) -> Result<(), TlsError> {
         self.0.close_notify()
+    }
+
+    /// **Send records of no data until the client goes**, answering how many went:
+    /// a stream kept busy that never yields a byte (Schannel's accepting side; Secure
+    /// Transport sends no empty record).
+    #[cfg(windows)]
+    pub fn send_empty_records(&mut self) -> usize {
+        self.0.send_empty_records()
     }
 }
 
@@ -263,8 +293,12 @@ mod arm {
 
     pub(super) struct Session(server::Accepted);
 
-    pub(super) fn accept(socket: TcpStream, identity: &Identity) -> Result<Session, TlsError> {
-        server::accept(socket, identity.context, SERVER_PATIENCE).map(Session)
+    pub(super) fn accept(
+        socket: TcpStream,
+        identity: &Identity,
+        hold_last_flight: bool,
+    ) -> Result<Session, TlsError> {
+        server::accept(socket, identity.context, SERVER_PATIENCE, hold_last_flight).map(Session)
     }
 
     impl Session {
@@ -278,6 +312,10 @@ mod arm {
 
         pub(super) fn close_notify(&mut self) -> Result<(), TlsError> {
             self.0.close_notify()
+        }
+
+        pub(super) fn send_empty_records(&mut self) -> usize {
+            self.0.send_empty_records()
         }
     }
 }
@@ -307,7 +345,11 @@ mod arm {
         }
     }
 
-    pub(super) fn accept(_socket: TcpStream, identity: &Identity) -> Result<Session, TlsError> {
+    pub(super) fn accept(
+        _socket: TcpStream,
+        identity: &Identity,
+        _hold_last_flight: bool,
+    ) -> Result<Session, TlsError> {
         match *identity {}
     }
 

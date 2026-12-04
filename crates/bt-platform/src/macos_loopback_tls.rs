@@ -542,7 +542,13 @@ pub(super) struct Session {
 // thread at a time (the server's worker).
 unsafe impl Send for Session {}
 
-pub(super) fn accept(socket: TcpStream, identity: &Identity) -> Result<Session, TlsError> {
+/// Secure Transport's server speaks TLS 1.2 and sends no flight after the
+/// handshake, so there is nothing to hold.
+pub(super) fn accept(
+    socket: TcpStream,
+    identity: &Identity,
+    _hold_last_flight: bool,
+) -> Result<Session, TlsError> {
     let stream = Box::new(socket);
     // SAFETY: a new server context; its connection is the boxed stream, which the
     // session keeps for as long as the context.

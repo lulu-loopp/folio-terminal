@@ -115,7 +115,6 @@ type ConfigureBlock = Block<dyn Fn(Object)>;
 unsafe extern "C" {
     static _nw_parameters_configure_protocol_disable: *mut ConfigureBlock;
     static _nw_content_context_default_message: Object;
-    static _nw_content_context_final_send: Object;
 
     fn nw_release(object: Object);
     fn nw_retain(object: Object) -> Object;
@@ -435,6 +434,9 @@ struct State {
     plaintext: VecDeque<u8>,
     /// The peer ended the socket during the dialogue.
     plaintext_ended: bool,
+    /// The server sent more plaintext than [`PLAINTEXT_CEILING`] before the dialogue
+    /// read it: what came is no longer kept, and the dialogue is done.
+    plaintext_overflowed: bool,
     /// The framer found plaintext waiting when it was asked to pass through.
     spoke_out_of_turn: bool,
     /// A write the framer made below.
@@ -442,6 +444,28 @@ struct State {
     /// The answer to the outstanding receive or send.
     received: Option<Received>,
     sent: Option<Option<Failure>>,
+}
+
+impl State {
+    /// **Take what the framer parsed in the dialogue**: kept while the dialogue's
+    /// unread plaintext stays within [`PLAINTEXT_CEILING`]; the input that would pass
+    /// it is refused instead of kept, and so is everything after it (the dialogue
+    /// learns it as [`TlsError::PlaintextTooLong`], for good). `ended` is the peer's
+    /// end of the socket.
+    fn ingest(&mut self, bytes: &[u8], ended: bool) {
+        if self.plaintext_overflowed {
+            return;
+        }
+        if self.plaintext.len() + bytes.len() > PLAINTEXT_CEILING {
+            self.plaintext_overflowed = true;
+            self.plaintext.clear();
+            return;
+        }
+        self.plaintext.extend(bytes);
+        if ended {
+            self.plaintext_ended = true;
+        }
+    }
 }
 
 /// What one receive answered.
@@ -576,15 +600,15 @@ fn framer_started(shared: &Arc<Shared>, framer: Object, upgrade: bool) -> i32 {
         let parse_shared = Arc::clone(&input_shared);
         let parse = RcBlock::new(
             move |bytes: *mut u8, length: usize, complete: Bool| -> usize {
+                let slice = if length > 0 && !bytes.is_null() {
+                    // SAFETY: Network.framework hands `length` readable bytes, alive
+                    // for this call.
+                    unsafe { std::slice::from_raw_parts(bytes, length) }
+                } else {
+                    &[]
+                };
                 parse_shared.update(|state| {
-                    if length > 0 && !bytes.is_null() {
-                        // SAFETY: Network.framework hands `length` readable bytes.
-                        let slice = unsafe { std::slice::from_raw_parts(bytes, length) };
-                        state.plaintext.extend(slice);
-                    }
-                    if complete.as_bool() && length == 0 {
-                        state.plaintext_ended = true;
-                    }
+                    state.ingest(slice, complete.as_bool() && length == 0);
                 });
                 length
             },
@@ -601,7 +625,7 @@ fn framer_started(shared: &Arc<Shared>, framer: Object, upgrade: bool) -> i32 {
             )
         } {
             let state = input_shared.state();
-            if state.plaintext.len() > PLAINTEXT_CEILING || state.plaintext_ended {
+            if state.plaintext_overflowed || state.plaintext_ended {
                 break;
             }
         }
@@ -814,13 +838,16 @@ impl Plain {
         out: &mut [u8],
     ) -> Result<usize, TlsError> {
         let (mut state, met) = self.shared.wait_for(worker, self.timeouts.io, |state| {
-            !state.plaintext.is_empty() || state.plaintext_ended || state.failed.is_some()
+            !state.plaintext.is_empty()
+                || state.plaintext_ended
+                || state.plaintext_overflowed
+                || state.failed.is_some()
         });
+        if state.plaintext_overflowed {
+            return Err(TlsError::PlaintextTooLong);
+        }
         if !met {
             return Err(TlsError::TimedOut(TlsPhase::Plaintext));
-        }
-        if state.plaintext.len() > PLAINTEXT_CEILING {
-            return Err(TlsError::PlaintextTooLong);
         }
         if state.plaintext.is_empty() {
             if let Some(failure) = &state.failed {
@@ -870,6 +897,17 @@ impl Plain {
             .ok_or(TlsError::Closed(TlsPhase::Plaintext))
     }
 
+    #[cfg(test)]
+    pub(crate) fn input_has_arrived(&mut self, worker: &WorkerCtx) -> bool {
+        let (state, _) = self.shared.wait_for(worker, self.timeouts.io, |state| {
+            !state.plaintext.is_empty()
+                || state.plaintext_ended
+                || state.plaintext_overflowed
+                || state.failed.is_some()
+        });
+        !state.plaintext.is_empty()
+    }
+
     /// **Let TLS start** (an upgrade's framer passes through, unless the server spoke
     /// out of turn), then wait for the handshake and the certificate check.
     pub(crate) fn secure(self, worker: &WorkerCtx) -> Result<Session, TlsError> {
@@ -883,7 +921,7 @@ impl Plain {
                 // SAFETY: on the framer's queue (`nw_framer_async`), the only place
                 // input is parsed, so nothing arrives between the look and the act.
                 unsafe {
-                    if state.plaintext.is_empty() {
+                    if state.plaintext.is_empty() && !state.plaintext_overflowed {
                         nw_framer_pass_through_input(framer);
                         nw_framer_pass_through_output(framer);
                         nw_framer_mark_ready(framer);
@@ -905,6 +943,9 @@ impl Plain {
             });
         // The framer is no longer the dialogue's.
         drop(state.framer.take());
+        if state.plaintext_overflowed {
+            return Err(TlsError::PlaintextTooLong);
+        }
         if state.spoke_out_of_turn {
             return Err(TlsError::PlaintextBeforeHandshake);
         }
@@ -916,6 +957,7 @@ impl Plain {
             return Ok(Session {
                 plain: self,
                 ended: false,
+                pending: None,
             });
         }
         let error = match &state.failed {
@@ -969,8 +1011,34 @@ fn bytes_of(data: Object) -> Vec<u8> {
 /// **A connection after its handshake and its certificate check.**
 pub(crate) struct Session {
     plain: Plain,
-    /// The peer's `close_notify` came with the last bytes handed out.
+    /// The stream ended with the last bytes handed out.
     ended: bool,
+    /// An error that came with the last bytes handed out: the next read's answer.
+    pending: Option<TlsError>,
+}
+
+/// **What one receive's answer gives a read**: the bytes it carried now, and an error
+/// that came with them kept for the next read — Network.framework may hand content
+/// and an error in one callback, and neither may be lost. An error is never a clean
+/// end, even when the same answer says the stream is complete. Answers the read's
+/// result, the error kept, and whether the stream ended cleanly.
+fn answer_of_receive(
+    received: Received,
+    out: &mut [u8],
+) -> (Result<usize, TlsError>, Option<TlsError>, bool) {
+    let error = received
+        .failure
+        .map(|failure| failure.in_phase(TlsPhase::Read));
+    if received.bytes.is_empty() {
+        return match error {
+            Some(error) => (Err(error), None, false),
+            None => (Ok(0), None, received.ended),
+        };
+    }
+    let count = received.bytes.len().min(out.len());
+    out[..count].copy_from_slice(&received.bytes[..count]);
+    let ended = received.ended && error.is_none();
+    (Ok(count), error, ended)
 }
 
 impl Session {
@@ -985,6 +1053,9 @@ impl Session {
         worker: &WorkerCtx,
         out: &mut [u8],
     ) -> Result<usize, TlsError> {
+        if let Some(error) = self.pending.take() {
+            return Err(error);
+        }
         if self.ended {
             return Ok(0);
         }
@@ -1026,56 +1097,35 @@ impl Session {
         }
         let received = state.received.take().expect("the receive answered");
         drop(state);
-        if let Some(failure) = received.failure
-            && received.bytes.is_empty()
-        {
-            return Err(failure.in_phase(TlsPhase::Read));
-        }
-        let count = received.bytes.len().min(out.len());
-        out[..count].copy_from_slice(&received.bytes[..count]);
-        if received.ended {
-            self.ended = true;
-        }
-        Ok(count)
+        let (answer, pending, ended) = answer_of_receive(received, out);
+        self.pending = pending;
+        self.ended = ended;
+        answer
     }
 
-    fn send(
-        &mut self,
-        worker: &WorkerCtx,
-        data: Option<&[u8]>,
-        phase: TlsPhase,
-    ) -> Result<(), TlsError> {
+    fn send(&mut self, worker: &WorkerCtx, data: &[u8], phase: TlsPhase) -> Result<(), TlsError> {
         let shared = Arc::clone(&self.plain.shared);
         shared.update(|state| state.sent = None);
-        let content = data.map_or(null_mut(), |bytes| {
-            // SAFETY: the default destructor (none) copies the bytes.
-            unsafe {
-                dispatch_data_create(bytes.as_ptr().cast(), bytes.len(), null_mut(), null_mut())
-            }
-        });
+        // SAFETY: the default destructor (none) copies the bytes.
+        let content = unsafe {
+            dispatch_data_create(data.as_ptr().cast(), data.len(), null_mut(), null_mut())
+        };
         let answer = Arc::clone(&shared);
         let completion = RcBlock::new(move |error: Object| {
             let failure = Failure::of(error);
             answer.update(|state| state.sent = Some(failure));
         });
         // SAFETY: a live connection; the content is retained by the send and
-        // released here; the contexts are Network.framework's own constants.
+        // released here; the context is Network.framework's own constant.
         unsafe {
-            let context = if data.is_some() {
-                _nw_content_context_default_message
-            } else {
-                _nw_content_context_final_send
-            };
             nw_connection_send(
                 self.plain.connection.0,
                 content,
-                context,
+                _nw_content_context_default_message,
                 true,
                 RcBlock::as_ptr(&completion),
             );
-            if !content.is_null() {
-                dispatch_release(content);
-            }
+            dispatch_release(content);
         }
         let (mut state, met) =
             shared.wait_for(worker, self.plain.timeouts.io, |state| state.sent.is_some());
@@ -1093,10 +1143,32 @@ impl Session {
         if data.is_empty() {
             return Ok(());
         }
-        self.send(worker, Some(data), TlsPhase::Write)
+        self.send(worker, data, TlsPhase::Write)
     }
 
-    pub(crate) fn close(mut self, worker: &WorkerCtx) -> Result<(), TlsError> {
-        self.send(worker, None, TlsPhase::Write)
+    /// **End the stream in order**: the connection cancelled — Network.framework's
+    /// graceful close, which takes the TLS layer down with its `close_notify` — and
+    /// waited for until the connection says it is cancelled, inside one deadline.
+    /// Not a final send first: measured on macOS 26 (2026-12-03), a final send before
+    /// the cancel lost the `close_notify` in 4 of 60 closes (the socket's write side
+    /// ended first), and the cancel alone sent it in 40 of 40.
+    pub(crate) fn close(self, worker: &WorkerCtx) -> Result<(), TlsError> {
+        let deadline = TlsDeadline::ending_after(self.plain.timeouts.io, TlsPhase::Write);
+        // SAFETY: a live connection; the stream is done with it.
+        unsafe { nw_connection_cancel(self.plain.connection.0) };
+        let (state, met) = self
+            .plain
+            .shared
+            .wait_for(worker, deadline.remaining()?, |state| state.cancelled);
+        drop(state);
+        if met {
+            Ok(())
+        } else {
+            Err(TlsError::TimedOut(TlsPhase::Write))
+        }
     }
 }
+
+#[cfg(test)]
+#[path = "macos_tls_tests.rs"]
+mod tests;

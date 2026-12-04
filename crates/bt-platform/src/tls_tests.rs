@@ -331,7 +331,10 @@ mod against_a_loopback_server {
     /// RED — **bytes the server sends after its go-ahead and before the handshake are
     /// refused**, never taken for the start of the encrypted stream (the injection of
     /// CVE-2011-0411: a command answered in the clear that the client would read as
-    /// if TLS had carried it).
+    /// if TLS had carried it). Here the injection comes in the go-ahead's own write, so
+    /// the dialogue's read takes both and the injection is left in the portable
+    /// buffer: the boundary this holds is [`TlsStream::connect_upgrading`]'s check of
+    /// what the dialogue left unread.
     ///
     /// MUTATION: drop the check of what the dialogue left unread (the plant).
     #[test]
@@ -353,6 +356,89 @@ mod against_a_loopback_server {
             );
             assert_eq!(outcome.unwrap_err(), TlsError::PlaintextBeforeHandshake);
             drop(server.stop());
+        });
+    }
+
+    /// RED — **bytes injected after the dialogue has read its go-ahead are refused
+    /// by the platform's own check**: the injection is sent only once the client has
+    /// the go-ahead, and the dialogue ends only once it was sent, so the portable
+    /// buffer is empty and the bytes wait in the socket (Windows) or the framer's
+    /// queue (macOS) — the check each arm makes before its first byte of TLS. The
+    /// dialogue waits until the arm has them (Network.framework reads the socket on
+    /// its own queue, so a sent byte is not yet a queued one).
+    ///
+    /// MUTATION: drop the arm's check of pending input (plant P2).
+    #[test]
+    fn plaintext_injected_after_the_go_ahead_was_read_is_refused_by_the_platform() {
+        on_a_worker(|worker| {
+            let identity = Arc::new(TestIdentity::for_host(HOST));
+            let (read_go_ahead, go_ahead_read) = std::sync::mpsc::channel::<()>();
+            let (sent_injection, injection_sent) = std::sync::mpsc::channel::<()>();
+            let server = server(move |connection, _| {
+                let failure = |error: std::io::Error| TlsError::Transport {
+                    phase: TlsPhase::Plaintext,
+                    reason: error.to_string(),
+                };
+                connection.write_all(b"220 ready\r\n").map_err(failure)?;
+                let mut line = String::new();
+                std::io::BufReader::new(&mut *connection)
+                    .read_line(&mut line)
+                    .map_err(failure)?;
+                connection.write_all(b"220 go ahead\r\n").map_err(failure)?;
+                go_ahead_read
+                    .recv()
+                    .map_err(|_| TlsError::Closed(TlsPhase::Plaintext))?;
+                connection.write_all(b"250 injected\r\n").map_err(failure)?;
+                let _ = sent_injection.send(());
+                drain(connection);
+                Ok::<(), TlsError>(())
+            });
+            let outcome = TlsStream::connect_upgrading(
+                worker,
+                peer(HOST, server.port()),
+                &identity.trust(),
+                TlsTimeouts::STANDARD,
+                move |plaintext| {
+                    let asked = ask_for_tls(plaintext);
+                    let _ = read_go_ahead.send(());
+                    let _ = injection_sent.recv();
+                    assert!(
+                        plaintext.input_has_arrived(),
+                        "the injection reached the arm before the dialogue ends"
+                    );
+                    asked
+                },
+            );
+            assert_eq!(outcome.unwrap_err(), TlsError::PlaintextBeforeHandshake);
+            drop(server.stop());
+        });
+    }
+
+    /// RED — **[`TlsStream::close`] sends `close_notify`**, and the server reads it as
+    /// the stream's end in order — not as a socket cut (which its read answers as an
+    /// error on both platforms).
+    #[test]
+    fn a_closed_stream_ends_with_a_close_notify_the_server_reads() {
+        on_a_worker(|worker| {
+            let identity = Arc::new(TestIdentity::for_host(HOST));
+            let script = Arc::clone(&identity);
+            let server = server(move |connection, _| {
+                let mut session = accept(connection, &script)?;
+                let came = session.read_exactly(5)?;
+                let after = session.read(&mut [0u8; 8])?;
+                Ok::<_, TlsError>((came, after))
+            });
+            let mut stream = TlsStream::connect(
+                worker,
+                peer(HOST, server.port()),
+                &identity.trust(),
+                TlsTimeouts::STANDARD,
+            )
+            .expect("a handshake under the test root");
+            stream.write_all(b"hello").expect("sent under TLS");
+            stream.close().expect("close_notify sent");
+            let served = served(server.stop());
+            assert_eq!(served, vec![Ok((b"hello".to_vec(), 0))]);
         });
     }
 
@@ -504,6 +590,109 @@ mod against_a_loopback_server {
             drop(stream);
             let served = served(server.stop());
             assert_eq!(served, vec![Ok(())]);
+        });
+    }
+
+    /// RED — **a server that keeps a stream busy and never gives it a byte times a read
+    /// out at the read's deadline**: every record of nothing is progress of a kind, and
+    /// none of it extends the call. Windows only: Secure Transport sends no empty
+    /// record, and the macOS read is one wait, which a record cannot restart.
+    #[cfg(windows)]
+    #[test]
+    fn records_with_nothing_in_them_do_not_extend_a_read() {
+        on_a_worker(|worker| {
+            let identity = Arc::new(TestIdentity::for_host(HOST));
+            let script = Arc::clone(&identity);
+            let server = server(move |connection, _| {
+                let mut session = accept(connection, &script)?;
+                Ok::<_, TlsError>(session.send_empty_records())
+            });
+            let mut stream = TlsStream::connect(
+                worker,
+                peer(HOST, server.port()),
+                &identity.trust(),
+                TlsTimeouts {
+                    io: SHORT,
+                    ..TlsTimeouts::STANDARD
+                },
+            )
+            .expect("a handshake under the test root");
+            assert_eq!(
+                stream.read(&mut [0u8; 8]),
+                Err(TlsError::TimedOut(TlsPhase::Read))
+            );
+            drop(stream);
+            let served = served(server.stop());
+            assert!(
+                matches!(served.as_slice(), [Ok(sent)] if *sent > 1),
+                "the server kept the stream busy: {served:?}"
+            );
+        });
+    }
+
+    /// The server half of the post-handshake scripts: a TLS 1.3 handshake whose last
+    /// flight (the session tickets) goes out in one write with the first data, then
+    /// `close_notify`.
+    #[cfg(windows)]
+    fn tickets_with_data(
+        connection: &mut TcpStream,
+        identity: &TestIdentity,
+    ) -> Result<(), TlsError> {
+        let mut session =
+            crate::loopback_server::tls::accept_holding_last_flight(connection, identity)?;
+        session.write_all(b"after the ticket")?;
+        session.write_all(b", and more")?;
+        session.close_notify()?;
+        drain(connection);
+        Ok(())
+    }
+
+    /// The client half: read to the end, and say what the context handled.
+    #[cfg(windows)]
+    fn read_past_the_tickets(worker: &crate::admission::WorkerCtx, port: u16, root: &TlsTrust) {
+        let mut stream = TlsStream::connect(worker, peer(HOST, port), root, TlsTimeouts::STANDARD)
+            .expect("a handshake under the test root");
+        let (came, ended) = read_to_end(&mut stream);
+        assert_eq!(ended, Ok(()), "the stream ended on close_notify");
+        assert_eq!(came, b"after the ticket, and more");
+        assert!(
+            stream.session.negotiated_tls13(),
+            "the loopback server speaks TLS 1.3"
+        );
+        assert!(
+            stream.session.post_handshake_messages() >= 1,
+            "the server's session ticket reached the context"
+        );
+    }
+
+    /// RED — **a TLS 1.3 server's post-handshake message that comes in the same read
+    /// as the data after it** is handed to the context, and the data after it is read
+    /// whole: the context's continuation keeps what follows the message.
+    #[cfg(windows)]
+    #[test]
+    fn a_session_ticket_coalesced_with_data_is_handled_and_the_data_read() {
+        on_a_worker(|worker| {
+            let identity = Arc::new(TestIdentity::for_host(HOST));
+            let script = Arc::clone(&identity);
+            let server = server(move |connection, _| tickets_with_data(connection, &script));
+            read_past_the_tickets(worker, server.port(), &identity.trust());
+            assert_eq!(served(server.stop()), vec![Ok(())]);
+        });
+    }
+
+    /// RED — **the same, arriving a few bytes at a time**: every record, the ticket's
+    /// included, comes in pieces, so the record layer's incomplete input and the
+    /// continuation's are both on the path.
+    #[cfg(windows)]
+    #[test]
+    fn a_session_ticket_in_fragments_is_handled_and_the_data_read() {
+        on_a_worker(|worker| {
+            crate::tls::arm::READ_CHUNK_FOR_TESTS.with(|chunk| chunk.set(3));
+            let identity = Arc::new(TestIdentity::for_host(HOST));
+            let script = Arc::clone(&identity);
+            let server = server(move |connection, _| tickets_with_data(connection, &script));
+            read_past_the_tickets(worker, server.port(), &identity.trust());
+            assert_eq!(served(server.stop()), vec![Ok(())]);
         });
     }
 
