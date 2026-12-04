@@ -30645,10 +30645,13 @@ mod tests {
 
         // `StartAtSignIn` is on it until its macOS half (0.4.10 plan row 22b): the Mac's login
         // item is not built, and a row whose switch reached nothing would be a lie on the page.
-        const NOT_ON_A_MAC: [SettingsRow; 3] = [
+        // `BrowserProfiles` until ticket 14 (0.5.0 T-05-BROWSER-PROFILES): a Mac's page has no
+        // engine environment to open a profile in yet.
+        const NOT_ON_A_MAC: [SettingsRow; 4] = [
             SettingsRow::ContextMenu,
             SettingsRow::Acrylic,
             SettingsRow::StartAtSignIn,
+            SettingsRow::BrowserProfiles,
         ];
         for layout in [TabLayoutMode::Horizontal, TabLayoutMode::Vertical] {
             let mac = visible_rows_for(MacOs, layout);
@@ -30697,7 +30700,7 @@ mod tests {
             sorted_expected.sort_by_key(|row| format!("{row:?}"));
             assert_eq!(
                 sorted_mac, sorted_expected,
-                "{layout:?}: the two pages differ by more than the three rows \
+                "{layout:?}: the two pages differ by more than the rows \
                  that declare a facility"
             );
         }
@@ -31398,7 +31401,8 @@ mod tests {
                 SettingsRow::CopilotHooks,
                 SettingsRow::TurnEndNotifications,
                 SettingsRow::ResumeAgents,
-                // ── Connectors (0.5.0 T-05-CONNECTOR-ACCOUNTS) ──
+                // ── Connectors (0.5.0 T-05-CONNECTOR-ACCOUNTS, T-05-BROWSER-PROFILES) ──
+                SettingsRow::BrowserProfiles,
                 SettingsRow::MailAccounts,
                 // ── About (GitHub issue #3) ──
                 //
@@ -31481,6 +31485,7 @@ mod tests {
                 SettingsRow::CopilotHooks,
                 SettingsRow::TurnEndNotifications,
                 SettingsRow::ResumeAgents,
+                SettingsRow::BrowserProfiles,
                 SettingsRow::MailAccounts,
                 SettingsRow::AboutVersion,
                 SettingsRow::AutoCheck,
@@ -37610,13 +37615,20 @@ mod tests {
             SettingsCategory::Connectors,
             &[],
         );
+        // The browser profiles' door stands above the accounts where a profile opens (0.5.0
+        // T-05-BROWSER-PROFILES), with no profile line under it here.
+        let browser_door = crate::browser_profiles::profiles_open_here()
+            .then_some(SettingsTarget::Link(SettingsRow::BrowserProfiles));
         assert_eq!(
             order,
-            vec![
-                SettingsTarget::Link(SettingsRow::MailAccounts),
-                SettingsTarget::MailTest(0),
-                SettingsTarget::MailRemove(0),
-            ]
+            browser_door
+                .into_iter()
+                .chain([
+                    SettingsTarget::Link(SettingsRow::MailAccounts),
+                    SettingsTarget::MailTest(0),
+                    SettingsTarget::MailRemove(0),
+                ])
+                .collect::<Vec<_>>()
         );
         assert!(
             connectors_content(values)

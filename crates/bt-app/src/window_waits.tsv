@@ -544,6 +544,7 @@ taskbar_lane::request	window	std::sync::Condvar::notify_one, bt_platform::spawn_
 install_channel::begin	window	bt_platform::spawn_at_priority@2, bt_platform::spawn_at_priority_with_stack@3	—	lane::lock
 recovered::ask	window	bt_platform::spawn_at_priority@2, bt_platform::spawn_at_priority_with_stack@3	—	lane::lock
 MailErrands::begin_mail_errand	window	bt_platform::spawn_at_priority@2, bt_platform::spawn_at_priority_with_stack@3	—	lane::lock
+browser_profiles::remove_profile_folder	window	bt_platform::spawn_at_priority@2, bt_platform::spawn_at_priority_with_stack@3	—	lane::lock
 explorer_menu::request	window	bt_platform::spawn_at_priority_with_stack@3, lane::Executor::start_worker@2	—	lane::lock, explorer_menu::state, lane::Ledger::earliest_owed, lane::Ledger::worker_ended
 carry_pass::begin_carry_pass	window	bt_platform::spawn_at_priority_with_stack@3, lane::Executor::start_worker@2	carry_pass::run_carry_steps	lane::lock, lane::Ledger::earliest_owed, lane::Ledger::worker_ended
 start_at_sign_in::begin_sign_in_press	window	bt_platform::spawn_at_priority_with_stack@3, lane::Executor::start_worker@2	—	lane::lock, lane::Ledger::earliest_owed, lane::Ledger::worker_ended
