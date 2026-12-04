@@ -418,7 +418,17 @@ pub fn loopback_get(
 
 /// **A WebSocket to `ws://127.0.0.1:<port><path>`**, carrying no `Origin` (the
 /// browser lets in only a connection with none, S-1).
-pub struct LoopbackSocket(Internet);
+///
+/// It holds the session and the connection it was made on for as long as it lives
+/// (fields drop in order: the WebSocket first), as WinHTTP's WebSocket sample
+/// does. Its receive waits for the next message with no bound of its own: an
+/// idle connection received a message sent 40 s after the upgrade (measured on
+/// the build box, 2026-12-04), so an idle browser is not taken as lost.
+pub struct LoopbackSocket {
+    socket: Internet,
+    _connection: Internet,
+    _session: Internet,
+}
 
 impl LoopbackSocket {
     /// Upgrade a loopback request to a WebSocket.
@@ -427,14 +437,21 @@ impl LoopbackSocket {
     ///
     /// A refused upgrade or the stack's refusal.
     pub fn connect(_worker: &WorkerCtx, port: u16, path: &str) -> Result<Self, String> {
-        let (_session, _connection, request) = loopback_request(port, path, true)?;
+        let (session, connection, request) = loopback_request(port, path, true)?;
         let status = status_of(&request)?;
         if status != 101 {
             return Err(format!("the endpoint answered the upgrade with {status}"));
         }
         // SAFETY: a live request whose upgrade was answered 101.
-        let socket = unsafe { WinHttpWebSocketCompleteUpgrade(request.0, None) };
-        opened(socket, "WinHttpWebSocketCompleteUpgrade").map(Self)
+        let socket = opened(
+            unsafe { WinHttpWebSocketCompleteUpgrade(request.0, None) },
+            "WinHttpWebSocketCompleteUpgrade",
+        )?;
+        Ok(Self {
+            socket,
+            _connection: connection,
+            _session: session,
+        })
     }
 
     /// Send one text message.
@@ -446,7 +463,7 @@ impl LoopbackSocket {
         // SAFETY: a live WebSocket handle and a buffer of `text.len()` bytes.
         let status = unsafe {
             WinHttpWebSocketSend(
-                self.0.0.cast_const(),
+                self.socket.0.cast_const(),
                 WINHTTP_WEB_SOCKET_UTF8_MESSAGE_BUFFER_TYPE,
                 Some(text.as_bytes()),
             )
@@ -472,7 +489,7 @@ impl LoopbackSocket {
             // SAFETY: a live WebSocket handle and a buffer of its own length.
             let status = unsafe {
                 WinHttpWebSocketReceive(
-                    self.0.0.cast_const(),
+                    self.socket.0.cast_const(),
                     buffer.as_mut_ptr().cast(),
                     u32::try_from(buffer.len()).unwrap_or(u32::MAX),
                     &raw mut read,
@@ -507,7 +524,7 @@ impl LoopbackSocket {
         // SAFETY: a live WebSocket handle; no reason bytes.
         let _ = unsafe {
             WinHttpWebSocketClose(
-                self.0.0.cast_const(),
+                self.socket.0.cast_const(),
                 u16::try_from(WINHTTP_WEB_SOCKET_SUCCESS_CLOSE_STATUS.0).unwrap_or(1000),
                 None,
                 0,

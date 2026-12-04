@@ -140,3 +140,127 @@ fn the_sweep_leaves_a_running_instances_record() {
     assert!(folder.exists() && record_path.exists());
     std::fs::remove_dir_all(&root).expect("the test's own root");
 }
+
+/// RFC 6455's key suffix, which the server's accept key hashes with the client's.
+const WEBSOCKET_GUID: &str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+
+/// SHA-1 of `bytes`, by the system's own provider.
+fn sha1_digest(bytes: &[u8]) -> [u8; 20] {
+    use windows::Win32::Security::Cryptography::{BCRYPT_SHA1_ALG_HANDLE, BCryptHash};
+    let mut digest = [0u8; 20];
+    // SAFETY: the system's SHA-1 pseudo-handle, an input slice and an output of
+    // SHA-1's length.
+    let status = unsafe { BCryptHash(BCRYPT_SHA1_ALG_HANDLE, None, bytes, &mut digest) };
+    assert!(status.is_ok(), "BCryptHash: {status:?}");
+    digest
+}
+
+/// Standard base64 with padding.
+fn base64_padded(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for chunk in bytes.chunks(3) {
+        let word = (u32::from(chunk[0]) << 16)
+            | (u32::from(*chunk.get(1).unwrap_or(&0)) << 8)
+            | u32::from(*chunk.get(2).unwrap_or(&0));
+        for at in 0..4 {
+            if at <= chunk.len() {
+                out.push(char::from(
+                    ALPHABET[((word >> (18 - 6 * at)) & 63) as usize],
+                ));
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn the_test_servers_accept_key_is_rfc_6455s() {
+    // RFC 6455 section 1.3's worked example.
+    let key = "dGhlIHNhbXBsZSBub25jZQ==";
+    assert_eq!(
+        base64_padded(&sha1_digest(format!("{key}{WEBSOCKET_GUID}").as_bytes())),
+        "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
+    );
+}
+
+/// One WebSocket connection served on `listener`: the upgrade answered, one masked
+/// text frame read, `reply` sent as one text frame, then a close frame. Answers the
+/// text it read.
+fn serve_one_connection(listener: &std::net::TcpListener, reply: &str) -> String {
+    use std::io::{Read, Write};
+    let (mut stream, _) = listener.accept().expect("a connection");
+    let mut request = Vec::new();
+    let mut byte = [0u8; 1];
+    while !request.ends_with(b"\r\n\r\n") {
+        stream.read_exact(&mut byte).expect("the upgrade request");
+        request.push(byte[0]);
+    }
+    let request = String::from_utf8(request).expect("the request is text");
+    let key = request
+        .lines()
+        .find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.trim()
+                .eq_ignore_ascii_case("sec-websocket-key")
+                .then(|| value.trim().to_owned())
+        })
+        .expect("the client's key");
+    let accept = base64_padded(&sha1_digest(format!("{key}{WEBSOCKET_GUID}").as_bytes()));
+    write!(
+        stream,
+        "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n"
+    )
+    .expect("the upgrade's answer");
+    let mut head = [0u8; 2];
+    stream.read_exact(&mut head).expect("a frame's head");
+    assert_eq!(head[0], 0x81, "one whole text frame");
+    assert_eq!(head[1] & 0x80, 0x80, "a client's frame is masked");
+    let length = usize::from(head[1] & 0x7f);
+    assert!(length < 126, "a short message");
+    let mut mask = [0u8; 4];
+    stream.read_exact(&mut mask).expect("the mask");
+    let mut body = vec![0u8; length];
+    stream.read_exact(&mut body).expect("the body");
+    for (at, byte) in body.iter_mut().enumerate() {
+        *byte ^= mask[at % 4];
+    }
+    let reply_length = u8::try_from(reply.len()).expect("a short reply");
+    assert!(reply_length < 126);
+    stream
+        .write_all(&[0x81, reply_length])
+        .expect("the reply's head");
+    stream.write_all(reply.as_bytes()).expect("the reply");
+    // A close frame, status 1000.
+    stream.write_all(&[0x88, 2, 0x03, 0xE8]).expect("the close");
+    String::from_utf8(body).expect("the message is text")
+}
+
+/// **Folio's own connection to a Blank browser, on a real loopback WebSocket**:
+/// the upgrade carries the accept key the server computes, a text message goes
+/// each way, and the far side's close frame ends the reader with `Ok(None)` —
+/// the stack's own framing, under the keeper's reader.
+#[test]
+fn folios_connection_carries_a_message_each_way_and_the_close() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a loopback port");
+    let port = listener.local_addr().expect("its address").port();
+    let server = crate::spawn_at_priority(
+        "blank-keeper-test-server",
+        crate::ThreadPriority::BelowNormal,
+        move |_| serve_one_connection(&listener, "world"),
+    )
+    .expect("the door starts a thread");
+    let (received, closed) = on_a_worker(move |worker| {
+        let socket = LoopbackSocket::connect(worker, port, "/devtools/browser/test")
+            .expect("the upgrade went through");
+        socket.send("hello").expect("sent");
+        let received = socket.receive().expect("a message");
+        let closed = socket.receive().expect("the close");
+        (received, closed)
+    });
+    assert_eq!(received.as_deref(), Some("world"));
+    assert_eq!(closed, None, "the far side's close ends the reader");
+    assert_eq!(server.join().expect("the server did not panic"), "hello");
+}
