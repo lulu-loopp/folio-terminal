@@ -47311,8 +47311,8 @@ impl<B: Backend> FolioApp<B> {
             // closed costs, which is silence rather than a wrong picture.
             // A *Restart shell* successor being born beside it moves with it, and is woken there.
             leaf.session.rebind_wake(&target.pty_wake);
-            if let Some(successor) = leaf.successor.as_deref() {
-                successor.session.rebind_wake(&target.pty_wake);
+            if let Some(successor) = leaf.session_at(BirthAt::Successor) {
+                successor.rebind_wake(&target.pty_wake);
             }
             // A place in a queue this pane has left — see this function's own doc, and
             // `AttentionLedger::surrender_place` for why the serial cannot travel. The credentials

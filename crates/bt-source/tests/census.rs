@@ -2768,23 +2768,42 @@ fn a_life_transition_performs_no_effect() {
 
 /// RED (O-4b; the ownership contract's (c)3, ruling E5) — **a restart asks only whether one is in
 /// flight**: of the successor methods (the pane's since O-5b), `restart_shell` calls only
-/// `restart_in_flight` and `await_successor`, and of `ShellLife` only `birth` — the replacement's
+/// `restart_in_flight` and `await_successor`, and of the life only `in_birth` — the replacement's
 /// question, whether it waits — never a phase of the pane it replaces; `land_pane_birth`'s
-/// successor road asks the same of the replacement it made.
+/// successor road asks the same of the replacement it made. Since the T-05-13 fix round the life
+/// is read only through the session façade's observations (`LIFE_OBSERVATIONS`), so a read of
+/// the life is a call of one of them or, inside `session_domain`, of `ShellLife` itself.
 ///
 /// The graph cannot tell the replacement's life from the old pane's, so a restart that asked the
-/// old pane's phase through `birth` would pass; one that asks it through any other read or
-/// transition (`leaf.life.pty().is_none()` → refuse) adds a callee and is named.
+/// old pane's phase through `in_birth` would pass; one that asks it through any other read or
+/// transition (`leaf.session.has_shell()` → refuse) adds a callee and is named.
 ///
-/// MUTATION: have `restart_shell` refuse unless `leaf.life.pty().is_some()` — named.
+/// MUTATION: have `restart_shell` refuse unless `leaf.session.has_shell()` — named.
 #[test]
 fn a_restart_asks_only_whether_one_is_in_flight() {
+    /// The session façade's reads of the shell's life (the T-05-13 fix round's observations).
+    const LIFE_OBSERVATIONS: [&str; 9] = [
+        "in_birth",
+        "birth_reading",
+        "has_shell",
+        "life_holds_its_tab",
+        "shell_exit_age",
+        "shell_age_at",
+        "shell_had_output",
+        "shell_output_is_drained",
+        "shell_has_birth_fallback",
+    ];
     let callers = bt_app_callers();
     let asked = |caller: &str| -> (Vec<String>, Vec<String>) {
         let callees = callers.callees_of(&app(caller));
         let of_life = callees
             .iter()
-            .filter(|callee| callee.starts_with(&life("")))
+            .filter(|callee| {
+                callee.starts_with(&life(""))
+                    || LIFE_OBSERVATIONS
+                        .iter()
+                        .any(|name| callee.as_str() == app(&format!("ShellSession::{name}")))
+            })
             .cloned()
             .collect();
         let of_record = callees
@@ -2807,7 +2826,7 @@ fn a_restart_asks_only_whether_one_is_in_flight() {
     assert_eq!(
         asked("runtime::terminal::Runtime::restart_shell"),
         (
-            vec![life("birth")],
+            vec![app("ShellSession::in_birth")],
             vec![pane("await_successor"), pane("restart_in_flight")]
         ),
         "a restart asks the record whether one is in flight, and the replacement whether it waits"
@@ -2815,7 +2834,7 @@ fn a_restart_asks_only_whether_one_is_in_flight() {
     let (of_life, _) = asked("runtime::panes::Runtime::land_pane_birth");
     assert_eq!(
         of_life,
-        [life("birth")],
+        [app("ShellSession::in_birth")],
         "a successor made again is asked only whether it waits"
     );
 }
