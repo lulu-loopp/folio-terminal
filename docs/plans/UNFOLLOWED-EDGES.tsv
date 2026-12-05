@@ -4,7 +4,7 @@
 # name) with the number of calls behind it. Held equal to the tree by bt-source's call_graph test;
 # shrink-only against the merge base by scripts/ci/check-unfollowed-edges.ps1 - a key added or grown
 # carries a reason 'YYYY-MM-DD: <why>'. Never edit a key or a count by hand.
-# Ambiguous calls with exactly one candidate, not listed by site above or below (bt_source::call_graph::Unresolved::sole_candidate; a guard naming a callee's callers counts each as a call of its one candidate): 1959. A call whose name is renamed to one only one item declares leaves the list and is counted here.
+# Ambiguous calls with exactly one candidate, not listed by site above or below (bt_source::call_graph::Unresolved::sole_candidate; a guard naming a callee's callers counts each as a call of its one candidate): 1962. A call whose name is renamed to one only one item declares leaves the list and is counted here.
 file	item	kind	name	sites	reason
 crates/bt-app/src/agent_hooks_step.rs	bt-app crate::agent_hooks_step::AgentHooksStep::say_changed	Ambiguous	as_deref	1	2026-11-08: T-UPDATE-CARRIES-EVERYTHING-FOLIO-WROTE (0.4.10 plan row 68a, R-D); a family's line compared with the last one said for it in this process, under the memory's lock (Option::as_deref, String::as_str, clone, iter_mut, zip, the lock's unwrap_or_else for a poisoned lock); in-memory, no wait
 crates/bt-app/src/agent_hooks_step.rs	bt-app crate::agent_hooks_step::AgentHooksStep::say_changed	Ambiguous	as_str	1	2026-11-08: T-UPDATE-CARRIES-EVERYTHING-FOLIO-WROTE (0.4.10 plan row 68a, R-D); a family's line compared with the last one said for it in this process, under the memory's lock (Option::as_deref, String::as_str, clone, iter_mut, zip, the lock's unwrap_or_else for a poisoned lock); in-memory, no wait
@@ -2036,10 +2036,13 @@ crates/bt-app/src/i18n.rs	bt-app crate::i18n::version_verifying_in	Ambiguous	rep
 crates/bt-app/src/ics_reader.rs	bt-app crate::ics_reader::CivilDate::of_days	Ambiguous	unwrap_or	2	2026-12-04: T-05-ICS-READER (0.5.0 plan ticket 16); std's unwrap_or on a value in memory: no file, no wait
 crates/bt-app/src/ics_reader.rs	bt-app crate::ics_reader::ContentLine::param	Ambiguous	map	1	2026-12-04: T-05-ICS-READER (0.5.0 plan ticket 16); std's map on a value in memory: no file, no wait
 crates/bt-app/src/ics_reader.rs	bt-app crate::ics_reader::IcsCalendar::events_between	Ambiguous	then_with	1	2026-12-04: T-05-ICS-READER (0.5.0 plan ticket 16); std's then_with on a value in memory: no file, no wait
+crates/bt-app/src/ics_reader.rs	bt-app crate::ics_reader::IcsCalendar::series_between	Ambiguous	any	1	2026-12-04: T-05-ICS-READER (0.5.0 plan ticket 16, Codex review fix round 2); std's any on a value in memory: no file, no wait
 crates/bt-app/src/ics_reader.rs	bt-app crate::ics_reader::IcsCalendar::series_between	Ambiguous	map	1	2026-12-04: T-05-ICS-READER (0.5.0 plan ticket 16); std's map on a value in memory: no file, no wait
-crates/bt-app/src/ics_reader.rs	bt-app crate::ics_reader::IcsCalendar::series_between	Dynamic	instance_of	2	2026-12-04: T-05-ICS-READER (0.5.0 plan ticket 16); the series walk's local closures that turn a start into an instance (its zone's offset, in memory): no file, no wait
-crates/bt-app/src/ics_reader.rs	bt-app crate::ics_reader::IcsCalendar::series_between	Dynamic	instance_of_time	2	2026-12-04: T-05-ICS-READER (0.5.0 plan ticket 16); the series walk's local closures that turn a start into an instance (its zone's offset, in memory): no file, no wait
-crates/bt-app/src/ics_reader.rs	bt-app crate::ics_reader::IcsCalendar::series_between	Dynamic	move_of	2	2026-12-04: T-05-ICS-READER (0.5.0 plan ticket 16, Codex review fix round); a local closure measuring how far an override moves its occurrence (two instants read from the reader's own zones), in memory: no file, no wait
+crates/bt-app/src/ics_reader.rs	bt-app crate::ics_reader::IcsCalendar::series_between	Ambiguous	push	1	2026-12-04: T-05-ICS-READER (0.5.0 plan ticket 16, Codex review fix round 2); std's push on a value in memory: no file, no wait
+crates/bt-app/src/ics_reader.rs	bt-app crate::ics_reader::IcsCalendar::series_between	Ambiguous	sort_unstable	1	2026-12-04: T-05-ICS-READER (0.5.0 plan ticket 16, Codex review fix round 2); std's sort_unstable on a value in memory: no file, no wait
+crates/bt-app/src/ics_reader.rs	bt-app crate::ics_reader::IcsCalendar::series_between	Dynamic	instance_of	4	2026-12-04: T-05-ICS-READER (0.5.0 plan ticket 16); the series walk's local closures that turn a start into an instance (its zone's offset, in memory): no file, no wait
+crates/bt-app/src/ics_reader.rs	bt-app crate::ics_reader::IcsCalendar::series_between	Dynamic	instance_of_time	3	2026-12-04: T-05-ICS-READER (0.5.0 plan ticket 16); the series walk's local closures that turn a start into an instance (its zone's offset, in memory): no file, no wait
+crates/bt-app/src/ics_reader.rs	bt-app crate::ics_reader::IcsCalendar::series_between	Dynamic	makes	1	2026-12-04: T-05-ICS-READER (0.5.0 plan ticket 16, Codex review fix round 2); a local closure asking whether the series makes one occurrence (its RDATEs, or its rules expanded over that one identity's span), in memory: no file, no wait
 crates/bt-app/src/ics_reader.rs	bt-app crate::ics_reader::IcsEvent::from_vevent	Ambiguous	collect	1	2026-12-04: T-05-ICS-READER (0.5.0 plan ticket 16); std's collect on a value in memory: no file, no wait
 crates/bt-app/src/ics_reader.rs	bt-app crate::ics_reader::IcsEvent::from_vevent	Ambiguous	contains	1	2026-12-04: T-05-ICS-READER (0.5.0 plan ticket 16); std's contains on a value in memory: no file, no wait
 crates/bt-app/src/ics_reader.rs	bt-app crate::ics_reader::IcsEvent::from_vevent	Ambiguous	eq_ignore_ascii_case	1	2026-12-04: T-05-ICS-READER (0.5.0 plan ticket 16); std's eq_ignore_ascii_case on a value in memory: no file, no wait
@@ -2068,6 +2071,10 @@ crates/bt-app/src/ics_reader.rs	bt-app crate::ics_reader::Zones::resolve_zone	Am
 crates/bt-app/src/ics_reader.rs	bt-app crate::ics_reader::Zones::resolve_zone	Ambiguous	is_some	1	2026-12-04: T-05-ICS-READER (0.5.0 plan ticket 16); std's is_some on a value in memory: no file, no wait
 crates/bt-app/src/ics_reader.rs	bt-app crate::ics_reader::Zones::resolve_zone	Ambiguous	or_insert_with	1	2026-12-04: T-05-ICS-READER (0.5.0 plan ticket 16); std's or_insert_with on a value in memory: no file, no wait
 crates/bt-app/src/ics_reader.rs	bt-app crate::ics_reader::Zones::to_utc	Dynamic	names	2	2026-12-04: T-05-ICS-READER (0.5.0 plan ticket 16); a local closure asking whether an offset names the wall-clock time, over the reader's own zone rules in memory: no file, no wait
+crates/bt-app/src/ics_reader.rs	bt-app crate::ics_reader::Zones::utc_from	Ambiguous	map	1	2026-12-04: T-05-ICS-READER (0.5.0 plan ticket 16, Codex review fix round 2); std's map on a value in memory: no file, no wait
+crates/bt-app/src/ics_reader.rs	bt-app crate::ics_reader::Zones::utc_from	Ambiguous	unwrap_or	1	2026-12-04: T-05-ICS-READER (0.5.0 plan ticket 16, Codex review fix round 2); std's unwrap_or on a value in memory: no file, no wait
+crates/bt-app/src/ics_reader.rs	bt-app crate::ics_reader::Zones::utc_until	Ambiguous	map	1	2026-12-04: T-05-ICS-READER (0.5.0 plan ticket 16, Codex review fix round 2); std's map on a value in memory: no file, no wait
+crates/bt-app/src/ics_reader.rs	bt-app crate::ics_reader::Zones::utc_until	Ambiguous	unwrap_or	1	2026-12-04: T-05-ICS-READER (0.5.0 plan ticket 16, Codex review fix round 2); std's unwrap_or on a value in memory: no file, no wait
 crates/bt-app/src/ics_reader.rs	bt-app crate::ics_reader::Zones::wall_from	Ambiguous	map	1	2026-12-04: T-05-ICS-READER (0.5.0 plan ticket 16, Codex review fix round); std's map on a value in memory: no file, no wait
 crates/bt-app/src/ics_reader.rs	bt-app crate::ics_reader::Zones::wall_from	Ambiguous	unwrap_or	1	2026-12-04: T-05-ICS-READER (0.5.0 plan ticket 16, Codex review fix round); std's unwrap_or on a value in memory: no file, no wait
 crates/bt-app/src/ics_reader.rs	bt-app crate::ics_reader::Zones::wall_until	Ambiguous	map	1	2026-12-04: T-05-ICS-READER (0.5.0 plan ticket 16, Codex review fix round); std's map on a value in memory: no file, no wait
@@ -9493,13 +9500,15 @@ crates/bt-platform/src/http.rs	bt-platform crate::http::download_from	Ambiguous	
 crates/bt-platform/src/http.rs	bt-platform crate::http::download_from	Ambiguous	map_err	1	
 crates/bt-platform/src/http.rs	bt-platform crate::http::download_from	Ambiguous	unwrap_or	1	
 crates/bt-platform/src/http.rs	bt-platform crate::http::download_from	Dynamic	connect	4	
-crates/bt-platform/src/http.rs	bt-platform crate::http::https_get	Ambiguous	add	1	
-crates/bt-platform/src/http.rs	bt-platform crate::http::https_get	Ambiguous	cast	2	
-crates/bt-platform/src/http.rs	bt-platform crate::http::https_get	Ambiguous	elapsed	1	
-crates/bt-platform/src/http.rs	bt-platform crate::http::https_get	Ambiguous	is_null	3	
-crates/bt-platform/src/http.rs	bt-platform crate::http::https_get	Ambiguous	map_err	6	
-crates/bt-platform/src/http.rs	bt-platform crate::http::https_get	Ambiguous	saturating_add	1	
-crates/bt-platform/src/http.rs	bt-platform crate::http::https_get	Ambiguous	unwrap_or	4	
+crates/bt-platform/src/http.rs	bt-platform crate::http::get_from	Ambiguous	add	1	2026-12-04: T-05-ICS-READER (0.5.0 plan ticket 16, Codex review fix round 2); std's add on a value in memory: no file, no wait
+crates/bt-platform/src/http.rs	bt-platform crate::http::get_from	Ambiguous	cast	2	2026-12-04: T-05-ICS-READER (0.5.0 plan ticket 16, Codex review fix round 2); std's cast on a value in memory: no file, no wait
+crates/bt-platform/src/http.rs	bt-platform crate::http::get_from	Ambiguous	cast_const	1	2026-12-04: T-05-ICS-READER (0.5.0 plan ticket 16, Codex review fix round 2); std's cast_const on a value in memory: no file, no wait
+crates/bt-platform/src/http.rs	bt-platform crate::http::get_from	Ambiguous	elapsed	1	2026-12-04: T-05-ICS-READER (0.5.0 plan ticket 16, Codex review fix round 2); std's elapsed on a value in memory: no file, no wait
+crates/bt-platform/src/http.rs	bt-platform crate::http::get_from	Ambiguous	is_null	3	2026-12-04: T-05-ICS-READER (0.5.0 plan ticket 16, Codex review fix round 2); std's is_null on a value in memory: no file, no wait
+crates/bt-platform/src/http.rs	bt-platform crate::http::get_from	Ambiguous	map_err	7	2026-12-04: T-05-ICS-READER (0.5.0 plan ticket 16, Codex review fix round 2); std's map_err on a value in memory: no file, no wait
+crates/bt-platform/src/http.rs	bt-platform crate::http::get_from	Ambiguous	saturating_add	1	2026-12-04: T-05-ICS-READER (0.5.0 plan ticket 16, Codex review fix round 2); std's saturating_add on a value in memory: no file, no wait
+crates/bt-platform/src/http.rs	bt-platform crate::http::get_from	Ambiguous	to_ne_bytes	1	2026-12-04: T-05-ICS-READER (0.5.0 plan ticket 16, Codex review fix round 2); std's to_ne_bytes on a value in memory: no file, no wait
+crates/bt-platform/src/http.rs	bt-platform crate::http::get_from	Ambiguous	unwrap_or	4	2026-12-04: T-05-ICS-READER (0.5.0 plan ticket 16, Codex review fix round 2); std's unwrap_or on a value in memory: no file, no wait
 crates/bt-platform/src/http.rs	bt-platform crate::http::on_status	Ambiguous	cast	2	
 crates/bt-platform/src/http.rs	bt-platform crate::http::on_status	Ambiguous	locked	2	
 crates/bt-platform/src/http.rs	bt-platform crate::http::on_status	Ambiguous	notify_all	1	
