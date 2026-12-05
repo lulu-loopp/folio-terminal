@@ -6686,7 +6686,12 @@ mod webview2_runtime_probe {
         let mut open = open_a_blank_pane(root, "overrun", true);
         let port_file = port_file_of(&open.folder);
         let big = format!("data:text/plain,{}", "x".repeat(1_200_000));
-        let (agent, agent_heard) = an_agents_watched_download(port_file, big, wake_this_thread());
+        let (agent, agent_heard) = an_agents_watched_download(
+            port_file,
+            big,
+            AgentsDownloads::Default,
+            wake_this_thread(),
+        );
         wait_on_messages(|| {
             open.heard().iter().any(|event| {
                 matches!(
@@ -6776,13 +6781,23 @@ mod webview2_runtime_probe {
                 let socket =
                     crate::LoopbackSocket::connect(worker, port_file.port, &port_file.browser_path)
                         .expect("the agent's connection");
-                start_an_agents_download(&socket, &href, false);
+                start_an_agents_download(&socket, &href, None);
                 socket
             },
         )
         .expect("a worker")
         .join()
         .expect("the worker did not panic")
+    }
+
+    /// **Where an agent's own client sends its download** (0.5.0 ticket 20): the browser's
+    /// default, or a folder of the client's own (`allowAndName`, as Playwright's default
+    /// connection sends) — both with events, so the client hears where it landed.
+    enum AgentsDownloads {
+        /// `{ behavior: "default" }`.
+        Default,
+        /// `{ behavior: "allowAndName", downloadPath }`.
+        Into(PathBuf),
     }
 
     /// **What an agent's own client heard of its download** (0.5.0 ticket 20).
@@ -6803,6 +6818,7 @@ mod webview2_runtime_probe {
     fn an_agents_watched_download(
         port_file: crate::PortFile,
         href: String,
+        downloads: AgentsDownloads,
         wake: Box<dyn Fn() + Send + Sync>,
     ) -> (
         std::thread::JoinHandle<()>,
@@ -6817,7 +6833,7 @@ mod webview2_runtime_probe {
                 let socket =
                     crate::LoopbackSocket::connect(worker, port_file.port, &port_file.browser_path)
                         .expect("the agent's connection");
-                start_an_agents_download(&socket, &href, true);
+                start_an_agents_download(&socket, &href, Some(&downloads));
                 let outcome = loop {
                     // The oversized `downloadWillBegin` that ends Folio's own connection
                     // comes to this one too: refused over the socket's ceiling, then its
@@ -6862,7 +6878,11 @@ mod webview2_runtime_probe {
     /// **The agent's commands, in order**: its context, its page there, its session
     /// on the page, then — when `watch` — its context's download behaviour (the
     /// browser's default, with events), and the click. Each answered before the next.
-    fn start_an_agents_download(socket: &crate::LoopbackSocket, href: &str, watch: bool) {
+    fn start_an_agents_download(
+        socket: &crate::LoopbackSocket,
+        href: &str,
+        watch: Option<&AgentsDownloads>,
+    ) {
         let ask = |id: u64, text: String| -> crate::JsonValue {
             socket.send(&text).expect("the agent's command was sent");
             loop {
@@ -6910,11 +6930,18 @@ mod webview2_runtime_probe {
             .and_then(crate::JsonValue::as_str)
             .expect("the agent's session on its page")
             .to_owned();
-        if watch {
+        if let Some(downloads) = watch {
+            let behaviour = match downloads {
+                AgentsDownloads::Default => r#""behavior":"default""#.to_owned(),
+                AgentsDownloads::Into(folder) => format!(
+                    r#""behavior":"allowAndName","downloadPath":{}"#,
+                    crate::JsonValue::String(folder.display().to_string())
+                ),
+            };
             ask(
                 5,
                 format!(
-                    r#"{{"id":5,"method":"Browser.setDownloadBehavior","params":{{"behavior":"default","browserContextId":{},"eventsEnabled":true}}}}"#,
+                    r#"{{"id":5,"method":"Browser.setDownloadBehavior","params":{{{behaviour},"browserContextId":{},"eventsEnabled":true}}}}"#,
                     crate::JsonValue::String(context)
                 ),
             );
@@ -7211,6 +7238,105 @@ mod webview2_runtime_probe {
     /// The window that has the foreground now.
     fn foreground() -> HWND {
         unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() }
+    }
+
+    /// RED (0.5.0 ticket 20, the coordinator's ruling of 2026-12-05 on Codex's review, P1) — **a
+    /// download the client redirected itself, its outcome taken by Folio's lost connection, stays
+    /// where the client put it**: the agent sets `allowAndName` to a folder of its own and makes
+    /// case 9's oversized download, which ends Folio's connection; the file completes in the
+    /// agent's folder and stays there (the reply: "A download you redirect yourself through this
+    /// endpoint is yours."), Folio deletes nothing outside the Blank's folder, the Blank's folder
+    /// goes with its browser, and the account's Downloads folder is never written. The message
+    /// Folio could not read was the download's own beginning, so it names no guid; a download
+    /// whose beginning it did read is said to be the client's
+    /// (`blank_keeping::tests::a_redirected_download_whose_outcome_the_lost_connection_took_is_the_clients`).
+    #[test]
+    #[ignore = "needs a WebView2 runtime, a window and a message pump: run it with --ignored"]
+    fn a_redirected_download_a_lost_connection_took_stays_where_the_client_put_it() {
+        use crate::admission::{Role, enter_window_thread, loop_running, role};
+        let Some(engine) = EngineThread::enter() else {
+            return;
+        };
+        if role() != Role::Window {
+            assert!(enter_window_thread());
+            assert!(loop_running());
+        }
+        let root = Scratch::make("blank-redirect-root");
+        let clients = Scratch::make("blank-redirect-clients-folder");
+        let account_downloads = account_downloads_folder();
+        let before = names_in(&account_downloads);
+        let mut open = open_a_blank_pane(&root.0, "redirected", true);
+        let port_file = port_file_of(&open.folder);
+        let big = format!("data:text/plain,{}", "x".repeat(1_200_000));
+        let (agent, agent_heard) = an_agents_watched_download(
+            port_file,
+            big,
+            AgentsDownloads::Into(clients.0.clone()),
+            wake_this_thread(),
+        );
+        wait_on_messages(|| {
+            open.heard().iter().any(|event| {
+                matches!(
+                    event,
+                    WebEvent::BlankBrowser(
+                        crate::BlankBrowserEvent::ConnectionLost(_)
+                            | crate::BlankBrowserEvent::Download(_)
+                    )
+                )
+            })
+        });
+        eprintln!("the pane heard: {:?}", open.seen);
+        assert!(
+            open.seen.iter().any(|event| matches!(
+                event,
+                WebEvent::BlankBrowser(crate::BlankBrowserEvent::ConnectionLost(_))
+            )),
+            "the connection was lost on the oversized event"
+        );
+        wait_on_messages(|| agent_heard.lock().expect("the agent's outcome").is_some());
+        let heard = agent_heard
+            .lock()
+            .expect("the agent's outcome")
+            .take()
+            .expect("heard");
+        let landed = match heard {
+            AgentHeard::Completed(landed) => landed,
+            AgentHeard::Ended(why) => panic!("the redirected download did not complete: {why}"),
+        };
+        eprintln!(
+            "the agent's download landed in its own folder: {}",
+            landed.starts_with(&clients.0)
+        );
+        assert!(
+            landed.starts_with(&clients.0) && landed.is_file(),
+            "it landed in the agent's own folder: {}",
+            landed.display()
+        );
+        let blank_folder = open.folder.clone();
+        let browser = close_and_clean(open, |_| {});
+        assert!(has_exited(browser));
+        agent.join().expect("the agent's reader did not panic");
+        eprintln!(
+            "the agent's file is still there after the close: {}",
+            landed.is_file()
+        );
+        assert!(
+            landed.is_file(),
+            "the client's own file stays where it put it"
+        );
+        assert!(
+            !blank_folder.exists(),
+            "the Blank's folder went with its browser"
+        );
+        assert_eq!(
+            names_in(&account_downloads),
+            before,
+            "the account's Downloads folder is never written"
+        );
+        drop(clients);
+        drop(root);
+        drop(engine);
+        turn_the_pump();
     }
 
     /// RED (0.5.0 ticket 20) — **two agents drive their own Blank browsers at once, through the
