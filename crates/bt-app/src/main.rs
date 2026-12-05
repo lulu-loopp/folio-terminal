@@ -43,6 +43,7 @@ use std::{
 };
 
 mod action_log_file;
+mod agent_browsers;
 mod agent_hooks_step;
 mod agent_resume;
 mod agent_turns;
@@ -58,6 +59,7 @@ mod attention_trace;
 mod attention_wire;
 mod attention_words;
 mod browser_profiles;
+mod browser_verb;
 mod calendar_connector;
 mod card_trace;
 mod cardhint;
@@ -9049,6 +9051,9 @@ struct App<B: Backend = Native> {
     /// §2.1): on the application for `tab_ids`' reason — a pane moves between windows, and its
     /// session, its child and its attention capability move with it unchanged.
     session_registry: SessionRegistry,
+    /// **The agents' browser panes' opens waiting on their browser, and the answers the tools have
+    /// not yet taken** (0.5.0 ticket 20) — on the application for `session_registry`'s reason.
+    agent_browsers: agent_browsers::AgentBrowsers,
     /// **The one counter that numbers playbacks of animated pictures**
     /// (adversarial review 2026-09-11, B3) — see [`AnimationEntry::Ready`] and
     /// [`Self::next_animation_serial`].
@@ -9926,6 +9931,7 @@ impl<B: Backend> App<B> {
             device_loss_pilot: DeviceLossPilot::new(),
             favicons: Rc::new(RefCell::new(favicon::Favicons::default())),
             favicons_changed: false,
+            agent_browsers: agent_browsers::AgentBrowsers::default(),
             animation_serials: 0,
             git_watch: git_watch::GitWatch::default(),
             programs_ear: programs_ear::ProgramsEar::default(),
@@ -52566,6 +52572,13 @@ impl<B: Backend> FolioApp<B> {
         if let Some(app) = self.app.as_mut() {
             app.settle_grant_cards();
         }
+        // **An agent's browser pane whose opener's run ended keeps its pane and loses its
+        // endpoint** (0.5.0 ticket 20), on the same turn and against the same registry: and an open
+        // whose pane went is answered.
+        if let Err(error) = self.settle_agent_browsers() {
+            self.fail(event_loop, error);
+            return;
+        }
         // **The retirement's own turn, and nothing else's** (multiwindow slice
         // E2 phase ④). Past this point every window is hidden, its shells are
         // shut and its picture is on the disk; the only thing the loop is still
@@ -60063,6 +60076,13 @@ fn main() -> Result<()> {
         };
         std::process::exit(code);
     }
+    // **`folio browser`, an agent's browser panes** (0.5.0 ticket 20): after console adoption,
+    // since a person in a shell reads what it prints as well as an agent, and above the panic log
+    // and everything that claims, logs or opens a window — none of which it does. The endpoint it
+    // prints goes to its standard output and nowhere else.
+    if let Some(call) = cli::browser(std::env::args_os().skip(1)) {
+        std::process::exit(browser_verb::run_verb(call));
+    }
     install_panic_log_hook();
     // **The ordinary doorbell, before anything else a resident launch can do.**
     //
@@ -60196,7 +60216,7 @@ fn main() -> Result<()> {
         claim: |request: cli::CliRequest| {
             // **This thread owns the window from here** (`bt_platform::admission`, ARCHITECTURE §5.1):
             // the role every owner-thread door is admitted on, in the phase `Starting` until the loop's
-            // first turn. Below the seven argv doors, whose processes never have a window, and above the
+            // first turn. Below the eleven argv doors, whose processes never have a window, and above the
             // hand-over, which is this phase's one wait (§5.3 row 18).
             bt_platform::admission::enter_window_thread();
             // **The machine's answers for `bt-term`, before anything here can make a session**

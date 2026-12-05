@@ -704,6 +704,12 @@ endpoint — which every named profile's is in 0.5.0 (Q34).
 The door is C5's (the MCP note, §5). For the browser:
 
 - **Blank** opens for any agent without a card.
+- **An agent's Blank pane is not saved** (the coordinator's ruling 9 on ticket
+  20, 2026-12-05). Its page puts no row in the tab's switcher and is never
+  written into the session's layout: after a restart its slot comes back as an
+  empty preview pane, and its page, its profile and its endpoint do not. When
+  its opener's run ends the pane stays, moved to a fresh Blank of the person's
+  with no endpoint, and no tool reaches it again (ruling 5).
 - **A named profile** raises a card: *Codex in "api" wants to use your browser
   profile "school Canvas" through Folio's browser tools: read its pages, click
   and type in them, signed in as you.* Allow · Deny · Always allow. The agent

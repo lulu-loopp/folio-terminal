@@ -48,6 +48,7 @@ use std::time::{Duration, Instant};
 use bt_persist::{SearchEngineV1, WebColorSchemeV1};
 use bt_platform::admission::{admitted, doors};
 use bt_platform::{WebChord, WebColorScheme, WebEvent, WebHost, WebNavigationVerdict};
+use bt_workbench::session::{BrowserOpener, BrowserPaneId};
 use winit::keyboard::{ModifiersState, NamedKey};
 
 use crate::hang_watch;
@@ -2158,6 +2159,10 @@ pub(crate) enum WebOutcome {
         png: Option<Vec<u8>>,
         source: Option<(u32, u32)>,
     },
+    /// **What became of this seat's Blank browser** (0.5.0 tickets 6 and 20): its endpoint told or
+    /// never coming, a download's outcome under rule A, or Folio's own connection lost. None of them
+    /// carries a port: the window reads the endpoint through [`WebSeat::endpoint_for`] alone.
+    BlankBrowser(bt_platform::BlankBrowserEvent),
     /// **A parked spare retired itself** (0.4.5 ticket 60, SW-1), and why. Only a seat under
     /// [`RecoveryPolicy::Parked`] says it; its owner writes one diagnostics line and lets it go.
     Retired(&'static str),
@@ -2291,6 +2296,20 @@ pub(crate) struct WebSeat {
     /// 6): Folio's own for every seat this build opens; an agent's Blank profile is
     /// ticket 20's to ask for.
     environment: bt_platform::EnvironmentRequest,
+    /// **Which browser pane this is, to the tools** (0.5.0 ticket 20; the session note §3.5): 128
+    /// random bits the session registry issued once in this boot, never a seat number. Every seat
+    /// has one, a person's included, so `browser_list` names each pane of a tab.
+    pane: BrowserPaneId,
+    /// **Who opened this pane through the tools** (ticket 20): set once, by
+    /// [`Self::open_for_agent`], and only ever taken away — by a profile move
+    /// ([`Self::move_to_profile`]) or by its run's end ([`Self::release_from_its_opener`]). The
+    /// one reader of the endpoint compares it ([`Self::endpoint_for`]); `rehost` moves the seat
+    /// whole, so a tab or window move keeps it.
+    opener: Option<BrowserOpener>,
+    /// **Whether an agent opened this pane**, kept when its opener is taken away: such a page is
+    /// never saved in the session's layout nor put in the tab's switcher (the coordinator's
+    /// ruling 9 on ticket 20).
+    opened_by_an_agent: bool,
     machine: WebMachine,
     host: WebHost,
     /// What this pane asked for. Shared with the navigation gate, which runs
@@ -2555,6 +2574,7 @@ impl WebSeat {
     /// wrong from its first frame — see [`Self::scale`].
     pub(crate) fn open(
         address: SeatAddress,
+        pane: BrowserPaneId,
         url: &str,
         minted: Mint,
         scale: f64,
@@ -2564,6 +2584,57 @@ impl WebSeat {
         let folder = user_data_folder().ok_or_else(|| {
             String::from("this machine names no folder a web engine could be given")
         })?;
+        Self::open_on(
+            address,
+            pane,
+            None,
+            bt_platform::EnvironmentRequest::own(folder),
+            url,
+            minted,
+            (scale, scheme),
+            wake,
+        )
+    }
+
+    /// **Open an agent's Blank browser pane** (0.5.0 ticket 20, B1b): a seat like a person's
+    /// page, on a Blank profile of its own whose browser carries a debugging endpoint, opened at
+    /// the seat's own blank page under [`Mint::Blank`] and remembering `opener` — the caller the
+    /// tool credential named, never an argument. The request is the one road that asks for an
+    /// endpoint ([`crate::browser_profiles::agent_blank_request`]); the seat takes no focus here or
+    /// anywhere on this road.
+    pub(crate) fn open_for_agent(
+        address: SeatAddress,
+        pane: BrowserPaneId,
+        opener: BrowserOpener,
+        request: bt_platform::EnvironmentRequest,
+        (scale, scheme): (f64, WebColorScheme),
+        wake: Box<dyn Fn() + Send + Sync>,
+    ) -> Result<(Self, Vec<WebOutcome>), String> {
+        Self::open_on(
+            address,
+            pane,
+            Some(opener),
+            request,
+            BLANK_PAGE,
+            Mint::Blank,
+            (scale, scheme),
+            wake,
+        )
+    }
+
+    /// [`Self::open`] and [`Self::open_for_agent`]'s one body: the seat, its gates, and the
+    /// environment asked for.
+    #[allow(clippy::too_many_arguments)]
+    fn open_on(
+        address: SeatAddress,
+        pane: BrowserPaneId,
+        opener: Option<BrowserOpener>,
+        environment: bt_platform::EnvironmentRequest,
+        url: &str,
+        minted: Mint,
+        (scale, scheme): (f64, WebColorScheme),
+        wake: Box<dyn Fn() + Send + Sync>,
+    ) -> Result<(Self, Vec<WebOutcome>), String> {
         let mint = Rc::new(RefCell::new(Mint::Nothing));
         let gate = Rc::clone(&mint);
         let request_gate = Rc::clone(&mint);
@@ -2641,7 +2712,10 @@ impl WebSeat {
         );
         let mut web = Self {
             address,
-            environment: bt_platform::EnvironmentRequest::own(folder),
+            environment,
+            pane,
+            opened_by_an_agent: opener.is_some(),
+            opener,
             machine: WebMachine::new(),
             host,
             mint,
@@ -2727,6 +2801,7 @@ impl WebSeat {
     /// pane's, so a page that adopts it adopts nothing a pane would not have had.
     pub(crate) fn open_parked(
         page: bt_platform::PageVisual,
+        pane: BrowserPaneId,
         parent: &bt_platform::SpareParent,
         scale: f64,
         scheme: WebColorScheme,
@@ -2734,6 +2809,7 @@ impl WebSeat {
     ) -> Result<(Self, Vec<WebOutcome>), String> {
         let (mut seat, outcomes) = Self::open(
             SeatAddress::new(page, parent.window()),
+            pane,
             BLANK_PAGE,
             Mint::Blank,
             scale,
@@ -2967,9 +3043,60 @@ impl WebSeat {
         }
         self.host.close();
         self.the_page_left_its_controller();
+        // **A move takes the opener away** (ticket 20, the coordinator's ruling 6): the profile
+        // moved to is the person's choice and carries no endpoint, and the old Blank's whole
+        // browser ends with the controller closed above, its endpoint with it.
+        self.opener = None;
         self.environment = request;
         self.start_environment(&mut outcomes);
         outcomes
+    }
+
+    /// **This pane's id, to the tools** (ticket 20).
+    pub(crate) fn browser_pane(&self) -> BrowserPaneId {
+        self.pane
+    }
+
+    /// **Whether an agent opened this pane** — its opener gone or not.
+    pub(crate) fn opened_by_an_agent(&self) -> bool {
+        self.opened_by_an_agent
+    }
+
+    /// **Who opened this pane through the tools**, while that still stands on the seat.
+    pub(crate) fn opener(&self) -> Option<&BrowserOpener> {
+        self.opener.as_ref()
+    }
+
+    /// **The debugging endpoint, for its opener and nobody else** (ticket 20; Q34): the one road
+    /// to the host's one reader ([`bt_platform::WebHost::debugging_endpoint`]). `None` for every
+    /// other caller, for a seat no agent opened, and while the browser has none.
+    pub(crate) fn endpoint_for(
+        &self,
+        caller: &BrowserOpener,
+    ) -> Option<bt_platform::DebuggingEndpoint> {
+        if self.opener.as_ref() != Some(caller) || !self.environment.endpoint() {
+            return None;
+        }
+        self.host.debugging_endpoint()
+    }
+
+    /// **Its opener's run ended: the pane stays, its endpoint goes** (ticket 20, the coordinator's
+    /// ruling 5; the session note §3.5). The opener is taken away, and the page moves to a fresh
+    /// Blank of the person's — `fresh`, which has no endpoint — so the agent's browser ends whole
+    /// and its port with it, while the pane lives on until the person closes it. A seat that cannot
+    /// move now (it is closing, or waiting for an old browser to go) has a browser that is ending
+    /// already, and a seat with no engine has none to end.
+    pub(crate) fn release_from_its_opener(
+        &mut self,
+        fresh: bt_platform::EnvironmentRequest,
+    ) -> Vec<WebOutcome> {
+        self.lose_its_opener();
+        self.move_to_profile(fresh)
+    }
+
+    /// **The opener taken away, and nothing else** — no caller reaches the endpoint from here on.
+    pub(crate) fn lose_its_opener(&mut self) {
+        self.opener = None;
     }
 
     /// **Everything the seat kept of what its controller said, let go of** — a move to another
@@ -3446,9 +3573,11 @@ impl WebSeat {
                 )));
                 WebEffect::Ignore
             }
-            // **What became of an agent's Blank browser** (0.5.0 ticket 6): ticket 20's
-            // reply and action log are its readers; until then it is a trace line. The
-            // browser's close, when the outcome asks for one, is the platform's own.
+            // **What became of an agent's Blank browser** (0.5.0 ticket 6): a trace line, and
+            // the outcome the window answers the open with (ticket 20,
+            // `Runtime::agent_browser_heard`); the action log's line is ticket 24's. None of
+            // them names a port. The browser's close, when the event asks for one, is the
+            // platform's own.
             WebEvent::BlankBrowser(event) => {
                 crate::web_trace::line(|| {
                     format!(
@@ -3456,6 +3585,7 @@ impl WebSeat {
                         crate::web_trace::seat(self.address.page),
                     )
                 });
+                outcomes.push(WebOutcome::BlankBrowser(event.clone()));
                 WebEffect::Ignore
             }
             WebEvent::DownloadStarting { uri, file_name } => {
@@ -4644,6 +4774,51 @@ impl WebSeat {
         seat
     }
 
+    /// **The same seat, an agent's Blank browser** (0.5.0 ticket 20): `pane`, opened by `opener`
+    /// on `environment`, with no engine behind it.
+    #[cfg(test)]
+    pub(crate) fn shown_for_an_agent(
+        bounds: WebBounds,
+        pane: BrowserPaneId,
+        opener: BrowserOpener,
+        environment: bt_platform::EnvironmentRequest,
+    ) -> Self {
+        let mut seat = Self::shown_on_profile(bounds, environment);
+        seat.pane = pane;
+        seat.opener = Some(opener);
+        seat.opened_by_an_agent = true;
+        seat
+    }
+
+    /// Whether this seat's environment asks its browser for a debugging endpoint.
+    #[cfg(test)]
+    pub(crate) fn asks_an_endpoint(&self) -> bool {
+        self.environment.endpoint()
+    }
+
+    /// **This seat's engine up and its page landed on `url`**, through the machine's own roads and
+    /// the engine's own completion as a live seat digests it: what the seat said, its commit among
+    /// it.
+    #[cfg(test)]
+    pub(crate) fn landed_at(&mut self, url: &str) -> Vec<WebOutcome> {
+        let _ = self.machine.request(url);
+        let generation = self.machine.generation();
+        let _ = self.machine.on_environment(generation, true);
+        let _ = self.machine.on_controller(generation, true);
+        let _ = self.machine.on_events_installed(generation);
+        let mut outcomes = Vec::new();
+        self.digest(
+            &bt_platform::WebEvent::NavigationCompleted {
+                uri: url.to_owned(),
+                success: true,
+                status: 0,
+                http_status: Some(200),
+            },
+            &mut outcomes,
+        );
+        outcomes
+    }
+
     /// **The same seat, wearing the card of an engine that would not come up** — a test's pane
     /// that holds a seat but no page, without a machine that has to fail to start one.
     #[cfg(test)]
@@ -5558,6 +5733,10 @@ mod rehost_address_tests {
         WebSeat {
             address,
             environment: bt_platform::EnvironmentRequest::own(PathBuf::from(r"C:\nowhere")),
+            pane: BrowserPaneId::parse(&format!("{:032x}", address.page.seat))
+                .expect("a test's pane id"),
+            opener: None,
+            opened_by_an_agent: false,
             machine: WebMachine::new(),
             host: bt_platform::WebHost::new(
                 Box::new(|_| bt_platform::WebNavigationVerdict::Proceed),
