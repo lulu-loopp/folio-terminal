@@ -1666,6 +1666,19 @@ pub fn runtime_meets_floor(version: &str, floor: [u32; 4]) -> bool {
     }
 }
 
+/// **Where an agent's Blank browser's downloads land: inside its own folder** —
+/// `<the Blank's user data folder>\Downloads`, its profile's
+/// `DefaultDownloadFolderPath` (0.5.0 ticket 20, the coordinator's ruling of
+/// 2026-12-05). Rule A cancels every download first; one that completes anyway —
+/// after Folio's own connection is lost, in a browser context the agent made — lands
+/// here and is deleted with the folder, never in the account's Downloads folder. A
+/// CDP client's own `Browser.setDownloadBehavior` path still wins over it (spike S-8):
+/// then the client's own folder applies, and Folio's recovery deletes the file.
+#[must_use]
+pub fn blank_downloads_folder(blank_folder: &Path) -> PathBuf {
+    blank_folder.join("Downloads")
+}
+
 /// **What `browser_open` is refused with where no agent's Blank browser is opened**
 /// (0.5.0 ticket 20, the coordinator's ruling 7): one sentence, and no promise of when.
 pub const AGENT_BLANK_NOT_ON_THIS_PLATFORM: &str =

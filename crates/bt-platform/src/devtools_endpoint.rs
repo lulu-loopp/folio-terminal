@@ -208,12 +208,19 @@ pub struct EndpointNow {
     pub controller_live: bool,
     /// Whether the pane or its environment is closing.
     pub closing: bool,
+    /// Whether the browser's downloads land inside its own Blank folder: its
+    /// profile's `DefaultDownloadFolderPath` set there (0.5.0 ticket 20, the
+    /// coordinator's ruling of 2026-12-05), so a download that completes after
+    /// Folio's own connection is lost is deleted with the folder and the account's
+    /// Downloads folder is never written.
+    pub downloads_inside: bool,
 }
 
 impl EndpointClaim {
     /// **Whether a result for this claim may be published now**: the entry, the
-    /// lifetime and the browser are the same, the controller is live and nothing
-    /// is closing. Otherwise the result is dropped.
+    /// lifetime and the browser are the same, the controller is live, nothing
+    /// is closing, and the browser's downloads land inside its own folder.
+    /// Otherwise the result is dropped.
     #[must_use]
     pub fn still_current(&self, now: &EndpointNow) -> bool {
         now.entry == Some(self.entry)
@@ -221,6 +228,7 @@ impl EndpointClaim {
             && now.browser == Some(self.browser)
             && now.controller_live
             && !now.closing
+            && now.downloads_inside
     }
 }
 

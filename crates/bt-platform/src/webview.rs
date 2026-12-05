@@ -913,6 +913,12 @@ struct BlankOwner {
     identity: Option<crate::ProcessIdentity>,
     /// The endpoint, told only while it is current.
     endpoint: Option<crate::DebuggingEndpoint>,
+    /// Whether its browser's downloads land inside its own folder (0.5.0 ticket
+    /// 20): set in its first controller's completion, before the keeper is told
+    /// whom it holds, so before any endpoint can be published
+    /// ([`crate::EndpointNow::downloads_inside`]). `None` until then; an `Err` says
+    /// why the profile refused, and the endpoint is then never told.
+    downloads_inside: Option<Result<(), String>>,
     /// The close has been sent to the keeper.
     closing: bool,
     /// The panes on it, told what becomes of its browser (Codex review of the
@@ -1276,34 +1282,57 @@ fn keep_the_browser(
     lifetime: u64,
     controller: &ICoreWebView2CompositionController,
 ) {
-    let asked_at = ENVIRONMENTS.with(|cell| {
+    let asked = ENVIRONMENTS.with(|cell| {
         let mut environments = cell.borrow_mut();
+        let downloads = environments
+            .map
+            .request(profile)
+            .filter(|request| request.endpoint())
+            .map(|request| crate::blank_downloads_folder(request.folder()));
         let owner = environments
             .blanks
             .get_mut(profile)
             .filter(|owner| owner.entry == entry && owner.identified_for.is_none())?;
         owner.identified_for = Some(lifetime);
-        Some(owner.asked_at)
+        Some((owner.asked_at, downloads))
     });
-    let Some(asked_at) = asked_at else {
+    let Some((asked_at, downloads)) = asked else {
         return;
     };
-    let kept = controller
+    let webview = controller
         .cast::<ICoreWebView2Controller>()
         .and_then(|controller| unsafe { controller.CoreWebView2() })
-        .map_err(|error| failure("ICoreWebView2Controller::CoreWebView2", &error))
-        .and_then(|webview| {
-            let pid = read::<u32>(|out| unsafe { webview.BrowserProcessId(out) });
-            let kept = crate::KeptBrowser::open(pid, asked_at)?;
-            let again = read::<u32>(|out| unsafe { webview.BrowserProcessId(out) });
-            if again == pid {
-                Ok(kept)
-            } else {
-                Err(format!(
-                    "the engine named process {pid}, then {again}, while it was being kept"
-                ))
+        .map_err(|error| failure("ICoreWebView2Controller::CoreWebView2", &error));
+    // **Its downloads land inside its own folder before anything can tell its
+    // endpoint** (0.5.0 ticket 20): set here, ahead of the keeper's `Identify`, which
+    // is what leads to `EndpointReady`; the claim is published only once this held.
+    if let Some(folder) = downloads {
+        let kept_inside = webview
+            .clone()
+            .and_then(|webview| keep_downloads_in(&webview, &folder));
+        ENVIRONMENTS.with(|cell| {
+            if let Some(owner) = cell
+                .borrow_mut()
+                .blanks
+                .get_mut(profile)
+                .filter(|owner| owner.entry == entry)
+            {
+                owner.downloads_inside = Some(kept_inside);
             }
         });
+    }
+    let kept = webview.and_then(|webview| {
+        let pid = read::<u32>(|out| unsafe { webview.BrowserProcessId(out) });
+        let kept = crate::KeptBrowser::open(pid, asked_at)?;
+        let again = read::<u32>(|out| unsafe { webview.BrowserProcessId(out) });
+        if again == pid {
+            Ok(kept)
+        } else {
+            Err(format!(
+                "the engine named process {pid}, then {again}, while it was being kept"
+            ))
+        }
+    });
     match kept {
         Ok(browser) => {
             ENVIRONMENTS.with(|cell| {
@@ -1325,6 +1354,26 @@ fn keep_the_browser(
             );
         }
     }
+}
+
+/// **Tell one Blank browser's profile where its downloads land** — `folder`, inside
+/// the Blank's own user data folder ([`crate::blank_downloads_folder`]): the
+/// profile's `DefaultDownloadFolderPath`, which a browser context the agent makes
+/// keeps as well, so a download no cancel reached — Folio's own connection lost —
+/// is deleted with the folder and never written to the account's Downloads folder.
+/// The engine makes the folder when a download first needs it.
+///
+/// **Every call propagates its failure**, as [`apply_color_scheme`]'s do.
+#[cfg(windows)]
+fn keep_downloads_in(webview: &ICoreWebView2, folder: &Path) -> Result<(), String> {
+    let view13: ICoreWebView2_13 = webview
+        .cast()
+        .map_err(|error| failure("ICoreWebView2_13", &error))?;
+    let profile = unsafe { view13.Profile() }
+        .map_err(|error| failure("ICoreWebView2_13::Profile", &error))?;
+    let path = HSTRING::from(folder.as_os_str());
+    unsafe { profile.SetDefaultDownloadFolderPath(&path) }
+        .map_err(|error| failure("SetDefaultDownloadFolderPath", &error))
 }
 
 /// **The browser of `profile`'s entry `entry` has exited** — `BrowserProcessExited`
@@ -1432,6 +1481,10 @@ fn blank_reported(profile: &BrowserProfile, entry: u64, report: crate::KeeperRep
                         .get(profile)
                         .and_then(|owner| owner.identity),
                     controller_live: environments.map.panes(profile) > 0,
+                    downloads_inside: environments
+                        .blanks
+                        .get(profile)
+                        .is_some_and(|owner| matches!(owner.downloads_inside, Some(Ok(())))),
                     closing: environments.map.life(profile) != Some(EnvironmentLife::Live)
                         || environments
                             .blanks
@@ -1458,14 +1511,24 @@ fn blank_reported(profile: &BrowserProfile, entry: u64, report: crate::KeeperRep
             if published.is_some() {
                 tell_panes(profile, entry, &crate::BlankBrowserEvent::EndpointTold);
             } else {
-                let why =
-                    "an endpoint checked for an environment that is no longer current is dropped";
-                say(why.to_owned());
-                tell_panes(
-                    profile,
-                    entry,
-                    &crate::BlankBrowserEvent::NoEndpoint(why.to_owned()),
+                let downloads_refused = ENVIRONMENTS.with(|cell| {
+                    cell.borrow()
+                        .blanks
+                        .get(profile)
+                        .filter(|owner| owner.entry == entry)
+                        .and_then(|owner| owner.downloads_inside.clone())
+                        .and_then(Result::err)
+                });
+                let why = downloads_refused.map_or_else(
+                    || {
+                        "an endpoint checked for an environment that is no longer current is \
+                         dropped"
+                            .to_owned()
+                    },
+                    |why| format!("its downloads could not be kept inside its folder: {why}"),
                 );
+                say(why.clone());
+                tell_panes(profile, entry, &crate::BlankBrowserEvent::NoEndpoint(why));
             }
         }
         KeeperReport::EndpointRefused(why) => {
@@ -1885,6 +1948,7 @@ fn start_keeper(
                 record_written: false,
                 pending: Some(ticket.clone()),
                 identified_for: None,
+                downloads_inside: None,
                 identity: None,
                 endpoint: None,
                 closing: false,
@@ -6605,11 +6669,20 @@ mod webview2_runtime_probe {
     /// pane is told and the whole browser is ended and cleaned. A download outcome
     /// heard first means the event was not over the ceiling: the case fails there
     /// rather than waiting for a loss that will not come.
+    ///
+    /// **And the download no cancel reached lands inside the Blank's own folder**
+    /// (0.5.0 ticket 20, the coordinator's ruling of 2026-12-05; ticket 20's guest run
+    /// found it in the account's Downloads folder): the agent, watching its own
+    /// download, hears it complete in [`crate::blank_downloads_folder`]; the file is
+    /// gone with the folder; and the account's Downloads folder lists the same names
+    /// before and after.
     fn a_lost_connection_ends_the_browser(root: &Path) {
+        let account_downloads = account_downloads_folder();
+        let before = names_in(&account_downloads);
         let mut open = open_a_blank_pane(root, "overrun", true);
         let port_file = port_file_of(&open.folder);
         let big = format!("data:text/plain,{}", "x".repeat(1_200_000));
-        let agent = an_agents_download(port_file, big);
+        let (agent, agent_heard) = an_agents_watched_download(port_file, big, wake_this_thread());
         wait_on_messages(|| {
             open.heard().iter().any(|event| {
                 matches!(
@@ -6634,9 +6707,56 @@ mod webview2_runtime_probe {
             None,
             "the endpoint goes with the rule"
         );
-        drop(agent);
+        wait_on_messages(|| agent_heard.lock().expect("the agent's outcome").is_some());
+        let heard = agent_heard
+            .lock()
+            .expect("the agent's outcome")
+            .take()
+            .expect("heard");
+        let inside = crate::blank_downloads_folder(&open.folder);
+        let landed = match heard {
+            AgentHeard::Completed(landed) => landed,
+            AgentHeard::Ended(why) => {
+                panic!("the download no cancel reached did not complete: {why}")
+            }
+        };
+        assert!(
+            landed.starts_with(&inside) && landed.is_file(),
+            "it landed inside the Blank's own folder ({}): {}",
+            inside.display(),
+            landed.display()
+        );
         let browser = close_and_clean(open, |_| {});
         assert!(has_exited(browser));
+        agent.join().expect("the agent's reader did not panic");
+        assert!(!landed.exists(), "the file went with the folder");
+        assert_eq!(
+            names_in(&account_downloads),
+            before,
+            "the account's Downloads folder is never written"
+        );
+    }
+
+    /// The account's Downloads folder, as Windows names it.
+    fn account_downloads_folder() -> PathBuf {
+        use windows::Win32::System::Com::CoTaskMemFree;
+        use windows::Win32::UI::Shell::{
+            FOLDERID_Downloads, KF_FLAG_DONT_VERIFY, SHGetKnownFolderPath,
+        };
+        let raw = unsafe { SHGetKnownFolderPath(&FOLDERID_Downloads, KF_FLAG_DONT_VERIFY, None) }
+            .expect("the account's Downloads folder");
+        let text = unsafe { raw.to_string() }.expect("its path");
+        unsafe { CoTaskMemFree(Some(raw.0.cast())) };
+        PathBuf::from(text)
+    }
+
+    /// The names in `folder`, sorted; none when it is not there.
+    fn names_in(folder: &Path) -> Vec<std::ffi::OsString> {
+        let mut names: Vec<_> = std::fs::read_dir(folder)
+            .map(|entries| entries.flatten().map(|entry| entry.file_name()).collect())
+            .unwrap_or_default();
+        names.sort();
+        names
     }
 
     /// **An agent's own CDP client starts a download in a browser context of its
@@ -6652,72 +6772,154 @@ mod webview2_runtime_probe {
                 let socket =
                     crate::LoopbackSocket::connect(worker, port_file.port, &port_file.browser_path)
                         .expect("the agent's connection");
-                let ask = |id: u64, text: String| -> crate::JsonValue {
-                    socket.send(&text).expect("the agent's command was sent");
-                    loop {
-                        let message = socket
-                            .receive()
-                            .expect("the browser's answer")
-                            .expect("the browser kept the connection");
-                        let value = crate::JsonValue::parse(&message).expect("JSON");
-                        if value.field("id").and_then(crate::JsonValue::as_u64) == Some(id) {
-                            assert!(value.field("error").is_none(), "refused: {message}");
-                            return value.field("result").cloned().expect("a result");
-                        }
-                    }
-                };
-                let context = ask(
-                    1,
-                    r#"{"id":1,"method":"Target.createBrowserContext","params":{}}"#.to_owned(),
-                );
-                let context = context
-                    .field("browserContextId")
-                    .and_then(crate::JsonValue::as_str)
-                    .expect("the agent's context")
-                    .to_owned();
-                let target = ask(
-                    2,
-                    format!(
-                        r#"{{"id":2,"method":"Target.createTarget","params":{{"url":"about:blank","browserContextId":{}}}}}"#,
-                        crate::JsonValue::String(context)
-                    ),
-                );
-                let target = target
-                    .field("targetId")
-                    .and_then(crate::JsonValue::as_str)
-                    .expect("the agent's page")
-                    .to_owned();
-                let attached = ask(
-                    3,
-                    format!(
-                        r#"{{"id":3,"method":"Target.attachToTarget","params":{{"targetId":{},"flatten":true}}}}"#,
-                        crate::JsonValue::String(target)
-                    ),
-                );
-                let session = attached
-                    .field("sessionId")
-                    .and_then(crate::JsonValue::as_str)
-                    .expect("the agent's session on its page")
-                    .to_owned();
-                let click = format!(
-                    "var a=document.createElement('a');a.href={};\
-                     a.download='folio-blank-probe.txt';document.body.appendChild(a);a.click();",
-                    crate::JsonValue::String(href)
-                );
-                ask(
-                    4,
-                    format!(
-                        r#"{{"id":4,"sessionId":{},"method":"Runtime.evaluate","params":{{"expression":{},"userGesture":true}}}}"#,
-                        crate::JsonValue::String(session),
-                        crate::JsonValue::String(click)
-                    ),
-                );
+                start_an_agents_download(&socket, &href, false);
                 socket
             },
         )
         .expect("a worker")
         .join()
         .expect("the worker did not panic")
+    }
+
+    /// **What an agent's own client heard of its download** (0.5.0 ticket 20).
+    enum AgentHeard {
+        /// `Browser.downloadProgress` said it completed, with the file it named.
+        Completed(PathBuf),
+        /// It was cancelled, or the connection ended before it completed.
+        Ended(String),
+    }
+
+    /// **[`an_agents_download`], watched by the agent itself** (0.5.0 ticket 20): its
+    /// own context's download behaviour set to the browser's default with events —
+    /// so the download goes where the browser would put it anyway, and the agent
+    /// hears where — and its connection read on the worker until the download
+    /// completes or the connection ends, then `wake`. No clock: the browser's own
+    /// event, or its end, ends the read.
+    fn an_agents_watched_download(
+        port_file: crate::PortFile,
+        href: String,
+        wake: Box<dyn Fn() + Send + Sync>,
+    ) -> (
+        std::thread::JoinHandle<()>,
+        std::sync::Arc<std::sync::Mutex<Option<AgentHeard>>>,
+    ) {
+        let heard = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let told = std::sync::Arc::clone(&heard);
+        let worker = crate::spawn_at_priority(
+            "blank-probe-agent-watch",
+            crate::ThreadPriority::BelowNormal,
+            move |worker| {
+                let socket =
+                    crate::LoopbackSocket::connect(worker, port_file.port, &port_file.browser_path)
+                        .expect("the agent's connection");
+                start_an_agents_download(&socket, &href, true);
+                let outcome = loop {
+                    let message = match socket.receive() {
+                        Ok(Some(message)) => message,
+                        Ok(None) => break AgentHeard::Ended("the connection closed".to_owned()),
+                        Err(why) => break AgentHeard::Ended(why),
+                    };
+                    let value = crate::JsonValue::parse(&message).expect("JSON");
+                    if value.field("method").and_then(crate::JsonValue::as_str)
+                        != Some("Browser.downloadProgress")
+                    {
+                        continue;
+                    }
+                    let params = value.field("params").expect("its parameters");
+                    match params.field("state").and_then(crate::JsonValue::as_str) {
+                        Some("completed") => {
+                            break AgentHeard::Completed(PathBuf::from(
+                                params
+                                    .field("filePath")
+                                    .and_then(crate::JsonValue::as_str)
+                                    .expect("a completed download names its file"),
+                            ));
+                        }
+                        Some("canceled") => break AgentHeard::Ended("canceled".to_owned()),
+                        _ => {}
+                    }
+                };
+                *told.lock().expect("the agent's outcome") = Some(outcome);
+                wake();
+            },
+        )
+        .expect("a worker");
+        (worker, heard)
+    }
+
+    /// **The agent's commands, in order**: its context, its page there, its session
+    /// on the page, then — when `watch` — its context's download behaviour (the
+    /// browser's default, with events), and the click. Each answered before the next.
+    fn start_an_agents_download(socket: &crate::LoopbackSocket, href: &str, watch: bool) {
+        let ask = |id: u64, text: String| -> crate::JsonValue {
+            socket.send(&text).expect("the agent's command was sent");
+            loop {
+                let message = socket
+                    .receive()
+                    .expect("the browser's answer")
+                    .expect("the browser kept the connection");
+                let value = crate::JsonValue::parse(&message).expect("JSON");
+                if value.field("id").and_then(crate::JsonValue::as_u64) == Some(id) {
+                    assert!(value.field("error").is_none(), "refused: {message}");
+                    return value.field("result").cloned().expect("a result");
+                }
+            }
+        };
+        let context = ask(
+            1,
+            r#"{"id":1,"method":"Target.createBrowserContext","params":{}}"#.to_owned(),
+        );
+        let context = context
+            .field("browserContextId")
+            .and_then(crate::JsonValue::as_str)
+            .expect("the agent's context")
+            .to_owned();
+        let target = ask(
+            2,
+            format!(
+                r#"{{"id":2,"method":"Target.createTarget","params":{{"url":"about:blank","browserContextId":{}}}}}"#,
+                crate::JsonValue::String(context.clone())
+            ),
+        );
+        let target = target
+            .field("targetId")
+            .and_then(crate::JsonValue::as_str)
+            .expect("the agent's page")
+            .to_owned();
+        let attached = ask(
+            3,
+            format!(
+                r#"{{"id":3,"method":"Target.attachToTarget","params":{{"targetId":{},"flatten":true}}}}"#,
+                crate::JsonValue::String(target)
+            ),
+        );
+        let session = attached
+            .field("sessionId")
+            .and_then(crate::JsonValue::as_str)
+            .expect("the agent's session on its page")
+            .to_owned();
+        if watch {
+            ask(
+                5,
+                format!(
+                    r#"{{"id":5,"method":"Browser.setDownloadBehavior","params":{{"behavior":"default","browserContextId":{},"eventsEnabled":true}}}}"#,
+                    crate::JsonValue::String(context)
+                ),
+            );
+        }
+        let click = format!(
+            "var a=document.createElement('a');a.href={};\
+             a.download='folio-blank-probe.txt';document.body.appendChild(a);a.click();",
+            crate::JsonValue::String(href.to_owned())
+        );
+        ask(
+            4,
+            format!(
+                r#"{{"id":4,"sessionId":{},"method":"Runtime.evaluate","params":{{"expression":{},"userGesture":true}}}}"#,
+                crate::JsonValue::String(session),
+                crate::JsonValue::String(click)
+            ),
+        );
     }
 
     /// One case of the Blank probe: its line's name, and the case, on the Blank root.

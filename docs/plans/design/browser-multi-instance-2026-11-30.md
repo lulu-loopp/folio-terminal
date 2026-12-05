@@ -627,6 +627,20 @@ web environments; 20, the agent's Blank endpoint; 25, Folio's browser tools.
   sentence says this (the coordinator's ruling of 2026-12-05): "Downloads in
   this pane are cancelled; a file that lands first is deleted." A landed file
   is not a reason to close the pane while Folio deletes it.
+- **Where a download no cancel reached lands: inside the Blank's own folder**
+  (the coordinator's ruling of 2026-12-05, ticket 20). The same guest run
+  found ticket 6's case 9, Folio's own connection lost, leaving a 1.2 MB file
+  in the account's Downloads folder on every run: with the connection gone,
+  nothing cancels a download in a browser context the agent made, and the
+  browser's default folder was the account's. In its first controller's
+  completion, before the keeper identifies the browser (so before any
+  endpoint can be told), an agent's Blank now sets its profile's
+  `DefaultDownloadFolderPath` to `<the Blank's folder>\Downloads`
+  (`blank_downloads_folder`); an endpoint claim is published only once that
+  held (`EndpointNow::downloads_inside`). Such a download then lands there and
+  goes with the folder; the account's Downloads folder is never written. Rule
+  A's cancel stays the first line; a CDP client's own download path still
+  wins over the profile's (S-8), and then the client's own folder applies.
 - **If Folio's connection is lost** while the browser runs, the rule no longer
   holds, so the pane is closed as above (the whole browser ended) and the
   agent is told why. This is the note's choice, for ticket 6's review.

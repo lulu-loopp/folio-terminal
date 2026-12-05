@@ -144,6 +144,7 @@ fn now() -> EndpointNow {
         }),
         controller_live: true,
         closing: false,
+        downloads_inside: true,
     }
 }
 
@@ -177,6 +178,11 @@ fn an_endpoint_is_told_only_while_its_claim_is_current() {
         },
         EndpointNow {
             closing: true,
+            ..now()
+        },
+        // Ticket 20: the browser's downloads not yet kept inside its own folder.
+        EndpointNow {
+            downloads_inside: false,
             ..now()
         },
     ];
