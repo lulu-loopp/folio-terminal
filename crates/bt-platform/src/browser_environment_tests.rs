@@ -817,6 +817,54 @@ fn a_retired_watch_stays_until_its_browsers_exit() {
     assert!(watches.take_all().is_empty());
 }
 
+/// Ticket 6b — **the panes on an environment are listeners of its watch**: they
+/// join the watch of the lifetime they are on (never a later one's), leave it
+/// without taking the watch off, a retiring watch keeps telling the panes still on
+/// its environment, and a watch taken off takes its listeners with it.
+///
+/// Run on macOS too: `cargo test -p bt-platform browser_environment::tests::the_panes_on_an_environment_listen_to_its_watch`.
+#[test]
+fn the_panes_on_an_environment_listen_to_its_watch() {
+    let mut watches = ExitWatches::<&'static str, &'static str>::new();
+    let profile = BrowserProfile::Named("n".into());
+    let first = watches.mint();
+    watches.adopt(first, &profile, 1, 7, "first");
+    assert_eq!(watches.add_pane_listener(&profile, 1, 7, "a"), Some(first));
+    assert_eq!(watches.add_pane_listener(&profile, 1, 7, "b"), Some(first));
+    assert_eq!(
+        watches.add_pane_listener(&profile, 1, 8, "c"),
+        None,
+        "no watch is held on lifetime 8"
+    );
+    assert_eq!(
+        watches.add_pane_listener(&BrowserProfile::Own, 1, 7, "c"),
+        None,
+        "nor on another profile's environment"
+    );
+
+    watches.drop_pane_listener(first, |listener| *listener == "a");
+    assert_eq!(watches.pane_listeners(first), vec!["b"], "a left; b stays");
+
+    let second = watches.mint();
+    watches.adopt(second, &profile, 1, 8, "second");
+    assert_eq!(watches.add_pane_listener(&profile, 1, 8, "c"), Some(second));
+    assert_eq!(
+        watches.pane_listeners(first),
+        vec!["b"],
+        "the retiring watch still tells the pane on its environment"
+    );
+    assert_eq!(watches.pane_listeners(second), vec!["c"]);
+
+    let (_, _, _, done) = watches.heard(first).expect("the retiring watch");
+    assert_eq!(done, Some("first"), "its exit heard, it is taken off");
+    assert!(
+        watches.pane_listeners(first).is_empty(),
+        "and its listeners with it"
+    );
+    assert_eq!(watches.take_entry(&profile, 1), vec!["second"]);
+    assert!(watches.pane_listeners(second).is_empty());
+}
+
 // ── Overrides from outside Folio ────────────────────────────────────────────
 
 #[test]
