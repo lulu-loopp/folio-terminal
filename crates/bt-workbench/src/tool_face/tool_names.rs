@@ -183,7 +183,8 @@ impl ToolNamespace {
             .map(|(_, route)| route)
     }
 
-    /// The exported names, in the list's order.
+    /// **Every routed name**, in the list's order — Folio's verbs, the ones `tools/list` leaves out
+    /// included, then the hosted tools.
     pub fn names(&self) -> impl Iterator<Item = &str> {
         self.routes.iter().map(|(name, _)| name.as_str())
     }

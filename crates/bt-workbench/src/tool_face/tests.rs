@@ -162,6 +162,21 @@ struct FakeHost {
     grants: Vec<FakeGrant>,
     dispatched: Vec<(OperationId, HostedCall)>,
     cancelled: Vec<OperationId>,
+    /// Every `browser_open` asked of the host, with the opener it was handed.
+    opened: Vec<(OperationId, BrowserOpener)>,
+    /// What the host refuses the next `browser_open` with, if anything.
+    refuse_open: Option<BrowserRefused>,
+    /// The opens withdrawn before they were answered.
+    withdrawn_opens: Vec<OperationId>,
+    /// The browser panes the host holds: each with its opener, profile and endpoint.
+    browsers: Vec<(
+        BrowserPaneId,
+        Option<BrowserOpener>,
+        BrowserProfileKind,
+        Option<String>,
+    )>,
+    /// The panes closed.
+    closed: Vec<BrowserPaneId>,
 }
 
 impl FakeHost {
@@ -259,6 +274,55 @@ impl ToolHost for FakeHost {
 
     fn cancel_hosted(&mut self, operation: OperationId) {
         self.cancelled.push(operation);
+    }
+
+    fn open_browser(
+        &mut self,
+        caller: &ToolCaller,
+        operation: OperationId,
+    ) -> Result<(), BrowserRefused> {
+        if let Some(refused) = self.refuse_open.take() {
+            return Err(refused);
+        }
+        self.opened.push((operation, caller.opener()));
+        Ok(())
+    }
+
+    fn withdraw_browser_open(&mut self, operation: OperationId) {
+        self.withdrawn_opens.push(operation);
+    }
+
+    fn browser_panes(&self, caller: &ToolCaller) -> Option<Vec<BrowserPaneFacts>> {
+        self.caller_tab(caller.session)?;
+        Some(
+            self.browsers
+                .iter()
+                .map(|(pane, opener, profile, endpoint)| BrowserPaneFacts {
+                    pane: *pane,
+                    profile: *profile,
+                    endpoint: endpoint
+                        .clone()
+                        .filter(|_| *opener == Some(caller.opener())),
+                })
+                .collect(),
+        )
+    }
+
+    fn close_browser(
+        &mut self,
+        caller: &ToolCaller,
+        pane: BrowserPaneId,
+    ) -> Result<(), CallRefusal> {
+        let (_, opener, _, _) = self
+            .browsers
+            .iter()
+            .find(|(held, ..)| *held == pane)
+            .ok_or(CallRefusal::NoSuchPane)?;
+        if *opener != Some(caller.opener()) {
+            return Err(CallRefusal::NotYours);
+        }
+        self.closed.push(pane);
+        Ok(())
     }
 }
 
@@ -1916,4 +1980,352 @@ fn a_hosted_dispatch_that_panics_settles_its_line_once_as_abandoned() {
     );
     assert!(scene.host.open_slots().is_empty());
     assert_eq!(scene.face.waiting_calls(), 0);
+}
+
+// ---------------------------------------------------------------------------
+// The browser verbs (B1b; 0.5.0 T-05-AGENT-BLANK-ENDPOINT)
+// ---------------------------------------------------------------------------
+
+fn browser_pane(n: u8) -> BrowserPaneId {
+    BrowserPaneId::parse(&format!("{:032x}", 0xb0_0000 + u128::from(n))).expect("an id")
+}
+
+/// The caller's opener as the face makes it: the child and the run the credential resolved to.
+fn opener_of(scene: &Scene) -> BrowserOpener {
+    BrowserOpener {
+        session: scene.pane.session,
+        incarnation: scene.pane.incarnation,
+        run: scene
+            .registry
+            .run(scene.pane.session, scene.pane.incarnation),
+    }
+}
+
+/// **The three browser verbs are callable by name and not listed** until the MCP half is ticket
+/// 25's (the coordinator's ruling of 2026-12-05).
+#[test]
+fn the_browser_verbs_are_routed_by_name_and_not_listed() {
+    for name in ["browser_open", "browser_list", "browser_close"] {
+        let verb = FolioVerb::named(name).expect("routed");
+        assert!(
+            !FolioVerb::LISTED.contains(&verb),
+            "{name} is not listed yet"
+        );
+    }
+    assert!(
+        ToolFace::listing()
+            .iter()
+            .all(|entry| !entry.name.starts_with("browser_")),
+        "tools/list gives no browser verb"
+    );
+}
+
+/// **The opener is the credential's caller** (Codex's first question on ticket 20): the host is
+/// handed the child and the run the credential resolved to, and a call that names an opener of
+/// its own is refused as arguments the verb does not take — nothing an agent sends can choose it.
+#[test]
+fn the_opener_is_the_credentials_caller() {
+    let mut scene = scene();
+    let operation = waiting_on(scene.call("browser_open", &no_arguments()));
+    assert_eq!(scene.host.opened, [(operation, opener_of(&scene))]);
+    assert!(scene.host.opened[0].1.run.is_some(), "an agent's run");
+    let forged = WireValue::Object(vec![(
+        "opener".to_owned(),
+        WireValue::Text(scene.neighbour.session.to_string()),
+    )]);
+    let reply = reply_of(scene.call("browser_open", &forged));
+    assert_eq!(
+        reply,
+        ToolReply::Error(RpcError {
+            code: INVALID_PARAMS,
+            message: "Invalid arguments",
+        })
+    );
+    assert_eq!(
+        scene.host.opened.len(),
+        1,
+        "nothing opened for the forged call"
+    );
+}
+
+/// **The open answers once, with the pane, its endpoint and the sentence** — exactly BMI §3's as
+/// ruled — in Folio's own statement; a second answer for the same operation finds nothing
+/// waiting.
+#[test]
+fn an_open_answers_its_pane_endpoint_and_note_once() {
+    let mut scene = scene();
+    let operation = waiting_on(scene.call("browser_open", &no_arguments()));
+    let reply = scene
+        .face
+        .browser_opened(
+            operation,
+            BrowserOpened::Ready {
+                pane: browser_pane(1),
+                endpoint: Some("http://127.0.0.1:50123".to_owned()),
+            },
+        )
+        .expect("waiting");
+    let line = reply.first_line().expect("a line").to_owned();
+    assert_eq!(
+        line,
+        format!(
+            "{{\"folio_browser\":1,\"pane\":\"{}\",\"endpoint\":\"http://127.0.0.1:50123\",\"note\":\"{}\"}}",
+            browser_pane(1),
+            BROWSER_ENDPOINT_NOTE
+        )
+    );
+    assert_eq!(
+        BROWSER_ENDPOINT_NOTE,
+        "Folio checks this pane's own navigations. Windows you open yourself through this \
+         endpoint are your own browser: Folio does not check them, and they close with this \
+         pane. Downloads in this pane are cancelled."
+    );
+    assert_eq!(
+        scene.face.browser_opened(operation, BrowserOpened::Closed),
+        None,
+        "answered once"
+    );
+    assert!(
+        scene
+            .host
+            .lines()
+            .last()
+            .expect("a line")
+            .ends_with("tool=browser_open class=operate outcome=ok")
+    );
+    assert!(
+        scene
+            .host
+            .lines()
+            .iter()
+            .all(|line| !line.contains("50123")),
+        "no log line holds the port"
+    );
+}
+
+/// **A pane with no endpoint** (macOS after ticket 14, or none asked): the pane and nothing about
+/// an endpoint — no note either.
+#[test]
+fn an_open_without_an_endpoint_answers_the_pane_alone() {
+    let mut scene = scene();
+    let operation = waiting_on(scene.call("browser_open", &no_arguments()));
+    let reply = scene
+        .face
+        .browser_opened(
+            operation,
+            BrowserOpened::Ready {
+                pane: browser_pane(2),
+                endpoint: None,
+            },
+        )
+        .expect("waiting");
+    assert_eq!(
+        reply.first_line(),
+        Some(format!("{{\"folio_browser\":1,\"pane\":\"{}\"}}", browser_pane(2)).as_str())
+    );
+}
+
+/// **Refused before any pane exists**: `not_executed`, the word and its sentence (the cap's
+/// count, its limit and the remedy), and a line `refused:blank_cap`.
+#[test]
+fn an_open_refused_at_the_cap_says_its_count_and_opens_nothing() {
+    let mut scene = scene();
+    scene.host.refuse_open = Some(BrowserRefused {
+        refusal: CallRefusal::BlankCap,
+        detail: "4 of 4 Blank browsers are open; close one of your browser panes.".to_owned(),
+    });
+    let line = line_of(scene.call("browser_open", &no_arguments()));
+    assert!(
+        line.starts_with(
+            "{\"folio_status\":1,\"outcome\":\"not_executed\",\"reason\":\"blank_cap\",\"detail\":\"4 of 4"
+        ),
+        "{line}"
+    );
+    assert!(scene.host.opened.is_empty());
+    assert_eq!(scene.face.waiting_calls(), 0);
+    assert!(
+        scene
+            .host
+            .lines()
+            .last()
+            .expect("a line")
+            .contains("refused:blank_cap")
+    );
+}
+
+/// **A browser that never came up, or a pane closed first**: a tool error with its word, never a
+/// pane id.
+#[test]
+fn a_failed_or_closed_open_is_a_tool_error() {
+    let mut scene = scene();
+    let failed = waiting_on(scene.call("browser_open", &no_arguments()));
+    let closed = waiting_on(scene.call("browser_open", &no_arguments()));
+    let failed = scene
+        .face
+        .browser_opened(
+            failed,
+            BrowserOpened::Failed {
+                detail: "no debugging endpoint".to_owned(),
+            },
+        )
+        .expect("waiting");
+    let closed = scene
+        .face
+        .browser_opened(closed, BrowserOpened::Closed)
+        .expect("waiting");
+    for (reply, word) in [(failed, "browser_failed"), (closed, "browser_closed")] {
+        let line = reply.first_line().expect("a line");
+        assert!(
+            line.starts_with(&format!(
+                "{{\"folio_status\":1,\"outcome\":\"tool_error\",\"reason\":\"{word}\""
+            )),
+            "{line}"
+        );
+    }
+}
+
+/// **An open withdrawn or whose connection went** has its pane closed by the host: nobody will be
+/// told that endpoint.
+#[test]
+fn an_open_withdrawn_or_disconnected_closes_its_pane() {
+    let mut scene = scene();
+    let withdrawn = waiting_on(scene.call("browser_open", &no_arguments()));
+    let gone = waiting_on(scene.call("browser_open", &no_arguments()));
+    let _ = scene
+        .face
+        .cancel(&mut scene.host, withdrawn, CancelCause::Withdrawn)
+        .expect("waiting");
+    let replies = scene
+        .face
+        .connection_closed(&mut scene.host, scene.connection);
+    assert_eq!(replies.len(), 1);
+    assert_eq!(scene.host.withdrawn_opens, [withdrawn, gone]);
+    assert_eq!(
+        scene.face.browser_opened(
+            gone,
+            BrowserOpened::Ready {
+                pane: browser_pane(3),
+                endpoint: Some("http://127.0.0.1:1".to_owned()),
+            }
+        ),
+        None,
+        "a late answer is told to nobody"
+    );
+}
+
+/// **`browser_list`**: every pane's id and profile kind, and an endpoint only on the caller's own
+/// — another agent's pane is listed without one.
+#[test]
+fn list_shows_another_agents_pane_without_its_endpoint() {
+    let mut scene = scene();
+    let other = BrowserOpener {
+        session: scene.neighbour.session,
+        incarnation: scene.neighbour.incarnation,
+        run: None,
+    };
+    scene.host.browsers = vec![
+        (
+            browser_pane(1),
+            Some(opener_of(&scene)),
+            BrowserProfileKind::Blank,
+            Some("http://127.0.0.1:50001".to_owned()),
+        ),
+        (
+            browser_pane(2),
+            Some(other),
+            BrowserProfileKind::Blank,
+            Some("http://127.0.0.1:50002".to_owned()),
+        ),
+        (browser_pane(3), None, BrowserProfileKind::Named, None),
+    ];
+    let line = line_of(scene.call("browser_list", &no_arguments()));
+    assert_eq!(
+        line,
+        format!(
+            "{{\"folio_browser\":1,\"panes\":[{{\"pane\":\"{}\",\"profile\":\"blank\",\"endpoint\":\"http://127.0.0.1:50001\"}},{{\"pane\":\"{}\",\"profile\":\"blank\"}},{{\"pane\":\"{}\",\"profile\":\"named\"}}]}}",
+            browser_pane(1),
+            browser_pane(2),
+            browser_pane(3)
+        )
+    );
+    assert!(
+        !line.contains("50002"),
+        "another agent's port is told to nobody else"
+    );
+}
+
+/// **`browser_close`** closes the caller's own pane and refuses another's or an unknown one,
+/// closing nothing.
+#[test]
+fn close_refuses_a_pane_that_is_not_the_callers() {
+    let mut scene = scene();
+    let other = BrowserOpener {
+        session: scene.neighbour.session,
+        incarnation: scene.neighbour.incarnation,
+        run: None,
+    };
+    scene.host.browsers = vec![
+        (
+            browser_pane(1),
+            Some(opener_of(&scene)),
+            BrowserProfileKind::Blank,
+            None,
+        ),
+        (
+            browser_pane(2),
+            Some(other),
+            BrowserProfileKind::Blank,
+            None,
+        ),
+    ];
+    let close = |pane: BrowserPaneId| {
+        WireValue::Object(vec![("pane".to_owned(), WireValue::Text(pane.to_string()))])
+    };
+    let refused = refused_with(scene.call("browser_close", &close(browser_pane(2))));
+    assert!(refused.contains("\"reason\":\"not_yours\""), "{refused}");
+    let refused = refused_with(scene.call("browser_close", &close(browser_pane(9))));
+    assert!(refused.contains("\"reason\":\"no_such_pane\""), "{refused}");
+    let line = line_of(scene.call("browser_close", &close(browser_pane(1))));
+    assert_eq!(
+        line,
+        format!("{{\"folio_browser\":1,\"closed\":\"{}\"}}", browser_pane(1))
+    );
+    assert_eq!(scene.host.closed, [browser_pane(1)]);
+}
+
+/// **An opener stands while its run does** (the session note §3.5): its run ended, a later run
+/// of the same child is another opener; a program in the pane's opener stands while its child
+/// runs. A browser pane id is never issued twice in a boot.
+#[test]
+fn an_opener_stands_only_while_its_run_does() {
+    let mut registry = registry();
+    let pane = agent_pane(&mut registry, 1);
+    let program = BrowserOpener {
+        session: pane.session,
+        incarnation: pane.incarnation,
+        run: None,
+    };
+    assert!(registry.opener_stands(&program));
+    open_run(&mut registry, pane, "conversation-1", 10);
+    let first = BrowserOpener {
+        run: registry.run(pane.session, pane.incarnation),
+        ..program
+    };
+    assert!(registry.opener_stands(&first));
+    end_run(&mut registry, pane, "conversation-1", 20);
+    assert!(!registry.opener_stands(&first), "its run ended");
+    open_run(&mut registry, pane, "conversation-2", 30);
+    assert!(
+        !registry.opener_stands(&first),
+        "a later run is not the opener"
+    );
+    let replaced = child_of(&mut registry, pane.session, 3);
+    assert_ne!(replaced.incarnation, pane.incarnation);
+    assert!(!registry.opener_stands(&program), "the child was replaced");
+    let minted = registry.mint_browser_pane(0xbeef).expect("fresh");
+    assert_eq!(
+        registry.mint_browser_pane(0xbeef),
+        Err(crate::session::IdIssued)
+    );
+    assert_eq!(BrowserPaneId::parse(&minted.to_string()), Some(minted));
 }
