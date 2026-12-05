@@ -1539,6 +1539,10 @@ fn blank_reported(profile: &BrowserProfile, entry: u64, report: crate::KeeperRep
             let not_cancelled = matches!(outcome, crate::BlankDownload::NotCancelled { .. });
             match &outcome {
                 crate::BlankDownload::Cancelled { .. } => {}
+                crate::BlankDownload::ClientsOwn { guid } => say(format!(
+                    "a download ({guid}) had no outcome before Folio's own connection went; \
+                     it is the client's"
+                )),
                 crate::BlankDownload::NotCancelled { guid, why } => say(format!(
                     "a download ({guid}) no browser context would cancel ({why}); the browser \
                      is closed"

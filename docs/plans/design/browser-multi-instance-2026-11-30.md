@@ -52,8 +52,10 @@ coordinator's records) and answered no: the profile's download folder does not
 hold against a client's `Browser.setDownloadBehavior`, and nothing on the host
 side does. What does hold is Folio's own CDP connection, which is told of every
 download and can cancel it. On those facts the coordinator ruled on 2026-12-03
-(rule A): **an agent's Blank pane allows no downloads at all in 0.5.0**; every
-other pane keeps today's handler; the per-pane download folder becomes a later
+(rule A): **an agent's Blank pane keeps no download in 0.5.0**: every download
+Folio is told of is cancelled, a file that lands first is deleted, and one a
+client redirects itself is the client's (the contract as revised on 2026-12-05,
+§3's *One contract*); every other pane keeps today's handler; the per-pane download folder becomes a later
 rule B, open. What changes: the downloads under a CDP client and the rule (§3),
 the focus (§3), whether a page can read `/json/list` (§7, answered), the
 held CDP session (§8, §9), the spike and the tests (§10), the questions (§11).
@@ -526,11 +528,13 @@ its guarantees for what it hosts, and names the rest as the agent's:
   claim it can never hold a credential.
 - **Folio ends them all with the browser** when the pane closes, or at the
   next start after a Folio crash (the lifetime above).
-- **No downloads in an agent's Blank pane** (rule A, the coordinator's ruling
-  of 2026-12-03, on spike S-8; revision (m)). Whatever the agent's client sets,
-  no download in that browser completes: no file is written anywhere, no
-  downloads bubble opens, and the client sees each download cancelled. How,
-  and why no weaker rule holds, is *Downloads under a CDP client* below. The
+- **No download kept in an agent's Blank pane** (rule A, the coordinator's
+  ruling of 2026-12-03, on spike S-8; revision (m); revised 2026-12-05 on
+  ticket 20's guest run and Codex's review). Every download Folio is told of
+  is cancelled and no downloads bubble opens; a file a client's own download
+  behaviour lets land first is deleted when Folio is told of it; a download
+  whose outcome Folio's lost connection took is the client's. How, and the
+  one contract this comes to, is *Downloads under a CDP client* below. The
   per-pane download folder is not offered in 0.5.0 (rule B, open).
 - **The wording.** Settings ▸ Agents (V9b) and the `browser_open` reply say
   what the gate covers: the pane's own navigations are checked by Folio;
@@ -601,18 +605,19 @@ tickets named are the 0.5.0 ticket plan's
 (`trace/tickets-05/00-PLAN-05-TICKETS.md`, the coordinator's records): 6, the
 web environments; 20, the agent's Blank endpoint; 25, Folio's browser tools.
 
-- **An agent's Blank pane allows no downloads at all.** Its handler cancels,
+- **An agent's Blank pane cancels every download Folio is told of.** Its handler cancels,
   as today. Folio also holds its own CDP connection to that browser, opened
   with `{ behavior: "default", eventsEnabled: true }` once the endpoint
   answers and **before the endpoint is told to anyone**, kept until
   `BrowserProcessExited`, and it sends `Browser.cancelDownload` for every
   `downloadWillBegin` it is told of. So a client that sets `allow` or
-  `allowAndName` still gets nothing: no file, no bubble, the download
-  cancelled. Folio never sets `allow` or `allowAndName` itself (that switches
+  `allowAndName` has each download cancelled, and one its own behaviour lets
+  complete first is deleted (below). Folio never sets `allow` or `allowAndName` itself (that switches
   the handler off and brings the bubble back). It is the same connection that
   sends `Browser.close` at the pane's close (§8).
-- **If a download completes anyway** — the cancel racing a tiny file over a
-  slow round trip, which the spike could not provoke on loopback — Folio sees
+- **If a download completes anyway** — the cancel racing the file, which the
+  spike could not provoke on loopback and ticket 20's guest run measured as
+  common under Playwright (below) — Folio sees
   `downloadProgress` `completed` with its `filePath`, deletes that file and
   reports it in the action log.
 - **Measured on a clean guest, 2026-12-05 (ticket 20's evidence run; runtime
@@ -654,6 +659,20 @@ web environments; 20, the agent's Blank endpoint; 25, Folio's browser tools.
   data folder, deleted with it. It waits until a filtering proxy in front of
   the endpoint or an engine change lets Folio keep that folder authoritative;
   on S-8's facts a client's own setting always wins over it.
+- **One contract** (the coordinator's ruling of 2026-12-05 on Codex's review of
+  ticket 20, P1; it supersedes every absolute wording above and below). Rule A
+  cancels every download Folio's own connection is told of. A file that lands
+  first is deleted, and reported, when Folio is told where it landed. With the
+  browser's default behaviour that place is inside the Blank's own folder,
+  which goes with the folder whatever Folio heard. A download whose outcome
+  Folio's lost connection took is reported as the client's
+  (`BlankDownload::ClientsOwn`): a file the client redirected with `allow` or
+  `allowAndName` stays where the client put it, because Folio never learns of
+  it, and Folio deletes nothing outside the Blank's folder for it; the browser
+  is closed and the Blank's folder removed as for any loss. The reply says
+  exactly this: "Downloads in this pane are cancelled; a file that lands
+  first is deleted. A download you redirect yourself through this endpoint is
+  yours."
 
 **Focus.** The pane does not take the keyboard focus from the person, whatever
 the page or the protocol asks. A focus change inside the page stays inside the
@@ -828,7 +847,9 @@ The door is C5's (the MCP note, §5). For the browser:
   `Access-Control-Allow-Origin` (spike S-8, 2026-12-03).
 - **Downloads in an agent's Blank pane are refused** (rule A, §3): the
   handler cancels and Folio's own CDP connection cancels every download it is
-  told of, so a client's `Browser.setDownloadBehavior` writes nothing.
+  told of; a file a client's `Browser.setDownloadBehavior` lets land first is
+  deleted, and a download whose outcome a lost connection took is the client's
+  (§3, *One contract*).
   Whether a client can stop Folio's connection from receiving events was not
   tested; CDP gives one session no command over another's attachment (read,
   not measured). A lost connection closes the pane (§3).
@@ -900,8 +921,8 @@ browser Playwright launches are the agent's, never Folio's.
   time, the state (*creating*, *live*, *closing*, *exited*, *cleaned*), the
   endpoint's port and browser path if any (from the file, checked live, and
   withdrawn from replies when closing starts, §3), Folio's own CDP connection
-  to an agent's Blank browser with its download rule (§3, rule A; no download
-  folder in 0.5.0), and the cleanup it owes; the overrides' entry-time
+  to an agent's Blank browser with its download rule (§3, rule A; its download
+  folder inside the Blank's own folder, ticket 20), and the cleanup it owes; the overrides' entry-time
   removal and the policy read (§3); the loopback HTTP and WebSocket path (§8);
   the macOS data store per profile, by its UUID; the page tools' platform
   calls. `ControllerSlots` stays per host.
@@ -1002,11 +1023,12 @@ numbers are used everywhere now, and the old ones are given in brackets.
   `Browser.setDownloadBehavior` with `allow` (and again with Playwright's
   default connection, which sends `allowAndName`), and that triggers in the
   pane a navigation to an attachment, an `<a download>`, and a `fetch` turned
-  into a blob and saved through `<a download>`: **no file anywhere** — not in
-  the client's `downloadPath` or artifacts folder, not in the account's
-  Downloads folder, not in the pane's user data folder; **no downloads
-  bubble** and no change of foreground; **the client sees each download
-  cancelled** (Playwright's `download` event with `failure` `canceled`).
+  into a blob and saved through `<a download>`: **no file kept** — each
+  download cancelled (Playwright's `download` event with `failure`
+  `canceled`), or, where the client's own behaviour lets it complete first,
+  its file deleted by Folio and reported (measured 2026-12-05: Playwright
+  then sees it completed); nothing in the account's Downloads folder; **no
+  downloads bubble** and no change of foreground (§3, *One contract*).
   Ticket 6: Folio's connection is open with `{ behavior: "default",
   eventsEnabled: true }` before the endpoint is told to anyone, and Folio
   never sends `allow` or `allowAndName`. Ticket 20: the same three triggers
@@ -1056,8 +1078,10 @@ tickets assume each recommended answer until he rules:
   navigations and mediates no other CDP action; windows the agent opens itself
   are its own, on a profile that starts with none of the person's sign-ins,
   and end with the browser at pane close (or at the next start after a Folio
-  crash); no download completes in an agent's Blank pane (rule A, ruled by
-  the coordinator on 2026-12-03 after S-8); the wording says what the gate
+  crash); every download Folio is told of in an agent's Blank pane is
+  cancelled, or deleted if it lands first, and one a client redirects itself
+  is the client's (rule A, ruled by the coordinator on 2026-12-03 after S-8,
+  revised 2026-12-05); the wording says what the gate
   covers. If refused: no endpoint until a separately designed, reviewed and
   evidenced enforcement exists (§3).
 - **Q4 — a policy from outside is not changed, but checked** (§3, spike S-1,

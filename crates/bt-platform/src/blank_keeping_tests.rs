@@ -728,6 +728,68 @@ fn a_lost_connection_is_reported_by_what_it_cost() {
     );
 }
 
+/// RED (0.5.0 ticket 20, the coordinator's ruling of 2026-12-05 on Codex's review, P1) —
+/// **a download the client redirected, then Folio's own connection lost before its outcome:
+/// the download is the client's**. Its cancel was sent and never answered, so Folio does not
+/// know where the client put the file: the keeper says the download is the client's before it
+/// says the loss, deletes nothing for it, and still deletes the Blank's own folder — and only
+/// that — once the browser has exited.
+///
+/// MUTATION: drop the unsettled downloads' report in `Keeper::lost` — no `ClientsOwn` is said.
+#[test]
+fn a_redirected_download_whose_outcome_the_lost_connection_took_is_the_clients() {
+    let world = world();
+    let (reports, log, _) = kept(
+        &world,
+        job(true),
+        effects(&world),
+        vec![
+            KeeperCommand::Identify { browser: who(5) },
+            KeeperCommand::Opened(Ok(9333)),
+            KeeperCommand::Message(OPEN_ANSWER.to_owned()),
+            // The client set `allowAndName` to a folder of its own; its download begins and
+            // Folio sends the cancels — and its connection is gone before any answer.
+            KeeperCommand::Message(
+                r#"{"method":"Browser.downloadWillBegin","params":{"guid":"g"}}"#.to_owned(),
+            ),
+            KeeperCommand::ConnectionLost("a message over the ceiling".to_owned()),
+            KeeperCommand::Exited,
+        ],
+    );
+    let clients = reports
+        .iter()
+        .position(|report| {
+            *report
+                == KeeperReport::Download(BlankDownload::ClientsOwn {
+                    guid: "g".to_owned(),
+                })
+        })
+        .expect("the download is said to be the client's");
+    let lost = reports
+        .iter()
+        .position(|report| matches!(report, KeeperReport::ConnectionLost(_)))
+        .expect("the loss is said");
+    assert!(
+        clients < lost,
+        "said before the loss, which closes the browser"
+    );
+    assert!(
+        !log.iter()
+            .any(|what| matches!(what, Did::RemovedDownload(_))),
+        "nothing is deleted for a download whose file Folio never learned of: {log:?}"
+    );
+    let deleted: Vec<&Did> = log
+        .iter()
+        .filter(|what| matches!(what, Did::Deleted(_)))
+        .collect();
+    assert_eq!(
+        deleted,
+        [&Did::Deleted(job(true).record.folder)],
+        "the Blank's own folder, and nothing else, is deleted"
+    );
+    assert_eq!(reports.last(), Some(&KeeperReport::Cleaned));
+}
+
 /// The keeper's own part of the close: **`Browser.close` handed to its writer**,
 /// and nothing ended by the keeper itself — the end is the ender's.
 #[test]

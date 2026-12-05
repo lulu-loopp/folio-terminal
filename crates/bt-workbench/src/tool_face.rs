@@ -808,10 +808,13 @@ pub enum BrowserOpened {
 /// of 2026-12-05 on ticket 20's §1, its exact words): what Folio's gate covers, what the agent's
 /// own windows are, and rule A — as the code keeps it: a download a CDP client of the agent's lets
 /// land before WebView2's cancel acts is deleted (the coordinator's ruling of 2026-12-05 on the
-/// guest run's finding). No safety claim.
+/// guest run's finding); one the client redirects itself is the client's, because a file Folio
+/// never learns of it cannot delete (the ruling of 2026-12-05 on Codex's review, P1). No safety
+/// claim.
 pub const BROWSER_ENDPOINT_NOTE: &str = "Folio checks this pane's own navigations. Windows you \
 open yourself through this endpoint are your own browser: Folio does not check them, and they \
-close with this pane. Downloads in this pane are cancelled; a file that lands first is deleted.";
+close with this pane. Downloads in this pane are cancelled; a file that lands first is deleted. A \
+download you redirect yourself through this endpoint is yours.";
 
 /// **A hosted call as its server is asked it**: the server, the tool by the name the server gave
 /// it, and the arguments as the caller sent them — handed to the server and to nothing else.

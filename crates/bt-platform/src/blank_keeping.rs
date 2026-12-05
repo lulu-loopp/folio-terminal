@@ -496,6 +496,11 @@ impl<E: KeeperEffects> Keeper<E> {
             Connection::Open if self.close_by.is_none() => {
                 self.connection = Connection::None;
                 self.effects.disconnect(worker);
+                // The downloads whose cancel was never answered are the client's now:
+                // said before the loss, which closes the browser.
+                for guid in self.session.unsettled_downloads() {
+                    self.report(KeeperReport::Download(BlankDownload::ClientsOwn { guid }));
+                }
                 self.report(KeeperReport::ConnectionLost(why));
             }
             Connection::Answering { .. } => self.endpoint_refused(worker, why),

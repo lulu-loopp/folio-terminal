@@ -171,11 +171,16 @@ impl<B: Backend> Runtime<'_, B> {
 
     /// **An engine that would not come up, for a pane whose open waits** (ticket 20): the seat
     /// wears its card, and the open is answered why and its pane closed, so no card is left in the
-    /// person's tab for a pane nobody will use.
+    /// person's tab for a pane nobody will use. Only while the pane is still its opener's: one the
+    /// person moved to another profile is the person's now, card and all, and its open is the
+    /// turn's settle's to answer (`FolioApp::settle_agent_browsers`; Codex's review P2).
     pub(crate) fn agent_browser_faulted(&mut self, leaf: LeafId, detail: String) -> Result<()> {
         let Some(web) = self.window.web.get(&leaf) else {
             return Ok(());
         };
+        if web.opener().is_none() {
+            return Ok(());
+        }
         let pane = web.browser_pane();
         let engine_down = matches!(
             web.fault(),

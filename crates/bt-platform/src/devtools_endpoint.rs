@@ -255,6 +255,17 @@ pub enum BlankDownload {
         /// Every refusal, in the order they came.
         why: String,
     },
+    /// **Folio's own connection went before this download's outcome** (0.5.0
+    /// ticket 20, the coordinator's ruling of 2026-12-05 on Codex's review, P1):
+    /// its cancel was sent and never answered, so Folio does not know where the
+    /// file goes. It is the client's — the reply's "A download you redirect yourself
+    /// through this endpoint is yours." — and Folio deletes nothing for it: what
+    /// lands in the Blank's own folder goes with the folder, what lands where the
+    /// client sent it stays there.
+    ClientsOwn {
+        /// The download's guid.
+        guid: String,
+    },
     /// It completed before its cancel: the file got through. Recovery, not a
     /// cancel — the file and the downloads bubble may already have been seen.
     Landed {
@@ -479,6 +490,14 @@ impl CdpSession {
                 actions
             }
         }
+    }
+
+    /// **The downloads begun and not yet settled, given up** — the connection is
+    /// gone, so no answer will come for them: each is the client's
+    /// ([`BlankDownload::ClientsOwn`]), in the order of their guids.
+    pub fn unsettled_downloads(&mut self) -> Vec<String> {
+        self.awaited.clear();
+        std::mem::take(&mut self.cancels).into_keys().collect()
     }
 
     /// **What one message the browser sent asks of the connection.**

@@ -2994,16 +2994,24 @@ impl WebSeat {
         if !self.environment.profile().is_blank() || self.environment.endpoint() {
             return;
         }
-        let fresh = self.environment.folder().parent().map(|root| {
-            bt_platform::EnvironmentRequest::blank(
-                root,
-                &crate::browser_profiles::mint_blank_id(),
-                false,
-            )
-        });
-        if let Some(Ok(request)) = fresh {
+        if let Ok(request) = self.the_persons_fresh_blank() {
             self.environment = request;
         }
+    }
+
+    /// **A fresh Blank of the person's beside this seat's**: a new id under the same Blank root,
+    /// with no endpoint.
+    fn the_persons_fresh_blank(&self) -> Result<bt_platform::EnvironmentRequest, String> {
+        let root = self
+            .environment
+            .folder()
+            .parent()
+            .ok_or_else(|| String::from("the Blank's folder has no root above it"))?;
+        bt_platform::EnvironmentRequest::blank(
+            root,
+            &crate::browser_profiles::mint_blank_id(),
+            false,
+        )
     }
 
     /// **Move this page to another browser profile** (0.5.0 T-05-BROWSER-PROFILES): the controller
@@ -4104,6 +4112,20 @@ impl WebSeat {
     /// [`Self::the_engine_did_not_start`] when it was refused where it stood.
     /// It reports nothing itself, so a refusal is never *only* a log line.
     fn start_environment(&mut self, outcomes: &mut Vec<WebOutcome>) {
+        // **An endpoint is asked for its opener alone** (ticket 20, Codex's review P2): a seat
+        // whose opener went while it could not move — its run ended while a runtime update's
+        // rebuild waited for the old browser, say — starts as a fresh Blank of the person's,
+        // whichever road starts it (that rebuild, a crash's, a Restart), and never again the
+        // endpoint-bearing request nobody may be told about.
+        if self.environment.endpoint() && self.opener.is_none() {
+            match self.the_persons_fresh_blank() {
+                Ok(fresh) => self.environment = fresh,
+                Err(error) => {
+                    self.the_engine_did_not_start(error, outcomes);
+                    return;
+                }
+            }
+        }
         let generation = self.machine.generation();
         let environment = self.environment.clone();
         // **Its own station** (ticket 43): the first page in the process
@@ -8825,12 +8847,78 @@ mod profile_move_tests {
                 .expect("an agent's Blank");
         let mut web = ready_seat();
         web.environment = agents.clone();
+        web.opener = Some(an_opener());
         through_a_runtime_update(&mut web);
         assert_eq!(
             web.environment, agents,
             "an agent's Blank is the agent's to ask for"
         );
 
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// An opener, as the tool face makes one from a credential's caller.
+    fn an_opener() -> BrowserOpener {
+        let mut registry = crate::test_support::fixture_registry();
+        let agent = crate::grant_card::grant_card_tests::running_agent(&mut registry);
+        BrowserOpener {
+            session: agent.session(),
+            incarnation: agent.incarnation(),
+            run: Some(agent.run()),
+        }
+    }
+
+    /// RED (ticket 20, Codex's review P2) — **its opener's run ended while a runtime update's
+    /// rebuild waited: no endpoint is asked for again without an opener**, by the rebuild or by a
+    /// Restart after it. The release could not move the seat then (it waits for the old browser),
+    /// so the seat still holds the agent's request when the rebuild comes; the rebuild, and a
+    /// Restart after a failure, start a fresh Blank of the person's instead.
+    ///
+    /// MUTATION: drop the opener's check at the head of `start_environment` — the rebuild asks the
+    /// agent's endpoint-bearing request again, with nobody to tell it to.
+    #[test]
+    fn a_run_ended_during_a_rebuild_wait_asks_no_endpoint_again() {
+        let root = bt_testpath::temp_path("agent-blank-rebuild-root");
+        let agents =
+            EnvironmentRequest::blank(&root, &crate::browser_profiles::mint_blank_id(), true)
+                .expect("an agent's Blank");
+        let mut web = ready_seat();
+        web.environment = agents.clone();
+        web.opener = Some(an_opener());
+        web.opened_by_an_agent = true;
+        let mut outcomes = Vec::new();
+        assert_eq!(
+            web.digest(&WebEvent::NewBrowserVersionAvailable, &mut outcomes),
+            WebEffect::AwaitBrowserExitBeforeRebuild
+        );
+        web.ask_the_browser_to_go_before_a_rebuild();
+        let fresh =
+            EnvironmentRequest::blank(&root, &crate::browser_profiles::mint_blank_id(), false)
+                .expect("a person's Blank");
+        let _ = web.release_from_its_opener(fresh);
+        assert_eq!(web.opener(), None, "the opener is gone");
+        assert!(
+            web.asks_an_endpoint(),
+            "the move waits with the rebuild: the seat still holds the agent's request"
+        );
+        let effect = web.digest(&WebEvent::BrowserProcessExited { kind: 0 }, &mut outcomes);
+        assert_eq!(effect, WebEffect::RebuildForNewVersion);
+        let compositor = crate::headless::HeadlessCompositor::recording_alone();
+        web.apply(effect, &compositor, &mut outcomes);
+        assert!(!web.asks_an_endpoint(), "the rebuild asks for no endpoint");
+        assert!(
+            web.environment.profile().is_blank(),
+            "a Blank of the person's"
+        );
+        assert_eq!(web.environment.folder().parent(), Some(root.as_path()));
+        assert_ne!(web.environment, agents);
+
+        // A Restart after a failed start, on a seat that still held the agent's request, asks
+        // for none either.
+        web.environment = agents;
+        let _ = web.machine.on_environment(web.machine.generation(), false);
+        let _ = web.restart_engine(&compositor);
+        assert!(!web.asks_an_endpoint(), "a Restart asks for no endpoint");
         let _ = std::fs::remove_dir_all(&root);
     }
 }

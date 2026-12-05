@@ -748,3 +748,165 @@ fn a_persons_blank_has_no_endpoint() {
     }
     assert!(agents_request(&runtime, &caller.opener()).endpoint());
 }
+
+/// RED (Codex's review of ticket 20, P2) — **an engine refused where it stands answers the open
+/// and closes its pane**, through the admitted open itself: the seat applies its engine's refusal
+/// on the way in, and the open is already waiting on its pane, so it is answered why, the pane is
+/// closed, and nothing is left waiting. (The headless window is scripted to give the page an
+/// address, so the seat is made; its environment is then refused where it stands — in a test
+/// process the WebView2 override variables were never cleared, or the engine door refuses a test
+/// thread — which is the engine's immediate refusal the open meets.)
+///
+/// MUTATION: register the wait after `open_an_agent_browser_on` returns, as before — the fault
+/// finds no open, and the open waits on a pane whose engine has already failed.
+#[test]
+fn an_engine_refused_where_it_stands_answers_the_open_and_closes_its_pane() {
+    let (folio, caller) = the_caller_in_front("agent-browser-engine-refused");
+    folio
+        .window
+        .window
+        .answers
+        .set(crate::headless::PlatformAnswers {
+            hosts_pages: true,
+            ..crate::headless::PlatformAnswers::default()
+        });
+    let mut application = HeadlessApplication::of(folio);
+    let operation = operations(1)[0];
+    let opener = caller.opener();
+    let panes = application.runtime().window.tabs[0].seats.pane_count();
+    let request = agents_request(&application.runtime(), &opener);
+    let place = application
+        .folio
+        .callers_pane(&opener)
+        .expect("the caller's pane is in a tab");
+    application
+        .folio
+        .open_admitted_agent_browser(operation, opener, request, place, browser_pane(7))
+        .expect("an admitted open is answered");
+    let app = application.folio.app.as_mut().expect("the application");
+    assert!(app.agent_browsers.waiting.is_empty(), "nothing waits");
+    let answers = app.agent_browsers.take_answers();
+    assert!(
+        matches!(
+            answers.as_slice(),
+            [(answered, BrowserOpened::Failed { detail })]
+                if *answered == operation && !detail.contains("headless window")
+        ),
+        "the seat was made, and its engine's own refusal is the answer: {answers:?}"
+    );
+    assert_eq!(application.folio.browser_seat(browser_pane(7)), None);
+    assert_eq!(
+        application.runtime().window.tabs[0].seats.pane_count(),
+        panes,
+        "the pane is closed"
+    );
+}
+
+/// RED (Codex's review of ticket 20, P2) — **a move to another profile while the browser starts
+/// answers the open, and leaves the pane, now the person's, open**: before the environment was
+/// adopted (no engine) and after it but before any endpoint was told (the engine up), the person's
+/// move takes the opener away, and the turn's settle answers the open why.
+///
+/// MUTATION: drop the moved panes' answers from `settle_agent_browsers` — the open waits for good.
+#[test]
+fn a_move_while_its_browser_starts_answers_the_open_and_keeps_the_pane() {
+    let (mut application, _) = an_application_with_two_agents_browsers("agent-browser-moved");
+    let operations = operations(2);
+    {
+        let app = application.folio.app.as_mut().expect("the application");
+        app.agent_browsers.wait(operations[0], browser_pane(1));
+        app.agent_browsers.wait(operations[1], browser_pane(2));
+    }
+    // Pane 2's engine is up, its endpoint not yet told; pane 1 has no engine at all.
+    let (_, up) = application
+        .folio
+        .browser_seat(browser_pane(2))
+        .expect("pane 2");
+    {
+        let mut runtime = application.runtime();
+        let said = runtime
+            .window
+            .web
+            .get_mut(&up)
+            .expect("the seat")
+            .landed_at("about:blank");
+        runtime.apply_web_outcomes(up, said).expect("answered");
+    }
+    for pane in [browser_pane(1), browser_pane(2)] {
+        let (_, leaf) = application.folio.browser_seat(pane).expect("the pane");
+        application
+            .runtime()
+            .move_web_page_to_profile(leaf, &PaneProfile::Own)
+            .expect("the move is answered");
+    }
+    application.folio.settle_agent_browsers().expect("a settle");
+    let app = application.folio.app.as_mut().expect("the application");
+    assert!(app.agent_browsers.waiting.is_empty(), "nothing waits");
+    let mut answers = app.agent_browsers.take_answers();
+    answers.sort_by_key(|(operation, _)| *operation);
+    let moved = BrowserOpened::Failed {
+        detail: MOVED_BEFORE_READY.to_owned(),
+    };
+    assert_eq!(
+        answers,
+        [
+            (operations[0], moved.clone()),
+            (operations[1], moved.clone())
+        ]
+    );
+    for pane in [browser_pane(1), browser_pane(2)] {
+        let (window, leaf) = application
+            .folio
+            .browser_seat(pane)
+            .expect("the pane stays");
+        let runtime = application.folio.runtime(window).expect("its window");
+        let web = runtime.window.web.get(&leaf).expect("its seat");
+        assert_eq!(web.opener(), None, "the person's now");
+        assert!(!web.asks_an_endpoint());
+    }
+}
+
+/// RED (Codex's review of ticket 20, P2) — **a ready answer the turn has not yet handed to the
+/// face is withdrawn with its open**, and its pane closed: the face still counts the call as
+/// waiting, so a cancel, a closed connection or a revoke in between reaches the host's
+/// withdrawal, which takes the answer back; the drain then hands nothing over. (That a closed
+/// connection withdraws every waiting open is the face's own test,
+/// `an_open_withdrawn_or_disconnected_closes_its_pane`.)
+///
+/// MUTATION: search only the waiting opens in `AgentBrowsers::withdraw` — the ready pane and its
+/// endpoint stay, and the drain hands over an answer for a call nobody waits for.
+#[test]
+fn a_ready_answer_not_yet_taken_is_withdrawn_with_its_open() {
+    let (mut application, _) = an_application_with_two_agents_browsers("agent-browser-queued");
+    let operations = operations(2);
+    let app = application.folio.app.as_mut().expect("the application");
+    app.agent_browsers.wait(operations[0], browser_pane(1));
+    app.agent_browsers.wait(operations[1], browser_pane(2));
+    for pane in [browser_pane(1), browser_pane(2)] {
+        assert!(app.answer_agent_open(
+            pane,
+            BrowserOpened::Ready {
+                pane,
+                endpoint: Some("http://127.0.0.1:1".to_owned()),
+            },
+        ));
+    }
+    // The first call is withdrawn (its connection closed) before the turn drains the answers.
+    application.folio.withdraw_agent_browser_open(operations[0]);
+    assert_eq!(
+        application.folio.browser_seat(browser_pane(1)),
+        None,
+        "the withdrawn open's ready pane is closed"
+    );
+    assert!(application.folio.browser_seat(browser_pane(2)).is_some());
+    let app = application.folio.app.as_mut().expect("the application");
+    let drained = app.agent_browsers.take_answers();
+    assert_eq!(
+        drained
+            .iter()
+            .map(|(operation, _)| *operation)
+            .collect::<Vec<_>>(),
+        [operations[1]],
+        "the drain hands over the other's answer alone"
+    );
+}

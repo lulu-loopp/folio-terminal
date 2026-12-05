@@ -41,6 +41,11 @@ use winit::window::WindowId;
 /// promise of when.
 pub(crate) const NOT_ON_THIS_PLATFORM: &str = bt_platform::AGENT_BLANK_NOT_ON_THIS_PLATFORM;
 
+/// **What a waiting `browser_open` is answered when the person moved its pane to another browser
+/// profile first** (Codex's review of ticket 20, P2): the pane is the person's now, with no
+/// endpoint.
+pub(crate) const MOVED_BEFORE_READY: &str = "The pane was moved to another browser profile before its browser was ready; it has no endpoint.";
+
 /// **What `browser_open` is refused with when its caller's pane is in no tab.**
 pub(crate) const NO_CALLERS_TAB: &str = "The pane this call came from is in no tab of this Folio.";
 
@@ -62,8 +67,34 @@ impl AgentBrowsers {
     }
 
     /// **The open `operation` withdrawn** — its caller cancelled or went: the pane it made, for
-    /// the caller to close, and no answer.
+    /// the caller to close, and no answer. **An answer queued and not yet taken is withdrawn with
+    /// it** (Codex's review of ticket 20, P2): until the turn hands it to the tool face the face
+    /// still counts the call as waiting, so a withdrawal in between takes the answer back, and a
+    /// ready pane's endpoint, which nobody will be told now, goes with its pane.
     fn withdraw(&mut self, operation: OperationId) -> Option<BrowserPaneId> {
+        if let Some(pane) = self.stop_waiting(operation) {
+            return Some(pane);
+        }
+        let at = self
+            .answers
+            .iter()
+            .position(|(answered, _)| *answered == operation)?;
+        match self.answers.remove(at).1 {
+            BrowserOpened::Ready { pane, .. } => Some(pane),
+            BrowserOpened::Failed { .. } | BrowserOpened::Closed => None,
+        }
+    }
+
+    /// **An open whose seat never came, unwound**: its wait taken back and the open answered
+    /// `opened` — unless the seat's own road answered it already.
+    fn unwind(&mut self, operation: OperationId, opened: BrowserOpened) {
+        if self.stop_waiting(operation).is_some() {
+            self.answers.push((operation, opened));
+        }
+    }
+
+    /// The open `operation` no longer waiting: its pane, when it was.
+    fn stop_waiting(&mut self, operation: OperationId) -> Option<BrowserPaneId> {
         let at = self
             .waiting
             .iter()
@@ -284,12 +315,29 @@ impl<B: Backend> FolioApp<B> {
                 return Ok(());
             }
         };
+        self.open_admitted_agent_browser(operation, opener, request, (window, index, beside), pane)
+    }
+
+    /// **The admitted open**: the pane split beside the caller's and seated on `request`, its
+    /// answer waiting for the browser. **The wait is registered first** (Codex's review of ticket
+    /// 20, P2): the seat applies what its engine said on the way in, and an engine refused where it
+    /// stands is a fault on that road — answered, and its pane closed, only if the open already
+    /// waits on it. A seat that never came is unwound: the wait taken back, the open answered why.
+    fn open_admitted_agent_browser(
+        &mut self,
+        operation: OperationId,
+        opener: bt_workbench::session::BrowserOpener,
+        request: bt_platform::EnvironmentRequest,
+        (window, index, beside): (WindowId, usize, SeatId),
+        pane: BrowserPaneId,
+    ) -> Result<(), BrowserRefused> {
         let Some(mut runtime) = self.runtime(window) else {
             return Err(BrowserRefused {
                 refusal: CallRefusal::NotInYourTab,
                 detail: NO_CALLERS_TAB.to_owned(),
             });
         };
+        runtime.app.agent_browsers.wait(operation, pane);
         let opened =
             runtime
                 .split_for_an_agent_browser(index, beside)
@@ -303,13 +351,12 @@ impl<B: Backend> FolioApp<B> {
                     ))),
                 });
         match opened {
-            Ok(Ok(())) => runtime.app.agent_browsers.wait(operation, pane),
+            Ok(Ok(())) => {}
             Ok(Err((leaf, detail))) => {
                 runtime
                     .app
                     .agent_browsers
-                    .answers
-                    .push((operation, BrowserOpened::Failed { detail }));
+                    .unwind(operation, BrowserOpened::Failed { detail });
                 if let Some(leaf) = leaf
                     && let Err(error) = runtime.close_an_agent_browser(leaf)
                 {
@@ -318,12 +365,12 @@ impl<B: Backend> FolioApp<B> {
             }
             Err(error) => {
                 crate::diagnostics::stderr_line(format!("BT_WEB {error:#}"));
-                runtime.app.agent_browsers.answers.push((
+                runtime.app.agent_browsers.unwind(
                     operation,
                     BrowserOpened::Failed {
                         detail: format!("{error:#}"),
                     },
-                ));
+                );
             }
         }
         Ok(())
@@ -425,13 +472,16 @@ impl<B: Backend> FolioApp<B> {
 
     /// **Once a turn, against the session registry the turn's events moved** (ticket 20): a pane
     /// whose opener no longer stands — its run ended, its child was replaced, its session ended —
-    /// is let go of (`Runtime::release_an_agent_browser`): the pane stays, its endpoint goes; and
-    /// an open whose pane is gone, or was let go of, is answered `browser_closed`.
+    /// is let go of (`Runtime::release_an_agent_browser`): the pane stays, its endpoint goes; an
+    /// open whose pane is gone, or was let go of, is answered `browser_closed`; and an open whose
+    /// pane stands with no opener — the person moved it to another profile while it started — is
+    /// answered why ([`MOVED_BEFORE_READY`]), its pane, the person's now, left open.
     pub(crate) fn settle_agent_browsers(&mut self) -> anyhow::Result<()> {
         let Some(app) = self.app.as_ref() else {
             return Ok(());
         };
         let mut live: Vec<BrowserPaneId> = Vec::new();
+        let mut moved: Vec<BrowserPaneId> = Vec::new();
         let mut released: Vec<(WindowId, LeafId, BrowserPaneId)> = Vec::new();
         for (id, window) in self.windows.in_order() {
             for (leaf, web) in &window.web {
@@ -439,6 +489,9 @@ impl<B: Backend> FolioApp<B> {
                     continue;
                 }
                 live.push(web.browser_pane());
+                if web.opener().is_none() {
+                    moved.push(web.browser_pane());
+                }
                 if web
                     .opener()
                     .is_some_and(|opener| !app.session_registry.opener_stands(opener))
@@ -458,6 +511,14 @@ impl<B: Backend> FolioApp<B> {
                 .collect();
             for pane in gone {
                 app.agent_browsers.answer(pane, BrowserOpened::Closed);
+            }
+            for pane in moved {
+                app.agent_browsers.answer(
+                    pane,
+                    BrowserOpened::Failed {
+                        detail: MOVED_BEFORE_READY.to_owned(),
+                    },
+                );
             }
         }
         for (window, leaf, _) in released {

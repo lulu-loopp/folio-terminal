@@ -2211,7 +2211,8 @@ fn an_open_answers_its_pane_endpoint_and_note_once() {
         BROWSER_ENDPOINT_NOTE,
         "Folio checks this pane's own navigations. Windows you open yourself through this \
          endpoint are your own browser: Folio does not check them, and they close with this \
-         pane. Downloads in this pane are cancelled; a file that lands first is deleted."
+         pane. Downloads in this pane are cancelled; a file that lands first is deleted. A \
+         download you redirect yourself through this endpoint is yours."
     );
     assert_eq!(
         scene.face.browser_opened(operation, BrowserOpened::Closed),
