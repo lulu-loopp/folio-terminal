@@ -1159,16 +1159,7 @@ impl<B: Backend> Runtime<'_, B> {
             browser_profiles::ProfileKeeping::Stores { .. },
         ) = (profile, &store, keeping)
         {
-            let asker = (self.window_id(), leaf);
-            let mut settings = self.app.settings_store.loaded().clone();
-            if self.app.browser_profile_rows.begin_store_allocation(
-                &mut settings.browser,
-                id,
-                asker,
-                keeping,
-            ) {
-                self.app.settings_store.store(settings);
-            }
+            self.give_a_profile_its_store(leaf, id, keeping);
             return Ok(());
         }
         let request = match browser_profiles::environment_request(

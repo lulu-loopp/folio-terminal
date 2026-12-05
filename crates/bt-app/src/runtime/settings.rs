@@ -1169,6 +1169,29 @@ impl<B: Backend> Runtime<'_, B> {
         Ok(())
     }
 
+    /// **Give the named profile `id` its WebKit store, for the page `leaf` that asked for it**
+    /// (0.5.0 T-05-BROWSER-PROFILES-MACOS, Codex review item 6): a profile carried from before
+    /// v46 has none on a Mac; the store is minted into its record and stored, and the page moves
+    /// there on the turn `settings.json` holds it (`FolioApp::answer_browser_profiles`). Here with
+    /// the profiles' other presses, which are this module's to write.
+    pub(crate) fn give_a_profile_its_store(
+        &mut self,
+        leaf: crate::LeafId,
+        id: &str,
+        keeping: browser_profiles::ProfileKeeping,
+    ) {
+        let asker = (self.window_id(), leaf);
+        let mut settings = self.app.settings_store.loaded().clone();
+        if self.app.browser_profile_rows.begin_store_allocation(
+            &mut settings.browser,
+            id,
+            asker,
+            keeping,
+        ) {
+            self.app.settings_store.store(settings);
+        }
+    }
+
     /// **What the Browser profiles block shows**: each named profile's name and switches, the
     /// refused delete's line on the one it names, and the name form's facts while it is up.
     fn browser_profiles_block(&self) -> settings::BrowserProfilesBlock {

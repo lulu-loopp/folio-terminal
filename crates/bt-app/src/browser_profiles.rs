@@ -1139,8 +1139,7 @@ pub(crate) fn advance_browser_profiles(
                     record.store = on_file;
                     moved.records_changed = true;
                 }
-                rows.notes
-                    .insert(allocation.id.clone(), ProfileNote::NotWritten);
+                rows.notes.insert(allocation.id, ProfileNote::NotWritten);
             }
             (Some(_), _) => rows.allocations.push(allocation),
         }
