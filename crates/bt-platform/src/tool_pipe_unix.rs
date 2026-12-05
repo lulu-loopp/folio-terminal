@@ -500,8 +500,13 @@ impl ToolLink {
 
     /// **End the link from this end**: a receive waiting anywhere returns, every later send and
     /// receive fails, and the peer hears the end.
+    ///
+    /// The two halves are shut one at a time, writing first: Darwin refuses `SHUT_RDWR` with
+    /// `ENOTCONN` on a socket whose peer has shut its own writing half, and shuts neither half
+    /// then — the peer, still reading, would never hear the end.
     pub fn close(&self, _worker: &WorkerCtx) {
-        let _ = self.stream.shutdown(Shutdown::Both);
+        let _ = self.stream.shutdown(Shutdown::Write);
+        let _ = self.stream.shutdown(Shutdown::Read);
     }
 
     /// **Stop writing and go on reading**: the connection's writing half shut, as a peer that has

@@ -418,7 +418,7 @@ fn a_hello_answered_piece_by_piece_past_its_deadline_is_no_answer() {
 }
 
 /// **A listener that takes no connection**, bound at a tool endpoint's name as the server binds it
-/// (`0600`, this user's) with a backlog of none, and connections made to it until the kernel takes
+/// (`0600`, this user's) with a backlog of one, and connections made to it until the kernel takes
 /// no more — what a client meets at a Folio too busy to accept. The listener and the connections
 /// it holds are returned so they stand while the test runs.
 #[cfg(unix)]
@@ -463,8 +463,9 @@ fn a_full_listener(tag: &str) -> (std::os::fd::OwnedFd, Vec<std::os::fd::OwnedFd
     assert_eq!(bound, 0, "bound: {}", std::io::Error::last_os_error());
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
         .expect("the socket is this user's alone");
+    // One, not none: Darwin reads a backlog of none as the system's largest.
     // SAFETY: a bound socket of the test's.
-    assert_eq!(unsafe { libc::listen(listener.as_raw_fd(), 0) }, 0);
+    assert_eq!(unsafe { libc::listen(listener.as_raw_fd(), 1) }, 0);
     let mut held = Vec::new();
     loop {
         let waiting = socket();
@@ -496,7 +497,7 @@ fn a_full_listener(tag: &str) -> (std::os::fd::OwnedFd, Vec<std::os::fd::OwnedFd
             break;
         }
         held.push(waiting);
-        assert!(held.len() <= 16, "a backlog of none fills within a few");
+        assert!(held.len() <= 16, "a backlog of one fills within a few");
     }
     let name = path.to_str().expect("a text path").to_owned();
     (listener, held, name)
