@@ -178,6 +178,28 @@ edited that list — the line names the missing variable and the entry that must
 list it; it is a refusal with its reason, never a guess at the pipe. When the agent is in a pane and Folio has quit, each call fails with a
 structured error saying Folio is not running; `folio mcp` never starts Folio.
 
+**As built, 2026-12-04 (T-05-MCP-SERVER, ticket 23; Folio's side of the endpoint is
+ticket 24's).** The loop is `crates/bt-mcp` (portable; `serde_json`, and `bt-effects` for
+the worker's context its reader is lent): at most
+`MAX_IN_FLIGHT` (32) requests pending, a line past `MAX_LINE_BYTES` (4 MiB) refused by
+a structured error, every error carrying a closed word under `data.reason` beside its
+sentence; the protocol version answered is the client's when it is 2025-06-18,
+2025-03-26 or 2024-11-05, else 2025-06-18. The endpoint is
+`bt_platform::tool_pipe` — a duplex message-mode pipe on Windows, a `0600` socket of
+the user's in the private runtime directory on Unix — carrying frames of a head line
+(`<kind> <request id>`) and a body, each at most `MAX_TOOL_FRAME_BYTES` (4 MiB); one
+past the bound is answered by its head and the connection goes on. Its server half
+(`ToolPipe`) is built for tests alone until ticket 24 brings Folio's caller, its
+`# completions` row and its drop's counted-only row (coordinator, 2026-12-05); its drop
+only signals the listener and never waits. `folio mcp`
+(`crates/bt-app/src/mcp_server.rs`) checks the answering process first and then
+says the credential once, in its `hello`; one connection carries the session, made
+at the first `tools/list` or `tools/call` and again after Folio has gone. While Folio
+is not running, `tools/list` is the `folio_not_running` error as a call is, not an empty
+list (coordinator, 2026-12-04). Beyond the five refusals (codes -32001 to -32005) it
+answers `folio_gone` (-32006), `no_answer` (-32007), `unreadable_answer` (-32008) and
+`frame_too_long` (-32600), each with one sentence stating the fact.
+
 ## 3. Who is calling: identity and routing (C6)
 
 - **The credential.** A pane born with tools enabled carries `FOLIO_TOOL_CAP`,

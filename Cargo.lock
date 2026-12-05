@@ -268,6 +268,7 @@ dependencies = [
  "bt-doc",
  "bt-layout",
  "bt-math",
+ "bt-mcp",
  "bt-persist",
  "bt-platform",
  "bt-pty",
@@ -407,6 +408,14 @@ dependencies = [
  "typst-svg",
  "typst-syntax",
  "web-time",
+]
+
+[[package]]
+name = "bt-mcp"
+version = "0.4.11"
+dependencies = [
+ "bt-effects",
+ "serde_json",
 ]
 
 [[package]]

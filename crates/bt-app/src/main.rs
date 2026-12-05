@@ -138,6 +138,7 @@ mod linebreak;
 mod locale_declaration;
 mod mail_connector;
 mod marks;
+mod mcp_server;
 mod menubar;
 mod mouse_trace;
 mod notice;
@@ -60048,6 +60049,13 @@ fn main() -> Result<()> {
             uninstall::remover_standalone(bt_platform::deferred_removal::run_from_environment);
         std::process::exit(code);
     }
+    // **`folio mcp`, an agent's MCP server** (T-05-MCP-SERVER): its standard input and output are
+    // the agent's pipes and carry nothing but MCP messages, so it is answered before console
+    // adoption could replace an inherited handle, and above everything that claims, logs or opens
+    // a window — none of which it does.
+    if let Some(call) = cli::mcp(std::env::args_os().skip(1)) {
+        std::process::exit(mcp_server::run_verb(call));
+    }
     // After the private doors, adopt the console so that even the panic hook's own words have
     // somewhere to land when a shell launched this window-subsystem process to read its traces.
     // **For the front door only** — see `diagnostics::enter_resident_run`, which
@@ -60199,7 +60207,7 @@ fn main() -> Result<()> {
         claim: |request: cli::CliRequest| {
             // **This thread owns the window from here** (`bt_platform::admission`, ARCHITECTURE §5.1):
             // the role every owner-thread door is admitted on, in the phase `Starting` until the loop's
-            // first turn. Below the six argv doors, whose processes never have a window, and above the
+            // first turn. Below the seven argv doors, whose processes never have a window, and above the
             // hand-over, which is this phase's one wait (§5.3 row 18).
             bt_platform::admission::enter_window_thread();
             // **The machine's answers for `bt-term`, before anything here can make a session**

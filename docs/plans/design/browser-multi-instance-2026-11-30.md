@@ -451,6 +451,19 @@ crash raises `ProcessFailed` and then `BrowserProcessExited` about 70 ms
 later; the port stops answering and the folder can be deleted once the exit
 has fired (S-1).
 
+**One handler per environment event** (2026-12-05, ticket 6b; measured on the
+clean Windows 11 guest, WebView2 runtime 158.0.4370.61). Taking **one**
+`BrowserProcessExited` handler off an environment silences that event for every
+handler on the environment, those added before and after it alike. Each pane
+used to put its own handler on the environment and take it off in its close,
+before the browser had exited, so the owner's watch never heard the exit: a
+Blank's folder and record stayed, and a named profile stayed "running". So the
+owner puts exactly one `BrowserProcessExited` and one
+`NewBrowserVersionAvailable` handler on each environment it adopts and takes
+them off only when the environment itself is let go of; the panes are its
+listeners and hear both events through it (`crate::ExitWatches`). A pane's
+close removes no handler.
+
 **After Folio's own crash** (finding 4). S-1 measured the browser's close and
 crash, not Folio being killed at each step of a close, so nothing here claims
 that a Blank browser ends the moment Folio dies: an in-process timer cannot

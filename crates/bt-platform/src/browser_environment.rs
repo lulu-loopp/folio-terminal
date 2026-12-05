@@ -1206,9 +1206,10 @@ impl<E: Clone> EnvironmentMap<E> {
 
 /// **One exit watch the owner put on an environment**: the profile and entry it
 /// reports for, the lifetime of the environment it is on, whether that
-/// environment is still the profile's current one, and the platform's watch.
+/// environment is still the profile's current one, the platform's watch, and the
+/// panes on that environment that are told what it hears.
 #[derive(Debug)]
-pub struct HeldWatch<W> {
+pub struct HeldWatch<W, L> {
     /// The profile it reports for.
     pub profile: BrowserProfile,
     /// The map entry it reports for.
@@ -1221,6 +1222,10 @@ pub struct HeldWatch<W> {
     /// The platform's own (on Windows: the environment and the subscription's
     /// token).
     pub watch: W,
+    /// **The panes on this environment** (0.5.0 ticket 6b): each is told the
+    /// browser's exit and a newer runtime through this watch, never through a
+    /// subscription of its own — see [`ExitWatches`].
+    pub listeners: Vec<L>,
 }
 
 /// **The owner's exit watches** (Codex review of the branch, item 7; second
@@ -1234,19 +1239,30 @@ pub struct HeldWatch<W> {
 /// Each watch is named by a number of its own, minted before its subscription is
 /// made and carried by it, so an exit is told to the lifetime it was heard on and
 /// never clears a later environment's browser.
+///
+/// **The only subscription on its environment** (0.5.0 ticket 6b). Measured on
+/// 2026-12-05, WebView2 runtime 158.0.4370.61: taking **one** `BrowserProcessExited`
+/// handler off an environment silences that event for **every** handler on it,
+/// those added before and after alike — a pane that took its own handler off in
+/// its close left the owner deaf to the browser's exit, and a Blank's folder was
+/// never deleted. So the platform puts exactly one handler per environment event
+/// on an environment, held by its watch here and taken off only when the
+/// environment itself is let go of; a pane is a **listener** of the watch
+/// ([`Self::add_pane_listener`], [`Self::drop_pane_listener`]), told what the watch
+/// hears ([`Self::pane_listeners`]), and its close touches no subscription.
 #[derive(Debug)]
-pub struct ExitWatches<W> {
+pub struct ExitWatches<W, L = ()> {
     next: u64,
-    held: BTreeMap<u64, HeldWatch<W>>,
+    held: BTreeMap<u64, HeldWatch<W, L>>,
 }
 
-impl<W> Default for ExitWatches<W> {
+impl<W, L> Default for ExitWatches<W, L> {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl<W> ExitWatches<W> {
+impl<W, L> ExitWatches<W, L> {
     /// None held.
     #[must_use]
     pub const fn new() -> Self {
@@ -1286,8 +1302,46 @@ impl<W> ExitWatches<W> {
                 lifetime,
                 retiring: false,
                 watch,
+                listeners: Vec::new(),
             },
         );
+    }
+
+    /// **A pane joins the watch on `profile`'s environment of `lifetime`** (entry
+    /// `entry`), current or retiring: answers that watch's number, or `None` when no
+    /// watch is held on that environment.
+    pub fn add_pane_listener(
+        &mut self,
+        profile: &BrowserProfile,
+        entry: u64,
+        lifetime: u64,
+        listener: L,
+    ) -> Option<u64> {
+        let (id, held) = self.held.iter_mut().find(|(_, held)| {
+            held.profile == *profile && held.entry == entry && held.lifetime == lifetime
+        })?;
+        held.listeners.push(listener);
+        Some(*id)
+    }
+
+    /// **A pane leaves watch `id`**: every listener `is_it` answers for is dropped.
+    /// The watch itself, and its subscription, stay.
+    pub fn drop_pane_listener(&mut self, id: u64, mut is_it: impl FnMut(&L) -> bool) {
+        if let Some(held) = self.held.get_mut(&id) {
+            held.listeners.retain(|listener| !is_it(listener));
+        }
+    }
+
+    /// **The panes watch `id` tells what it hears**, in the order they joined.
+    #[must_use]
+    pub fn pane_listeners(&self, id: u64) -> Vec<L>
+    where
+        L: Clone,
+    {
+        self.held
+            .get(&id)
+            .map(|held| held.listeners.clone())
+            .unwrap_or_default()
     }
 
     /// **`profile`'s environment of entry `entry` was invalidated**: its current

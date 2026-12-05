@@ -61,7 +61,8 @@ $portable = @(
     "bt-term",
     "bt-pty",
     "bt-corpus",
-    "bt-workbench"
+    "bt-workbench",
+    "bt-mcp"
 )
 
 # Each is a whole-word match against the source, so `windows_sys` does not answer

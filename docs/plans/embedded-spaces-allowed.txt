@@ -55,7 +55,7 @@ crates/bt-app/src/main.rs:42323 code sample: the indentation after an escaped li
 crates/bt-app/src/main.rs:44951 code sample: the indentation after an escaped line break is the sample's own
 crates/bt-app/src/main.rs:45645 code sample: the indentation after an escaped line break is the sample's own
 crates/bt-app/src/main.rs:46579 code sample: the indentation after an escaped line break is the sample's own
-crates/bt-app/src/main.rs:61981 code sample: the indentation after an escaped line break is the sample's own
+crates/bt-app/src/main.rs:61978 code sample: the indentation after an escaped line break is the sample's own
 crates/bt-app/src/preview_live.rs:1686 table fixture: each cell padded to its column
 crates/bt-app/src/preview_select.rs:777 code sample: the indentation after an escaped line break is the sample's own
 crates/bt-app/src/preview.rs:11878 a diff line sample: the code's indentation after the `+`/`-` sign is the input
@@ -104,12 +104,12 @@ crates/bt-detect/tests/strand_lines.rs:28 terminal screen fixture: the columns a
 crates/bt-detect/tests/strand_lines.rs:44 terminal screen fixture: the columns are where the terminal draws them
 crates/bt-detect/tests/strand_lines.rs:49 terminal screen fixture: the columns are where the terminal draws them
 crates/bt-detect/tests/strand_lines.rs:54 terminal screen fixture: the columns are where the terminal draws them
-crates/bt-platform/src/lib.rs:23374 code sample: the indentation after an escaped line break is the sample's own
-crates/bt-platform/src/lib.rs:23426 code sample: the indentation after an escaped line break is the sample's own
-crates/bt-platform/src/lib.rs:23829 code sample: the indentation after an escaped line break is the sample's own
-crates/bt-platform/src/lib.rs:24147 code sample: the indentation after an escaped line break is the sample's own
-crates/bt-platform/src/lib.rs:24538 code sample: the indentation after an escaped line break is the sample's own
-crates/bt-platform/src/lib.rs:24744 code sample: the indentation after an escaped line break is the sample's own
+crates/bt-platform/src/lib.rs:23389 code sample: the indentation after an escaped line break is the sample's own
+crates/bt-platform/src/lib.rs:23441 code sample: the indentation after an escaped line break is the sample's own
+crates/bt-platform/src/lib.rs:23844 code sample: the indentation after an escaped line break is the sample's own
+crates/bt-platform/src/lib.rs:24162 code sample: the indentation after an escaped line break is the sample's own
+crates/bt-platform/src/lib.rs:24553 code sample: the indentation after an escaped line break is the sample's own
+crates/bt-platform/src/lib.rs:24759 code sample: the indentation after an escaped line break is the sample's own
 crates/bt-platform/src/macos_update_mount_tests.rs:13 recorded `hdiutil` output: its columns as the tool prints them
 crates/bt-platform/src/macos_update_mount_tests.rs:26 recorded `hdiutil` output: its columns as the tool prints them
 crates/bt-platform/src/macos_update_mount_tests.rs:139 recorded `hdiutil` output: its columns as the tool prints them
