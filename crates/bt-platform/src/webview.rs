@@ -6883,14 +6883,21 @@ mod webview2_runtime_probe {
         href: &str,
         watch: Option<&AgentsDownloads>,
     ) {
+        // An answer the agent waits for may come after case 9's oversized `downloadWillBegin`,
+        // which this connection refuses over its ceiling as Folio's own does, then reads its tail
+        // as a message of its own: both are passed over (ticket 20's guest run, the fix round).
         let ask = |id: u64, text: String| -> crate::JsonValue {
             socket.send(&text).expect("the agent's command was sent");
             loop {
-                let message = socket
-                    .receive()
-                    .expect("the browser's answer")
-                    .expect("the browser kept the connection");
-                let value = crate::JsonValue::parse(&message).expect("JSON");
+                let message = match socket.receive() {
+                    Ok(Some(message)) => message,
+                    Ok(None) => panic!("the browser closed the agent's connection"),
+                    Err(why) if why.starts_with("a message over") => continue,
+                    Err(why) => panic!("the browser's answer: {why}"),
+                };
+                let Ok(value) = crate::JsonValue::parse(&message) else {
+                    continue;
+                };
                 if value.field("id").and_then(crate::JsonValue::as_u64) == Some(id) {
                     assert!(value.field("error").is_none(), "refused: {message}");
                     return value.field("result").cloned().expect("a result");
