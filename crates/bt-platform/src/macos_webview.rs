@@ -2590,6 +2590,19 @@ pub fn pump_web_environments() {
     STORES.with(|book| crate::ask_first(book, &MacStores { say: None }));
 }
 
+/// **Whether an agent's Blank browser may be asked for now** (0.5.0 ticket 20): never on
+/// this platform, whose pages carry no endpoint (the coordinator's ruling 7).
+///
+/// # Errors
+///
+/// Always [`crate::AgentBlankRefusal::NotOnThisPlatform`].
+pub fn agent_blank_admitted(
+    request: &crate::EnvironmentRequest,
+) -> Result<(), crate::AgentBlankRefusal> {
+    let _ = request;
+    Err(crate::AgentBlankRefusal::NotOnThisPlatform)
+}
+
 /// **Whether `profile` may be removed now** (BMI §4): never Folio's own; not while a page of this
 /// process is on its store, nor while a closed page of it is not yet let go of or its removal is
 /// under way.

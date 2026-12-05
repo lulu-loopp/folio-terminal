@@ -4006,8 +4006,9 @@ const LANDMARKS: [(&str, &[Landmark]); 4] = [
 /// in `fn main` after the parse (and so before the hand-over); `loop_running` on
 /// `StartCause::Init`; `exiting` at the head of `App::finish`, in `settle_quit`'s `Write` arm, in
 /// `main`'s build-error arm and after `run_app`; `quit_abandoned` in the `Abandon` arm; and the
-/// nine standalone entries, in list order: the console-membership helper; the elevated host's
-/// door (T-ADMIN-2); the attention-payload door; Explorer-menu removal; the two uninstall
+/// eleven standalone entries, in list order: the console-membership helper; the elevated host's
+/// door (T-ADMIN-2); the attention-payload door; `folio browser`'s door (0.5.0 ticket 20);
+/// Explorer-menu removal; `folio mcp`'s door (0.5.0 ticket 23); the two uninstall
 /// entries (the public cleanup/uninstall door and the copied remover, T-UNINSTALL-UX); the macOS
 /// applier (U-28); the Windows applier (U-23); and
 /// the recovery door, which rolls a macOS bundle back on a worker since U-29 and recovers a
@@ -4016,7 +4017,7 @@ const LANDMARKS: [(&str, &[Landmark]); 4] = [
 /// on the held document; nothing is torn down). Plan row 201 adds `exiting` in
 /// `session_end::fence_the_log`, ahead of `diagnostics.log`'s fence at `WM_ENDSESSION(TRUE)` —
 /// after which the system may end the process, so it does not go back.
-const PINS: [Pin; 26] = [
+const PINS: [Pin; 27] = [
     Pin {
         module: "admission",
         writer: "enter_standalone_main",
@@ -4141,6 +4142,12 @@ const PINS: [Pin; 26] = [
         module: "admission",
         writer: "enter_standalone_main",
         owner: "bt-app crate::attention_wire::payload_on_stdin",
+        after: None,
+    },
+    Pin {
+        module: "admission",
+        writer: "enter_standalone_main",
+        owner: "bt-app crate::browser_verb::run_verb",
         after: None,
     },
     Pin {

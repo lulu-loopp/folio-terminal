@@ -61,6 +61,17 @@ impl PaneProfile {
             BrowserProfile::Named(id) => Self::Named(id.clone()),
         }
     }
+
+    /// **The kind the tools name** (ticket 20; the coordinator's ruling 10): never a named
+    /// profile's name or id.
+    pub(crate) const fn kind(&self) -> bt_workbench::tool_face::BrowserProfileKind {
+        use bt_workbench::tool_face::BrowserProfileKind;
+        match self {
+            Self::Own => BrowserProfileKind::Folio,
+            Self::Blank => BrowserProfileKind::Blank,
+            Self::Named(_) => BrowserProfileKind::Named,
+        }
+    }
 }
 
 // ── Where the folders are ─────────────────────────────────────────────────────
@@ -153,6 +164,34 @@ pub(crate) fn mint_blank_id() -> String {
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| since.as_millis());
     format!("person-{}-{millis}-{count}", std::process::id())
+}
+
+/// **An agent's Blank id**: [`mint_blank_id`]'s, spelt `agent-…` so a folder and its record say
+/// whose pane made them.
+fn mint_agent_blank_id() -> String {
+    let count = BLANK_MINTED.fetch_add(1, Ordering::Relaxed) + 1;
+    let millis = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_millis());
+    format!("agent-{}-{millis}-{count}", std::process::id())
+}
+
+/// **The one request that carries a debugging endpoint** (0.5.0 ticket 20; Q34): a fresh Blank
+/// under the Blank root beside `web_folder`, for a pane an agent opened through the tools. It
+/// takes the opener the tool credential named — the witness that only the agent's open can ask —
+/// and nothing a person chooses reaches it: [`environment_request`] asks every person's Blank
+/// without one, and Folio's own and a named profile have none to ask.
+///
+/// # Errors
+///
+/// A web folder with no folder above it.
+pub(crate) fn agent_blank_request(
+    web_folder: &Path,
+    _opener: &bt_workbench::session::BrowserOpener,
+) -> Result<EnvironmentRequest, String> {
+    let root = crate::webhost::blank_profiles_root_beside(web_folder)
+        .ok_or_else(|| String::from("the web folder has no folder above it"))?;
+    EnvironmentRequest::blank(&root, &mint_agent_blank_id(), true)
 }
 
 /// **The environment a pane on `profile` asks for**, beside Folio's own web folder

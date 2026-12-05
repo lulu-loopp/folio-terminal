@@ -1249,6 +1249,46 @@ mod web_security_tests {
         );
     }
 
+    /// RED (0.5.0 ticket 20, the coordinator's ruling of 2026-12-05) — **an agent's Blank
+    /// browser's downloads are kept inside its own folder before its endpoint can be told**:
+    /// in its first controller's completion the profile's download folder is set, and
+    /// recorded on its owner, before the keeper is told whom it holds — the `Identify` that
+    /// leads to `EndpointReady` — and the setter's failure is the step's. The claim's own
+    /// refusal to publish without it is `an_endpoint_is_told_only_while_its_claim_is_current`.
+    ///
+    /// MUTATION: move the folder's setting below `keep(browser)`, or write `let _ =` in front
+    /// of any of `keep_downloads_in`'s three calls, and this fails.
+    #[test]
+    fn an_agents_blank_keeps_its_downloads_inside_its_folder_before_its_endpoint_is_told() {
+        let keep = source_test::squeezed_body(
+            &ItemQuery::function("keep_the_browser").in_module("crate::webview"),
+        );
+        let set = keep
+            .find("keep_downloads_in(&webview,&folder)")
+            .expect("the folder is set in the first controller's completion");
+        let recorded = keep
+            .find("owner.downloads_inside=Some(kept_inside)")
+            .expect("and recorded on its owner");
+        let told = keep
+            .find(".keep(browser)")
+            .expect("the keeper is told whom it holds");
+        assert!(
+            set < recorded && recorded < told,
+            "the folder is set and recorded before the keeper identifies the browser: {keep}"
+        );
+        let apply = source_test::squeezed_body(
+            &ItemQuery::function("keep_downloads_in").in_module("crate::webview"),
+        );
+        for call in [
+            "failure(\"ICoreWebView2_13\",&error))?",
+            "failure(\"ICoreWebView2_13::Profile\",&error))?",
+            "failure(\"SetDefaultDownloadFolderPath\",&error))",
+        ] {
+            assert!(apply.contains(call), "`{call}` propagates: {apply}");
+        }
+        assert!(!apply.contains("let_="), "nothing is dropped: {apply}");
+    }
+
     /// The bridge is shut in both directions, and permission requests are
     /// refused before anybody is asked.
     #[test]
@@ -10371,15 +10411,16 @@ pub use blank_keeping::{
 #[cfg(not(windows))]
 pub use browser_environment::sweep_blank_browsers;
 pub use browser_environment::{
-    BLANK_ENVIRONMENT_CAP, BLANK_RUNTIME_FLOOR, BlankRecord, BlankSweepMachine, BrowserEnd,
-    BrowserProfile, ENDPOINT_BROWSER_ARGUMENT, EnvironmentLife, EnvironmentMap, EnvironmentRefusal,
+    AGENT_BLANK_NOT_ON_THIS_PLATFORM, AgentBlankRefusal, BLANK_ENVIRONMENT_CAP,
+    BLANK_RUNTIME_FLOOR, BlankRecord, BlankSweepMachine, BrowserEnd, BrowserProfile,
+    ENDPOINT_BROWSER_ARGUMENT, EnvironmentLife, EnvironmentMap, EnvironmentRefusal,
     EnvironmentRequest, EnvironmentTicket, ExitWatches, FOLDER_DELETION_TRIES, FolderKey,
     HeldWatch, Invalidated, MapArrival, MapAsk, PaneLeft, PolicyFinding, PolicyFindings,
     PolicyRefusal, PolicyRoot, ProcessIdentity, RemovalRefusal, SweepLiveness, SweepReport,
     WEBVIEW2_BROWSER_EXECUTABLE, WEBVIEW2_OVERRIDE_VARIABLES, WEBVIEW2_POLICIES, WebPolicy,
-    blank_record_path, clear_webview2_overrides, effective_folder_refusal, is_blank_id,
-    is_the_browser, policy_value_names, runtime_meets_floor, sweep_blank_records,
-    webview2_overrides_cleared,
+    agent_blank_admission, blank_downloads_folder, blank_record_path, clear_webview2_overrides,
+    effective_folder_refusal, is_blank_id, is_the_browser, policy_value_names, runtime_meets_floor,
+    sweep_blank_records, webview2_overrides_cleared,
 };
 pub use browser_stores::{
     BlankStoreRecord, ProcessStart, STORE_CLEANUP_TURNS, STORE_REMOVAL_TRIES, StoreAnswer,
@@ -10397,6 +10438,10 @@ pub use web_environment::{
     ControllerSink, ControllerSlots, EnvironmentAnswer, EnvironmentAsk, EnvironmentSlot,
     SparePhase, SpareSlot, WebEnvironmentPhase, WebWarmUp,
 };
+/// **Whether an agent's Blank browser may be asked for now** (0.5.0 ticket 20): on Windows the
+/// cap, the policies and the runtime floor; on every other platform, never (the coordinator's
+/// ruling 7).
+pub use webview::agent_blank_admitted;
 pub use webview::{
     HeardWebEvent, INSTALL_SEQUENCE, InstallRollback, InstallStep, REHOST_SEQUENCE,
     RehostCompensation, RehostOutcome, RehostSide, RehostStep, SpareParent, WEB_CLOSE_STEPS,

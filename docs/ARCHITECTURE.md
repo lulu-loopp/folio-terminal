@@ -90,14 +90,14 @@ Consequences that are themselves rules:
 
 ## 2. Processes
 
-### 2.1 One binary, eleven argv doors
+### 2.1 One binary, twelve argv doors
 
 The only shipped binary is `folio` (`crates/bt-app/Cargo.toml`'s `[[bin]]`,
 `crates/bt-app/src/main.rs`). `bt-record`, `bt-replay`, `bt-zoom-perf`,
 `render-info-plist`, `bt-conpty-width-probe` and `bt-repaint-oracle` are
 development tools and are not packaged.
 
-`fn main` checks eleven argv doors in a fixed order, each headless and each ending
+`fn main` checks twelve argv doors in a fixed order, each headless and each ending
 in `process::exit`; everything else is grammar for the ordinary window launch.
 
 | door | parser | handler |
@@ -107,7 +107,8 @@ in `process::exit`; everything else is grammar for the ordinary window launch.
 | `--uninstall-remove` — the exact internal, undocumented word accepted by a copied executable, checked third before console adoption and every path that can construct a window; exact grammar is routing, not authentication of the caller or inherited plan | `cli::uninstall_remove` | `bt_platform::deferred_removal::run_from_environment`, on the remover's standalone main; its waits and retries run on that worker, and final failure writes `result.txt` and raises `standalone_alert` |
 | `mcp` — exact, nothing after it (2026-12-04, T-05-MCP-SERVER); checked fourth, before console adoption, because its standard input and output are an agent's pipes and carry nothing but MCP messages | `cli::mcp` | `mcp_server::run_verb`: one standalone main serves MCP over stdio (`bt_mcp::serve_mcp`) and carries `tools/list` and `tools/call` to the running Folio over the pane's tool endpoint (`bt_platform::tool_pipe`) named by `FOLIO_TOOL_PIPE`, saying `FOLIO_TOOL_CAP` once in its hello after the peer check; no window, no instance claim, no listening socket, never starts Folio; exit 0 when standard input ends, 2 for a malformed line |
 | `--uninstall-cleanup [--purge]` (the package managers' hook: the cleanup, in English) and `--uninstall [--remove-data] [--after-pid <pid>]` (a person's uninstall, 0.4.7 T-UNINSTALL-UX: with `--after-pid`, the asker's end waited for first; the cleanup in the settings' language; then, after a cleanup that completed, the program's own files handed to `bt_platform::deferred_removal`) — checked fifth, after the three private doors and `mcp`; the two public verbs' words never share a line | `cli::uninstall_cleanup` → `cli::UninstallDoor` | `uninstall::run`, on one standalone main (`uninstall::standalone`) |
-| `attention <family>:<event>` — checked sixth, above the panic hook | `cli::attention` | `attention_wire::run_verb` |
+| `browser open [--json]`, `browser list [--json]`, `browser close <pane> [--json]` (2026-12-05, T-05-AGENT-BLANK-ENDPOINT) — checked sixth, above the panic hook; `--json` at most once, anywhere after the verb | `cli::browser` | `browser_verb::run_verb`: one standalone main (`folio-browser`) says the pane's tool credential (`FOLIO_TOOL_CAP`, over `FOLIO_TOOL_PIPE`, read as `folio mcp` reads them) in its hello, sends one `call` frame of `browser_open`, `browser_list` or `browser_close` and prints the answer — Folio's own object on one line with `--json`, lines for a person otherwise; the endpoint an open answers goes to standard output and nowhere else; no window, no instance claim, never starts Folio; exit 0 done, 1 refused or unreachable (one line on standard error), 2 for a line outside the grammar |
+| `attention <family>:<event>` — checked seventh, above the panic hook | `cli::attention` | `attention_wire::run_verb` |
 | `--explorer-command` | `cli::explorer_command` | `explorer_menu::serve` |
 | `--remove-shell-integration` | `cli::remove_shell_integration` | `shell_integration::remove_shell_integration` |
 | `--remove-explorer-menu` | `cli::remove_explorer_menu` | `explorer_menu::remove_from_explorer_menu` |
@@ -152,7 +153,7 @@ settings, sidecars and `launch_wire::hand_over` (which takes the pass's
 `Admitted`), a start holds its installation's `admission` shared for its
 lifetime and reads the update journal's frozen header once (§5.1).
 
-`attention` is checked sixth, above the panic-log hook and above anything that
+`attention` is checked seventh, above the panic-log hook and above anything that
 could build a window, because the caller that matters most is an agent holding
 an approval open. **One instance owns the data directory**
 (`bt_platform::instance::claim_data_directory`, a named mutex or a file lock
@@ -1320,7 +1321,7 @@ its earlier sections). `bt_effects::admission` (re-exported whole as
 forbids `unsafe`. **A thread's role** — `Unset`, `Window`, `Worker(name)`,
 `Callback(name)` — is a thread-local written only by its entries:
 `enter_window_thread`, once, in `fn main` directly after the argument parse (the
-seven argv doors above it never make a window); `enter_callback(name)` as the first
+eleven argv doors above it never make a window); `enter_callback(name)` as the first
 statement of each OS-owned callback entry — the console control handler, the
 toast's `Activated` handler, Media Foundation's `EventNotify`, the `NSURLSession`
 delegate, the notification centre's delegate and completions, the Finder open's
