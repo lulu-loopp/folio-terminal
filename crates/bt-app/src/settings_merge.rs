@@ -27,7 +27,8 @@
 //! a statement about this machine. They have no door, so storing them is
 //! putting them in force ([`take_receipts`]). The connectors' accounts (`connectors`, 0.5.0
 //! T-05-CONNECTOR-ACCOUNTS) are put in force the same way: the Connectors page reads them from the
-//! store, and no door holds a copy.
+//! store, and no door holds a copy. So are the browser profiles' records (`browser`, 0.5.0
+//! T-05-BROWSER-PROFILES): the ⌄ menu and the Browser profiles block read them from the store.
 //!
 //! **The doors are derived from the merged document** ((b)8): the merge comes
 //! first, and then [`doors`] turns the difference between what is in force and
@@ -204,6 +205,7 @@ pub(crate) fn merge(
         web_pages_used,
         first_hide_toast,
         connectors,
+        browser,
         launch_opens,
         option_sends_alt,
         multiline_paste_ask,
@@ -353,6 +355,7 @@ pub(crate) fn merge(
             first_hide_toast,
         ),
         connectors: m.field("connectors", |s| &mut s.connectors, connectors),
+        browser: m.field("browser", |s| &mut s.browser, browser),
         launch_opens: m.field("launch_opens", |s| &mut s.launch_opens, launch_opens),
         option_sends_alt: m.field(
             "option_sends_alt",
@@ -647,6 +650,9 @@ pub(crate) fn take_receipts(settings: &mut SettingsV1, merged: &SettingsV1) {
     // The connectors' accounts: the page reads them from the store (0.5.0
     // T-05-CONNECTOR-ACCOUNTS).
     settings.connectors = merged.connectors.clone();
+    // The browser profiles' records: the menu and the block read them from the store (0.5.0
+    // T-05-BROWSER-PROFILES).
+    settings.browser = merged.browser.clone();
 }
 
 #[cfg(test)]

@@ -5088,6 +5088,15 @@ impl<B: Backend> Runtime<'_, B> {
                             Some(profiles::PreviewMenuHit::Row(index)) => {
                                 self.choose_preview_row(seat, index)?;
                             }
+                            // The browser profile section (0.5.0 T-05-BROWSER-PROFILES): the row
+                            // puts its list out and leaves the menu up, as the pin does; an item
+                            // of the list is chosen and shuts it.
+                            Some(profiles::PreviewMenuHit::Profiles) => {
+                                self.toggle_preview_profiles()?;
+                            }
+                            Some(profiles::PreviewMenuHit::Profile(index)) => {
+                                self.choose_preview_profile(seat, index)?;
+                            }
                             None => {
                                 self.close_preview_menu()?;
                             }
@@ -5673,7 +5682,9 @@ impl<B: Backend> Runtime<'_, B> {
         // travel, the axis and the clamp are one implementation and not two: a
         // card that scrolled by a different number of pixels per notch than the
         // pane it mirrors would be lying about being the same document.
-        if let Some(position) = self.window.pointer_position
+        // The two overlays below are asked where one hand stands: nothing between them moves it.
+        let hand_at = self.window.pointer_position;
+        if let Some(position) = hand_at
             && self.file_peek_holds([position.x as f32, position.y as f32])
             && let Some(body) = self.window.file_peek.as_ref().and_then(|peek| peek.body)
         {
@@ -5687,6 +5698,24 @@ impl<B: Backend> Runtime<'_, B> {
         // to be somewhere else.
         if self.hide_file_peek() && self.refresh_overlay() {
             self.present_chrome_change()?;
+        }
+        // **A notch over a page's browser profile list scrolls it** (Codex review of
+        // T-05-BROWSER-PROFILES, P2; the dropdown rule): the smallest scroller under the hand
+        // takes the notch, and the list stands over whatever is under it.
+        if let Some(position) = hand_at
+            && let Some(frame) = self
+                .preview_menu_layout()
+                .and_then(|layout| layout.profile_list_frame())
+            && position.x as f32 >= frame[0]
+            && position.x as f32 <= frame[2]
+            && position.y as f32 >= frame[1]
+            && position.y as f32 <= frame[3]
+        {
+            let travel = self.vertical_wheel_travel(delta, frame[3] - frame[1]);
+            if self.scroll_preview_profiles(travel)? {
+                self.mouse_trace(|| "wheel_route taken=overlay at=profile-list".to_owned());
+                return Ok(());
+            }
         }
         // A notch behind the scrim is nobody's — scrolling the terminal under a
         // modal is the same violation as clicking it. But the dialog's content

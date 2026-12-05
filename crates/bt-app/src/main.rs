@@ -57,6 +57,7 @@ mod attention_ownership;
 mod attention_trace;
 mod attention_wire;
 mod attention_words;
+mod browser_profiles;
 mod calendar_connector;
 mod card_trace;
 mod cardhint;
@@ -783,6 +784,12 @@ enum AppEvent {
     /// the rows, writes `settings.json` when a record came or went, and redraws every window.
     /// Owed a wake for [`Self::SignInPressed`]'s reason: the page lives behind a modal.
     ConnectorAnswered,
+    /// **A browser profile's folder removal answered, or a `Delete` asks for a turn** (0.5.0
+    /// T-05-BROWSER-PROFILES, Codex review P1). The answers wait in
+    /// `browser_profiles::ProfileFolders`' queue; the handler moves every profile on from what
+    /// `settings.json` holds, asking every window's pages before a delete, and redraws every
+    /// window. Owed a wake for [`Self::ConnectorAnswered`]'s reason.
+    BrowserProfilesAnswered,
     /// **The machine listed its monospaced families** (GitHub issue #3).
     ///
     /// The tenth of the same family, and it is owed a wake for
@@ -1126,6 +1133,7 @@ impl AppEvent {
             | Self::CarryPassAnswered
             | Self::SignInPressed
             | Self::ConnectorAnswered
+            | Self::BrowserProfilesAnswered
             | Self::FontsScanned
             | Self::TaskbarAnswered
             | Self::ProgramsAnswered
@@ -9268,6 +9276,16 @@ struct App<B: Backend = Native> {
     /// T-05-CONNECTOR-ACCOUNTS): each account's note, whether an add is out and which window asked for it. On `App`, as the
     /// records are: every window's page shows the same accounts.
     connector_rows: connector_accounts::ConnectorRows,
+    /// **The browser profiles' state between a press and its answer** (0.5.0
+    /// T-05-BROWSER-PROFILES, Codex review P1): each profile's line, the add on its way to the
+    /// file, the deletes pressed and the folders being removed. On `App`, as the records are:
+    /// every window's block shows the same profiles, and a delete asks every window's pages.
+    browser_profile_rows: browser_profiles::ProfileRows,
+    /// **The door to the browser profiles' folders** (Codex review P1): Folio's own web folder,
+    /// beside which the others are, and the remover whose answers wake the loop
+    /// (`AppEvent::BrowserProfilesAnswered`). Handed in by the builder, so a window built for a
+    /// test has a scratch folder and a remover the test answers.
+    profile_folders: browser_profiles::ProfileFolders,
     /// **Which place that press asked for**, carried beside the address for the
     /// address's own reason (user ruling 2026-09-07).
     ///
@@ -9792,6 +9810,7 @@ struct AppParts<B: Backend> {
     update_job: update_job::Job<WindowId>,
     preview_saves: preview::PreviewSaves,
     git_mutations: git_mutation_lane::GitMutationLane,
+    profile_folders: browser_profiles::ProfileFolders,
 }
 
 impl<B: Backend> App<B> {
@@ -9848,6 +9867,7 @@ impl<B: Backend> App<B> {
             update_job,
             preview_saves,
             git_mutations,
+            profile_folders,
         } = parts;
         Self {
             preview_saves,
@@ -9930,6 +9950,8 @@ impl<B: Backend> App<B> {
             start_at_sign_in: start_at_sign_in::SignInRow::Unknown,
             sign_in_asked_by: None,
             connector_rows: connector_accounts::ConnectorRows::default(),
+            browser_profile_rows: browser_profiles::ProfileRows::default(),
+            profile_folders,
             explorer_package_asked_place: explorer_menu::ExplorerPlace::default(),
             explorer_package_announce: Announce::Everything,
             agent_takeovers: Default::default(),
@@ -36546,6 +36568,19 @@ impl Runtime<'_, Native> {
             preview_worker,
             git_worker,
             git_mutations,
+            // **The browser profiles' folders** (T-05-BROWSER-PROFILES, Codex review P1): beside
+            // this machine's own web folder, removed on a worker each, the answers woken onto the
+            // loop. The product's alone — a window built for a test is handed a scratch folder.
+            profile_folders: browser_profiles::ProfileFolders::new(
+                webhost::user_data_folder(),
+                Box::new(browser_profiles::FolderWorker),
+                {
+                    let proxy = proxy.clone();
+                    move || {
+                        let _ = proxy.send_event(AppEvent::BrowserProfilesAnswered);
+                    }
+                },
+            ),
             acrylic_available,
             startup_started,
             trace_startup,
@@ -39615,7 +39650,10 @@ mod mouse_trace_station_tests {
         // carries the picture, with its own `at=image-pan` line. 31 → 32 on
         // 2026-12-01 (T-VIDEO-SPEED-LIST, row 23): a notch over a recording's speed
         // button is its speed, with its own `wheel_route taken=pane at=video-rate` line.
-        assert_every_exit_is_traced("mouse_wheel", 32);
+        // 32 → 33 on 2026-12-04 (T-05-BROWSER-PROFILES, the Codex review's rework): a
+        // notch over a page's browser profile list scrolls the list, with its own
+        // `wheel_route taken=overlay at=profile-list` line.
+        assert_every_exit_is_traced("mouse_wheel", 33);
         assert_every_exit_is_traced("scroll_rail", 3);
         assert_every_exit_is_traced("aim_focus_card_window", 10);
     }
@@ -50290,8 +50328,10 @@ impl<B: Backend> FolioApp<B> {
         self.answer_storage().1?;
         self.take_the_documents_answers()?;
         // A write of `settings.json` answered: the Connectors page's accounts move on what the
-        // file now holds (0.5.0 T-05-CONNECTOR-ACCOUNTS, Codex review P1).
-        self.answer_connectors()
+        // file now holds (0.5.0 T-05-CONNECTOR-ACCOUNTS, Codex review P1), and the browser
+        // profiles too (T-05-BROWSER-PROFILES, Codex review P1).
+        self.answer_connectors()?;
+        self.answer_browser_profiles()
     }
 
     /// **What the storage worker answered the four documents, said by the first standing
@@ -50613,6 +50653,68 @@ impl<B: Backend> FolioApp<B> {
                     Some(connector_accounts::ConnectorKind::Mail) | None => {
                         runtime.window.settings.close_mail_form();
                     }
+                }
+            }
+            if runtime.refresh_chrome() {
+                runtime.present_chrome_change()
+            } else {
+                Ok(())
+            }
+        })
+    }
+
+    /// **The browser profiles moved on** (0.5.0 T-05-BROWSER-PROFILES, Codex review P1): every
+    /// profile moved as far as what `settings.json` holds lets it
+    /// (`browser_profiles::browser_profiles_turn`) — a delete asked of every window's pages and of
+    /// the platform before its mark, the environment retired and the folder removed once the file
+    /// holds the mark, the record taken when the folder is gone; an add made ready once the file
+    /// holds its reservation — then the window whose form added a profile shuts its form and takes
+    /// the page that asked to it, a refused add's form says so, and every window is redrawn when
+    /// its block shows anything new. Run when a removal answers or a `Delete` asks, when the
+    /// storage worker answers a write, and once at the start.
+    fn answer_browser_profiles(&mut self) -> Result<()> {
+        let on_a_named_profile: BTreeSet<String> = self
+            .windows
+            .values()
+            .flat_map(|window| window.web.values())
+            .filter_map(|seat| match seat.pane_profile() {
+                browser_profiles::PaneProfile::Named(id) => Some(id),
+                _ => None,
+            })
+            .collect();
+        let Some(app) = self.app.as_mut() else {
+            return Ok(());
+        };
+        let turned = browser_profiles::browser_profiles_turn(
+            &mut app.settings_store,
+            &mut app.browser_profile_rows,
+            &app.profile_folders,
+            &|id| on_a_named_profile.contains(id),
+            &browser_profiles::PlatformAnswers {
+                may_remove: &bt_platform::may_remove_browser_profile,
+                retire: &bt_platform::retire_browser_profile,
+            },
+        );
+        if !turned.redraw {
+            return Ok(());
+        }
+        self.for_each_window(|runtime| {
+            let here = runtime.window_id();
+            if let Some((_, refusal)) = turned.add_refused.filter(|(window, _)| *window == here)
+                && let Some(form) = runtime.window.settings.browser_form_mut()
+            {
+                form.refusal = Some(refusal);
+            }
+            if let Some((window, page, id)) = &turned.added
+                && *window == here
+            {
+                runtime.window.settings.close_browser_form();
+                runtime.window.settings_scroll = 0.0;
+                if let Some(leaf) = page {
+                    runtime.move_web_page_to_profile(
+                        *leaf,
+                        &browser_profiles::PaneProfile::Named(id.clone()),
+                    )?;
                 }
             }
             if runtime.refresh_chrome() {
@@ -53486,6 +53588,10 @@ impl ApplicationHandler<AppEvent> for FolioApp {
                 // T-05-CONNECTOR-ACCOUNTS, Codex review P1): an add or a removal a run before did
                 // not finish is moved on from what the start read, on the loop's next turn.
                 let _ = self.proxy.send_event(AppEvent::ConnectorAnswered);
+                // **And the browser profiles' too** (T-05-BROWSER-PROFILES, Codex review P1): a
+                // reservation the file holds is made ready, and a deletion a run before did not
+                // finish removes its folder again.
+                let _ = self.proxy.send_event(AppEvent::BrowserProfilesAnswered);
                 // **And the close witness keeps its closes for it from now on** (0.4.10 plan row 103,
                 // review P2-3 and N9): after the constructor's last fallible step and after the insert,
                 // so a window that never joined the registry is never watched, and no close is kept for
@@ -53870,6 +53976,7 @@ impl ApplicationHandler<AppEvent> for FolioApp {
             // **The Connectors page's errands, answered by their workers** (0.5.0
             // T-05-CONNECTOR-ACCOUNTS): the records, `settings.json`, every window redrawn.
             AppEvent::ConnectorAnswered => self.answer_connectors(),
+            AppEvent::BrowserProfilesAnswered => self.answer_browser_profiles(),
             // **The one place the family list moves onto the screen.** The walk
             // finished on a worker and left its answer in `settings`' mailbox;
             // this is between two frames, which is the whole reason the worker
