@@ -2453,8 +2453,10 @@ fn this_folio() -> Result<ProcessIdentity, String> {
         .ok_or_else(|| String::from("this process's start could not be read"))
 }
 
-/// **WebKit's first object, made before any call that needs WebKit's main run loop** — the one
-/// bootstrap every store call goes through (Codex review of ticket 14, item 1). Measured on macOS
+/// **WebKit's first object, made before a store's enumeration or removal** — the bootstrap both
+/// go through (Codex review of ticket 14, item 1). A page's own path makes its WebKit objects
+/// itself (`storeWithURL`, the store constructors) before anything waits on WebKit's run loop, so
+/// it does not go through here. Measured on macOS
 /// 26.6.2, 2026-12-05: `+fetchAllDataStoreIdentifiers:` as the process's first WebKit call crashes
 /// it (SIGSEGV in `WTF::RunLoop::dispatch`, WebKit's main run loop not yet made); WebKit's removal
 /// dispatches its completion through the same run loop, so a named profile's deletion recovered
@@ -2493,7 +2495,7 @@ fn ask_for_a_store_turn() {
             .unwrap_or(dispatch2::DispatchTime::NOW);
     let asked = dispatch2::DispatchQueue::main().after(when, || {
         ASKED.with(|asked| asked.set(false));
-        pump_web_environments();
+        STORES.with(|book| crate::pump_stores(book, &MacStores { say: None }));
     });
     if asked.is_err() {
         ASKED.with(|asked| asked.set(false));
@@ -2579,13 +2581,13 @@ fn ask_store_removal(store: String) {
     }
 }
 
-/// **Remove the stores whose pages are released** — on the window thread, from the turn a
-/// host's close or a refused removal asked for ([`ask_for_a_store_turn`]), and from the
-/// WebPageSpoke turn. A store whose page is still held waits for a later turn, of which it is
-/// given a bounded number; one never released stays until the next start's sweep, which runs in
-/// a process where nothing holds it.
+/// **Ask at once for the stores whose pages are released and that were never asked for** — on the
+/// window thread, from the WebPageSpoke turn (`crate::ask_first`). Retries and cleanup checks are
+/// the scheduled turn's alone ([`ask_for_a_store_turn`]), which runs `crate::pump_stores`: a
+/// store whose page is still held waits for it, and is given a bounded number of them; one never
+/// released stays until the next start's sweep, which runs in a process where nothing holds it.
 pub fn pump_web_environments() {
-    STORES.with(|book| crate::pump_stores(book, &MacStores { say: None }));
+    STORES.with(|book| crate::ask_first(book, &MacStores { say: None }));
 }
 
 /// **Whether `profile` may be removed now** (BMI §4): never Folio's own; not while a page of this

@@ -10383,7 +10383,7 @@ pub use browser_environment::{
 };
 pub use browser_stores::{
     BlankStoreRecord, ProcessStart, STORE_CLEANUP_TURNS, STORE_REMOVAL_TRIES, StoreAnswer,
-    StoreBook, StoreEffects, StoreHold, StoreLife, StoreNext, StoreSweep, answer_store,
+    StoreBook, StoreEffects, StoreHold, StoreLife, StoreNext, StoreSweep, answer_store, ask_first,
     liveness_from, plan_store_sweep, pump_stores, read_blank_store_records, remove_store,
     sweep_stores,
 };

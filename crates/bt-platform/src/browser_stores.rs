@@ -370,7 +370,24 @@ impl StoreBook {
         true
     }
 
-    /// **The stores to remove now**, on this turn: every `Releasing` store whose holds are all
+    /// **The stores whose first ask may be made at once**, outside a scheduled turn: every
+    /// `Releasing` store whose holds are all released and that was never asked for, now
+    /// `Removing`. A refused store and a held one are left alone — their retries and cleanup checks
+    /// advance on a scheduled turn only ([`Self::stores_due`]; Codex's second pass on ticket 14,
+    /// item 2), however many removals are begun before the loop turns.
+    pub fn first_asks(&mut self) -> Vec<String> {
+        let mut due = Vec::new();
+        for entry in self.entries.values_mut() {
+            if entry.life == StoreLife::Releasing && entry.released() {
+                entry.holds.clear();
+                entry.life = StoreLife::Removing { attempt: 1 };
+                due.push(entry.store.clone());
+            }
+        }
+        due
+    }
+
+    /// **The stores to remove on a scheduled turn**: every `Releasing` store whose holds are all
     /// released, and every refused one waiting for this later turn, now `Removing`. A hold still
     /// standing leaves its store `Releasing`, and counts one of its cleanup turns.
     pub fn stores_due(&mut self) -> Vec<String> {
@@ -471,7 +488,7 @@ pub trait StoreEffects {
     /// Ask the engine to remove `store`, the engine made ready first (its first object exists);
     /// the answer comes back through [`answer_store`], perhaps before this returns.
     fn ask_removal(&self, store: &str);
-    /// A later turn of the window thread's loop, which runs [`pump_stores`].
+    /// A later turn of the window thread's loop — the scheduled one, which runs [`pump_stores`].
     fn next_turn(&self);
     /// A removed Blank's record, deleted off the window thread.
     fn record_removed(&self, record: PathBuf);
@@ -479,8 +496,22 @@ pub trait StoreEffects {
     fn say(&self, line: String);
 }
 
-/// **One turn of the stores**: every store due now is asked for, and a later turn is asked for
-/// while one is owed ([`StoreBook::wants_a_turn`]).
+/// **The first asks, made at once** — a removal begun, the sweep, a page's own turn: each store
+/// released and never asked for is asked for now ([`StoreBook::first_asks`]); retries and cleanup
+/// checks wait for the scheduled turn, which is asked for while one is owed.
+pub fn ask_first(book: &RefCell<StoreBook>, effects: &dyn StoreEffects) {
+    let due = book.borrow_mut().first_asks();
+    for store in &due {
+        effects.ask_removal(store);
+    }
+    if book.borrow().wants_a_turn() {
+        effects.next_turn();
+    }
+}
+
+/// **One scheduled turn of the stores** — only the turn [`StoreEffects::next_turn`] asked for:
+/// every store due now is asked for, refused ones again, held ones counted a cleanup turn, and a
+/// later turn is asked for while one is owed ([`StoreBook::wants_a_turn`]).
 pub fn pump_stores(book: &RefCell<StoreBook>, effects: &dyn StoreEffects) {
     let due = book.borrow_mut().stores_due();
     for store in &due {
@@ -552,7 +583,7 @@ pub fn remove_store(
         .borrow_mut()
         .begin_store_removal(profile, store, answer);
     match begun {
-        Ok(()) => pump_stores(book, effects),
+        Ok(()) => ask_first(book, effects),
         Err((refusal, answer)) => answer(Err(refusal.to_string())),
     }
 }
@@ -616,7 +647,7 @@ pub fn sweep_stores(
             sweep.unnamed
         ));
     }
-    pump_stores(book, effects);
+    ask_first(book, effects);
 }
 
 // ── A Blank's cleanup record ────────────────────────────────────────────────

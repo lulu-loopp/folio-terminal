@@ -621,3 +621,73 @@ fn a_failed_look_at_a_records_folio_is_unknown_and_keeps_the_store() {
     );
     assert_eq!(sweep.left.len(), 1);
 }
+
+/// RED (Codex's second pass on ticket 14, item 2) — **removals begun one after another before the
+/// loop turns each make their first ask only**: three deletions — a start's recovery loop — each
+/// refused inside the call are asked once each; none is asked again, and a held Blank's cleanup
+/// count does not move, until the scheduled turn runs; that turn asks each again and removes it.
+///
+/// MUTATION: begin a removal with `pump_stores` (the scheduled turn) instead of `ask_first` — the
+/// second deletion asks the first again, the third exhausts it, all before the loop turns.
+#[test]
+fn removals_begun_before_the_loop_turns_make_their_first_ask_only() {
+    let engine = Engine::new();
+    let held = Page::default();
+    {
+        let mut book = engine.book.borrow_mut();
+        book.admit_store(&blank("person-5"), B, None)
+            .expect("opened");
+        book.store_held(&blank("person-5"), held.hold());
+        assert!(book.leave_store(&blank("person-5")));
+    }
+    let stores = [
+        "6f1c2a3b-4d5e-4f60-8a7b-000000000001",
+        "6f1c2a3b-4d5e-4f60-8a7b-000000000002",
+        "6f1c2a3b-4d5e-4f60-8a7b-000000000003",
+    ];
+    let mut slots = Vec::new();
+    for (index, store) in stores.iter().enumerate() {
+        engine
+            .state
+            .borrow_mut()
+            .answers
+            .push_back(Err(String::from("Data store is in use")));
+        let (slot, answer) = answer_slot();
+        slots.push(slot);
+        remove_store(
+            &engine.book,
+            &named(&format!("p{index}")),
+            store,
+            answer,
+            &engine,
+        );
+    }
+    assert_eq!(engine.asked(), stores, "one ask each, nothing asked again");
+    for (index, store) in stores.iter().enumerate() {
+        assert_eq!(
+            engine
+                .book
+                .borrow()
+                .store_life(&named(&format!("p{index}"))),
+            Some(StoreLife::Retrying { attempt: 2 }),
+            "{store} waits for the scheduled turn"
+        );
+    }
+    assert!(slots.iter().all(|slot| slot.borrow().is_none()));
+    assert_eq!(engine.turns_owed(), 1);
+    let mut turns = 0;
+    held.let_go();
+    while engine.turns_owed() > 0 {
+        engine.run_turn();
+        turns += 1;
+        assert!(turns <= STORE_CLEANUP_TURNS);
+    }
+    assert_eq!(turns, 1, "one scheduled turn removes all four");
+    assert_eq!(
+        engine.asked().len(),
+        7,
+        "each deletion asked twice, and the Blank once"
+    );
+    assert!(slots.iter().all(|slot| *slot.borrow() == Some(Ok(()))));
+    assert_eq!(engine.book.borrow().store_life(&blank("person-5")), None);
+}
