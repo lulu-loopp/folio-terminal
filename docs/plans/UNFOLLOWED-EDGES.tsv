@@ -4,7 +4,7 @@
 # name) with the number of calls behind it. Held equal to the tree by bt-source's call_graph test;
 # shrink-only against the merge base by scripts/ci/check-unfollowed-edges.ps1 - a key added or grown
 # carries a reason 'YYYY-MM-DD: <why>'. Never edit a key or a count by hand.
-# Ambiguous calls with exactly one candidate, not listed by site above or below (bt_source::call_graph::Unresolved::sole_candidate; a guard naming a callee's callers counts each as a call of its one candidate): 2012. A call whose name is renamed to one only one item declares leaves the list and is counted here.
+# Ambiguous calls with exactly one candidate, not listed by site above or below (bt_source::call_graph::Unresolved::sole_candidate; a guard naming a callee's callers counts each as a call of its one candidate): 2014. A call whose name is renamed to one only one item declares leaves the list and is counted here.
 file	item	kind	name	sites	reason
 crates/bt-app/src/action_log_file.rs	bt-app crate::action_log_file::<File as ActionLogFileOps>::bytes_now	Ambiguous	len	1	2026-12-04: T-05-ROUTE-ENVELOPE-LOG review fix round (0.5.0 plan ticket 19, L2): std's Metadata len of the action log's open file, asked only by the folio-action-log worker's writer
 crates/bt-app/src/action_log_file.rs	bt-app crate::action_log_file::<SystemDisk as ActionLogDisk>::open_log_file	Ambiguous	open	1	2026-12-04: T-05-ROUTE-ENVELOPE-LOG review fix round (0.5.0 plan ticket 19, L2): std's OpenOptions open of the action log, its lock or its room file, reached only from the folio-action-log worker's door body
