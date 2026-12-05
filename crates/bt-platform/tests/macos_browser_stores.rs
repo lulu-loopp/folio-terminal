@@ -14,21 +14,26 @@
 //! `.app` with an identifier of its own and started with `open`. Outside a bundle it prints one
 //! line and exits, on every platform.
 //!
-//! # Two processes
+//! # Three processes
 //!
-//! The sweep is a start's, and its first rule is a fresh process's: `+fetchAllDataStoreIdentifiers:`
-//! as the first WebKit call crashes it (measured on macOS 26.6.2, 2026-12-05). So the run is two
-//! starts of the same bundle, by the argument `open --args` hands it:
+//! The sweep and a recovered deletion are a start's, and their first rule is a fresh process's:
+//! `+fetchAllDataStoreIdentifiers:` as the first WebKit call crashes it (measured on macOS
+//! 26.6.2, 2026-12-05). So the run is three starts of the same bundle, by the argument
+//! `open --args` hands it:
 //!
 //! - **`stores`** — ① two named profiles and Folio's own keep apart what a page writes; ② a
 //!   named profile's store is refused while its page is open, ③ refused still as the browser not
 //!   yet having let go of it in the turn its page closed, ④ removed once released — gone from
 //!   WebKit's list and from the disk — and ⑤ never opened again; ⑥ a Blank's store and its
 //!   record go after its pane, on the turn that follows. Then it plants what ⑦ sweeps: a Blank
-//!   record naming a Folio that has exited and the store it names, and a store no record names.
+//!   record naming a Folio that has exited and the store it names, a store no record names, and
+//!   a named profile's store whose deletion ⑧ recovers.
 //! - **`sweep`** — ⑦ the sweep as the process's first WebKit call: the recorded store and its
 //!   record removed, the unnamed store counted and left, no identifier in a line it said; then
 //!   this file removes what it left.
+//! - **`recover`** — ⑧ a named profile's deletion recovered at a cold start, as the process's
+//!   first WebKit operation: the removal's own bootstrap makes WebKit's first object, and the
+//!   store goes (Codex review of ticket 14, item 1).
 //!
 //! The report is written beside the bundle, at `stores-report.log`; every row says PASS or FAIL,
 //! and `ALL_DONE` ends a phase.
@@ -464,6 +469,21 @@ mod mac {
         let phase = std::env::args().nth(1).unwrap_or_default();
         let mut report = Report::at(&work.join("stores-report.log"));
         report.say(&format!("phase {phase} pid={}", std::process::id()));
+        // **The bundle's own identifier, before any WebKit call** (Codex review of ticket 14): a
+        // store's area is keyed on it, so this file runs only in its throwaway bundle and can
+        // never reach Folio.app's stores or its default store.
+        let identifier = NSBundle::mainBundle()
+            .bundleIdentifier()
+            .map(|identifier| identifier.to_string());
+        if identifier.as_deref() != Some(PROBE_BUNDLE) {
+            report.verdict(
+                "the bundle is the probe's own",
+                false,
+                &format!("{identifier:?}, not {PROBE_BUNDLE}"),
+            );
+            report.done();
+            return;
+        }
         let mtm = MainThreadMarker::new().expect("harness = false gives this file the main thread");
         let application = NSApplication::sharedApplication(mtm);
         let _ = application.setActivationPolicy(NSApplicationActivationPolicy::Regular);
@@ -471,10 +491,14 @@ mod mac {
         match phase.as_str() {
             "stores" => stores(mtm, &work, &root, &mut report),
             "sweep" => sweep(mtm, &work, &root, &mut report),
+            "recover" => recover(mtm, &work, &mut report),
             other => report.verdict("the phase is named", false, &format!("{other:?}")),
         }
         report.done();
     }
+
+    /// The throwaway bundle's identifier, which keys the store area this file may touch.
+    const PROBE_BUNDLE: &str = "dev.folio.t0514.stores";
 
     fn mint() -> String {
         bt_platform::mint_browser_store().expect("a Mac mints a store")
@@ -649,10 +673,9 @@ mod mac {
                 let wrote = write_who(&page, "C");
                 let listed_open = stores_listed(mtm).is_some_and(|all| all.contains(&c));
                 close(page);
-                let gone = turn_until(5.0, || {
-                    bt_platform::pump_web_environments();
-                    !record.exists()
-                });
+                // No pump of this file's own (Codex review item 4): the close asks for the
+                // stores' later turns itself, and only the loop turns here.
+                let gone = turn_until(5.0, || !record.exists());
                 let off_list = stores_listed(mtm).is_some_and(|all| !all.contains(&c));
                 let off_disk = store_area_folder(&c).is_some_and(|folder| !folder.exists());
                 report.verdict(
@@ -695,7 +718,7 @@ mod mac {
 
         // What ⑦ sweeps: a Blank record of a Folio that has exited, with its store holding data,
         // and a store no record names.
-        let (recorded, unnamed) = (mint(), mint());
+        let (recorded, unnamed, deleted) = (mint(), mint(), mint());
         let planted = (
             open_profile_page(
                 mtm,
@@ -710,9 +733,15 @@ mod mac {
                 90.0,
             ),
         );
-        let (Ok(page_r), Ok(page_u)) = planted else {
+        let marked = open_profile_page(
+            mtm,
+            &EnvironmentRequest::named_store("p7".into(), deleted.clone(), rules.clone()),
+            &origin,
+            120.0,
+        );
+        let (Ok(page_r), Ok(page_u), Ok(page_d)) = (planted.0, planted.1, marked) else {
             report.verdict(
-                "⑦'s two stores are planted",
+                "⑦'s and ⑧'s stores are planted",
                 false,
                 "a page did not come up",
             );
@@ -720,8 +749,10 @@ mod mac {
         };
         let _ = write_who(&page_r, "R");
         let _ = write_who(&page_u, "U");
+        let _ = write_who(&page_d, "D");
         close(page_r);
         close(page_u);
+        close(page_d);
         settle(0.5);
         let exited = std::process::Command::new("/usr/bin/true")
             .spawn()
@@ -739,14 +770,15 @@ mod mac {
         .expect("a record's text");
         let record = bt_platform::blank_record_path(root, "person-gone-1");
         let wrote = std::fs::create_dir_all(root).and_then(|()| std::fs::write(&record, text));
-        let both_listed =
-            stores_listed(mtm).is_some_and(|all| all.contains(&recorded) && all.contains(&unnamed));
+        let both_listed = stores_listed(mtm).is_some_and(|all| {
+            all.contains(&recorded) && all.contains(&unnamed) && all.contains(&deleted)
+        });
         let _ = std::fs::write(
             work.join("stores-planted.txt"),
-            format!("{recorded}\n{unnamed}\n"),
+            format!("{recorded}\n{unnamed}\n{deleted}\n"),
         );
         report.verdict(
-            "⑦'s record and two stores are planted",
+            "⑦'s record and stores, and ⑧'s named store, are planted",
             wrote.is_ok() && both_listed,
             &format!(
                 "record written {:?}; both listed {both_listed}",
@@ -758,7 +790,9 @@ mod mac {
     fn sweep(mtm: MainThreadMarker, work: &Path, root: &Path, report: &mut Report) {
         let planted = std::fs::read_to_string(work.join("stores-planted.txt")).unwrap_or_default();
         let mut lines = planted.lines();
-        let (Some(recorded), Some(unnamed)) = (lines.next(), lines.next()) else {
+        let (Some(recorded), Some(unnamed), Some(deleted)) =
+            (lines.next(), lines.next(), lines.next())
+        else {
             report.verdict("⑦ the plant is found", false, "no stores-planted.txt");
             return;
         };
@@ -778,9 +812,10 @@ mod mac {
             .join()
             .expect("the worker did not panic")
         };
+        // p7's store is a named profile's: named, so neither removed nor counted.
         bt_platform::sweep_browser_stores(
             records,
-            BTreeSet::new(),
+            [deleted.to_owned()].into(),
             Box::new(move |line| into.borrow_mut().push(line)),
         );
         let record_gone = turn_until(8.0, || !record.exists());
@@ -812,6 +847,38 @@ mod mac {
             "the unnamed store is cleaned up by this file",
             cleaned.is_ok(),
             &format!("{cleaned:?}"),
+        );
+    }
+
+    /// **⑧ A named profile's deletion recovered at a cold start** (Codex review item 1): a third
+    /// process whose first WebKit operation is the deletion a start finds marked — no page made,
+    /// no listing — goes through WebKit's bootstrap and removes the store, off the list and the
+    /// disk, without a crash.
+    fn recover(mtm: MainThreadMarker, work: &Path, report: &mut Report) {
+        let planted = std::fs::read_to_string(work.join("stores-planted.txt")).unwrap_or_default();
+        let Some(deleted) = planted.lines().nth(2).map(str::to_owned) else {
+            report.verdict(
+                "⑧ the plant is found",
+                false,
+                "no third store in stores-planted.txt",
+            );
+            return;
+        };
+        let removed: RemovalSlot = Rc::new(RefCell::new(None));
+        let into = Rc::clone(&removed);
+        bt_platform::remove_browser_store(
+            &BrowserProfile::Named(String::from("p7")),
+            &deleted,
+            Box::new(move |outcome| *into.borrow_mut() = Some(outcome)),
+        );
+        let _ = turn_until(5.0, || removed.borrow().is_some());
+        let answer = removed.borrow_mut().take();
+        let off_list = stores_listed(mtm).is_some_and(|all| !all.contains(&deleted));
+        let off_disk = store_area_folder(&deleted).is_some_and(|folder| !folder.exists());
+        report.verdict(
+            "⑧ a named deletion recovered as a fresh process's first WebKit call removes its store",
+            answer == Some(Ok(())) && off_list && off_disk,
+            &format!("answer {answer:?}; off the list {off_list}; off the disk {off_disk}"),
         );
     }
 }

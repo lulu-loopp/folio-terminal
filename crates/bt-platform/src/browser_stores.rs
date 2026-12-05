@@ -44,10 +44,14 @@
 //! 3. A later turn ([`StoreBook::stores_due`]) finds every hold released and only then asks
 //!    WebKit to remove the store; a hold still standing leaves the entry `Releasing`.
 //! 4. The answer ([`StoreBook::store_answered`]): removed — the identifier is never opened
-//!    again in this process and the Blank's record goes last; refused — asked again from the
-//!    answer, at most [`STORE_REMOVAL_TRIES`] times in all (a count, not a clock); then left,
-//!    the Blank's record kept for the next start, a named profile's deletion answered as failed.
+//!    again in this process (nor, for a named profile, by a later Folio: its record's
+//!    retirement is kept in `settings.json`) and the Blank's record goes last; refused — asked
+//!    again on a later turn, at most [`STORE_REMOVAL_TRIES`] times in all (a count, not a
+//!    clock); then left, the Blank's record kept for the next start, a named profile's deletion
+//!    answered as failed. A store whose hold outlives the close's own turn is given
+//!    [`STORE_CLEANUP_TURNS`] later turns of its own ([`pump_stores`]).
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -59,7 +63,17 @@ use crate::{
 
 /// **How many times one store's removal is asked for** before it is left: the measured case needs
 /// a second round, after the network process let go of a store object that died in the same turn.
+/// Each ask after the first is made on a later turn of the window thread's loop, never from the
+/// answer that refused it (Codex review of ticket 14, item 3): WebKit can refuse at once, inside
+/// the call, and three asks in one turn would give the release nothing to happen in.
 pub const STORE_REMOVAL_TRIES: usize = 3;
+
+/// **How many cleanup turns a store being let go of is given** (Codex review of ticket 14, item 4):
+/// a page whose view or store is still held past the close's own turn — by a completion in flight,
+/// by another owner — gets this many later turns of its own, so its release is collected without
+/// waiting for unrelated browser activity. Past them it stays `Releasing` for the next pump any
+/// event brings, and for the next start's sweep.
+pub const STORE_CLEANUP_TURNS: usize = 20;
 
 /// **Something of this process that keeps a store in use**: a page's view and the store object
 /// its configuration holds, read through weak references on the window thread.
@@ -80,6 +94,11 @@ pub enum StoreLife {
         /// The attempt.
         attempt: usize,
     },
+    /// Refused, to be asked again on a later turn; this is the attempt that turn makes.
+    Retrying {
+        /// The attempt.
+        attempt: usize,
+    },
 }
 
 /// **Told once a store's removal ends.**
@@ -93,6 +112,8 @@ struct StoreEntry {
     life: StoreLife,
     record: Option<PathBuf>,
     answer: Option<StoreAnswer>,
+    /// The cleanup turns it has waited `Releasing` with a hold standing.
+    waited: usize,
 }
 
 impl StoreEntry {
@@ -103,7 +124,7 @@ impl StoreEntry {
 
 /// **What became of a removal**, for the platform to carry out.
 pub enum StoreNext {
-    /// Ask WebKit again for this store.
+    /// Refused: asked again on a later turn (the platform asks for one), never from this answer.
     Again(String),
     /// Removed: delete the Blank's record, if any, and tell the answer, if any.
     Removed {
@@ -214,6 +235,7 @@ impl StoreBook {
                 life: StoreLife::Open,
                 record,
                 answer: None,
+                waited: 0,
             },
         );
         Ok(())
@@ -246,6 +268,7 @@ impl StoreBook {
         entry.hosts = entry.hosts.saturating_sub(1);
         if entry.hosts == 0 && profile.is_blank() && entry.life == StoreLife::Open {
             entry.life = StoreLife::Releasing;
+            entry.waited = 0;
             return true;
         }
         false
@@ -316,14 +339,16 @@ impl StoreBook {
                 life: StoreLife::Releasing,
                 record: None,
                 answer: Some(answer),
+                waited: 0,
             },
         );
         Ok(())
     }
 
     /// **A store whose removal was left, to be removed now** — the start's sweep, for a Blank
-    /// whose Folio is gone: `Removing`, its `record` deleted once it is removed. Answers whether
-    /// it is to be asked for (not when this process has it open).
+    /// whose Folio is gone: `Releasing` with nothing holding it, so the next pump asks for it, its
+    /// `record` deleted once it is removed. Answers whether it is to be removed (not when this
+    /// process has it open).
     pub fn sweep_store(&mut self, profile: &BrowserProfile, store: &str, record: PathBuf) -> bool {
         if self.entries.contains_key(profile)
             || self.entries.values().any(|entry| entry.store == store)
@@ -336,26 +361,47 @@ impl StoreBook {
                 store: store.to_owned(),
                 hosts: 0,
                 holds: Vec::new(),
-                life: StoreLife::Removing { attempt: 1 },
+                life: StoreLife::Releasing,
                 record: Some(record),
                 answer: None,
+                waited: 0,
             },
         );
         true
     }
 
-    /// **The stores to remove now**: every `Releasing` store whose holds are all released, now
-    /// `Removing`. A hold still standing leaves its store `Releasing` for a later turn.
+    /// **The stores to remove now**, on this turn: every `Releasing` store whose holds are all
+    /// released, and every refused one waiting for this later turn, now `Removing`. A hold still
+    /// standing leaves its store `Releasing`, and counts one of its cleanup turns.
     pub fn stores_due(&mut self) -> Vec<String> {
         let mut due = Vec::new();
         for entry in self.entries.values_mut() {
-            if entry.life == StoreLife::Releasing && entry.released() {
-                entry.holds.clear();
-                entry.life = StoreLife::Removing { attempt: 1 };
-                due.push(entry.store.clone());
+            match entry.life {
+                StoreLife::Releasing if entry.released() => {
+                    entry.holds.clear();
+                    entry.life = StoreLife::Removing { attempt: 1 };
+                    due.push(entry.store.clone());
+                }
+                StoreLife::Releasing => entry.waited += 1,
+                StoreLife::Retrying { attempt } => {
+                    entry.life = StoreLife::Removing { attempt };
+                    due.push(entry.store.clone());
+                }
+                StoreLife::Open | StoreLife::Removing { .. } => {}
             }
         }
         due
+    }
+
+    /// **Whether a later turn is owed**: a refused store waits for one, and a store being let go
+    /// of whose hold still stands has cleanup turns left ([`STORE_CLEANUP_TURNS`]).
+    #[must_use]
+    pub fn wants_a_turn(&self) -> bool {
+        self.entries.values().any(|entry| match entry.life {
+            StoreLife::Retrying { .. } => true,
+            StoreLife::Releasing => entry.waited < STORE_CLEANUP_TURNS,
+            StoreLife::Open | StoreLife::Removing { .. } => false,
+        })
     }
 
     /// **WebKit answered the removal of `store`.**
@@ -381,7 +427,7 @@ impl StoreBook {
             }
             Err(_) if attempt < STORE_REMOVAL_TRIES => {
                 if let Some(entry) = self.entries.get_mut(&profile) {
-                    entry.life = StoreLife::Removing {
+                    entry.life = StoreLife::Retrying {
                         attempt: attempt + 1,
                     };
                 }
@@ -409,6 +455,168 @@ impl StoreBook {
     pub fn was_removed(&self, store: &str) -> bool {
         self.removed.contains(store)
     }
+}
+
+// ── The platform's half, and the order it is carried out in ────────────────
+
+/// **What the platform does for the book** — WebKit's calls, the loop's later turn, the record's
+/// deletion and a diagnostics line. The order they are asked in is this module's
+/// ([`pump_stores`], [`answer_store`], [`remove_store`], [`sweep_stores`]): the macOS arm
+/// implements the calls, a test stands in for them, with an engine that may answer inside the
+/// call. The book is never borrowed across one of them.
+pub trait StoreEffects {
+    /// Whether the engine has the stores (`browser_profile_stores_available`): asked at the
+    /// removal boundary too, so a recovered deletion on a Mac without them calls nothing.
+    fn stores_available(&self) -> bool;
+    /// Ask the engine to remove `store`, the engine made ready first (its first object exists);
+    /// the answer comes back through [`answer_store`], perhaps before this returns.
+    fn ask_removal(&self, store: &str);
+    /// A later turn of the window thread's loop, which runs [`pump_stores`].
+    fn next_turn(&self);
+    /// A removed Blank's record, deleted off the window thread.
+    fn record_removed(&self, record: PathBuf);
+    /// A line for the diagnostics, with no store identifier in it.
+    fn say(&self, line: String);
+}
+
+/// **One turn of the stores**: every store due now is asked for, and a later turn is asked for
+/// while one is owed ([`StoreBook::wants_a_turn`]).
+pub fn pump_stores(book: &RefCell<StoreBook>, effects: &dyn StoreEffects) {
+    let due = book.borrow_mut().stores_due();
+    for store in &due {
+        effects.ask_removal(store);
+    }
+    if book.borrow().wants_a_turn() {
+        effects.next_turn();
+    }
+}
+
+/// **The engine answered the removal of `store`**: removed — the record deleted, the deletion
+/// told; refused with tries left — a later turn asks again; refused for the last time — left,
+/// said, and the deletion told why.
+pub fn answer_store(
+    book: &RefCell<StoreBook>,
+    store: &str,
+    outcome: Result<(), String>,
+    effects: &dyn StoreEffects,
+) {
+    let next = book.borrow_mut().store_answered(store, outcome);
+    match next {
+        StoreNext::Again(_) => effects.next_turn(),
+        StoreNext::Removed { record, answer } => {
+            if let Some(record) = record {
+                effects.record_removed(record);
+            }
+            if let Some(answer) = answer {
+                answer(Ok(()));
+            }
+        }
+        StoreNext::Left {
+            record,
+            answer,
+            why,
+        } => {
+            effects.say(format!(
+                "web: a browser profile's store was not removed ({}): {why}",
+                if record.is_some() {
+                    "left to the next start"
+                } else {
+                    "its deletion can be asked again"
+                }
+            ));
+            if let Some(answer) = answer {
+                answer(Err(why));
+            }
+        }
+        StoreNext::Unknown => {}
+    }
+}
+
+/// **Remove the named profile `profile`'s store `store`**, for its deletion, and tell `answer`
+/// how it ended. Refused and told at once — nothing asked of the engine — where the engine has no
+/// stores, and while a page of this process is on the store.
+pub fn remove_store(
+    book: &RefCell<StoreBook>,
+    profile: &BrowserProfile,
+    store: &str,
+    answer: StoreAnswer,
+    effects: &dyn StoreEffects,
+) {
+    if !effects.stores_available() {
+        answer(Err(
+            EnvironmentRefusal::NotOnThisPlatform(profile.clone()).to_string()
+        ));
+        return;
+    }
+    let begun = book
+        .borrow_mut()
+        .begin_store_removal(profile, store, answer);
+    match begun {
+        Ok(()) => pump_stores(book, effects),
+        Err((refusal, answer)) => answer(Err(refusal.to_string())),
+    }
+}
+
+/// **A process's start as the system answered it**: its start instant, `None` for a process
+/// that does not run, or why the system could not say.
+pub type ProcessStart = Result<Option<u64>, String>;
+
+/// **Whether a record's Folio still runs, from the system's answer about its pid** (Codex review
+/// of ticket 14, item 2): running at the recorded instant is `Alive`; no process, or another one
+/// under that pid, is `Dead`; an answer the system could not give (refused, short) is `Unknown`,
+/// and the sweep leaves the record and its store — a failed look never authorises a removal.
+#[must_use]
+pub fn liveness_from(started: ProcessStart, folio: ProcessIdentity) -> SweepLiveness {
+    match started {
+        Ok(Some(created)) if created == folio.created => SweepLiveness::Alive,
+        Ok(_) => SweepLiveness::Dead,
+        Err(why) => SweepLiveness::Unknown(why),
+    }
+}
+
+/// **The start's sweep carried out**: planned from `records`, `named` and the engine's `listed`
+/// ([`plan_store_sweep`]); each store to remove made `Releasing` in the book and removed by the
+/// pump that follows; what was done said by counts.
+pub fn sweep_stores(
+    book: &RefCell<StoreBook>,
+    records: Vec<(PathBuf, Result<BlankStoreRecord, String>)>,
+    named: &BTreeSet<String>,
+    listed: &BTreeSet<String>,
+    liveness: &dyn Fn(ProcessIdentity) -> SweepLiveness,
+    effects: &dyn StoreEffects,
+) {
+    let sweep = plan_store_sweep(records, named, listed, liveness);
+    let removing = sweep
+        .remove
+        .into_iter()
+        .filter(|(id, store, record)| {
+            book.borrow_mut()
+                .sweep_store(&BrowserProfile::Blank(id.clone()), store, record.clone())
+        })
+        .count();
+    if removing > 0 {
+        effects.say(format!(
+            "web: {removing} Blank browser store(s) a Folio that stopped left behind are being removed"
+        ));
+    }
+    if !sweep.another_instance.is_empty() {
+        effects.say(format!(
+            "web: {} Blank browser store(s) of a Folio still running were left alone",
+            sweep.another_instance.len()
+        ));
+    }
+    for (_, why) in &sweep.left {
+        effects.say(format!(
+            "web: a Blank browser store's record was left: {why}"
+        ));
+    }
+    if sweep.unnamed > 0 {
+        effects.say(format!(
+            "web: {} browser store(s) no record of this data folder names were left alone",
+            sweep.unnamed
+        ));
+    }
+    pump_stores(book, effects);
 }
 
 // ── A Blank's cleanup record ────────────────────────────────────────────────

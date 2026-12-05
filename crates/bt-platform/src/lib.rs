@@ -10378,8 +10378,10 @@ pub use browser_environment::{
     webview2_overrides_cleared,
 };
 pub use browser_stores::{
-    BlankStoreRecord, STORE_REMOVAL_TRIES, StoreAnswer, StoreBook, StoreHold, StoreLife, StoreNext,
-    StoreSweep, plan_store_sweep, read_blank_store_records,
+    BlankStoreRecord, ProcessStart, STORE_CLEANUP_TURNS, STORE_REMOVAL_TRIES, StoreAnswer,
+    StoreBook, StoreEffects, StoreHold, StoreLife, StoreNext, StoreSweep, answer_store,
+    liveness_from, plan_store_sweep, pump_stores, read_blank_store_records, remove_store,
+    sweep_stores,
 };
 pub use devtools_endpoint::{
     BlankBrowserEvent, BlankDownload, CdpAction, CdpSession, DebuggingEndpoint, EndpointClaim,

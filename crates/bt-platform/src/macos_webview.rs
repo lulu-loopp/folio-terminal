@@ -129,7 +129,7 @@ use crate::macos_impl::{window_for, window_thread};
 use crate::{
     BlankStoreRecord, BrowserProfile, Compositor, EnvironmentAnswer, EnvironmentRefusal,
     EnvironmentRequest, NativeWindow, ProcessIdentity, RemovalRefusal, StoreAnswer, StoreBook,
-    StoreHold, StoreNext, SweepLiveness, WebWarmUp, plan_store_sweep,
+    StoreEffects, StoreHold, SweepLiveness, WebWarmUp,
 };
 
 // ── the panic that must not leave this file ────────────────────────────────
@@ -1618,7 +1618,7 @@ impl WebHost {
             return;
         };
         if STORES.with(|book| book.borrow_mut().leave_store(&profile)) {
-            (self.shared.wake)();
+            ask_for_a_store_turn();
         }
     }
 
@@ -2453,9 +2453,92 @@ fn this_folio() -> Result<ProcessIdentity, String> {
         .ok_or_else(|| String::from("this process's start could not be read"))
 }
 
-/// **Ask WebKit to remove `store`**; its answer goes to the book, and what the book says next is
-/// carried out ([`carry_out_store`]) — asked again, the record deleted and the deletion told, or
-/// left and said. The book is never borrowed across the call: an answer may arrive at once.
+/// **WebKit's first object, made before any call that needs WebKit's main run loop** — the one
+/// bootstrap every store call goes through (Codex review of ticket 14, item 1). Measured on macOS
+/// 26.6.2, 2026-12-05: `+fetchAllDataStoreIdentifiers:` as the process's first WebKit call crashes
+/// it (SIGSEGV in `WTF::RunLoop::dispatch`, WebKit's main run loop not yet made); WebKit's removal
+/// dispatches its completion through the same run loop, so a named profile's deletion recovered
+/// at a cold start — before any page was made — goes through here too. The default store's
+/// object is made, once per process: an object, not its data, and nothing is removed from it.
+fn webkit_ready(mtm: MainThreadMarker) {
+    thread_local! {
+        static MADE: Cell<bool> = const { Cell::new(false) };
+    }
+    if MADE.with(Cell::get) {
+        return;
+    }
+    // SAFETY: a class method on the main thread; it makes the store object, nothing more.
+    let first = unsafe { WKWebsiteDataStore::defaultDataStore(mtm) };
+    drop(first);
+    MADE.with(|made| made.set(true));
+}
+
+/// **How long a later turn of the stores waits** — the measured second refusal ("in use by
+/// network process") cleared 10–20 ms after the first; a cleanup turn is this far apart, at most
+/// [`crate::STORE_CLEANUP_TURNS`] of them for one store.
+const STORE_TURN_MILLIS: u64 = 50;
+
+/// **Ask for a later turn of the stores** — one at a time: the main queue runs
+/// [`pump_web_environments`] [`STORE_TURN_MILLIS`] from now, on the window thread, whatever else
+/// the loop is doing. A turn already asked for answers this one too.
+fn ask_for_a_store_turn() {
+    thread_local! {
+        static ASKED: Cell<bool> = const { Cell::new(false) };
+    }
+    if ASKED.with(|asked| asked.replace(true)) {
+        return;
+    }
+    let when =
+        dispatch2::DispatchTime::try_from(std::time::Duration::from_millis(STORE_TURN_MILLIS))
+            .unwrap_or(dispatch2::DispatchTime::NOW);
+    let asked = dispatch2::DispatchQueue::main().after(when, || {
+        ASKED.with(|asked| asked.set(false));
+        pump_web_environments();
+    });
+    if asked.is_err() {
+        ASKED.with(|asked| asked.set(false));
+        crate::stderr_road::say(
+            "BT_MAC_WEB a later turn of the browser stores could not be asked for".to_owned(),
+        );
+    }
+}
+
+/// **The macOS arm's half of the stores' order** (`crate::browser_stores::StoreEffects`): WebKit's
+/// calls, the main queue's later turn, a worker for the record, and a line — the sweep's own sink
+/// while it runs, `stderr_road` otherwise.
+struct MacStores<'a> {
+    say: Option<&'a dyn Fn(String)>,
+}
+
+impl StoreEffects for MacStores<'_> {
+    fn stores_available(&self) -> bool {
+        browser_profile_stores_available()
+    }
+
+    fn ask_removal(&self, store: &str) {
+        ask_store_removal(store.to_owned());
+    }
+
+    fn next_turn(&self) {
+        ask_for_a_store_turn();
+    }
+
+    fn record_removed(&self, record: std::path::PathBuf) {
+        remove_blank_store_record(record);
+    }
+
+    fn say(&self, line: String) {
+        match self.say {
+            Some(say) => say(line),
+            None => crate::stderr_road::say(format!("BT_MAC_WEB {line}")),
+        }
+    }
+}
+
+/// **Ask WebKit to remove `store`**, WebKit made ready first ([`webkit_ready`]); its answer goes
+/// to the book through `crate::answer_store`, which asks for a later turn when it was refused —
+/// never again from here. The book is never borrowed across the call: an answer may arrive at
+/// once, inside it.
 fn ask_store_removal(store: String) {
     let Some(mtm) = MainThreadMarker::new() else {
         crate::stderr_road::say(
@@ -2464,12 +2547,16 @@ fn ask_store_removal(store: String) {
         );
         return;
     };
+    webkit_ready(mtm);
     let Some(identifier) = store_identifier(&store) else {
-        let next = STORES.with(|book| {
-            book.borrow_mut()
-                .store_answered(&store, Err(String::from("not a UUID")))
+        STORES.with(|book| {
+            crate::answer_store(
+                book,
+                &store,
+                Err(String::from("not a UUID")),
+                &MacStores { say: None },
+            );
         });
-        carry_out_store(next);
         return;
     };
     let answered = RcBlock::new(move |error: *mut NSError| {
@@ -2479,11 +2566,10 @@ fn ask_store_removal(store: String) {
             // SAFETY: a live error WebKit handed to this block, read before it returns.
             Err(unsafe { &*error }.localizedDescription().to_string())
         };
-        let next = STORES.with(|book| book.borrow_mut().store_answered(&store, outcome));
-        carry_out_store(next);
+        STORES.with(|book| crate::answer_store(book, &store, outcome, &MacStores { say: None }));
     });
     // SAFETY: a UUID this function made and a block `RcBlock` keeps alive across the call, on
-    // the main thread.
+    // the main thread, after WebKit's first object exists.
     unsafe {
         WKWebsiteDataStore::removeDataStoreForIdentifier_completionHandler(
             &identifier,
@@ -2493,50 +2579,13 @@ fn ask_store_removal(store: String) {
     }
 }
 
-/// **Carry out what the book said of a removal's answer.**
-fn carry_out_store(next: StoreNext) {
-    match next {
-        StoreNext::Again(store) => ask_store_removal(store),
-        StoreNext::Removed { record, answer } => {
-            // The record goes last, on a worker (the window thread waits on no disk): the store
-            // it names is gone.
-            if let Some(record) = record {
-                remove_blank_store_record(record);
-            }
-            if let Some(answer) = answer {
-                answer(Ok(()));
-            }
-        }
-        StoreNext::Left {
-            record,
-            answer,
-            why,
-        } => {
-            crate::stderr_road::say(format!(
-                "BT_MAC_WEB a browser profile's store was not removed ({}): {why}",
-                if record.is_some() {
-                    "left to the next start"
-                } else {
-                    "its deletion can be asked again"
-                }
-            ));
-            if let Some(answer) = answer {
-                answer(Err(why));
-            }
-        }
-        StoreNext::Unknown => {}
-    }
-}
-
 /// **Remove the stores whose pages are released** — on the window thread, from the turn a
-/// host's close asked for (the WebPageSpoke turn). A store whose page is still held waits for a
-/// later turn; one that never is released stays until the next start's sweep, which runs in a
-/// process where nothing holds it.
+/// host's close or a refused removal asked for ([`ask_for_a_store_turn`]), and from the
+/// WebPageSpoke turn. A store whose page is still held waits for a later turn, of which it is
+/// given a bounded number; one never released stays until the next start's sweep, which runs in
+/// a process where nothing holds it.
 pub fn pump_web_environments() {
-    let due = STORES.with(|book| book.borrow_mut().stores_due());
-    for store in due {
-        ask_store_removal(store);
-    }
+    STORES.with(|book| crate::pump_stores(book, &MacStores { say: None }));
 }
 
 /// **Whether `profile` may be removed now** (BMI §4): never Folio's own; not while a page of this
@@ -2585,19 +2634,13 @@ pub fn mint_browser_store() -> Option<String> {
     Some(NSUUID::new().UUIDString().to_string().to_lowercase())
 }
 
-/// **Remove the named profile `profile`'s store `store`**, for its deletion, and tell `answer`
-/// how it ended — once nothing of this process holds it, at most
-/// [`crate::STORE_REMOVAL_TRIES`] asks. Refused, and told so at once, while a page of this
-/// process is on it.
+/// **Remove the named profile `profile`'s store `store`**, for its deletion — a deletion asked
+/// now, or one a start found marked and begins again — and tell `answer` how it ended, once
+/// nothing of this process holds it, at most [`crate::STORE_REMOVAL_TRIES`] asks on as many
+/// turns. Refused, and told so at once, with nothing called, where this Mac has no stores and
+/// while a page of this process is on it.
 pub fn remove_browser_store(profile: &BrowserProfile, store: &str, answer: StoreAnswer) {
-    let begun = STORES.with(|book| {
-        book.borrow_mut()
-            .begin_store_removal(profile, store, answer)
-    });
-    match begun {
-        Ok(()) => pump_web_environments(),
-        Err((refusal, answer)) => answer(Err(refusal.to_string())),
-    }
+    STORES.with(|book| crate::remove_store(book, profile, store, answer, &MacStores { say: None }));
 }
 
 /// **Delete a removed Blank store's record**, on a worker of its own (`folio-blank-record`); one
@@ -2623,6 +2666,13 @@ fn remove_blank_store_record(record: std::path::PathBuf) {
     }
 }
 
+/// **Whether a Blank record's Folio still runs**, from the system's answer about its pid
+/// (`crate::liveness_from`): a look the system refused is `Unknown`, and the sweep keeps the
+/// record and its store.
+fn folio_liveness(folio: ProcessIdentity) -> SweepLiveness {
+    crate::liveness_from(crate::install_flip::process_start(folio.pid), folio)
+}
+
 /// **The start's sweep of the Blank stores a Folio that died left behind** — on the window
 /// thread, through `records`, this data folder's Blank records as a worker read them
 /// ([`crate::read_blank_store_records`]; ruling Q1, 2026-12-05): a record whose Folio is gone has
@@ -2633,10 +2683,8 @@ fn remove_blank_store_record(record: std::path::PathBuf) {
 /// another Folio is showing. `say` is told what was done, by counts — no identifier is written in
 /// a line.
 ///
-/// **WebKit first** (measured on macOS 26.6.2, 2026-12-05): `+fetchAllDataStoreIdentifiers:`
-/// as the process's first WebKit call crashes it (SIGSEGV in `WTF::RunLoop::dispatch`, WebKit's
-/// main run loop not yet made); making a store object first does not. So the default store's
-/// object is made — an object, not its data — before the list is asked for.
+/// **WebKit first** ([`webkit_ready`]): the listing as the process's first WebKit call crashes it
+/// (measured on macOS 26.6.2, 2026-12-05).
 pub fn sweep_browser_stores(
     records: Vec<(std::path::PathBuf, Result<BlankStoreRecord, String>)>,
     named: BTreeSet<String>,
@@ -2651,9 +2699,7 @@ pub fn sweep_browser_stores(
     if !browser_profile_stores_available() {
         return;
     }
-    // SAFETY: a class method on the main thread; it makes the store object, nothing more.
-    let first = unsafe { WKWebsiteDataStore::defaultDataStore(mtm) };
-    drop(first);
+    webkit_ready(mtm);
     let pending = RefCell::new(Some((records, named, say)));
     let listed = RcBlock::new(move |list: NonNull<NSArray<NSUUID>>| {
         let Some((records, named, say)) = pending.borrow_mut().take() else {
@@ -2665,52 +2711,16 @@ pub fn sweep_browser_stores(
             .iter()
             .map(|identifier| identifier.UUIDString().to_string().to_lowercase())
             .collect();
-        let sweep = plan_store_sweep(records, &named, &listed, &|folio| {
-            match crate::install_flip::started_of(folio.pid) {
-                Some(created) if created == folio.created => SweepLiveness::Alive,
-                _ => SweepLiveness::Dead,
-            }
+        STORES.with(|book| {
+            crate::sweep_stores(
+                book,
+                records,
+                &named,
+                &listed,
+                &folio_liveness,
+                &MacStores { say: Some(&*say) },
+            );
         });
-        let removing = sweep
-            .remove
-            .into_iter()
-            .filter(|(id, store, record)| {
-                STORES.with(|book| {
-                    book.borrow_mut().sweep_store(
-                        &BrowserProfile::Blank(id.clone()),
-                        store,
-                        record.clone(),
-                    )
-                })
-            })
-            .map(|(_, store, _)| store)
-            .collect::<Vec<_>>();
-        if !removing.is_empty() {
-            say(format!(
-                "web: {} Blank browser store(s) a Folio that stopped left behind are being removed",
-                removing.len()
-            ));
-        }
-        if !sweep.another_instance.is_empty() {
-            say(format!(
-                "web: {} Blank browser store(s) of a Folio still running were left alone",
-                sweep.another_instance.len()
-            ));
-        }
-        for (_, why) in &sweep.left {
-            say(format!(
-                "web: a Blank browser store's record was left: {why}"
-            ));
-        }
-        if sweep.unnamed > 0 {
-            say(format!(
-                "web: {} browser store(s) no record of this data folder names were left alone",
-                sweep.unnamed
-            ));
-        }
-        for store in removing {
-            ask_store_removal(store);
-        }
     });
     // SAFETY: a block `RcBlock` keeps alive across the call, on the main thread, after a
     // WebKit object exists (above).

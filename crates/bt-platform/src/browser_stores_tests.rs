@@ -204,6 +204,13 @@ fn a_refused_removal_is_asked_again_a_bounded_number_of_times_then_left() {
     assert_eq!(book.stores_due(), [A]);
     let refused = || Err::<(), _>(String::from("Data store is in use (by network process)"));
     assert!(matches!(book.store_answered(A, refused()), StoreNext::Again(store) if store == A));
+    assert_eq!(
+        book.store_life(&profile),
+        Some(StoreLife::Retrying { attempt: 2 }),
+        "asked again on a later turn, not from the answer"
+    );
+    assert!(book.wants_a_turn());
+    assert_eq!(book.stores_due(), [A], "the later turn asks");
     assert!(matches!(
         book.store_answered(A, Ok(())),
         StoreNext::Removed { .. }
@@ -219,6 +226,7 @@ fn a_refused_removal_is_asked_again_a_bounded_number_of_times_then_left() {
             book.store_answered(B, refused()),
             StoreNext::Again(_)
         ));
+        assert_eq!(book.stores_due(), [B]);
     }
     let StoreNext::Left {
         record: kept, why, ..
@@ -372,6 +380,11 @@ fn a_swept_store_goes_through_the_book_and_an_open_one_is_not_swept() {
     let mut book = StoreBook::default();
     let record = PathBuf::from("/r/person-1.record");
     assert!(book.sweep_store(&blank("person-1"), A, record.clone()));
+    assert_eq!(
+        book.stores_due(),
+        [A],
+        "the pump that follows the sweep asks"
+    );
     let StoreNext::Removed { record: got, .. } = book.store_answered(A, Ok(())) else {
         panic!("removed");
     };
@@ -400,4 +413,211 @@ fn the_blank_records_are_read_one_file_each() {
     assert_eq!(read.len(), 2);
     assert_eq!(read[0].1, Ok(record("person-1", A, 1)));
     assert!(read[1].1.is_err());
+}
+
+// ── The order carried out, against an engine that may answer inside the call ──
+
+/// **A stand-in engine and loop** (`StoreEffects`): asks are written down and answered at once,
+/// inside the call, as WebKit can; a later turn asked for is owed — one at a time, as the main
+/// queue's is — and runs only when the test runs it.
+#[derive(Clone)]
+struct Engine {
+    book: Rc<RefCell<StoreBook>>,
+    state: Rc<RefCell<EngineState>>,
+}
+
+#[derive(Default)]
+struct EngineState {
+    unavailable: bool,
+    answers: std::collections::VecDeque<Result<(), String>>,
+    asked: Vec<String>,
+    turn_owed: bool,
+    records: Vec<PathBuf>,
+    said: Vec<String>,
+}
+
+impl Engine {
+    fn new() -> Self {
+        Self {
+            book: Rc::new(RefCell::new(StoreBook::default())),
+            state: Rc::new(RefCell::new(EngineState::default())),
+        }
+    }
+
+    /// The loop's later turn, as the platform runs it.
+    fn run_turn(&self) {
+        self.state.borrow_mut().turn_owed = false;
+        pump_stores(&self.book, self);
+    }
+
+    fn asked(&self) -> Vec<String> {
+        self.state.borrow().asked.clone()
+    }
+
+    fn turns_owed(&self) -> usize {
+        usize::from(self.state.borrow().turn_owed)
+    }
+}
+
+impl StoreEffects for Engine {
+    fn stores_available(&self) -> bool {
+        !self.state.borrow().unavailable
+    }
+
+    fn ask_removal(&self, store: &str) {
+        let outcome = {
+            let mut state = self.state.borrow_mut();
+            state.asked.push(store.to_owned());
+            state.answers.pop_front().unwrap_or(Ok(()))
+        };
+        answer_store(&self.book, store, outcome, self);
+    }
+
+    fn next_turn(&self) {
+        self.state.borrow_mut().turn_owed = true;
+    }
+
+    fn record_removed(&self, record: PathBuf) {
+        self.state.borrow_mut().records.push(record);
+    }
+
+    fn say(&self, line: String) {
+        self.state.borrow_mut().said.push(line);
+    }
+}
+
+/// RED (Codex review of ticket 14, item 3) — **a refusal WebKit gives inside the call is asked
+/// again on a later turn, never from its answer**: the first ask is refused at once; nothing is
+/// asked again until the loop runs the turn the refusal asked for, and that turn's ask removes it.
+///
+/// MUTATION: answer `StoreNext::Again` by asking again from `answer_store` — all three asks land
+/// in the first call, and the store is left before the loop ever turns.
+#[test]
+fn a_refusal_inside_the_call_is_asked_again_on_a_later_turn() {
+    let engine = Engine::new();
+    engine
+        .state
+        .borrow_mut()
+        .answers
+        .push_back(Err(String::from("Data store is in use")));
+    let (slot, answer) = answer_slot();
+    remove_store(&engine.book, &named("p1"), A, answer, &engine);
+    assert_eq!(engine.asked(), [A], "one ask in the first turn");
+    assert_eq!(engine.turns_owed(), 1, "a later turn is asked for");
+    assert!(slot.borrow().is_none(), "nothing is told yet");
+    assert_eq!(
+        engine.book.borrow().store_life(&named("p1")),
+        Some(StoreLife::Retrying { attempt: 2 })
+    );
+    engine.run_turn();
+    assert_eq!(engine.asked(), [A, A], "the later turn asks again");
+    assert_eq!(*slot.borrow(), Some(Ok(())));
+    assert!(engine.book.borrow().was_removed(A));
+    assert_eq!(engine.turns_owed(), 0, "nothing more is owed");
+}
+
+/// RED (Codex review of ticket 14, item 4) — **a page released after the close's own turn is
+/// collected on a cleanup turn, with no other event**: the close's pump finds the page still held
+/// and asks for a later turn; the page is let go of; the turn it asked for removes the store and
+/// its record. A page never let go of is given [`STORE_CLEANUP_TURNS`] turns, then no more.
+///
+/// MUTATION: `wants_a_turn` answers only for refused stores — the release is never collected.
+#[test]
+fn a_release_after_the_close_is_collected_on_a_cleanup_turn_with_no_other_event() {
+    let engine = Engine::new();
+    let profile = blank("person-7");
+    let record = PathBuf::from("/r/person-7.record");
+    let page = Page::default();
+    {
+        let mut book = engine.book.borrow_mut();
+        book.admit_store(&profile, A, Some(record.clone()))
+            .expect("opened");
+        book.store_held(&profile, page.hold());
+        assert!(book.leave_store(&profile));
+    }
+    engine.run_turn();
+    assert!(engine.asked().is_empty(), "the page is still held");
+    assert_eq!(engine.turns_owed(), 1, "a cleanup turn is asked for");
+    page.let_go();
+    engine.run_turn();
+    assert_eq!(engine.asked(), [A]);
+    assert_eq!(engine.state.borrow().records, [record]);
+    assert_eq!(engine.turns_owed(), 0);
+
+    let held = Page::default();
+    let other = blank("person-8");
+    {
+        let mut book = engine.book.borrow_mut();
+        book.admit_store(&other, B, None).expect("opened");
+        book.store_held(&other, held.hold());
+        assert!(book.leave_store(&other));
+    }
+    engine.run_turn();
+    let mut turns = 0;
+    while engine.turns_owed() > 0 {
+        engine.run_turn();
+        turns += 1;
+        assert!(
+            turns <= STORE_CLEANUP_TURNS,
+            "the cleanup turns are bounded"
+        );
+    }
+    assert_eq!(turns, STORE_CLEANUP_TURNS - 1);
+    assert_eq!(
+        engine.book.borrow().store_life(&other),
+        Some(StoreLife::Releasing),
+        "left for the next pump any event brings, and the next start"
+    );
+}
+
+/// RED (Codex review of ticket 14, capability nit) — **a deletion recovered on a Mac without the
+/// stores calls nothing**: the deletion is told it failed — its record stays marked — and nothing
+/// is asked, no turn is asked for, and the book is untouched.
+///
+/// MUTATION: drop the `stores_available` check from `remove_store` — the engine is asked.
+#[test]
+fn a_recovered_deletion_without_the_stores_calls_nothing() {
+    let engine = Engine::new();
+    engine.state.borrow_mut().unavailable = true;
+    let (slot, answer) = answer_slot();
+    remove_store(&engine.book, &named("p1"), A, answer, &engine);
+    assert!(matches!(&*slot.borrow(), Some(Err(_))));
+    assert!(engine.asked().is_empty());
+    assert_eq!(engine.turns_owed(), 0);
+    assert_eq!(engine.book.borrow().store_life(&named("p1")), None);
+}
+
+/// RED (Codex review of ticket 14, item 2) — **a failed look at a record's Folio never reads as
+/// gone**: running at the recorded instant is alive; no process, or another under its pid, is
+/// dead; a look the system could not make is unknown, and the sweep keeps the record and its
+/// store.
+///
+/// MUTATION: map `Err` to `Dead` in `liveness_from` — a refused look authorises a removal.
+#[test]
+fn a_failed_look_at_a_records_folio_is_unknown_and_keeps_the_store() {
+    let folio = ProcessIdentity {
+        pid: 7,
+        created: 42,
+    };
+    assert_eq!(liveness_from(Ok(Some(42)), folio), SweepLiveness::Alive);
+    assert_eq!(liveness_from(Ok(Some(43)), folio), SweepLiveness::Dead);
+    assert_eq!(liveness_from(Ok(None), folio), SweepLiveness::Dead);
+    let refused = liveness_from(Err(String::from("refused")), folio);
+    assert_eq!(refused, SweepLiveness::Unknown(String::from("refused")));
+    let sweep = plan_store_sweep(
+        vec![(PathBuf::from("/r/p.record"), Ok(record("person-9", A, 7)))],
+        &BTreeSet::new(),
+        &[A.to_owned()].into(),
+        &|folio| {
+            liveness_from(
+                Err(format!("process {} could not be asked about", folio.pid)),
+                folio,
+            )
+        },
+    );
+    assert!(
+        sweep.remove.is_empty(),
+        "nothing is removed on a failed look"
+    );
+    assert_eq!(sweep.left.len(), 1);
 }
