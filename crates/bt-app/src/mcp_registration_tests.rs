@@ -895,13 +895,13 @@ fn a_reported_folder_is_asked_about_once() {
 /// `FOLIO_T0521_EVIDENCE_REMOVE` set takes out, both entries in the throwaway folders under the
 /// folder `FOLIO_T0521_EVIDENCE` names — `claude/.claude.json` and `codex/config.toml` — as the
 /// copy `folio.exe` standing in that folder. Run by hand on the build box only; it names no
-/// person's file and does nothing when the variable is not set.
+/// person's file, and refuses to run when the variable is not set.
 #[test]
 #[ignore = "the evidence run's register step, run by hand on the build box with throwaway folders"]
 fn evidence_run_registers_into_throwaway_folders() {
-    let Some(root) = std::env::var_os("FOLIO_T0521_EVIDENCE").map(PathBuf::from) else {
-        return;
-    };
+    let root = std::env::var_os("FOLIO_T0521_EVIDENCE")
+        .map(PathBuf::from)
+        .expect("FOLIO_T0521_EVIDENCE names the throwaway folder the evidence run registers in");
     let decision = if std::env::var_os("FOLIO_T0521_EVIDENCE_REMOVE").is_some() {
         Decision::Remove
     } else {
