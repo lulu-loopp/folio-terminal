@@ -4,7 +4,7 @@
 # name) with the number of calls behind it. Held equal to the tree by bt-source's call_graph test;
 # shrink-only against the merge base by scripts/ci/check-unfollowed-edges.ps1 - a key added or grown
 # carries a reason 'YYYY-MM-DD: <why>'. Never edit a key or a count by hand.
-# Ambiguous calls with exactly one candidate, not listed by site above or below (bt_source::call_graph::Unresolved::sole_candidate; a guard naming a callee's callers counts each as a call of its one candidate): 2028. A call whose name is renamed to one only one item declares leaves the list and is counted here.
+# Ambiguous calls with exactly one candidate, not listed by site above or below (bt_source::call_graph::Unresolved::sole_candidate; a guard naming a callee's callers counts each as a call of its one candidate): 2030. A call whose name is renamed to one only one item declares leaves the list and is counted here.
 file	item	kind	name	sites	reason
 crates/bt-app/src/agent_hooks_step.rs	bt-app crate::agent_hooks_step::AgentHooksStep::say_changed	Ambiguous	as_deref	1	2026-11-08: T-UPDATE-CARRIES-EVERYTHING-FOLIO-WROTE (0.4.10 plan row 68a, R-D); a family's line compared with the last one said for it in this process, under the memory's lock (Option::as_deref, String::as_str, clone, iter_mut, zip, the lock's unwrap_or_else for a poisoned lock); in-memory, no wait
 crates/bt-app/src/agent_hooks_step.rs	bt-app crate::agent_hooks_step::AgentHooksStep::say_changed	Ambiguous	as_str	1	2026-11-08: T-UPDATE-CARRIES-EVERYTHING-FOLIO-WROTE (0.4.10 plan row 68a, R-D); a family's line compared with the last one said for it in this process, under the memory's lock (Option::as_deref, String::as_str, clone, iter_mut, zip, the lock's unwrap_or_else for a poisoned lock); in-memory, no wait
@@ -712,7 +712,7 @@ crates/bt-app/src/browser_profiles.rs	bt-app crate::browser_profiles::FolderAnsw
 crates/bt-app/src/browser_profiles.rs	bt-app crate::browser_profiles::ProfileFolders::ask_for_a_turn	Dynamic	(value)	1	2026-12-04: T-05-BROWSER-PROFILES (0.5.0 plan ticket 10), the Codex review's rework; `wake` is the profiles' wake handed in at assembly (EventLoopProxy::send_event of AppEvent::BrowserProfilesAnswered, which does not wait; a test's counter under test): no file, no wait
 crates/bt-app/src/browser_profiles.rs	bt-app crate::browser_profiles::ProfileFolders::named_folder	Ambiguous	and_then	2	2026-12-04: T-05-BROWSER-PROFILES (0.5.0 plan ticket 10), the Codex review's rework; std's and_then on a value in memory (an Option, a Result, a string, a path, a duration or an iterator): no file, no wait
 crates/bt-app/src/browser_profiles.rs	bt-app crate::browser_profiles::ProfileNameRefusal::text	Ambiguous	text	3	2026-12-04: T-05-BROWSER-PROFILES (0.5.0 plan ticket 10); i18n's Text::text, the string table's entry for the language in force (an atomic read and a static string): no file, no wait
-crates/bt-app/src/browser_profiles.rs	bt-app crate::browser_profiles::ProfileNote::text	Ambiguous	text	5	2026-12-04: T-05-BROWSER-PROFILES (0.5.0 plan ticket 10), the Codex review's rework; i18n's Text::text, the string table's entry for the language in force (an atomic read and a static string): no file, no wait
+crates/bt-app/src/browser_profiles.rs	bt-app crate::browser_profiles::ProfileNote::text	Ambiguous	text	6	2026-12-04: T-05-BROWSER-PROFILES (0.5.0 plan ticket 10), the second fix round; grown 5 -> 6 by the folder-not-found note; i18n's Text::text, the string table's entry for the language in force: no file, no wait
 crates/bt-app/src/browser_profiles.rs	bt-app crate::browser_profiles::accepted_name	Ambiguous	is_empty	1	2026-12-04: T-05-BROWSER-PROFILES (0.5.0 plan ticket 10); std's is_empty on a value in memory (an Option, a Result, a string, a path, a duration or an iterator): no file, no wait
 crates/bt-app/src/browser_profiles.rs	bt-app crate::browser_profiles::accepted_name	Ambiguous	to_lowercase	1	2026-12-04: T-05-BROWSER-PROFILES (0.5.0 plan ticket 10); std's to_lowercase on a value in memory (an Option, a Result, a string, a path, a duration or an iterator): no file, no wait
 crates/bt-app/src/browser_profiles.rs	bt-app crate::browser_profiles::accepted_name	Ambiguous	to_owned	1	2026-12-04: T-05-BROWSER-PROFILES (0.5.0 plan ticket 10); std's to_owned on a value in memory (an Option, a Result, a string, a path, a duration or an iterator): no file, no wait
@@ -4010,6 +4010,8 @@ crates/bt-app/src/profiles.rs	bt-app crate::profiles::preview_profile_list_layou
 crates/bt-app/src/profiles.rs	bt-app crate::profiles::preview_profile_list_layout	Ambiguous	round	1	2026-12-04: T-05-BROWSER-PROFILES (0.5.0 plan ticket 10); std's round on a value in memory (an Option, a Result, a string, a path, a duration or an iterator): no file, no wait
 crates/bt-app/src/profiles.rs	bt-app crate::profiles::preview_profile_list_layout	Dynamic	measure	1	2026-12-04: T-05-BROWSER-PROFILES (0.5.0 plan ticket 10); `measure` is the renderer's text measure handed in (the face's advance widths, already loaded), in memory: no file, no wait
 crates/bt-app/src/profiles.rs	bt-app crate::profiles::preview_profile_list_layout	Dynamic	px	10	2026-12-04: T-05-BROWSER-PROFILES (0.5.0 plan ticket 10); `px` is the layout's or the draw's own scaling closure (a logical length times the scale), in memory: no file, no wait
+crates/bt-app/src/profiles.rs	bt-app crate::profiles::profile_list_rows_that_fit	Ambiguous	round	1	2026-12-04: T-05-BROWSER-PROFILES (0.5.0 plan ticket 10), the second fix round; f32::round on the list's item height, in memory: no file, no wait
+crates/bt-app/src/profiles.rs	bt-app crate::profiles::profile_list_rows_that_fit	Dynamic	px	3	2026-12-04: T-05-BROWSER-PROFILES (0.5.0 plan ticket 10), the second fix round; the function's own px closure, logical to physical pixels, for the list's edge, border and padding: no file, no wait
 crates/bt-app/src/profiles.rs	bt-app crate::profiles::program_field_verdict	Ambiguous	count	1	
 crates/bt-app/src/profiles.rs	bt-app crate::profiles::program_field_verdict	Dynamic	found	2	
 crates/bt-app/src/profiles.rs	bt-app crate::profiles::program_field_verdict	Dynamic	names_a_program	1	
@@ -8676,8 +8678,7 @@ crates/bt-persist/src/migrate.rs	bt-persist crate::migrate::migrate_settings_v41
 crates/bt-persist/src/migrate.rs	bt-persist crate::migrate::migrate_settings_v41_to_v42	Ambiguous	insert	2	2026-11-19: T-TRAY-87D-SETTINGS-AND-TEXTS (0.4.10 plan row 87, part 87d); the v41-to-v42 step writes two keys into the document's object (serde_json Map::insert); in-memory, no wait
 crates/bt-persist/src/migrate.rs	bt-persist crate::migrate::migrate_settings_v42_to_v43	Ambiguous	expect	1	2026-12-03: T-05-CONNECTOR-ACCOUNTS (0.5.0 plan ticket 11b); the v42-to-v43 settings migration's serde_json map calls, in memory: no file, no wait
 crates/bt-persist/src/migrate.rs	bt-persist crate::migrate::migrate_settings_v42_to_v43	Ambiguous	insert	2	2026-12-03: T-05-CONNECTOR-ACCOUNTS (0.5.0 plan ticket 11b); the v42-to-v43 settings migration's serde_json map calls, in memory: no file, no wait
-crates/bt-persist/src/migrate.rs	bt-persist crate::migrate::migrate_settings_v43_to_v44	Ambiguous	expect	1	2026-12-04: T-05-BROWSER-PROFILES (0.5.0 plan ticket 10); std's expect on a value in memory (an Option, a Result, a string, a path, a duration or an iterator): no file, no wait
-crates/bt-persist/src/migrate.rs	bt-persist crate::migrate::migrate_settings_v43_to_v44	Ambiguous	insert	2	2026-12-04: T-05-BROWSER-PROFILES (0.5.0 plan ticket 10); std's insert on a value in memory (an Option, a Result, a string, a path, a duration or an iterator): no file, no wait
+crates/bt-persist/src/migrate.rs	bt-persist crate::migrate::migrate_settings_v44_to_v45	Ambiguous	insert	2	2026-12-04: T-05-BROWSER-PROFILES (0.5.0 plan ticket 10), the second fix round (the step renumbered v44 -> v45); serde_json's Map::insert on the document in memory: no file, no wait
 crates/bt-persist/src/migrate.rs	bt-persist crate::migrate::migrate_settings_v4_to_v5	Ambiguous	insert	2	
 crates/bt-persist/src/migrate.rs	bt-persist crate::migrate::migrate_settings_v5_to_v6	Ambiguous	insert	2	
 crates/bt-persist/src/migrate.rs	bt-persist crate::migrate::migrate_settings_v6_to_v7	Ambiguous	insert	2	
@@ -11181,11 +11182,14 @@ crates/bt-platform/src/macos_webview.rs	bt-platform crate::webview::macos::Third
 crates/bt-platform/src/macos_webview.rs	bt-platform crate::webview::macos::ThirdDoor::settled	Ambiguous	is_empty	1	
 crates/bt-platform/src/macos_webview.rs	bt-platform crate::webview::macos::ThirdDoor::stands_for_this_mint	Ambiguous	is_some_and	1	
 crates/bt-platform/src/macos_webview.rs	bt-platform crate::webview::macos::WebHost::close	Ambiguous	clear	1	
+crates/bt-platform/src/macos_webview.rs	bt-platform crate::webview::macos::WebHost::close	Ambiguous	retain	1	2026-12-04: T-05-BROWSER-PROFILES (0.5.0 plan ticket 10), the second fix round; VecDeque::retain on the host's own queue of heard events, in memory: no file, no wait
 crates/bt-platform/src/macos_webview.rs	bt-platform crate::webview::macos::WebHost::close_pending_controller	Ambiguous	is_some_and	1	
 crates/bt-platform/src/macos_webview.rs	bt-platform crate::webview::macos::WebHost::configure	Ambiguous	allowsContentJavaScript	1	
 crates/bt-platform/src/macos_webview.rs	bt-platform crate::webview::macos::WebHost::configure	Ambiguous	defaultWebpagePreferences	1	
 crates/bt-platform/src/macos_webview.rs	bt-platform crate::webview::macos::WebHost::drain	Ambiguous	collect	1	
 crates/bt-platform/src/macos_webview.rs	bt-platform crate::webview::macos::WebHost::drain	Ambiguous	drain	1	
+crates/bt-platform/src/macos_webview.rs	bt-platform crate::webview::macos::WebHost::drain	Ambiguous	map	1	2026-12-04: T-05-BROWSER-PROFILES (0.5.0 plan ticket 10), the second fix round; Iterator::map over the host's own queue of heard events, in memory: no file, no wait
+crates/bt-platform/src/macos_webview.rs	bt-platform crate::webview::macos::WebHost::drain	Ambiguous	then_some	1	2026-12-04: T-05-BROWSER-PROFILES (0.5.0 plan ticket 10), the second fix round; bool::then_some, the epoch stamp of a page event, in memory: no file, no wait
 crates/bt-platform/src/macos_webview.rs	bt-platform crate::webview::macos::WebHost::find_step	Ambiguous	clone	1	
 crates/bt-platform/src/macos_webview.rs	bt-platform crate::webview::macos::WebHost::find_step	Ambiguous	is_empty	1	
 crates/bt-platform/src/macos_webview.rs	bt-platform crate::webview::macos::WebHost::find_stop	Ambiguous	clear	1	
@@ -11763,7 +11767,7 @@ crates/bt-platform/src/video_portable.rs	bt-platform crate::video::within_budget
 crates/bt-platform/src/watch_end.rs	bt-platform crate::watch_end::WatchEnd::record	Ambiguous	unwrap_or_else	1	
 crates/bt-platform/src/watch_end.rs	bt-platform crate::watch_end::WatchEnd::take_failure	Ambiguous	take	1	
 crates/bt-platform/src/watch_end.rs	bt-platform crate::watch_end::WatchEnd::take_failure	Ambiguous	unwrap_or_else	1	
-crates/bt-platform/src/web_environment.rs	bt-platform crate::web_environment::ControllerSlots::close_pending	Dynamic	close	1	
+crates/bt-platform/src/web_environment.rs	bt-platform crate::web_environment::ControllerSlots::close_answered_orphans	Dynamic	close	1	2026-12-04: T-05-BROWSER-PROFILES (0.5.0 plan ticket 10), the second fix round; the caller's close closure, handed each answered orphan controller on the window thread (close_pending's, moved to the shared helper): no file, no wait
 crates/bt-platform/src/web_environment.rs	bt-platform crate::web_environment::SpareSlot::abandon	Ambiguous	collect	1	
 crates/bt-platform/src/web_environment.rs	bt-platform crate::web_environment::SpareSlot::abandon	Ambiguous	into_iter	1	
 crates/bt-platform/src/web_environment.rs	bt-platform crate::web_environment::SpareSlot::abandon	Ambiguous	map	1	
@@ -11951,6 +11955,7 @@ crates/bt-platform/src/webview.rs	bt-platform crate::webview::WebHost::notify_pa
 crates/bt-platform/src/webview.rs	bt-platform crate::webview::WebHost::notify_parent_window_moved	Ambiguous	map_err	1	
 crates/bt-platform/src/webview.rs	bt-platform crate::webview::WebHost::open_dev_tools	Ambiguous	OpenDevToolsWindow	1	
 crates/bt-platform/src/webview.rs	bt-platform crate::webview::WebHost::open_dev_tools	Ambiguous	map_err	1	
+crates/bt-platform/src/webview.rs	bt-platform crate::webview::WebHost::page_epoch	Ambiguous	get	1	2026-12-04: T-05-BROWSER-PROFILES (0.5.0 plan ticket 10), the second fix round; Cell::get on the host's own epoch, in memory: no file, no wait
 crates/bt-platform/src/webview.rs	bt-platform crate::webview::WebHost::page_events	Ambiguous	get	1	2026-12-04: T-05-BROWSER-PROFILES (0.5.0 plan ticket 10), the Codex review's rework; std's get on the host's epoch (a Cell), in memory: no file, no wait
 crates/bt-platform/src/webview.rs	bt-platform crate::webview::WebHost::profile	Ambiguous	clone	1	2026-12-04: T-05-06 (0.5.0 plan ticket 6, contract C4); the profile this host asked for (Option::map_or, clone, EnvironmentRequest::profile); in-memory, no wait
 crates/bt-platform/src/webview.rs	bt-platform crate::webview::WebHost::profile	Ambiguous	map_or	1	2026-12-04: T-05-06 (0.5.0 plan ticket 6, contract C4); the profile this host asked for (Option::map_or, clone, EnvironmentRequest::profile); in-memory, no wait
