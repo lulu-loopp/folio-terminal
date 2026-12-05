@@ -83,16 +83,21 @@
 //!
 //! # The refusals, and which of them are word for word the Windows arm's
 //!
-//! Four sentences are shared verbatim, because they are statements about the
+//! Three sentences are shared verbatim, because they are statements about the
 //! answer rather than about the stack that fetched it, and
-//! `update_check_transport_tests` in `lib.rs` pins each of them in both files:
+//! `update_check_transport_tests` in `lib.rs` pins each of them in both files
+//! (the status as its kind, `HttpsRefusal::Status`, whose one `Display` says it
+//! for both):
 //!
 //! | Sentence | When |
 //! |---|---|
 //! | `the server answered {status}` | any status that is not `200` |
 //! | `the body is longer than {cap} bytes` | the cap |
 //! | `the body did not arrive inside its budget` | the deadline |
-//! | `the body is not text` | a body that is not UTF-8 |
+//!
+//! A body that is not UTF-8 is not a refusal here since 0.5.0 T-05-ICS-READER:
+//! the door hands back bytes, and the update check refuses one that is not
+//! text in its own words (`the body is not text`).
 //!
 //! The rest name this stack the way the Windows arm names its own: a transport
 //! failure is `NSURLSession: {what Foundation called it}` where the twin is
@@ -205,7 +210,7 @@ struct Progress {
     /// The first thing that went wrong, and only the first — a task this code
     /// cancelled reports a cancellation afterwards, and the reason it was
     /// cancelled is the one worth carrying.
-    refusal: Option<String>,
+    refusal: Option<HttpsRefusal>,
     /// How many redirects have been followed.
     redirects: u32,
     /// Whether `didCompleteWithError:` has run.
@@ -229,7 +234,7 @@ impl Exchange {
     }
 
     /// Record the first thing that went wrong.
-    fn refuse(&self, why: String) {
+    fn refuse(&self, why: HttpsRefusal) {
         let mut progress = self.locked();
         if progress.refusal.is_none() {
             progress.refusal = Some(why);
@@ -255,7 +260,7 @@ impl Exchange {
     /// with a real window. **The clock is the sole judge**: `done` is read only
     /// inside its wait, and a wait it says ran out is the budget's refusal
     /// whatever the delegate has written since.
-    fn wait(&self, deadline: Duration, clock: &dyn LaunchClock) -> Result<Vec<u8>, String> {
+    fn wait(&self, deadline: Duration, clock: &dyn LaunchClock) -> Result<Vec<u8>, HttpsRefusal> {
         let mut answer = None;
         let answered = clock.wait(deadline, &mut |bound: Duration| {
             let started = Instant::now();
@@ -276,7 +281,9 @@ impl Exchange {
         });
         match (answered, answer) {
             (true, Some(answer)) => answer,
-            _ => Err("the body did not arrive inside its budget".to_owned()),
+            _ => Err(HttpsRefusal::NoAnswer(
+                "the body did not arrive inside its budget".to_owned(),
+            )),
         }
     }
 }
@@ -288,12 +295,16 @@ impl Exchange {
 /// case is this code's own cancellation coming back as `NSURLErrorCancelled` —
 /// the server's number is the fact worth carrying, and it is the fact the
 /// Windows arm carries.
-fn outcome(progress: &mut Progress) -> Result<Vec<u8>, String> {
+fn outcome(progress: &mut Progress) -> Result<Vec<u8>, HttpsRefusal> {
     match (progress.status, progress.refusal.take()) {
-        (Some(status), _) if status != 200 => Err(format!("the server answered {status}")),
+        (Some(status), _) if status != 200 => Err(HttpsRefusal::Status(
+            u32::try_from(status).unwrap_or(u32::MAX),
+        )),
         (_, Some(why)) => Err(why),
         (Some(_), None) => Ok(std::mem::take(&mut progress.body)),
-        (None, None) => Err("the request ended without an answer".to_owned()),
+        (None, None) => Err(HttpsRefusal::NoAnswer(
+            "the request ended without an answer".to_owned(),
+        )),
     }
 }
 
@@ -354,7 +365,10 @@ define_class!(
             let _callback = crate::admission::enter_callback("http-session");
             let exchange = self.ivars();
             if let Some(error) = error {
-                exchange.refuse(format!("NSURLSession: {}", error.localizedDescription()));
+                exchange.refuse(HttpsRefusal::NoAnswer(format!(
+                    "NSURLSession: {}",
+                    error.localizedDescription()
+                )));
             }
             exchange.finish();
         }
@@ -410,7 +424,10 @@ define_class!(
                 return;
             }
             if progress.body.len().saturating_add(chunk.len()) > exchange.cap {
-                progress.refusal = Some(format!("the body is longer than {} bytes", exchange.cap));
+                progress.refusal = Some(HttpsRefusal::Body(format!(
+                    "the body is longer than {} bytes",
+                    exchange.cap
+                )));
                 drop(progress);
                 task.cancel();
                 return;
@@ -489,20 +506,27 @@ fn address(host: &str, path: &str) -> Result<Retained<NSURL>, String> {
     Ok(url)
 }
 
-/// Fetch one `https://{host}{path}` and return its body as text.
+/// Fetch one `https://{host}{path}` and return its body's bytes.
 ///
-/// `Ok` only for a `200` whose body is valid UTF-8 and within [`HttpsGet::cap`].
+/// `Ok` only for a `200` whose body arrived whole within [`HttpsGet::cap`].
 /// Every other outcome — no network, DNS failure, a proxy that refuses, an
-/// expired certificate, a `403`, a `502`, a body that is too long, a body that
-/// is not text — is an `Err` carrying a sentence for a log and nothing a caller
-/// is expected to match on.
+/// expired certificate, a `403`, a `502`, a body that is too long — is an
+/// `Err`: its kind ([`HttpsRefusal`]), which the calendar reader's *Test*
+/// matches on, and a sentence for a log, which nothing does.
+///
+/// **Bytes, not text** (0.5.0 T-05-ICS-READER): what the body is, is the
+/// caller's question. The update check reads JSON and refuses a body that is
+/// not UTF-8 itself; a calendar's body is only UTF-8 once its folded lines are
+/// joined, because a publisher may fold a line in the middle of a character
+/// (RFC 5545 §3.1).
 ///
 /// # Errors
 ///
-/// Returns the reason as a sentence whenever the body of a `200` response did
-/// not arrive whole.
-pub fn https_get(request: &HttpsGet<'_>) -> Result<String, String> {
-    let url = address(request.host, request.path)?;
+/// [`HttpsRefusal`] whenever the body of a `200` response did not arrive
+/// whole: its kind (the server's status, a body not taken, no answer) and a
+/// sentence for a log.
+pub fn https_get(request: &HttpsGet<'_>) -> Result<Vec<u8>, HttpsRefusal> {
+    let url = address(request.host, request.path).map_err(HttpsRefusal::NoAnswer)?;
     fetch(&url, request, &RealClock)
 }
 
@@ -522,7 +546,11 @@ pub fn https_get(request: &HttpsGet<'_>) -> Result<String, String> {
 /// on: [`https_get`] hands [`RealClock`], and the tests a counted clock (see
 /// [`Exchange::wait`]). The session's own two timeouts are Foundation's timers
 /// on real time either way.
-fn fetch(url: &NSURL, request: &HttpsGet<'_>, clock: &dyn LaunchClock) -> Result<String, String> {
+fn fetch(
+    url: &NSURL,
+    request: &HttpsGet<'_>,
+    clock: &dyn LaunchClock,
+) -> Result<Vec<u8>, HttpsRefusal> {
     let exchange = Arc::new(Exchange::new(request.cap));
     let transport = Transport::new(Arc::clone(&exchange));
 
@@ -570,8 +598,10 @@ fn fetch(url: &NSURL, request: &HttpsGet<'_>, clock: &dyn LaunchClock) -> Result
     // for is a task that must stop. `invalidateAndCancel` is both.
     session.invalidateAndCancel();
 
-    String::from_utf8(answer?).map_err(|_| "the body is not text".to_owned())
+    answer
 }
+
+pub use crate::https_refusal::HttpsRefusal;
 
 pub use crate::https_download::{
     DownloadError, DownloadMonitor, DownloadProgress, DownloadStage, Downloaded, HttpsDownload,
@@ -947,6 +977,8 @@ mod tests {
             budget: BUDGET,
             cap: CAP,
         })
+        .map_err(|refusal| refusal.to_string())
+        .and_then(|body| String::from_utf8(body).map_err(|_| "the body is not text".to_owned()))
     }
 
     /// **One canned HTTP/1.1 response, from a server on this machine** — bound
@@ -1036,6 +1068,8 @@ mod tests {
             },
             clock,
         )
+        .map_err(|refusal| refusal.to_string())
+        .and_then(|body| String::from_utf8(body).map_err(|_| "the body is not text".to_owned()))
     }
 
     /// **The answer ended every wait, and the budget ended none** — the
@@ -1145,7 +1179,8 @@ mod tests {
             },
             &clock,
         )
-        .expect_err("nothing is listening on 443 here");
+        .expect_err("nothing is listening on 443 here")
+        .to_string();
         assert!(
             refusal.starts_with("NSURLSession: "),
             "the transport is what refused: {refusal}"

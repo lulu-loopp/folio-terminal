@@ -26,8 +26,10 @@
 //!    managed laptop carries are all the operating system's answers here, not
 //!    ours. A bundled root store would be a second, staler opinion about who the
 //!    user trusts.
-//! 3. **The failure mode we want is silence**, and this returns a `String` to
-//!    throw away rather than a family of typed errors nobody reads.
+//! 3. **The failure mode we want is silence**, and this returns a sentence to
+//!    throw away rather than a family of typed errors nobody reads — three
+//!    kinds since 0.5.0's calendar reader, whose *Test* has to say whether a
+//!    server answered ([`HttpsRefusal`]), and nothing finer.
 //!
 //! # What it deliberately is not
 //!
@@ -108,12 +110,13 @@ use windows::{
         WINHTTP_CALLBACK_STATUS_HANDLE_CLOSING, WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE,
         WINHTTP_CALLBACK_STATUS_READ_COMPLETE, WINHTTP_CALLBACK_STATUS_REQUEST_ERROR,
         WINHTTP_CALLBACK_STATUS_REQUEST_SENT, WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE,
-        WINHTTP_FLAG_ASYNC, WINHTTP_FLAG_SECURE, WINHTTP_OPEN_REQUEST_FLAGS,
-        WINHTTP_OPTION_CONTEXT_VALUE, WINHTTP_QUERY_CONTENT_LENGTH, WINHTTP_QUERY_FLAG_NUMBER,
-        WINHTTP_QUERY_FLAG_NUMBER64, WINHTTP_QUERY_STATUS_CODE, WinHttpCloseHandle, WinHttpConnect,
-        WinHttpOpen, WinHttpOpenRequest, WinHttpQueryDataAvailable, WinHttpQueryHeaders,
-        WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetOption,
-        WinHttpSetStatusCallback, WinHttpSetTimeouts,
+        WINHTTP_DISABLE_COOKIES, WINHTTP_FLAG_ASYNC, WINHTTP_FLAG_SECURE,
+        WINHTTP_OPEN_REQUEST_FLAGS, WINHTTP_OPTION_CONTEXT_VALUE, WINHTTP_OPTION_DISABLE_FEATURE,
+        WINHTTP_QUERY_CONTENT_LENGTH, WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_FLAG_NUMBER64,
+        WINHTTP_QUERY_STATUS_CODE, WinHttpCloseHandle, WinHttpConnect, WinHttpOpen,
+        WinHttpOpenRequest, WinHttpQueryDataAvailable, WinHttpQueryHeaders, WinHttpReadData,
+        WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetOption, WinHttpSetStatusCallback,
+        WinHttpSetTimeouts,
     },
     core::{HRESULT, PCWSTR},
 };
@@ -173,23 +176,43 @@ fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-/// Fetch one `https://{host}{path}` and return its body as text.
+/// Fetch one `https://{host}{path}` and return its body's bytes.
 ///
-/// `Ok` only for a `200` whose body is valid UTF-8 and within [`HttpsGet::cap`].
+/// `Ok` only for a `200` whose body arrived whole within [`HttpsGet::cap`].
 /// Every other outcome — no network, DNS failure, a proxy that refuses, an
-/// expired certificate, a `403`, a `502`, a body that is too long, a body that
-/// is not text — is an `Err` carrying a sentence for a log and nothing a caller
-/// is expected to match on.
+/// expired certificate, a `403`, a `502`, a body that is too long — is an
+/// `Err`: its kind ([`HttpsRefusal`]), which the calendar reader's *Test*
+/// matches on, and a sentence for a log, which nothing does.
+///
+/// **Bytes, not text** (0.5.0 T-05-ICS-READER): what the body is, is the
+/// caller's question. The update check reads JSON and refuses a body that is
+/// not UTF-8 itself; a calendar's body is only UTF-8 once its folded lines are
+/// joined, because a publisher may fold a line in the middle of a character
+/// (RFC 5545 §3.1).
 ///
 /// # Errors
 ///
-/// Returns the reason as a sentence whenever the body of a `200` response did
-/// not arrive whole.
-pub fn https_get(request: &HttpsGet<'_>) -> Result<String, String> {
+/// [`HttpsRefusal`] whenever the body of a `200` response did not arrive
+/// whole: its kind (the server's status, a body not taken, no answer) and a
+/// sentence for a log.
+pub fn https_get(request: &HttpsGet<'_>) -> Result<Vec<u8>, HttpsRefusal> {
+    get_from(
+        &Target {
+            host: request.host,
+            port: INTERNET_DEFAULT_HTTPS_PORT,
+            secure: true,
+        },
+        request,
+    )
+}
+
+/// **[`https_get`]'s exchange, sent to `target`** — `https` on port 443 for every caller, and
+/// `http` on a loopback port for this module's tests, which is why the target is apart.
+fn get_from(target: &Target<'_>, request: &HttpsGet<'_>) -> Result<Vec<u8>, HttpsRefusal> {
     let started = Instant::now();
 
     let agent = wide(request.user_agent);
-    let host = wide(request.host);
+    let host = wide(target.host);
     let path = wide(request.path);
 
     // `AUTOMATIC_PROXY` is the access type that consults the machine's own proxy
@@ -207,29 +230,33 @@ pub fn https_get(request: &HttpsGet<'_>) -> Result<String, String> {
         )
     });
     if session.0.is_null() {
-        return Err("WinHttpOpen refused a session".to_owned());
+        return Err(HttpsRefusal::NoAnswer(
+            "WinHttpOpen refused a session".to_owned(),
+        ));
     }
 
     let phase = i32::try_from(request.phase_timeout.as_millis()).unwrap_or(i32::MAX);
     unsafe { WinHttpSetTimeouts(session.0, phase, phase, phase, phase) }
-        .map_err(|error| format!("WinHttpSetTimeouts: {error}"))?;
+        .map_err(|error| HttpsRefusal::NoAnswer(format!("WinHttpSetTimeouts: {error}")))?;
 
-    let connection = Handle(unsafe {
-        WinHttpConnect(
-            session.0,
-            PCWSTR(host.as_ptr()),
-            INTERNET_DEFAULT_HTTPS_PORT,
-            0,
-        )
-    });
+    let connection =
+        Handle(unsafe { WinHttpConnect(session.0, PCWSTR(host.as_ptr()), target.port, 0) });
     if connection.0.is_null() {
-        return Err(format!("WinHttpConnect refused {}", request.host));
+        return Err(HttpsRefusal::NoAnswer(format!(
+            "WinHttpConnect refused {}",
+            target.host
+        )));
     }
 
     // `WINHTTP_FLAG_SECURE` is the whole of the TLS decision: there is no
-    // `http://` path through this function, so a caller cannot downgrade one by
-    // passing a different string.
+    // `http://` path through `https_get`, so a caller cannot downgrade one by
+    // passing a different string (the target that is not secure is the tests').
     let verb = wide("GET");
+    let flags = if target.secure {
+        WINHTTP_FLAG_SECURE
+    } else {
+        WINHTTP_OPEN_REQUEST_FLAGS(0)
+    };
     let exchange = Handle(unsafe {
         WinHttpOpenRequest(
             connection.0,
@@ -238,20 +265,38 @@ pub fn https_get(request: &HttpsGet<'_>) -> Result<String, String> {
             PCWSTR::null(),
             PCWSTR::null(),
             std::ptr::null(),
-            WINHTTP_FLAG_SECURE,
+            flags,
         )
     });
     if exchange.0.is_null() {
-        return Err(format!("WinHttpOpenRequest refused {}", request.path));
+        // Not the path: a calendar's path is its secret (0.5.0 T-05-ICS-READER).
+        return Err(HttpsRefusal::NoAnswer(
+            "WinHttpOpenRequest refused the path".to_owned(),
+        ));
     }
+
+    // **No cookie** (0.5.0 T-05-ICS-READER review r2): WinHTTP keeps the cookies a
+    // response sets, a redirect's included, and sends them on the requests that
+    // follow in the session — the next hop of the same `GET` among them. This
+    // request sends none: what it says about itself is the agent string alone.
+    let off = WINHTTP_DISABLE_COOKIES.to_ne_bytes();
+    // SAFETY: a live request handle; the option is a DWORD.
+    unsafe {
+        WinHttpSetOption(
+            Some(exchange.0.cast_const()),
+            WINHTTP_OPTION_DISABLE_FEATURE,
+            Some(&off),
+        )
+    }
+    .map_err(|error| HttpsRefusal::NoAnswer(format!("WinHttpSetOption: {error}")))?;
 
     // No headers, no body: `None` for both, and the two lengths that go with
     // them are zero. Everything this request says about itself, it says in the
     // agent string set on the session above.
     unsafe { WinHttpSendRequest(exchange.0, None, None, 0, 0, 0) }
-        .map_err(|error| format!("WinHttpSendRequest: {error}"))?;
+        .map_err(|error| HttpsRefusal::NoAnswer(format!("WinHttpSendRequest: {error}")))?;
     unsafe { WinHttpReceiveResponse(exchange.0, std::ptr::null_mut()) }
-        .map_err(|error| format!("WinHttpReceiveResponse: {error}"))?;
+        .map_err(|error| HttpsRefusal::NoAnswer(format!("WinHttpReceiveResponse: {error}")))?;
 
     let mut status: u32 = 0;
     let mut length = u32::try_from(std::mem::size_of::<u32>()).unwrap_or(4);
@@ -265,27 +310,33 @@ pub fn https_get(request: &HttpsGet<'_>) -> Result<String, String> {
             std::ptr::null_mut(),
         )
     }
-    .map_err(|error| format!("WinHttpQueryHeaders: {error}"))?;
+    .map_err(|error| HttpsRefusal::NoAnswer(format!("WinHttpQueryHeaders: {error}")))?;
     if status != 200 {
-        return Err(format!("the server answered {status}"));
+        return Err(HttpsRefusal::Status(status));
     }
 
     let mut body: Vec<u8> = Vec::new();
     loop {
         if started.elapsed() > request.budget {
-            return Err("the body did not arrive inside its budget".to_owned());
+            return Err(HttpsRefusal::NoAnswer(
+                "the body did not arrive inside its budget".to_owned(),
+            ));
         }
 
         let mut available: u32 = 0;
-        unsafe { WinHttpQueryDataAvailable(exchange.0, &raw mut available) }
-            .map_err(|error| format!("WinHttpQueryDataAvailable: {error}"))?;
+        unsafe { WinHttpQueryDataAvailable(exchange.0, &raw mut available) }.map_err(|error| {
+            HttpsRefusal::NoAnswer(format!("WinHttpQueryDataAvailable: {error}"))
+        })?;
         if available == 0 {
             break;
         }
 
         let want = usize::try_from(available).unwrap_or(usize::MAX);
         if body.len().saturating_add(want) > request.cap {
-            return Err(format!("the body is longer than {} bytes", request.cap));
+            return Err(HttpsRefusal::Body(format!(
+                "the body is longer than {} bytes",
+                request.cap
+            )));
         }
 
         let already = body.len();
@@ -299,7 +350,7 @@ pub fn https_get(request: &HttpsGet<'_>) -> Result<String, String> {
                 &raw mut read,
             )
         }
-        .map_err(|error| format!("WinHttpReadData: {error}"))?;
+        .map_err(|error| HttpsRefusal::NoAnswer(format!("WinHttpReadData: {error}")))?;
         // A short read is normal; the loop asks again. A zero read after a
         // non-zero `available` is the end of the body arriving as a surprise,
         // and truncating the buffer to it is what makes the next
@@ -310,8 +361,10 @@ pub fn https_get(request: &HttpsGet<'_>) -> Result<String, String> {
         }
     }
 
-    String::from_utf8(body).map_err(|_| "the body is not text".to_owned())
+    Ok(body)
 }
+
+pub use crate::https_refusal::HttpsRefusal;
 
 pub use crate::https_download::{
     DownloadError, DownloadMonitor, DownloadProgress, DownloadStage, Downloaded, HttpsDownload,
@@ -1557,4 +1610,82 @@ mod tests {
     // SAFETY: the only thing the receiving thread does with the value is drop
     // it, which closes the handle — a call WinHTTP takes from any thread.
     unsafe impl Send for SendRequest {}
+
+    /// RED (0.5.0 T-05-ICS-READER review r2, P2-5) — **the `GET` sends no cookie**, not even
+    /// one its own redirect set: a `302` that sets a cookie and names another path is followed,
+    /// and the request for that path carries no `Cookie` header — the agent string is all the
+    /// request says about itself.
+    ///
+    /// MUTATION: leave WinHTTP's automatic cookie handling on (drop the
+    /// `WINHTTP_DISABLE_COOKIES` option) — the second request carries `Cookie: folio-test=1`.
+    #[test]
+    fn a_get_sends_no_cookie_not_even_one_its_redirect_set() {
+        use std::io::{Read, Write};
+        let server = crate::loopback_server::Server::start(
+            "bt-get-cookie-test-server",
+            crate::ThreadPriority::Normal,
+            |connection, _stop| {
+                let mut asked = Vec::new();
+                let mut byte = [0u8; 1];
+                while !asked.ends_with(b"\r\n\r\n") {
+                    if connection.read(&mut byte).unwrap_or(0) != 1 {
+                        return None;
+                    }
+                    asked.push(byte[0]);
+                }
+                let asked = String::from_utf8_lossy(&asked).into_owned();
+                let answer = if asked.starts_with("GET /feed ") {
+                    head(
+                        302,
+                        "Found",
+                        &[
+                            "Set-Cookie: folio-test=1; Path=/".to_owned(),
+                            "Location: /final".to_owned(),
+                            "Content-Length: 0".to_owned(),
+                        ],
+                    )
+                } else {
+                    ok(b"BEGIN:VCALENDAR", Some(15))
+                };
+                let _ = connection
+                    .write_all(&answer)
+                    .and_then(|()| connection.flush());
+                Some(asked)
+            },
+        )
+        .expect("a loopback server");
+        let port = server.port();
+        let got = super::get_from(
+            &Target {
+                host: "127.0.0.1",
+                port,
+                secure: false,
+            },
+            &super::HttpsGet {
+                host: "127.0.0.1",
+                path: "/feed",
+                user_agent: "Folio",
+                phase_timeout: IDLE,
+                budget: BUDGET,
+                cap: 1024,
+            },
+        );
+        let heads: Vec<String> = server
+            .stop()
+            .into_iter()
+            .filter_map(|entry| match entry {
+                Entry::Served(Some(head)) => Some(head),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(got.expect("followed"), b"BEGIN:VCALENDAR");
+        assert_eq!(heads.len(), 2, "{heads:?}");
+        assert!(heads[1].starts_with("GET /final "), "{heads:?}");
+        for head in &heads {
+            assert!(
+                !head.to_ascii_lowercase().contains("\ncookie:"),
+                "a request carried a cookie: {head}"
+            );
+        }
+    }
 }

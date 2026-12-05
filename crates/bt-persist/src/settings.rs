@@ -364,7 +364,14 @@ use serde::{Deserialize, Serialize};
 /// id, never here.
 ///
 /// **It lands empty**: no build before this one held an account.
-pub const SETTINGS_SCHEMA_VERSION: u32 = 43;
+///
+/// **v44 carries `connectors.calendar`**, the calendars read from an ICS address the person
+/// pasted (0.5.0 T-05-ICS-READER; MCN §6.1) — see [`CalendarAccountV1`]. Only the records: the
+/// address is a secret (whoever has it reads the calendar) and is kept in the system's secret
+/// store under the calendar's id, never here.
+///
+/// **It lands empty**: no build before this one read a calendar.
+pub const SETTINGS_SCHEMA_VERSION: u32 = 44;
 
 /// The profile id a `settings.json` that has never named one is read as.
 ///
@@ -1727,11 +1734,13 @@ pub enum FirstHideToastV1 {
 }
 
 /// **The accounts of Folio's connectors** (v43, 0.5.0 T-05-CONNECTOR-ACCOUNTS): what Settings ▸
-/// Connectors adds and removes. 0.5.0's one connector is mail.
+/// Connectors adds and removes — the mail accounts, and since v44 the calendars read from an ICS
+/// address (0.5.0 T-05-ICS-READER).
 ///
 /// **Records, never secrets.** An account's app password is kept in the system's secret store
-/// (`bt_platform::secret_store`) under the key `mail:<id>`; this document holds what is needed to
-/// find it and to reach the servers, and nothing an agent could log in with.
+/// (`bt_platform::secret_store`) under the key `mail:<id>`, a calendar's address under
+/// `calendar:<id>`; this document holds what is needed to find them and to say which is which,
+/// and nothing an agent could log in or read a calendar with.
 ///
 /// **Read through [`ConnectorsV1::accepted`]** (Codex review of T-05-11b, P2): every document this
 /// build reads — the start's, a re-read, a merge's, an import's — goes through serde, and serde
@@ -1744,9 +1753,13 @@ pub struct ConnectorsV1 {
     /// The mail accounts, in the order they were added.
     #[serde(default)]
     pub mail: Vec<MailAccountV1>,
-    /// **The last account number handed out**: an account's id is `m<number>`, and a number is
-    /// never handed out twice, so an id never names a second account after its first is removed
-    /// (a grant names an account by its id, MCN §5).
+    /// **The calendars** (v44, 0.5.0 T-05-ICS-READER), in the order they were added.
+    #[serde(default)]
+    pub calendar: Vec<CalendarAccountV1>,
+    /// **The last account number handed out**: a mail account's id is `m<number>` and a
+    /// calendar's `c<number>`, from this one count, and a number is never handed out twice, so an
+    /// id never names a second account after its first is removed (a grant names an account by
+    /// its id, MCN §5).
     #[serde(default)]
     pub minted: u64,
 }
@@ -1757,6 +1770,8 @@ struct ConnectorsRead {
     #[serde(default)]
     mail: Vec<MailAccountV1>,
     #[serde(default)]
+    calendar: Vec<CalendarAccountV1>,
+    #[serde(default)]
     minted: u64,
 }
 
@@ -1764,6 +1779,7 @@ impl From<ConnectorsRead> for ConnectorsV1 {
     fn from(read: ConnectorsRead) -> Self {
         Self {
             mail: read.mail,
+            calendar: read.calendar,
             minted: read.minted,
         }
         .accepted()
@@ -1780,11 +1796,18 @@ impl ConnectorsV1 {
             .mail
             .iter()
             .filter_map(|record| mail_account_number(&record.id))
+            .chain(
+                self.calendar
+                    .iter()
+                    .filter_map(|record| calendar_account_number(&record.id)),
+            )
             .max()
             .unwrap_or(0);
         self.minted = self.minted.max(highest);
         let mut seen = std::collections::BTreeSet::new();
         self.mail
+            .retain(|record| record.is_well_formed() && seen.insert(record.id.clone()));
+        self.calendar
             .retain(|record| record.is_well_formed() && seen.insert(record.id.clone()));
         self
     }
@@ -1802,6 +1825,15 @@ impl ConnectorsV1 {
 #[must_use]
 pub fn mail_account_number(id: &str) -> Option<u64> {
     let digits = id.strip_prefix('m')?;
+    let number: u64 = digits.parse().ok()?;
+    (number > 0 && digits == number.to_string()).then_some(number)
+}
+
+/// **The number in a calendar's id**: `c<number>`, written as [`mail_account_number`] writes a
+/// mail account's.
+#[must_use]
+pub fn calendar_account_number(id: &str) -> Option<u64> {
+    let digits = id.strip_prefix('c')?;
     let number: u64 = digits.parse().ok()?;
     (number > 0 && digits == number.to_string()).then_some(number)
 }
@@ -1898,6 +1930,62 @@ impl MailAccountV1 {
             && !self.name.chars().any(char::is_control)
             && self.imap.is_well_formed()
             && self.smtp.is_well_formed()
+    }
+}
+
+/// **How often a calendar's feed is read again** when it is asked for (0.5.0 T-05-ICS-READER),
+/// in minutes, unless its record says otherwise: a feed read less long ago than this is answered
+/// from what was read, with the time it was read.
+pub const DEFAULT_CALENDAR_REFRESH_MINUTES: u32 = 30;
+
+/// The shortest and the longest refresh a calendar's record may name, in minutes: a feed is not
+/// asked more than once every five minutes, nor trusted for more than a day.
+pub const CALENDAR_REFRESH_RANGE: std::ops::RangeInclusive<u32> = 5..=1440;
+
+/// **One calendar, read from an ICS address the person pasted** (v44, 0.5.0 T-05-ICS-READER;
+/// MCN §6.1): Google's *Secret address in iCal format*, a published Outlook calendar, any
+/// `https://` or `webcal://` feed. Read-only.
+///
+/// The address itself is not here: it is a secret, kept in the system's secret store under
+/// `calendar:<id>`. What is here is what the Connectors page shows and what the reader needs to
+/// know besides it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CalendarAccountV1 {
+    /// Folio's own id for the calendar, `c<number>`: the secret store's key and the grant's name
+    /// for it. Never the address.
+    pub id: String,
+    /// The calendar's generation (MCN §5): another address is another calendar.
+    pub generation: u64,
+    /// The name the person gave it.
+    pub name: String,
+    /// **The host the address names** (`calendar.google.com`), which the page shows so two
+    /// calendars can be told apart without the address.
+    pub host: String,
+    /// How long a feed read is answered from before it is read again, in minutes
+    /// ([`CALENDAR_REFRESH_RANGE`]).
+    #[serde(default = "default_calendar_refresh")]
+    pub refresh_minutes: u32,
+    /// Where the record stands with its secret, in a mail account's four states.
+    #[serde(default)]
+    pub state: MailAccountStateV1,
+}
+
+/// [`DEFAULT_CALENDAR_REFRESH_MINUTES`], for serde.
+fn default_calendar_refresh() -> u32 {
+    DEFAULT_CALENDAR_REFRESH_MINUTES
+}
+
+impl CalendarAccountV1 {
+    /// **Whether this build takes the record**: an id `c<number>`, a generation from 1, a host
+    /// ([`is_mail_host`]: a DNS name or an IP address), a name with no control character, and a
+    /// refresh inside [`CALENDAR_REFRESH_RANGE`].
+    #[must_use]
+    pub fn is_well_formed(&self) -> bool {
+        calendar_account_number(&self.id).is_some()
+            && self.generation > 0
+            && is_mail_host(&self.host)
+            && !self.name.chars().any(char::is_control)
+            && CALENDAR_REFRESH_RANGE.contains(&self.refresh_minutes)
     }
 }
 
@@ -2489,6 +2577,7 @@ mod tests {
         assert_eq!(read.connectors.next_number(), Some(8));
         let exhausted = ConnectorsV1 {
             mail: Vec::new(),
+            calendar: Vec::new(),
             minted: u64::MAX,
         };
         assert_eq!(
@@ -2537,5 +2626,56 @@ mod tests {
         value.as_object_mut().unwrap().remove("state");
         let read: MailAccountV1 = serde_json::from_value(value).unwrap();
         assert_eq!(read.state, MailAccountStateV1::Kept);
+    }
+
+    /// RED (0.5.0 T-05-ICS-READER) — **a file's calendars are accepted well formed, once each
+    /// across both lists, and never behind `minted`**: a calendar with no host, a refresh outside
+    /// its range or an id that is not `c<number>` is dropped, an id a mail account already holds
+    /// is dropped, a record without a refresh reads the default, and the count is raised past the
+    /// calendars' numbers too.
+    ///
+    /// MUTATION: leave `calendar` out of [`ConnectorsV1::accepted`]'s count, and `minted` stays 1.
+    #[test]
+    fn a_files_calendars_are_accepted_well_formed_and_share_the_count() {
+        let calendar = |id: &str, host: &str, refresh: u32| {
+            serde_json::json!({
+                "id": id, "generation": 1, "name": "Team", "host": host,
+                "refresh_minutes": refresh, "state": "Kept"
+            })
+        };
+        let mut bare = calendar("c4", "calendar.example.com", 30);
+        bare.as_object_mut().unwrap().remove("refresh_minutes");
+        let value = serde_json::json!({
+            "mail": [serde_json::to_value(mail_account("m1")).unwrap()],
+            "calendar": [
+                calendar("c2", "calendar.example.com", 30),
+                calendar("c3", "", 30),
+                calendar("c5", "calendar.example.com", 1),
+                calendar("m1", "calendar.example.com", 30),
+                calendar("c9x", "calendar.example.com", 30),
+                bare,
+            ],
+            "minted": 1
+        });
+        let read: ConnectorsV1 = serde_json::from_value(value).unwrap();
+        let ids: Vec<&str> = read
+            .calendar
+            .iter()
+            .map(|record| record.id.as_str())
+            .collect();
+        assert_eq!(ids, ["c2", "c4"]);
+        assert_eq!(
+            read.calendar[1].refresh_minutes,
+            DEFAULT_CALENDAR_REFRESH_MINUTES
+        );
+        assert_eq!(read.mail.len(), 1);
+        assert_eq!(
+            read.minted, 5,
+            "a dropped record's number is not handed out again"
+        );
+        assert_eq!(calendar_account_number("c12"), Some(12));
+        for id in ["c0", "c012", "m1", "c", "c-1"] {
+            assert_eq!(calendar_account_number(id), None, "{id:?}");
+        }
     }
 }

@@ -43,7 +43,7 @@ use bt_render::{
     rounded_overlay_fill, rounded_overlay_shadow,
 };
 
-use crate::connector_accounts::{AddRefusal, DraftRefusal, MailField};
+use crate::connector_accounts::{AddRefusal, CalendarDraftRefusal, DraftRefusal, MailField};
 use crate::explorer_menu::ExplorerPlace;
 use crate::first_run::Capability;
 use crate::i18n::Text;
@@ -4030,6 +4030,13 @@ pub enum SettingsRow {
     MailOutgoing,
     MailOutgoingTls,
     MailPassword,
+    /// **Settings ▸ Connectors ▸ Calendars** (0.5.0 T-05-ICS-READER): the row the calendars stand
+    /// under, its door the form that adds one.
+    Calendars,
+    /// The calendar form's rows ([`CALENDAR_FORM_ROWS`]): the name the list shows, and the
+    /// calendar's private ICS address.
+    CalendarName,
+    CalendarAddress,
 }
 
 impl SettingsRow {
@@ -4054,7 +4061,10 @@ impl SettingsRow {
             | Self::MailIncomingTls
             | Self::MailOutgoing
             | Self::MailOutgoingTls
-            | Self::MailPassword => SettingsCategory::Connectors,
+            | Self::MailPassword
+            | Self::Calendars
+            | Self::CalendarName
+            | Self::CalendarAddress => SettingsCategory::Connectors,
             Self::Theme
             | Self::LightScheme
             | Self::DarkScheme
@@ -4269,6 +4279,9 @@ impl SettingsRow {
             Self::MailOutgoing => Text::RowMailOutgoing.text(),
             Self::MailOutgoingTls => Text::RowMailOutgoingTls.text(),
             Self::MailPassword => Text::RowMailPassword.text(),
+            Self::Calendars => Text::RowCalendars.text(),
+            Self::CalendarName => Text::RowMailName.text(),
+            Self::CalendarAddress => Text::RowCalendarAddress.text(),
             Self::Theme => Text::RowTheme.text(),
             Self::Cursor => Text::RowCursor.text(),
             Self::Formulas => Text::RowFormulas.text(),
@@ -4420,6 +4433,9 @@ impl SettingsRow {
                 .unwrap_or(Text::DescMailOutgoing.text()),
             Self::MailIncomingTls | Self::MailOutgoingTls => Text::DescMailTls.text(),
             Self::MailPassword => values.connectors.password_line(),
+            Self::Calendars => Text::DescCalendars.text(),
+            Self::CalendarName => Text::DescCalendarName.text(),
+            Self::CalendarAddress => values.connectors.calendar_address_line(),
             // Mock-up 2496, word for word. It used to read "Light or dark" with
             // a note claiming the mock-up's line named a third option this build
             // did not have; System shipped, and the note outlived the fact —
@@ -4732,13 +4748,15 @@ impl SettingsRow {
     pub fn control(self) -> SettingsControl {
         match self {
             // A door, on the configuration doors' terms: a button with its verb.
-            Self::MailAccounts => SettingsControl::Link,
+            Self::MailAccounts | Self::Calendars => SettingsControl::Link,
             Self::MailName
             | Self::MailAddress
             | Self::MailLogin
             | Self::MailIncoming
             | Self::MailOutgoing
-            | Self::MailPassword => SettingsControl::Field,
+            | Self::MailPassword
+            | Self::CalendarName
+            | Self::CalendarAddress => SettingsControl::Field,
             Self::MailIncomingTls | Self::MailOutgoingTls => SettingsControl::Combo,
             Self::ImageOpacity => SettingsControl::Slider(SliderRange {
                 // A picture can be turned all the way off without being
@@ -4843,7 +4861,10 @@ impl SettingsRow {
             | Self::MailIncomingTls
             | Self::MailOutgoing
             | Self::MailOutgoingTls
-            | Self::MailPassword => false,
+            | Self::MailPassword
+            | Self::Calendars
+            | Self::CalendarName
+            | Self::CalendarAddress => false,
             // The window's ground, its blur, its posture — §7.1.6c-4b's six.
             Self::BackgroundImage
             | Self::ImageFit
@@ -5064,7 +5085,10 @@ impl SettingsRow {
             | Self::MailLogin
             | Self::MailIncoming
             | Self::MailOutgoing
-            | Self::MailPassword => 0,
+            | Self::MailPassword
+            | Self::Calendars
+            | Self::CalendarName
+            | Self::CalendarAddress => 0,
             Self::Theme => THEME_OPTIONS.len(),
             Self::Cursor => CURSOR_OPTIONS.len(),
             Self::Formulas
@@ -5182,7 +5206,10 @@ impl SettingsRow {
             | Self::MailLogin
             | Self::MailIncoming
             | Self::MailOutgoing
-            | Self::MailPassword => None,
+            | Self::MailPassword
+            | Self::Calendars
+            | Self::CalendarName
+            | Self::CalendarAddress => None,
             Self::Theme => THEME_OPTIONS.get(index).copied().map(theme_label),
             Self::Cursor => CURSOR_OPTIONS.get(index).copied().map(cursor_label),
             Self::Formulas
@@ -5609,7 +5636,10 @@ impl SettingsRow {
             | Self::MailLogin
             | Self::MailIncoming
             | Self::MailOutgoing
-            | Self::MailPassword => None,
+            | Self::MailPassword
+            | Self::Calendars
+            | Self::CalendarName
+            | Self::CalendarAddress => None,
             Self::Theme => THEME_OPTIONS.iter().position(|it| *it == values.theme),
             Self::Cursor => CURSOR_OPTIONS.iter().position(|it| *it == values.cursor),
             Self::Formulas => FORMULA_OPTIONS
@@ -5838,6 +5868,7 @@ impl SettingsRow {
     pub fn stated_value(self) -> Option<&'static str> {
         match self {
             Self::MailAccounts => Some(Text::MailAddAccount.text()),
+            Self::Calendars => Some(Text::CalendarAddCalendar.text()),
             Self::AboutPlatform => Some(about_platform_line()),
             Self::AboutIssues | Self::AboutLicences => Some(Text::AboutOpen.text()),
             Self::ExportSettings => Some(Text::ExportVerb.text()),
@@ -5886,6 +5917,7 @@ impl SettingsRow {
             // And the door that opens the add form in place (0.5.0 T-05-CONNECTOR-ACCOUNTS): its
             // verb ends in `…` and nothing leaves the window.
             Self::MailAccounts
+                | Self::Calendars
                 | Self::ExportSettings
                 | Self::ImportSettings
                 | Self::Uninstall
@@ -6472,8 +6504,10 @@ fn every_row_of_the_dialog(tab_layout: TabLayoutMode) -> Vec<SettingsRow> {
     rows.push(SettingsRow::ResumeAgents);
     // ── Connectors (0.5.0 T-05-CONNECTOR-ACCOUNTS) ──
     //
-    // One row: the accounts stand under it, and its door opens the form that adds one.
+    // Two rows, the mail accounts and the calendars (T-05-ICS-READER): each list stands under
+    // its own row, and each row's door opens the form that adds one.
     rows.push(SettingsRow::MailAccounts);
+    rows.push(SettingsRow::Calendars);
     // ── About (GitHub issue #3) ──
     //
     // **What this is, then where to go about it.** The two facts first, in the
@@ -6616,6 +6650,11 @@ pub const MAIL_FORM_ROWS: [SettingsRow; 8] = [
     SettingsRow::MailPassword,
 ];
 
+/// **The calendar form's rows, top to bottom** (0.5.0 T-05-ICS-READER): the name the list shows,
+/// then the private address, which is the one thing a reader fetches from somewhere else.
+pub const CALENDAR_FORM_ROWS: [SettingsRow; 2] =
+    [SettingsRow::CalendarName, SettingsRow::CalendarAddress];
+
 /// The two TLS pickers' items: TLS from the first byte, then STARTTLS after the greeting.
 pub const MAIL_SECURITY_OPTIONS: [bt_persist::MailSecurityV1; 2] = [
     bt_persist::MailSecurityV1::Implicit,
@@ -6639,6 +6678,22 @@ pub struct ConnectorsPage {
     pub accounts: Vec<MailAccountLine>,
     /// The add form's facts, while the form is up.
     pub form: Option<MailFormFacts>,
+    /// One line per calendar (0.5.0 T-05-ICS-READER): its name, and under it the host its address
+    /// names and the calendar's note.
+    pub calendars: Vec<MailAccountLine>,
+    /// The calendar form's facts, while that form is up.
+    pub calendar_form: Option<CalendarFormFacts>,
+}
+
+/// **The calendar form's facts** (0.5.0 T-05-ICS-READER): what its address row says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CalendarFormFacts {
+    /// Why the last press of `Add` refused the address.
+    pub refusal: Option<CalendarDraftRefusal>,
+    /// An add is out: the store has not answered.
+    pub keeping: bool,
+    /// Why the last add of a calendar ended without one.
+    pub add_refused: Option<AddRefusal>,
 }
 
 /// **One account's line**: its name, and under it the address and what the page last heard about
@@ -6675,6 +6730,28 @@ impl ConnectorsPage {
             .and_then(|form| form.refusal)
             .filter(|refusal| refusal.field() == field)
             .map(DraftRefusal::text)
+    }
+
+    /// The calendar form's address row's sentence: what the add is doing, or why it did not, or
+    /// what the row is.
+    fn calendar_address_line(&self) -> &'static str {
+        match self.calendar_form {
+            Some(form) if form.keeping => Text::MailNoteAdding.text(),
+            Some(CalendarFormFacts {
+                add_refused: Some(refused),
+                ..
+            }) => refused.calendar_text(),
+            Some(CalendarFormFacts {
+                refusal: Some(refusal),
+                ..
+            }) => refusal.text(),
+            _ => Text::DescCalendarAddress.text(),
+        }
+    }
+
+    /// Whether one of the page's two forms is up.
+    fn form_is_up(&self) -> bool {
+        self.form.is_some() || self.calendar_form.is_some()
     }
 
     /// The password row's sentence: what the add is doing, or why it did not, or what the row is.
@@ -6834,6 +6911,96 @@ impl MailAccountForm {
     }
 }
 
+/// **The calendar form's state** (0.5.0 T-05-ICS-READER): the name, and the private address in a
+/// masked field of [`CALENDAR_ADDRESS_ROOM`](crate::calendar_connector::CALENDAR_ADDRESS_ROOM)
+/// bytes — drawn as bullets, withheld from `Debug`, overwritten when it is taken or dropped, as
+/// the mail form's password is — and the refusal of its last `Add`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CalendarAccountForm {
+    name: TextField,
+    address: TextField,
+    /// Why the last `Add` refused the address.
+    pub refusal: Option<CalendarDraftRefusal>,
+}
+
+impl Default for CalendarAccountForm {
+    fn default() -> Self {
+        Self {
+            name: TextField::default(),
+            address: TextField::masked_with_room(crate::calendar_connector::CALENDAR_ADDRESS_ROOM),
+            refusal: None,
+        }
+    }
+}
+
+impl CalendarAccountForm {
+    /// The field one target names, if it is one of the form's.
+    #[must_use]
+    pub fn field_of(&self, target: SettingsTarget) -> Option<&TextField> {
+        match target {
+            SettingsTarget::Field(SettingsRow::CalendarName) => Some(&self.name),
+            SettingsTarget::Field(SettingsRow::CalendarAddress) => Some(&self.address),
+            _ => None,
+        }
+    }
+
+    /// The same field, to type into.
+    #[must_use]
+    pub fn field_mut(&mut self, target: SettingsTarget) -> Option<&mut TextField> {
+        match target {
+            SettingsTarget::Field(SettingsRow::CalendarName) => Some(&mut self.name),
+            SettingsTarget::Field(SettingsRow::CalendarAddress) => Some(&mut self.address),
+            _ => None,
+        }
+    }
+
+    /// Both fields, for a pass that touches them all.
+    fn fields_mut(&mut self) -> [&mut TextField; 2] {
+        [&mut self.name, &mut self.address]
+    }
+
+    /// **The record the form makes** under the number `number`, or why the address refuses
+    /// ([`crate::connector_accounts::draft_calendar_record`]). The address is read to be checked
+    /// and its host taken; nothing of it is kept.
+    ///
+    /// # Errors
+    ///
+    /// The address's [`CalendarDraftRefusal`].
+    pub fn draft(
+        &self,
+        number: u64,
+    ) -> Result<bt_persist::CalendarAccountV1, CalendarDraftRefusal> {
+        crate::connector_accounts::draft_calendar_record(
+            self.name.text(),
+            self.address.text(),
+            number,
+        )
+    }
+
+    /// **The address, moved out of its field** into the secret that overwrites itself when the
+    /// store is done with it: the `String` the field held is the one handed over, not a copy.
+    pub fn take_address(&mut self) -> crate::calendar_connector::CalendarAddress {
+        crate::calendar_connector::CalendarAddress::from_pasted(self.address.take_text())
+    }
+
+    /// The facts the page's rows read, with the application's word on the add.
+    #[must_use]
+    pub fn facts(&self, keeping: bool, add_refused: Option<AddRefusal>) -> CalendarFormFacts {
+        CalendarFormFacts {
+            refusal: self.refusal,
+            keeping,
+            add_refused,
+        }
+    }
+
+    /// What the two fields show, for the draw: the address as its bullets.
+    #[must_use]
+    pub fn shown(&self, row: SettingsRow) -> Option<String> {
+        self.field_of(SettingsTarget::Field(row))
+            .map(|field| field.composed().into_owned())
+    }
+}
+
 /// The editor sub-page's rows, top to bottom — its whole page, since it has
 /// nothing but rows.
 ///
@@ -6870,6 +7037,11 @@ impl SettingsContent<'_> {
     fn editor_rows(&self, category: SettingsCategory) -> Vec<SettingsRow> {
         if category == SettingsCategory::Connectors && self.values.connectors.form.is_some() {
             return MAIL_FORM_ROWS.to_vec();
+        }
+        if category == SettingsCategory::Connectors
+            && self.values.connectors.calendar_form.is_some()
+        {
+            return CALENDAR_FORM_ROWS.to_vec();
         }
         let Some(editor) = self
             .editor
@@ -6908,7 +7080,7 @@ impl SettingsContent<'_> {
     pub fn sub_view(&self, category: SettingsCategory) -> bool {
         match category {
             SettingsCategory::Profiles => self.editor.is_some(),
-            SettingsCategory::Connectors => self.values.connectors.form.is_some(),
+            SettingsCategory::Connectors => self.values.connectors.form_is_up(),
             _ => false,
         }
     }
@@ -6920,17 +7092,14 @@ impl SettingsContent<'_> {
     /// opening the disclosure moves no button above it.
     #[must_use]
     pub fn category_rows(&self, category: SettingsCategory) -> Vec<SettingsRow> {
-        // The add form replaces the list's row as well as its lines: the door that opened the
-        // form is not on the form.
+        // An add form replaces the lists' rows as well as their lines: the door that opened the
+        // form is not on the form, and neither is the other list's.
         let form = category == SettingsCategory::Connectors && self.sub_view(category);
         self.editor_rows(category)
             .into_iter()
-            .chain(
-                self.rows
-                    .iter()
-                    .copied()
-                    .filter(|row| !(form && *row == SettingsRow::MailAccounts)),
-            )
+            .chain(self.rows.iter().copied().filter(|row| {
+                !(form && matches!(row, SettingsRow::MailAccounts | SettingsRow::Calendars))
+            }))
             .filter(|row| row.category() == category)
             .collect()
     }
@@ -7714,6 +7883,9 @@ pub struct SettingsPanel {
     /// T-05-CONNECTOR-ACCOUNTS): [`Self::editor`]'s kind of state, a second view the page steps
     /// into and Esc steps out of.
     mail_form: Option<MailAccountForm>,
+    /// **The Connectors page's calendar form**, on [`Self::mail_form`]'s terms (0.5.0
+    /// T-05-ICS-READER). At most one of the two is up: each opens with the other closed.
+    calendar_form: Option<CalendarAccountForm>,
     /// **How far the focused field's text is pushed left inside its box**, and which field that
     /// is (0.4.9 plan row 180, ruling 2): kept from frame to frame and moved only as far as the
     /// caret needs ([`settle_field_scroll`]), so a press that puts the caret on a letter in a
@@ -7899,6 +8071,13 @@ impl SettingsPanel {
         {
             return Some(field);
         }
+        if let Some(field) = self
+            .calendar_form
+            .as_ref()
+            .and_then(|form| form.field_of(target))
+        {
+            return Some(field);
+        }
         self.editor.as_ref()?.field_of(target)
     }
 
@@ -7930,6 +8109,13 @@ impl SettingsPanel {
             .is_some_and(|form| form.field_of(target).is_some())
         {
             return self.mail_form.as_mut()?.field_mut(target);
+        }
+        if self
+            .calendar_form
+            .as_ref()
+            .is_some_and(|form| form.field_of(target).is_some())
+        {
+            return self.calendar_form.as_mut()?.field_mut(target);
         }
         self.editor.as_mut()?.field_mut(target)
     }
@@ -7975,6 +8161,11 @@ impl SettingsPanel {
     pub fn clear_preedits(&mut self) {
         self.quake_command.set_preedit("");
         if let Some(form) = self.mail_form.as_mut() {
+            for field in form.fields_mut() {
+                field.set_preedit("");
+            }
+        }
+        if let Some(form) = self.calendar_form.as_mut() {
             for field in form.fields_mut() {
                 field.set_preedit("");
             }
@@ -8128,6 +8319,7 @@ impl SettingsPanel {
         self.editor = None;
         self.row_menu = None;
         self.mail_form = None;
+        self.calendar_form = None;
         self.focus = Some(SettingsTarget::Nav(category));
         true
     }
@@ -8162,6 +8354,7 @@ impl SettingsPanel {
         self.focus_visible = false;
         self.editor = None;
         self.mail_form = None;
+        self.calendar_form = None;
         self.row_menu = None;
         self.category = content.first_category();
         self.focus = self
@@ -8228,6 +8421,11 @@ impl SettingsPanel {
             self.focus = Some(SettingsTarget::Link(SettingsRow::MailAccounts));
             return true;
         }
+        if self.calendar_form.take().is_some() {
+            self.hover = None;
+            self.focus = Some(SettingsTarget::Link(SettingsRow::Calendars));
+            return true;
+        }
         if self.open {
             self.close();
             return true;
@@ -8253,6 +8451,7 @@ impl SettingsPanel {
         self.focus_visible = false;
         self.editor = None;
         self.mail_form = None;
+        self.calendar_form = None;
         self.row_menu = None;
     }
 
@@ -8358,7 +8557,70 @@ impl SettingsPanel {
         self.menu = None;
         self.menu_scroll = 0.0;
         self.focus = Some(SettingsTarget::Field(SettingsRow::MailName));
+        self.calendar_form = None;
         self.mail_form = Some(MailAccountForm::default());
+    }
+
+    /// **The calendar form**, while it is up (0.5.0 T-05-ICS-READER).
+    #[must_use]
+    pub fn calendar_form(&self) -> Option<&CalendarAccountForm> {
+        self.calendar_form.as_ref()
+    }
+
+    /// The same form, to refuse, or to take the address out of.
+    #[must_use]
+    pub fn calendar_form_mut(&mut self) -> Option<&mut CalendarAccountForm> {
+        self.calendar_form.as_mut()
+    }
+
+    /// **Open the calendar form, empty**, the keyboard on its first field — `Add calendar…`.
+    pub fn open_calendar_form(&mut self) {
+        self.row_menu = None;
+        self.menu = None;
+        self.menu_scroll = 0.0;
+        self.focus = Some(SettingsTarget::Field(SettingsRow::CalendarName));
+        self.mail_form = None;
+        self.calendar_form = Some(CalendarAccountForm::default());
+    }
+
+    /// **Leave the calendar form for the list**, the keyboard back on `Add calendar…`; the
+    /// address is overwritten as its field drops.
+    pub fn close_calendar_form(&mut self) {
+        self.menu = None;
+        self.menu_scroll = 0.0;
+        if self.calendar_form.take().is_some() {
+            self.focus = Some(SettingsTarget::Link(SettingsRow::Calendars));
+        }
+    }
+
+    /// **What the Connectors page's form fields show** — the one form that is up, its secret as
+    /// its bullets — for the draw ([`MailInk`]).
+    #[must_use]
+    pub fn connector_form_shown(&self) -> Vec<(SettingsRow, String)> {
+        if let Some(form) = &self.mail_form {
+            return MAIL_FORM_ROWS
+                .into_iter()
+                .filter_map(|row| form.shown(row).map(|shown| (row, shown)))
+                .collect();
+        }
+        self.calendar_form.as_ref().map_or_else(Vec::new, |form| {
+            CALENDAR_FORM_ROWS
+                .into_iter()
+                .filter_map(|row| form.shown(row).map(|shown| (row, shown)))
+                .collect()
+        })
+    }
+
+    /// Whether `target` is a field of the Connectors form that is up.
+    #[must_use]
+    pub fn connector_form_holds(&self, target: SettingsTarget) -> bool {
+        self.mail_form
+            .as_ref()
+            .is_some_and(|form| form.field_of(target).is_some())
+            || self
+                .calendar_form
+                .as_ref()
+                .is_some_and(|form| form.field_of(target).is_some())
     }
 
     /// **Leave the add form for the list**, the keyboard back on the door that opened it —
@@ -8525,6 +8787,10 @@ impl SettingsPanel {
             | SettingsTarget::MailAdd
             | SettingsTarget::MailTest(_)
             | SettingsTarget::MailRemove(_)
+            | SettingsTarget::CalendarBack
+            | SettingsTarget::CalendarAdd
+            | SettingsTarget::CalendarTest(_)
+            | SettingsTarget::CalendarRemove(_)
             | SettingsTarget::Field(_)
             | SettingsTarget::EditorBrowse
             | SettingsTarget::EnvName(_)
@@ -9173,6 +9439,10 @@ impl SettingsPanel {
                 | SettingsTarget::MailAdd
                 | SettingsTarget::MailTest(_)
                 | SettingsTarget::MailRemove(_)
+                | SettingsTarget::CalendarBack
+                | SettingsTarget::CalendarAdd
+                | SettingsTarget::CalendarTest(_)
+                | SettingsTarget::CalendarRemove(_)
                 | SettingsTarget::EditorBrowse
                 | SettingsTarget::EnvRemove(_)
                 | SettingsTarget::EnvAdd
@@ -9312,6 +9582,10 @@ impl SettingsPanel {
             | SettingsTarget::MailAdd
             | SettingsTarget::MailTest(_)
             | SettingsTarget::MailRemove(_)
+            | SettingsTarget::CalendarBack
+            | SettingsTarget::CalendarAdd
+            | SettingsTarget::CalendarTest(_)
+            | SettingsTarget::CalendarRemove(_)
             | SettingsTarget::EditorBrowse
             | SettingsTarget::EnvRemove(_)
             | SettingsTarget::EnvGhost(_)
@@ -9890,43 +10164,47 @@ pub fn page_order(
             // `‹ Profiles` opens the editor's Tab order, which is plan §3.5's
             // own: the way back first, then the fields, then the disclosure and
             // what it holds, then the foot.
-            PageItem::Crumb => vec![crumb_target(category)],
+            PageItem::Crumb => vec![crumb_target(content.values, category)],
             PageItem::EditorFoot => vec![foot_target(content.values, category)],
             PageItem::Heading(_) => Vec::new(),
+            // **A line's verbs after the row it stands under** (0.5.0 T-05-CONNECTOR-ACCOUNTS),
+            // in the order the eye reads a line: `Test`, then `Remove`. A line whose errand is out
+            // has no verbs drawn, so no stops.
+            PageItem::AccountLine(list, index) => {
+                if account_lines_showing(content, category, list)
+                    .get(index)
+                    .is_none_or(|line| line.busy)
+                {
+                    Vec::new()
+                } else {
+                    vec![list.test_target(index), list.remove_target(index)]
+                }
+            }
         })
-        // **The accounts' verbs after the row they stand under** (0.5.0
-        // T-05-CONNECTOR-ACCOUNTS), in the order the eye reads a line: `Test`, then `Remove`. A
-        // line whose errand is out has no verbs drawn, so no stops.
-        .chain(
-            mail_lines_showing(content, category)
-                .iter()
-                .enumerate()
-                .filter(|(_, line)| !line.busy)
-                .flat_map(|(index, _)| {
-                    [
-                        SettingsTarget::MailTest(index),
-                        SettingsTarget::MailRemove(index),
-                    ]
-                }),
-        )
         .collect()
 }
 
 /// **The way back on a page's crumb**: `‹ Profiles` closes the editor, `‹ Connectors` the add
-/// form.
-fn crumb_target(category: SettingsCategory) -> SettingsTarget {
-    if category == SettingsCategory::Connectors {
-        SettingsTarget::MailBack
-    } else {
+/// form that is up.
+fn crumb_target(values: &SettingsValues, category: SettingsCategory) -> SettingsTarget {
+    if category != SettingsCategory::Connectors {
         SettingsTarget::EditorBack
+    } else if values.connectors.calendar_form.is_some() {
+        SettingsTarget::CalendarBack
+    } else {
+        SettingsTarget::MailBack
     }
 }
 
-/// **The verb at the foot of a page's second view**: the add form's `Add`, or the editor's
+/// **The verb at the foot of a page's second view**: an add form's `Add`, or the editor's
 /// delete or restore.
 fn foot_target(values: &SettingsValues, category: SettingsCategory) -> SettingsTarget {
     if category == SettingsCategory::Connectors {
-        SettingsTarget::MailAdd
+        if values.connectors.calendar_form.is_some() {
+            SettingsTarget::CalendarAdd
+        } else {
+            SettingsTarget::MailAdd
+        }
     } else if values.editor.is_some_and(|editor| editor.user) {
         SettingsTarget::EditorDelete
     } else {
@@ -9934,16 +10212,55 @@ fn foot_target(values: &SettingsValues, category: SettingsCategory) -> SettingsT
     }
 }
 
-/// **The account lines a page shows**: the Connectors list's, and nobody else's — the form
+/// **The lines of `list` a page shows**: the Connectors page's, and nobody else's — a form
 /// replaces them.
-fn mail_lines_showing<'a>(
+fn account_lines_showing<'a>(
     content: SettingsContent<'a>,
     category: SettingsCategory,
+    list: ConnectorList,
 ) -> &'a [MailAccountLine] {
-    if category == SettingsCategory::Connectors && !content.sub_view(category) {
-        &content.values.connectors.accounts
-    } else {
-        &[]
+    if category != SettingsCategory::Connectors || content.sub_view(category) {
+        return &[];
+    }
+    match list {
+        ConnectorList::Mail => &content.values.connectors.accounts,
+        ConnectorList::Calendars => &content.values.connectors.calendars,
+    }
+}
+
+/// **Which of the Connectors page's two lists a line stands in** (0.5.0 T-05-ICS-READER).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ConnectorList {
+    /// The mail accounts, under `Mail accounts`.
+    Mail,
+    /// The calendars, under `Calendars`.
+    Calendars,
+}
+
+impl ConnectorList {
+    /// The list the row `row` stands over, if it stands over one.
+    fn under(row: SettingsRow) -> Option<Self> {
+        match row {
+            SettingsRow::MailAccounts => Some(Self::Mail),
+            SettingsRow::Calendars => Some(Self::Calendars),
+            _ => None,
+        }
+    }
+
+    /// A line's `Test`.
+    fn test_target(self, index: usize) -> SettingsTarget {
+        match self {
+            Self::Mail => SettingsTarget::MailTest(index),
+            Self::Calendars => SettingsTarget::CalendarTest(index),
+        }
+    }
+
+    /// A line's `Remove`.
+    fn remove_target(self, index: usize) -> SettingsTarget {
+        match self {
+            Self::Mail => SettingsTarget::MailRemove(index),
+            Self::Calendars => SettingsTarget::CalendarRemove(index),
+        }
     }
 }
 
@@ -10211,6 +10528,14 @@ pub enum SettingsTarget {
     MailTest(usize),
     /// One account's `Remove`, by its place in the list.
     MailRemove(usize),
+    /// `‹ Connectors` on the calendar form's crumb (0.5.0 T-05-ICS-READER).
+    CalendarBack,
+    /// The calendar form's foot verb: keep the address, then write the calendar.
+    CalendarAdd,
+    /// One calendar's `Test`, by its place in its list.
+    CalendarTest(usize),
+    /// One calendar's `Remove`, by its place in its list.
+    CalendarRemove(usize),
 }
 
 /// **Every popup this dialog raises over its own page** — the window's `Popup`
@@ -10298,6 +10623,10 @@ pub fn target_popup(target: SettingsTarget) -> Option<DialogPopup> {
         | SettingsTarget::MailAdd
         | SettingsTarget::MailTest(_)
         | SettingsTarget::MailRemove(_)
+        | SettingsTarget::CalendarBack
+        | SettingsTarget::CalendarAdd
+        | SettingsTarget::CalendarTest(_)
+        | SettingsTarget::CalendarRemove(_)
         | SettingsTarget::Field(_)
         | SettingsTarget::EditorBrowse
         | SettingsTarget::EnvName(_)
@@ -10386,6 +10715,10 @@ pub fn target_is_ground(target: SettingsTarget) -> bool {
         | SettingsTarget::MailAdd
         | SettingsTarget::MailTest(_)
         | SettingsTarget::MailRemove(_)
+        | SettingsTarget::CalendarBack
+        | SettingsTarget::CalendarAdd
+        | SettingsTarget::CalendarTest(_)
+        | SettingsTarget::CalendarRemove(_)
         | SettingsTarget::Field(_)
         | SettingsTarget::EditorBrowse
         | SettingsTarget::EnvName(_)
@@ -10935,6 +11268,18 @@ impl SettingsLayout {
         self.rows.iter().find(|placed| placed.row == row)
     }
 
+    /// **The line at `index` of `list`**, where it was placed (0.5.0 T-05-ICS-READER).
+    #[must_use]
+    pub(crate) fn account_line(
+        &self,
+        list: ConnectorList,
+        index: usize,
+    ) -> Option<&MailLineLayout> {
+        self.mail_lines
+            .iter()
+            .find(|line| line.list == list && line.index == index)
+    }
+
     /// The scale this layout was solved at — the one its painter strikes every box at.
     #[must_use]
     pub fn scale(&self) -> f32 {
@@ -11173,14 +11518,15 @@ impl SettingsLayout {
             | SettingsTarget::EnvRemove(_)
             | SettingsTarget::EnvGhost(_)
             | SettingsTarget::EnvAdd => self.row(SettingsRow::ProfileEnv).map(|placed| placed.band),
-            SettingsTarget::EditorBack | SettingsTarget::MailBack => {
-                self.crumb.map(|crumb| crumb.band)
-            }
-            SettingsTarget::MailAdd => self.editor_foot,
+            SettingsTarget::EditorBack
+            | SettingsTarget::MailBack
+            | SettingsTarget::CalendarBack => self.crumb.map(|crumb| crumb.band),
+            SettingsTarget::MailAdd | SettingsTarget::CalendarAdd => self.editor_foot,
             SettingsTarget::MailTest(index) | SettingsTarget::MailRemove(index) => self
-                .mail_lines
-                .iter()
-                .find(|line| line.index == index)
+                .account_line(ConnectorList::Mail, index)
+                .map(|line| line.band),
+            SettingsTarget::CalendarTest(index) | SettingsTarget::CalendarRemove(index) => self
+                .account_line(ConnectorList::Calendars, index)
                 .map(|line| line.band),
             SettingsTarget::EditorRestore | SettingsTarget::EditorDelete => self.editor_foot,
             SettingsTarget::Advanced(_) => self.advanced.map(|group| group.band),
@@ -12717,6 +13063,7 @@ pub fn layout_for_menus(
     let mut placed_env_add: Option<[f32; 4]> = None;
     let mut editor_foot: Option<[f32; 4]> = None;
     let mut reset_advanced: Option<[f32; 4]> = None;
+    let mut placed_mail: Vec<MailLineLayout> = Vec::new();
     for (ordinal, item) in items.iter().enumerate() {
         match *item {
             PageItem::Heading(group) => {
@@ -13057,6 +13404,63 @@ pub fn layout_for_menus(
                 });
                 cursor = band[3] + px(CRUMB_MARGIN_BOTTOM_LOGICAL_PX);
             }
+            // **An account line** (0.5.0 T-05-CONNECTOR-ACCOUNTS): under the row it stands
+            // under, a title and one line, its two verbs against the right edge — the shortcut
+            // table's arrangement, right to left. A line whose errand is out draws no verbs: its
+            // line says what is out, and a verb that answered nothing would look pressable.
+            PageItem::AccountLine(list, index) => {
+                let busy = account_lines_showing(content_of, category, list)
+                    .get(index)
+                    .is_none_or(|line| line.busy);
+                let band = [row_left, cursor, row_right, cursor + metrics.row_height];
+                let top = cursor + px(ROW_PADDING_Y_LOGICAL_PX);
+                cursor += metrics.row_height;
+                let middle = (band[1] + band[3]) / 2.0;
+                let mut verb = |label: &str, right: f32| {
+                    let width = (2.0 * border
+                        + 2.0 * px(BUTTON_PADDING_X_LOGICAL_PX)
+                        + measure(label, px(BUTTON_FONT_LOGICAL_PX)))
+                    .ceil();
+                    [
+                        right - width,
+                        middle - px(BUTTON_HEIGHT_LOGICAL_PX) / 2.0,
+                        right,
+                        middle + px(BUTTON_HEIGHT_LOGICAL_PX) / 2.0,
+                    ]
+                };
+                let (test, remove) = if busy {
+                    (None, None)
+                } else {
+                    let remove = verb(Text::MailRemove.text(), row_right);
+                    let test = verb(
+                        Text::MailTest.text(),
+                        remove[0] - px(SHORTCUT_CONTROL_GAP_LOGICAL_PX),
+                    );
+                    (Some(test), Some(remove))
+                };
+                let text_right = test.map_or(row_right, |test| test[0] - px(ROW_GAP_LOGICAL_PX));
+                let title = [
+                    row_left,
+                    top,
+                    text_right,
+                    top + px(ROW_TITLE_LINE_LOGICAL_PX),
+                ];
+                let desc = [
+                    row_left,
+                    title[3] + px(ROW_DESC_MARGIN_TOP_LOGICAL_PX),
+                    text_right,
+                    title[3] + px(ROW_DESC_MARGIN_TOP_LOGICAL_PX + ROW_DESC_LINE_LOGICAL_PX),
+                ];
+                placed_mail.push(MailLineLayout {
+                    list,
+                    index,
+                    band,
+                    title,
+                    desc,
+                    test,
+                    remove,
+                });
+            }
             // One verb and never two: a built-in drops its overrides, a profile
             // of the reader's own is deleted, and the two are the same place
             // answering the same question about two different kinds of row.
@@ -13396,61 +13800,6 @@ pub fn layout_for_menus(
             cursor + px(BUTTON_HEIGHT_LOGICAL_PX),
         ]);
     }
-    // **The account lines** (0.5.0 T-05-CONNECTOR-ACCOUNTS): under the row they stand under, a
-    // title and one line each, their two verbs against the right edge — the shortcut table's
-    // arrangement, right to left. A line whose errand is out draws no verbs: its line says what
-    // is out, and a verb that answered nothing would look pressable.
-    let mut placed_mail: Vec<MailLineLayout> = Vec::new();
-    for (index, line) in mail_lines_showing(content_of, category).iter().enumerate() {
-        let band = [row_left, cursor, row_right, cursor + metrics.row_height];
-        let top = cursor + px(ROW_PADDING_Y_LOGICAL_PX);
-        cursor += metrics.row_height;
-        let middle = (band[1] + band[3]) / 2.0;
-        let verb = |label: &str, right: f32, measure: &mut dyn FnMut(&str, f32) -> f32| {
-            let width = (2.0 * border
-                + 2.0 * px(BUTTON_PADDING_X_LOGICAL_PX)
-                + measure(label, px(BUTTON_FONT_LOGICAL_PX)))
-            .ceil();
-            [
-                right - width,
-                middle - px(BUTTON_HEIGHT_LOGICAL_PX) / 2.0,
-                right,
-                middle + px(BUTTON_HEIGHT_LOGICAL_PX) / 2.0,
-            ]
-        };
-        let (test, remove) = if line.busy {
-            (None, None)
-        } else {
-            let remove = verb(Text::MailRemove.text(), row_right, measure);
-            let test = verb(
-                Text::MailTest.text(),
-                remove[0] - px(SHORTCUT_CONTROL_GAP_LOGICAL_PX),
-                measure,
-            );
-            (Some(test), Some(remove))
-        };
-        let text_right = test.map_or(row_right, |test| test[0] - px(ROW_GAP_LOGICAL_PX));
-        let title = [
-            row_left,
-            top,
-            text_right,
-            top + px(ROW_TITLE_LINE_LOGICAL_PX),
-        ];
-        let desc = [
-            row_left,
-            title[3] + px(ROW_DESC_MARGIN_TOP_LOGICAL_PX),
-            text_right,
-            title[3] + px(ROW_DESC_MARGIN_TOP_LOGICAL_PX + ROW_DESC_LINE_LOGICAL_PX),
-        ];
-        placed_mail.push(MailLineLayout {
-            index,
-            band,
-            title,
-            desc,
-            test,
-            remove,
-        });
-    }
     // A picker hangs off a row's button, so a picker named for a row this page
     // is not holding has nothing to hang from and is not open. That is not a
     // guard against the impossible: switching Tab layout to Horizontal takes the
@@ -13659,6 +14008,10 @@ enum PageItem {
     /// The editor's own foot: `Restore all defaults` on a built-in, `Delete
     /// profile` on a profile of the reader's own.
     EditorFoot,
+    /// **One line of a Connectors list** (0.5.0 T-05-ICS-READER), by its place in the list: under
+    /// the row it stands under, so the mail accounts stand under `Mail accounts` and the calendars
+    /// under `Calendars`, each list beside its own door.
+    AccountLine(ConnectorList, usize),
 }
 
 impl PageItem {
@@ -13675,7 +14028,11 @@ impl PageItem {
         match self {
             Self::Row(row) => row.advanced(),
             Self::Reset => true,
-            Self::Heading(_) | Self::Disclosure(_) | Self::Crumb | Self::EditorFoot => false,
+            Self::Heading(_)
+            | Self::Disclosure(_)
+            | Self::Crumb
+            | Self::EditorFoot
+            | Self::AccountLine(..) => false,
         }
     }
 }
@@ -13711,6 +14068,10 @@ fn page_items(content: SettingsContent<'_>, category: SettingsCategory) -> Vec<P
             previous = Some(row.category());
         }
         items.push(PageItem::Row(row));
+        if let Some(list) = ConnectorList::under(row) {
+            let lines = account_lines_showing(content, category, list).len();
+            items.extend((0..lines).map(|index| PageItem::AccountLine(list, index)));
+        }
     }
     if content.has_advanced(category) {
         // A page whose everyday rows have all gone still needs its word before
@@ -13758,7 +14119,9 @@ fn page_items(content: SettingsContent<'_>, category: SettingsCategory) -> Vec<P
 /// **One account line of the Connectors list, placed** (0.5.0 T-05-CONNECTOR-ACCOUNTS).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct MailLineLayout {
-    /// The account's place in the list.
+    /// The list the line stands in (0.5.0 T-05-ICS-READER).
+    pub list: ConnectorList,
+    /// The account's place in its list.
     pub index: usize,
     /// The whole line.
     pub band: [f32; 4],
@@ -13984,6 +14347,8 @@ impl StackMetrics {
                 self.desc_lines(row, content.values, span, button, measure),
             ),
             PageItem::EditorFoot => self.foot_advance,
+            // The account lines, under the row they stand under: a title and one line each.
+            PageItem::AccountLine(..) => self.row_height,
             PageItem::Disclosure(_) => self.disclosure_height,
             PageItem::Reset => self.foot_advance,
         }
@@ -14105,8 +14470,6 @@ impl StackMetrics {
                 stack += agent_note_band(span, self.scale, measure);
             }
         }
-        // The account lines, under the row they stand under: a title and one line each.
-        stack += mail_lines_showing(content, category).len() as f32 * self.row_height;
         px(CONTENT_PADDING_TOP_LOGICAL_PX) + stack + px(CONTENT_PADDING_BOTTOM_LOGICAL_PX)
     }
 }
@@ -14830,12 +15193,12 @@ fn content_presses(
         presses.push((new_profile, SettingsTarget::ProfileNew));
     }
     if let Some(crumb) = layout.crumb {
-        presses.push((crumb.back, crumb_target(layout.category)));
+        presses.push((crumb.back, crumb_target(values, layout.category)));
     }
     for line in &layout.mail_lines {
         for (verb, target) in [
-            (line.test, SettingsTarget::MailTest(line.index)),
-            (line.remove, SettingsTarget::MailRemove(line.index)),
+            (line.test, line.list.test_target(line.index)),
+            (line.remove, line.list.remove_target(line.index)),
         ] {
             if let Some(verb) = verb {
                 presses.push((verb, target));
@@ -16561,6 +16924,7 @@ impl<'a> EditorInk<'a> {
 fn push_crumb(
     stack: &mut OverlayLayer,
     layout: &SettingsLayout,
+    values: &SettingsValues,
     name: String,
     hover: Option<SettingsTarget>,
     focus: Option<SettingsTarget>,
@@ -16570,7 +16934,7 @@ fn push_crumb(
 ) {
     let Some(crumb) = layout.crumb else { return };
     let font = GROUP_LABEL_FONT_LOGICAL_PX * scale;
-    let back = crumb_target(layout.category);
+    let back = crumb_target(values, layout.category);
     let lit = hover == Some(back);
     for (rect, text, muted) in [
         (
@@ -16626,7 +16990,11 @@ fn push_connector_page(
     }
     let px = |value: f32| value * scale;
     for placed in &layout.mail_lines {
-        let Some(line) = values.connectors.accounts.get(placed.index) else {
+        let lines = match placed.list {
+            ConnectorList::Mail => &values.connectors.accounts,
+            ConnectorList::Calendars => &values.connectors.calendars,
+        };
+        let Some(line) = lines.get(placed.index) else {
             continue;
         };
         for (rect, text, size, color) in [
@@ -16661,12 +17029,12 @@ fn push_connector_page(
             (
                 placed.test,
                 Text::MailTest.text(),
-                SettingsTarget::MailTest(placed.index),
+                placed.list.test_target(placed.index),
             ),
             (
                 placed.remove,
                 Text::MailRemove.text(),
-                SettingsTarget::MailRemove(placed.index),
+                placed.list.remove_target(placed.index),
             ),
         ] {
             let Some(verb) = verb else { continue };
@@ -16686,13 +17054,21 @@ fn push_connector_page(
             }
         }
     }
-    if values.connectors.form.is_none() {
+    let (crumb, add) = if values.connectors.form.is_some() {
+        (Text::MailAddAccount.text(), SettingsTarget::MailAdd)
+    } else if values.connectors.calendar_form.is_some() {
+        (
+            Text::CalendarAddCalendar.text(),
+            SettingsTarget::CalendarAdd,
+        )
+    } else {
         return;
-    }
+    };
     push_crumb(
         stack,
         layout,
-        Text::MailAddAccount.text().to_owned(),
+        values,
+        crumb.to_owned(),
         hover,
         focus,
         scale,
@@ -16705,13 +17081,13 @@ fn push_connector_page(
             &mut stack.labels,
             foot,
             Text::MailAddVerb.text(),
-            hover == Some(SettingsTarget::MailAdd),
+            hover == Some(add),
             scale,
             border,
             palette,
             measure,
         );
-        if focus == Some(SettingsTarget::MailAdd) {
+        if focus == Some(add) {
             stack.quads.extend(focus_ring(foot, scale, palette.accent));
         }
     }
@@ -16768,6 +17144,7 @@ fn push_editor_page(
     push_crumb(
         stack,
         layout,
+        values,
         values
             .editor
             .map_or_else(String::new, |subject| subject.title.to_owned()),
@@ -16944,6 +17321,8 @@ const fn field_row_is_mono(row: SettingsRow) -> bool {
             | SettingsRow::MailAddress
             | SettingsRow::MailLogin
             | SettingsRow::MailPassword
+            | SettingsRow::CalendarName
+            | SettingsRow::CalendarAddress
     )
 }
 
@@ -24462,6 +24841,10 @@ mod tests {
             | SettingsTarget::MailAdd
             | SettingsTarget::MailTest(_)
             | SettingsTarget::MailRemove(_)
+            | SettingsTarget::CalendarBack
+            | SettingsTarget::CalendarAdd
+            | SettingsTarget::CalendarTest(_)
+            | SettingsTarget::CalendarRemove(_)
             | SettingsTarget::EditorBrowse
             | SettingsTarget::EnvGhost(_)
             | SettingsTarget::EnvRemove(_)
@@ -30768,8 +31151,9 @@ mod tests {
                 SettingsRow::CopilotHooks,
                 SettingsRow::TurnEndNotifications,
                 SettingsRow::ResumeAgents,
-                // ── Connectors (0.5.0 T-05-CONNECTOR-ACCOUNTS) ──
+                // ── Connectors (0.5.0 T-05-CONNECTOR-ACCOUNTS, T-05-ICS-READER) ──
                 SettingsRow::MailAccounts,
+                SettingsRow::Calendars,
                 // ── About (GitHub issue #3) ──
                 //
                 // Last, because its page is last in the rail: the two facts a
@@ -30852,6 +31236,7 @@ mod tests {
                 SettingsRow::TurnEndNotifications,
                 SettingsRow::ResumeAgents,
                 SettingsRow::MailAccounts,
+                SettingsRow::Calendars,
                 SettingsRow::AboutVersion,
                 SettingsRow::AutoCheck,
                 SettingsRow::AboutPlatform,
@@ -36940,12 +37325,17 @@ mod tests {
 
     /// PIN — **the Connectors list is its row and the accounts under it**: each line its name and
     /// its two verbs, pressable and on the Tab walk in reading order; a line whose errand is out
-    /// draws no verbs and holds no stop.
+    /// draws no verbs and holds no stop. And the calendars (0.5.0 T-05-ICS-READER) stand under
+    /// their own row, below the mail accounts' lines, on the same terms.
+    ///
+    /// MUTATION: place every account line after the page's last row (as the mail lines were
+    /// placed before the calendars came) — the mail lines stand under `Calendars`.
     #[test]
     fn the_connectors_list_is_its_row_and_the_accounts_under_it() {
         let (layout, values) = connectors_layout(ConnectorsPage {
             accounts: vec![account_line("work", false), account_line("home", true)],
-            form: None,
+            calendars: vec![account_line("team", false)],
+            ..ConnectorsPage::default()
         });
         assert!(
             layout
@@ -36954,7 +37344,7 @@ mod tests {
                 .any(|placed| placed.row == SettingsRow::MailAccounts),
             "the row the accounts stand under"
         );
-        assert_eq!(layout.mail_lines.len(), 2);
+        assert_eq!(layout.mail_lines.len(), 3);
         let row_bottom = layout
             .rows
             .iter()
@@ -36986,7 +37376,30 @@ mod tests {
                 SettingsTarget::Link(SettingsRow::MailAccounts),
                 SettingsTarget::MailTest(0),
                 SettingsTarget::MailRemove(0),
+                SettingsTarget::Link(SettingsRow::Calendars),
+                SettingsTarget::CalendarTest(0),
+                SettingsTarget::CalendarRemove(0),
             ]
+        );
+        let calendars = layout
+            .row(SettingsRow::Calendars)
+            .expect("the row the calendars stand under");
+        let mail = layout
+            .account_line(ConnectorList::Mail, 1)
+            .expect("the last mail line");
+        let team = layout
+            .account_line(ConnectorList::Calendars, 0)
+            .expect("the calendar's line");
+        assert!(
+            mail.band[3] <= calendars.band[1] && calendars.band[3] <= team.band[1],
+            "mail lines, then the Calendars row, then its lines"
+        );
+        let (x, y) = middle(team.test.expect("an idle calendar has Test"));
+        assert_eq!(hit(&layout, values, x, y), SettingsTarget::CalendarTest(0));
+        let (x, y) = middle(team.remove.expect("and Remove"));
+        assert_eq!(
+            hit(&layout, values, x, y),
+            SettingsTarget::CalendarRemove(0)
         );
         assert!(
             connectors_content(values)
@@ -37011,6 +37424,8 @@ mod tests {
         let (layout, values) = connectors_layout(ConnectorsPage {
             accounts: vec![account_line("work", false)],
             form: Some(facts),
+            calendars: vec![account_line("team", false)],
+            ..ConnectorsPage::default()
         });
         assert!(
             layout.mail_lines.is_empty(),
@@ -37038,6 +37453,74 @@ mod tests {
         );
     }
 
+    /// PIN (0.5.0 T-05-ICS-READER) — **the calendar form replaces the list**: its two rows are the
+    /// page, both lists and both doors are gone, its crumb goes back and its foot adds; the address
+    /// row says why `Add` refused it, what the add is doing, or why it did not.
+    ///
+    /// MUTATION: answer the mail form's crumb and foot on the calendar form — the press on `Add`
+    /// adds a mail account from an empty form.
+    #[test]
+    fn the_calendar_form_replaces_the_list() {
+        let facts = |refusal, keeping, add_refused| CalendarFormFacts {
+            refusal,
+            keeping,
+            add_refused,
+        };
+        let (layout, values) = connectors_layout(ConnectorsPage {
+            accounts: vec![account_line("work", false)],
+            calendars: vec![account_line("team", false)],
+            calendar_form: Some(facts(None, false, None)),
+            ..ConnectorsPage::default()
+        });
+        assert!(layout.mail_lines.is_empty(), "no line under the form");
+        let placed: Vec<SettingsRow> = layout.rows.iter().map(|placed| placed.row).collect();
+        assert_eq!(placed, CALENDAR_FORM_ROWS.to_vec());
+        let crumb = layout.crumb.expect("the crumb heads the form");
+        let (x, y) = middle(crumb.back);
+        assert_eq!(hit(&layout, values, x, y), SettingsTarget::CalendarBack);
+        let foot = layout.editor_foot.expect("the form ends in its verb");
+        let (x, y) = middle(foot);
+        assert_eq!(hit(&layout, values, x, y), SettingsTarget::CalendarAdd);
+        let order = page_order(
+            connectors_content(values),
+            SettingsCategory::Connectors,
+            &[],
+        );
+        assert_eq!(
+            order,
+            vec![
+                SettingsTarget::CalendarBack,
+                SettingsTarget::Field(SettingsRow::CalendarName),
+                SettingsTarget::Field(SettingsRow::CalendarAddress),
+                SettingsTarget::CalendarAdd,
+            ]
+        );
+        let said = |facts: CalendarFormFacts| {
+            SettingsRow::CalendarAddress
+                .description(&SettingsValues {
+                    connectors: ConnectorsPage {
+                        calendar_form: Some(facts),
+                        ..ConnectorsPage::default()
+                    },
+                    ..super::tests::values()
+                })
+                .to_owned()
+        };
+        assert_eq!(
+            said(facts(None, false, None)),
+            Text::DescCalendarAddress.text()
+        );
+        assert_eq!(
+            said(facts(Some(CalendarDraftRefusal::NotAFeed), false, None)),
+            Text::CalendarRefusalAddress.text()
+        );
+        assert_eq!(said(facts(None, true, None)), Text::MailNoteAdding.text());
+        assert_eq!(
+            said(facts(None, false, Some(AddRefusal::NotKept))),
+            Text::CalendarKeepRefused.text()
+        );
+    }
+
     /// PIN — **a refused field says why on its own row**, and the password row says what the
     /// add is doing or why it did not.
     #[test]
@@ -37051,8 +37534,8 @@ mod tests {
         };
         let with = |facts: MailFormFacts| SettingsValues {
             connectors: ConnectorsPage {
-                accounts: Vec::new(),
                 form: Some(facts),
+                ..ConnectorsPage::default()
             },
             ..values()
         };

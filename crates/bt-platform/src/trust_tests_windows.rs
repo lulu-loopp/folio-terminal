@@ -559,6 +559,7 @@ fn latest_tag() -> String {
         cap: 1024 * 1024,
     })
     .unwrap();
+    let body = String::from_utf8(body).expect("the releases page answers in text");
     let at = body.find("\"tag_name\"").expect("a tag_name");
     body[at..].split('"').nth(3).expect("its value").to_owned()
 }

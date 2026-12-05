@@ -78,6 +78,13 @@ impl TestConnectors {
                 }
             }
         });
+        // The calendar door's store is a throwaway of its own beside the mail one's, and its
+        // fetch answers from no network: these tests settle records, they fetch no feed.
+        let calendars = CalendarErrands::over(
+            Arc::new(|_place| Err(bt_platform::http::HttpsRefusal::Status(404))),
+            SecretStore::throwaway(&folder.join("calendar")),
+            Arc::clone(&note),
+        );
         let errands = MailErrands::on_road(
             MailRoad {
                 trust: TlsTrust::System,
@@ -89,7 +96,7 @@ impl TestConnectors {
         let (wake, woken) = mpsc::channel();
         let wake = Mutex::new(wake);
         Self {
-            door: ConnectorDoor::new(errands, move || {
+            door: ConnectorDoor::new(errands, calendars, move || {
                 let _ = wake.lock().unwrap().send(());
             }),
             lines,
@@ -536,6 +543,7 @@ fn a_start_settles_an_unfinished_add_by_asking_the_store() {
     connectors.keep_for(&after);
     let mut file = ConnectorsV1 {
         mail: vec![before, after],
+        calendar: Vec::new(),
         minted: 2,
     };
     let on_disk = file.clone();
@@ -581,6 +589,7 @@ fn a_removal_deletes_the_password_only_once_the_file_holds_it() {
     connectors.keep_for(&kept);
     let mut settings = ConnectorsV1 {
         mail: vec![kept.clone()],
+        calendar: Vec::new(),
         minted: 3,
     };
     let mut rows = ConnectorRows::default();
@@ -627,6 +636,7 @@ fn a_removal_deletes_the_password_only_once_the_file_holds_it() {
     removing.state = MailAccountStateV1::Removing;
     let mut file = ConnectorsV1 {
         mail: vec![removing],
+        calendar: Vec::new(),
         minted: 3,
     };
     let on_disk = file.clone();
@@ -853,6 +863,7 @@ fn a_removal_the_door_did_not_begin_stays_removing_until_it_is_begun() {
     not_kept.state = MailAccountStateV1::NotKept;
     let mut settings = ConnectorsV1 {
         mail: vec![not_kept.clone()],
+        calendar: Vec::new(),
         minted: 4,
     };
     let mut rows = ConnectorRows::default();
@@ -906,6 +917,7 @@ fn a_removal_the_store_refused_is_settled_by_asking_the_store() {
     removing.state = MailAccountStateV1::Removing;
     let mut file = ConnectorsV1 {
         mail: vec![removing],
+        calendar: Vec::new(),
         minted: 6,
     };
     let on_disk = file.clone();
@@ -939,6 +951,7 @@ fn a_removal_the_store_refused_is_settled_by_asking_the_store() {
     removing.state = MailAccountStateV1::Removing;
     let mut file = ConnectorsV1 {
         mail: vec![removing],
+        calendar: Vec::new(),
         minted: 6,
     };
     let on_disk = file.clone();

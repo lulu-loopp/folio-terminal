@@ -1798,15 +1798,16 @@ fn system_remove(worker: &WorkerCtx, remover: Remover, exe: &Path, lang: Lang) -
     }
 }
 
-/// **The connector secrets' row, run**: the mail accounts `settings.json` in the data folder
-/// `data` names, read before anything of the folder goes; then the store of the account whose
+/// **The connector secrets' row, run**: the mail accounts and calendars `settings.json` in the
+/// data folder `data` names, read before anything of the folder goes; then the store of the account whose
 /// data folder is `data` and whose home is `home` cleared on the door's worker
 /// (`bt_platform::secret_store::SecretStore::clear_secrets`); said by [`secret_entries`].
 fn secret_entries_in(worker: &WorkerCtx, data: &Path, home: &Path, lang: Lang) -> Vec<Entry> {
-    let accounts = crate::persist::SettingsStore::peek_mail_accounts(data);
+    let connectors = crate::persist::SettingsStore::peek_connectors(data);
     secret_entries(
         lang,
-        &accounts,
+        &connectors.mail,
+        &connectors.calendar,
         bt_platform::secret_store::SecretStore::for_account(data, home).clear_secrets(worker),
     )
 }
@@ -1817,10 +1818,13 @@ fn secret_entries_in(worker: &WorkerCtx, data: &Path, home: &Path, lang: Lang) -
 /// and is not the store's, left and said; or the row's `not present`. Then **one line per mail
 /// account** `accounts` names (0.5.0 T-05-CONNECTOR-ACCOUNTS; MCN revision (l) §9): its address
 /// and its provider's server, and that its app password still works there until the person
-/// revokes it — whatever the store held, since the provider issued the password either way.
+/// revokes it — whatever the store held, since the provider issued the password either way. And
+/// **one line per calendar** `calendars` names (0.5.0 T-05-ICS-READER): its name and host, and that
+/// its private address still opens the calendar until the person resets it at the provider.
 fn secret_entries(
     lang: Lang,
     accounts: &[bt_persist::MailAccountV1],
+    calendars: &[bt_persist::CalendarAccountV1],
     cleared: Result<
         bt_platform::secret_store::SecretsCleared,
         bt_platform::secret_store::SecretError,
@@ -1830,12 +1834,22 @@ fn secret_entries(
     let named = |account: &bt_persist::MailAccountV1| {
         format!("{} ({})", account.address, account.imap.host)
     };
-    let revoke = accounts.iter().map(|account| {
-        Entry::new(
-            format!("{label}: {}", named(account)),
-            Fate::Kept(Text::CleanupMailRevoke),
-        )
-    });
+    let calendar_named =
+        |calendar: &bt_persist::CalendarAccountV1| format!("{} ({})", calendar.name, calendar.host);
+    let revoke = accounts
+        .iter()
+        .map(|account| {
+            Entry::new(
+                format!("{label}: {}", named(account)),
+                Fate::Kept(Text::CleanupMailRevoke),
+            )
+        })
+        .chain(calendars.iter().map(|calendar| {
+            Entry::new(
+                format!("{label}: {}", calendar_named(calendar)),
+                Fate::Kept(Text::CleanupCalendarReset),
+            )
+        }));
     let cleared = match cleared {
         Ok(cleared) => cleared,
         Err(error) => {
@@ -1855,10 +1869,17 @@ fn secret_entries(
                 crate::connector_accounts::password_key_of(&account.id)
                     .is_ok_and(|key| key.to_string() == name)
             });
+            let calendar = calendars.iter().find(|calendar| {
+                crate::connector_accounts::address_key_of(&calendar.id)
+                    .is_ok_and(|key| key.to_string() == name)
+            });
             Entry::new(
-                match account {
-                    Some(account) => format!("{label}: {name} {}", named(account)),
-                    None => format!("{label}: {name}"),
+                match (account, calendar) {
+                    (Some(account), _) => format!("{label}: {name} {}", named(account)),
+                    (None, Some(calendar)) => {
+                        format!("{label}: {name} {}", calendar_named(calendar))
+                    }
+                    (None, None) => format!("{label}: {name}"),
                 },
                 removed.map_or_else(
                     |error| Fate::Refused(Why::Other(error.to_string())),

@@ -33,14 +33,29 @@
 //!
 //! Every errand's answer is queued here and the window is woken ([`ConnectorDoor`]); the window
 //! adopts the answers on its own turn ([`adopt_connector_answer`]).
+//!
+//! **The calendars** (0.5.0 T-05-ICS-READER) are the same life on the same machinery: the record
+//! (`bt_persist::CalendarAccountV1`) under `connectors.calendar`, its private ICS address under
+//! `calendar:<id>` ([`address_key_of`]), the same four states, the same add, removal and settlement
+//! — their errands run on the calendar door ([`CalendarErrands`], its `folio-calendar` worker).
+//! Ids never collide across the two lists (`m<n>` and `c<n>` from one count), so a note, an add
+//! and an answer are found by id alone. Test fetches the feed and reads it, and says one of four
+//! words of its own ([`CalendarTestOutcome`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use bt_persist::{ConnectorsV1, MailAccountStateV1, MailAccountV1, MailSecurityV1, MailServerV1};
+use bt_persist::{
+    CalendarAccountV1, ConnectorsV1, MailAccountStateV1, MailAccountV1, MailSecurityV1,
+    MailServerV1,
+};
 use bt_platform::secret_store::{SecretError, SecretKey, SecretKind};
 use bt_platform::tls::TlsError;
 
+use crate::calendar_connector::{
+    CalendarAccount, CalendarAddress, CalendarAnswer, CalendarErrand, CalendarErrands,
+    CalendarError, CalendarNotStarted, CalendarTestOutcome,
+};
 use crate::i18n::Text;
 use crate::mail_connector::{
     MailAccount, MailAccountKey, MailAnswer, MailErrand, MailErrands, MailError, MailNotStarted,
@@ -164,6 +179,142 @@ pub(crate) fn mail_account_of(record: &MailAccountV1) -> Option<MailAccount> {
         imap: server_of(&record.imap),
         smtp: server_of(&record.smtp),
     })
+}
+
+/// **The key a calendar's address is kept under**: `calendar:<id>`.
+///
+/// # Errors
+///
+/// The store's refusal of an id it would not mint: an id this page wrote is always one it takes.
+pub(crate) fn address_key_of(id: &str) -> Result<SecretKey, SecretError> {
+    SecretKey::new(SecretKind::Calendar, id)
+}
+
+/// **What the calendar door is handed for `record`**: its id and generation, the host its
+/// address names, the key the address is kept under, and its refresh. `None` for a record whose
+/// id the store would not take, which no record this page wrote has.
+#[must_use]
+pub(crate) fn calendar_account_of(record: &CalendarAccountV1) -> Option<CalendarAccount> {
+    Some(CalendarAccount {
+        id: record.id.clone(),
+        generation: record.generation,
+        host: record.host.clone(),
+        address_key: address_key_of(&record.id).ok()?,
+        refresh: std::time::Duration::from_secs(u64::from(record.refresh_minutes) * 60),
+    })
+}
+
+/// **Why the calendar form is not a calendar yet**: its address row says it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CalendarDraftRefusal {
+    /// The address is empty.
+    Missing,
+    /// The address is not a feed the calendar door fetches
+    /// ([`crate::calendar_connector::feed_place`]).
+    NotAFeed,
+}
+
+impl CalendarDraftRefusal {
+    /// The sentence the address row says in place of its own.
+    #[must_use]
+    pub(crate) fn text(self) -> &'static str {
+        match self {
+            Self::Missing => Text::MailRefusalMissing.text(),
+            Self::NotAFeed => Text::CalendarRefusalAddress.text(),
+        }
+    }
+}
+
+/// **The calendar record the form makes**, under the id `c<number>` and generation 1, its state
+/// [`MailAccountStateV1::Keeping`] and its refresh the default: the host is the address's, the
+/// name the one given or else the host. The address is read here to be checked and its host
+/// taken, and is not kept.
+///
+/// # Errors
+///
+/// The address's [`CalendarDraftRefusal`].
+pub(crate) fn draft_calendar_record(
+    name: &str,
+    address: &str,
+    number: u64,
+) -> Result<CalendarAccountV1, CalendarDraftRefusal> {
+    if address.trim().is_empty() {
+        return Err(CalendarDraftRefusal::Missing);
+    }
+    let place =
+        crate::calendar_connector::feed_place(address).ok_or(CalendarDraftRefusal::NotAFeed)?;
+    let host = place.host.to_ascii_lowercase();
+    let name = name.trim();
+    Ok(CalendarAccountV1 {
+        id: format!("c{number}"),
+        generation: 1,
+        name: if name.is_empty() {
+            host.clone()
+        } else {
+            name.to_owned()
+        },
+        host,
+        refresh_minutes: bt_persist::DEFAULT_CALENDAR_REFRESH_MINUTES,
+        state: MailAccountStateV1::Keeping,
+    })
+}
+
+/// **Which list a record stands in.**
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ConnectorKind {
+    /// `connectors.mail`.
+    Mail,
+    /// `connectors.calendar`.
+    Calendar,
+}
+
+/// **One record of either list**, as the settlement reads it.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum ConnectorRecord<'a> {
+    /// A mail account.
+    Mail(&'a MailAccountV1),
+    /// A calendar.
+    Calendar(&'a CalendarAccountV1),
+}
+
+impl<'a> ConnectorRecord<'a> {
+    /// The record's id.
+    fn record_id(self) -> &'a str {
+        match self {
+            Self::Mail(record) => &record.id,
+            Self::Calendar(record) => &record.id,
+        }
+    }
+
+    /// Where the record stands with its secret.
+    fn record_state(self) -> MailAccountStateV1 {
+        match self {
+            Self::Mail(record) => record.state,
+            Self::Calendar(record) => record.state,
+        }
+    }
+
+    /// The record's generation.
+    fn record_generation(self) -> u64 {
+        match self {
+            Self::Mail(record) => record.generation,
+            Self::Calendar(record) => record.generation,
+        }
+    }
+}
+
+/// **Every record of both lists**, the mail accounts first.
+fn every_record(connectors: &ConnectorsV1) -> impl Iterator<Item = ConnectorRecord<'_>> {
+    connectors
+        .mail
+        .iter()
+        .map(ConnectorRecord::Mail)
+        .chain(connectors.calendar.iter().map(ConnectorRecord::Calendar))
+}
+
+/// The record `id`, in whichever list holds it.
+fn record_of<'a>(connectors: &'a ConnectorsV1, id: &str) -> Option<ConnectorRecord<'a>> {
+    every_record(connectors).find(|record| record.record_id() == id)
 }
 
 /// **One field of the add form**, as a refusal names it.
@@ -338,6 +489,15 @@ pub(crate) enum ConnectorAnswer {
         /// The word.
         outcome: MailTestOutcome,
     },
+    /// A calendar test's word.
+    CalendarTested {
+        /// The calendar's id.
+        id: String,
+        /// The record's generation the test ran on.
+        generation: u64,
+        /// The word.
+        outcome: CalendarTestOutcome,
+    },
     /// **The errand's worker panicked** ([`MailError::Panicked`]): what it did is not known,
     /// so the record keeps its pending state and the next start asks the store.
     Lost {
@@ -356,6 +516,7 @@ impl ConnectorAnswer {
             | Self::NotRemoved { id }
             | Self::PasswordThere { id, .. }
             | Self::Tested { id, .. }
+            | Self::CalendarTested { id, .. }
             | Self::Lost { id } => id,
         }
     }
@@ -368,6 +529,8 @@ pub(crate) enum AccountNote {
     Testing,
     /// What the last test said.
     Tested(MailTestOutcome),
+    /// What a calendar's last test said.
+    CalendarTested(CalendarTestOutcome),
     /// A removal is out.
     Removing,
     /// The store refused to delete the password, so the account stays.
@@ -385,16 +548,27 @@ impl AccountNote {
         matches!(self, Self::Testing | Self::Removing | Self::Checking)
     }
 
-    /// The note, in the window's language.
+    /// The note, in the window's language, on a mail account's line.
     #[must_use]
     pub(crate) fn text(self) -> &'static str {
         match self {
             Self::Testing => Text::MailNoteTesting.text(),
             Self::Tested(outcome) => outcome.text(),
+            Self::CalendarTested(outcome) => outcome.text(),
             Self::Removing => Text::MailNoteRemoving.text(),
             Self::NotRemoved => Text::MailNoteNotRemoved.text(),
             Self::Checking => Text::MailNoteChecking.text(),
             Self::Unfinished => Text::MailNoteUnfinished.text(),
+        }
+    }
+
+    /// The note on a line of `kind`'s: a calendar's refused removal names its address, not an
+    /// app password.
+    #[must_use]
+    pub(crate) fn text_of_kind(self, kind: ConnectorKind) -> &'static str {
+        match (kind, self) {
+            (ConnectorKind::Calendar, Self::NotRemoved) => Text::CalendarNoteNotRemoved.text(),
+            _ => self.text(),
         }
     }
 }
@@ -423,13 +597,33 @@ impl AddRefusal {
             Self::Unfinished => Text::MailNoteUnfinished.text(),
         }
     }
+
+    /// The calendar form's address row's sentence.
+    #[must_use]
+    pub(crate) fn calendar_text(self) -> &'static str {
+        match self {
+            Self::NotKept => Text::CalendarKeepRefused.text(),
+            Self::NotWritten => Text::CalendarAddNotWritten.text(),
+            Self::NoNumber => Text::CalendarAddNoNumber.text(),
+            Self::Unfinished => Text::MailNoteUnfinished.text(),
+        }
+    }
+}
+
+/// **The secret an add carries until the file holds its record**: a mail account's app password
+/// or a calendar's address.
+enum PendingSecret {
+    /// An app password.
+    Password(MailSecret),
+    /// A calendar's address.
+    Address(CalendarAddress),
 }
 
 /// **Where the add under way stands.**
 enum AddStage {
     /// The record is stored as `Keeping` and its write is on the way; the password waits here,
     /// never written, until the file holds the record.
-    Writing(MailSecret),
+    Writing(PendingSecret),
     /// The file holds the record; the keep errand is out.
     Keeping,
     /// The password is kept and the record is stored as `Kept`; its write is on the way.
@@ -439,6 +633,7 @@ enum AddStage {
 /// **The one add out**: its account, the window whose form asked for it, and its stage.
 struct AddUnderWay {
     id: String,
+    kind: ConnectorKind,
     window: winit::window::WindowId,
     stage: AddStage,
 }
@@ -453,8 +648,8 @@ pub(crate) struct ConnectorRows {
     notes: BTreeMap<String, AccountNote>,
     /// The add out, if one is: a second waits for it, so two adds never take one number.
     add: Option<AddUnderWay>,
-    /// Why the last add ended without an account.
-    add_refused: Option<AddRefusal>,
+    /// Why the last add ended without an account, and which form's it was.
+    add_refused: Option<(ConnectorKind, AddRefusal)>,
     /// The pending accounts this run has already asked the store about, or lost an errand of:
     /// each is asked once a run.
     asked: BTreeSet<String>,
@@ -471,27 +666,33 @@ pub(crate) struct Moved {
     pub records_changed: bool,
     /// An add has ended in an account the file holds: this window's form is done.
     pub form_done: Option<winit::window::WindowId>,
+    /// Which form that is: the mail form or the calendar form.
+    pub done_kind: Option<ConnectorKind>,
 }
 
-/// The record `id`, to change.
-fn record_mut<'a>(connectors: &'a mut ConnectorsV1, id: &str) -> Option<&'a mut MailAccountV1> {
-    connectors.mail.iter_mut().find(|record| record.id == id)
+/// The state of the record `id`, to change, in whichever list holds it.
+fn state_mut<'a>(connectors: &'a mut ConnectorsV1, id: &str) -> Option<&'a mut MailAccountStateV1> {
+    if let Some(record) = connectors.mail.iter_mut().find(|record| record.id == id) {
+        return Some(&mut record.state);
+    }
+    connectors
+        .calendar
+        .iter_mut()
+        .find(|record| record.id == id)
+        .map(|record| &mut record.state)
 }
 
 /// The state the file holds for `id`, if it holds the record.
 fn state_on_disk(on_disk: &ConnectorsV1, id: &str) -> Option<MailAccountStateV1> {
-    on_disk
-        .mail
-        .iter()
-        .find(|record| record.id == id)
-        .map(|record| record.state)
+    record_of(on_disk, id).map(ConnectorRecord::record_state)
 }
 
 /// Take the record `id` out of the records; whether it was there.
 fn drop_record(connectors: &mut ConnectorsV1, id: &str) -> bool {
-    let before = connectors.mail.len();
+    let before = connectors.mail.len() + connectors.calendar.len();
     connectors.mail.retain(|record| record.id != id);
-    connectors.mail.len() != before
+    connectors.calendar.retain(|record| record.id != id);
+    connectors.mail.len() + connectors.calendar.len() != before
 }
 
 impl ConnectorRows {
@@ -501,10 +702,23 @@ impl ConnectorRows {
         self.add.is_some()
     }
 
-    /// Why the last add ended without an account.
+    /// Why the last add of a mail account ended without one.
     #[must_use]
     pub(crate) fn add_refused(&self) -> Option<AddRefusal> {
+        self.add_refused_of(ConnectorKind::Mail)
+    }
+
+    /// Why the last add of a calendar ended without one.
+    #[must_use]
+    pub(crate) fn calendar_add_refused(&self) -> Option<AddRefusal> {
+        self.add_refused_of(ConnectorKind::Calendar)
+    }
+
+    /// Why the last add of `kind` ended without a record.
+    fn add_refused_of(&self, kind: ConnectorKind) -> Option<AddRefusal> {
         self.add_refused
+            .filter(|(refused, _)| *refused == kind)
+            .map(|(_, refusal)| refusal)
     }
 
     /// What the last add came to is no longer said: the form opened again, or its password is
@@ -513,9 +727,14 @@ impl ConnectorRows {
         self.add_refused = None;
     }
 
-    /// An add refused before it began.
+    /// A mail account's add refused before it began.
     pub(crate) fn refuse_add(&mut self, refusal: AddRefusal) {
-        self.add_refused = Some(refusal);
+        self.add_refused = Some((ConnectorKind::Mail, refusal));
+    }
+
+    /// A calendar's add refused before it began.
+    pub(crate) fn refuse_calendar_add(&mut self, refusal: AddRefusal) {
+        self.add_refused = Some((ConnectorKind::Calendar, refusal));
     }
 
     /// **Begin an add**: `record` (a [`draft_record`], so `Keeping`) is appended to the records
@@ -532,13 +751,52 @@ impl ConnectorRows {
         if let Some(number) = bt_persist::mail_account_number(&record.id) {
             connectors.minted = connectors.minted.max(number);
         }
+        self.open_add(
+            &record.id,
+            ConnectorKind::Mail,
+            PendingSecret::Password(password),
+            window,
+        );
+        connectors.mail.push(record);
+    }
+
+    /// **Begin a calendar's add**, on [`Self::begin_add`]'s terms: `record` (a
+    /// [`draft_calendar_record`], so `Keeping`) appended, its number marked handed out, and the
+    /// address waiting here until the file holds the record.
+    pub(crate) fn begin_calendar_add(
+        &mut self,
+        connectors: &mut ConnectorsV1,
+        record: CalendarAccountV1,
+        address: CalendarAddress,
+        window: winit::window::WindowId,
+    ) {
+        if let Some(number) = bt_persist::calendar_account_number(&record.id) {
+            connectors.minted = connectors.minted.max(number);
+        }
+        self.open_add(
+            &record.id,
+            ConnectorKind::Calendar,
+            PendingSecret::Address(address),
+            window,
+        );
+        connectors.calendar.push(record);
+    }
+
+    /// The add of `id` out, its secret waiting for the file.
+    fn open_add(
+        &mut self,
+        id: &str,
+        kind: ConnectorKind,
+        secret: PendingSecret,
+        window: winit::window::WindowId,
+    ) {
         self.add_refused = None;
         self.add = Some(AddUnderWay {
-            id: record.id.clone(),
+            id: id.to_owned(),
+            kind,
             window,
-            stage: AddStage::Writing(password),
+            stage: AddStage::Writing(secret),
         });
-        connectors.mail.push(record);
     }
 
     /// **`Test` on `record`**: begun only on an account whose password is kept and with no
@@ -554,6 +812,18 @@ impl ConnectorRows {
         }
     }
 
+    /// **`Test` on the calendar `record`**: its feed fetched and read, on the same terms.
+    pub(crate) fn press_calendar_test(&mut self, door: &ConnectorDoor, record: &CalendarAccountV1) {
+        if record.state != MailAccountStateV1::Kept
+            || self.notes.get(&record.id).is_some_and(|note| note.is_out())
+        {
+            return;
+        }
+        if door.begin_calendar_test(record).is_ok() {
+            self.notes.insert(record.id.clone(), AccountNote::Testing);
+        }
+    }
+
     /// **`Remove` on the account `id`**: its record marked `Removing`, which the file must hold
     /// before the password is deleted ([`advance_connectors`]). Answers whether the records
     /// changed; the caller stores them. A record already `Removing` with no errand out (its
@@ -565,16 +835,16 @@ impl ConnectorRows {
         {
             return false;
         }
-        let Some(record) = record_mut(connectors, id) else {
+        let Some(state) = state_mut(connectors, id) else {
             return false;
         };
-        if record.state == MailAccountStateV1::Keeping {
+        if *state == MailAccountStateV1::Keeping {
             return false;
         }
         self.notes.remove(id);
         self.asked.remove(id);
-        let changed = record.state != MailAccountStateV1::Removing;
-        record.state = MailAccountStateV1::Removing;
+        let changed = *state != MailAccountStateV1::Removing;
+        *state = MailAccountStateV1::Removing;
         changed
     }
 
@@ -587,13 +857,38 @@ impl ConnectorRows {
     /// yet: the row's note, or else its state.
     #[must_use]
     pub(crate) fn line_of(&self, record: &MailAccountV1) -> (Option<&'static str>, bool) {
-        if let Some(note) = self.notes.get(&record.id) {
-            return (Some(note.text()), note.is_out());
+        self.line_for(ConnectorKind::Mail, &record.id, record.state)
+    }
+
+    /// **What a calendar's line says after its host**, on [`Self::line_of`]'s terms.
+    #[must_use]
+    pub(crate) fn calendar_line_of(
+        &self,
+        record: &CalendarAccountV1,
+    ) -> (Option<&'static str>, bool) {
+        self.line_for(ConnectorKind::Calendar, &record.id, record.state)
+    }
+
+    /// The line of the record `id` of `kind`, standing at `state`.
+    fn line_for(
+        &self,
+        kind: ConnectorKind,
+        id: &str,
+        state: MailAccountStateV1,
+    ) -> (Option<&'static str>, bool) {
+        if let Some(note) = self.notes.get(id) {
+            return (Some(note.text_of_kind(kind)), note.is_out());
         }
-        match record.state {
+        match state {
             MailAccountStateV1::Kept => (None, false),
             MailAccountStateV1::Keeping => (Some(Text::MailNoteAdding.text()), true),
-            MailAccountStateV1::NotKept => (Some(Text::MailNoteNotKept.text()), false),
+            MailAccountStateV1::NotKept => (
+                Some(match kind {
+                    ConnectorKind::Mail => Text::MailNoteNotKept.text(),
+                    ConnectorKind::Calendar => Text::CalendarNoteNotKept.text(),
+                }),
+                false,
+            ),
             MailAccountStateV1::Removing => (Some(Text::MailNoteRemoving.text()), true),
         }
     }
@@ -624,10 +919,10 @@ pub(crate) fn adopt_connector_answer(
         .is_some_and(|add| add.id == answer.id() && matches!(add.stage, AddStage::Keeping));
     match answer {
         ConnectorAnswer::Kept { id } => {
-            if let Some(record) = record_mut(connectors, &id)
-                && record.state == MailAccountStateV1::Keeping
+            if let Some(state) = state_mut(connectors, &id)
+                && *state == MailAccountStateV1::Keeping
             {
-                record.state = MailAccountStateV1::Kept;
+                *state = MailAccountStateV1::Kept;
                 moved.records_changed = true;
             }
             if is_the_add && let Some(add) = rows.add.as_mut() {
@@ -636,9 +931,8 @@ pub(crate) fn adopt_connector_answer(
         }
         ConnectorAnswer::NotKept { id } => {
             moved.records_changed = drop_record(connectors, &id);
-            if is_the_add {
-                rows.add = None;
-                rows.add_refused = Some(AddRefusal::NotKept);
+            if is_the_add && let Some(add) = rows.add.take() {
+                rows.add_refused = Some((add.kind, AddRefusal::NotKept));
             }
         }
         ConnectorAnswer::Removed { id } => {
@@ -646,8 +940,8 @@ pub(crate) fn adopt_connector_answer(
             moved.records_changed = drop_record(connectors, &id);
         }
         ConnectorAnswer::NotRemoved { id } => {
-            if record_mut(connectors, &id)
-                .is_some_and(|record| record.state == MailAccountStateV1::Removing)
+            if state_mut(connectors, &id)
+                .is_some_and(|state| *state == MailAccountStateV1::Removing)
             {
                 rows.unconfirmed.insert(id.clone());
                 rows.notes.insert(id, AccountNote::NotRemoved);
@@ -657,10 +951,10 @@ pub(crate) fn adopt_connector_answer(
             if rows.notes.get(&id) == Some(&AccountNote::Checking) {
                 rows.notes.remove(&id);
             }
-            match record_mut(connectors, &id).map(|record| record.state) {
+            match state_mut(connectors, &id).map(|state| *state) {
                 Some(MailAccountStateV1::Keeping) => {
-                    if let Some(record) = record_mut(connectors, &id) {
-                        record.state = if there {
+                    if let Some(state) = state_mut(connectors, &id) {
+                        *state = if there {
                             MailAccountStateV1::Kept
                         } else {
                             MailAccountStateV1::NotKept
@@ -669,8 +963,8 @@ pub(crate) fn adopt_connector_answer(
                     moved.records_changed = true;
                 }
                 Some(MailAccountStateV1::Removing) if there => {
-                    if let Some(record) = record_mut(connectors, &id) {
-                        record.state = MailAccountStateV1::Kept;
+                    if let Some(state) = state_mut(connectors, &id) {
+                        *state = MailAccountStateV1::Kept;
                     }
                     rows.notes.insert(id, AccountNote::NotRemoved);
                     moved.records_changed = true;
@@ -687,22 +981,31 @@ pub(crate) fn adopt_connector_answer(
             generation,
             outcome,
         } => {
-            if connectors
-                .mail
-                .iter()
-                .any(|record| record.id == id && record.generation == generation)
+            if record_of(connectors, &id)
+                .is_some_and(|record| record.record_generation() == generation)
                 && rows.notes.get(&id) == Some(&AccountNote::Testing)
             {
                 rows.notes.insert(id, AccountNote::Tested(outcome));
             }
         }
+        ConnectorAnswer::CalendarTested {
+            id,
+            generation,
+            outcome,
+        } => {
+            if record_of(connectors, &id)
+                .is_some_and(|record| record.record_generation() == generation)
+                && rows.notes.get(&id) == Some(&AccountNote::Testing)
+            {
+                rows.notes.insert(id, AccountNote::CalendarTested(outcome));
+            }
+        }
         ConnectorAnswer::Lost { id } => {
-            if is_the_add {
-                rows.add = None;
-                rows.add_refused = Some(AddRefusal::Unfinished);
+            if is_the_add && let Some(add) = rows.add.take() {
+                rows.add_refused = Some((add.kind, AddRefusal::Unfinished));
             }
             rows.asked.insert(id.clone());
-            if connectors.mail.iter().any(|record| record.id == id) {
+            if record_of(connectors, &id).is_some() {
                 rows.notes.insert(id, AccountNote::Unfinished);
             } else {
                 rows.notes.remove(&id);
@@ -743,13 +1046,21 @@ pub(crate) fn advance_connectors(
     if let Some(add) = rows.add.take() {
         let on_file = state_on_disk(on_disk, &add.id);
         rows.add = match add.stage {
-            AddStage::Writing(password) => {
+            AddStage::Writing(secret) => {
                 if on_file == Some(MailAccountStateV1::Keeping) {
-                    let started = connectors
-                        .mail
-                        .iter()
-                        .find(|record| record.id == add.id)
-                        .is_some_and(|record| door.begin_keep(record, password).is_ok());
+                    let started = match (record_of(connectors, &add.id), secret) {
+                        (
+                            Some(ConnectorRecord::Mail(record)),
+                            PendingSecret::Password(password),
+                        ) => door.begin_keep(record, password).is_ok(),
+                        (
+                            Some(ConnectorRecord::Calendar(record)),
+                            PendingSecret::Address(address),
+                        ) => door.begin_calendar_keep(record, address).is_ok(),
+                        // A record gone, or of the other list: the secret is dropped (and
+                        // overwritten) unkept.
+                        _ => false,
+                    };
                     if started {
                         Some(AddUnderWay {
                             stage: AddStage::Keeping,
@@ -757,17 +1068,17 @@ pub(crate) fn advance_connectors(
                         })
                     } else {
                         moved.records_changed |= drop_record(connectors, &add.id);
-                        rows.add_refused = Some(AddRefusal::NotKept);
+                        rows.add_refused = Some((add.kind, AddRefusal::NotKept));
                         None
                     }
                 } else if write_refused {
-                    drop(password);
+                    drop(secret);
                     moved.records_changed |= drop_record(connectors, &add.id);
-                    rows.add_refused = Some(AddRefusal::NotWritten);
+                    rows.add_refused = Some((add.kind, AddRefusal::NotWritten));
                     None
                 } else {
                     Some(AddUnderWay {
-                        stage: AddStage::Writing(password),
+                        stage: AddStage::Writing(secret),
                         ..add
                     })
                 }
@@ -776,6 +1087,7 @@ pub(crate) fn advance_connectors(
             AddStage::Finishing => {
                 if on_file == Some(MailAccountStateV1::Kept) || write_refused {
                     moved.form_done = Some(add.window);
+                    moved.done_kind = Some(add.kind);
                     None
                 } else {
                     Some(add)
@@ -784,45 +1096,51 @@ pub(crate) fn advance_connectors(
         };
     }
     let add_id = rows.add.as_ref().map(|add| add.id.clone());
-    for record in &mut connectors.mail {
-        if Some(&record.id) == add_id.as_ref()
+    let standing: Vec<(String, MailAccountStateV1)> = every_record(connectors)
+        .map(|record| (record.record_id().to_owned(), record.record_state()))
+        .collect();
+    for (id, state) in standing {
+        if Some(&id) == add_id.as_ref()
             || rows
                 .notes
-                .get(&record.id)
+                .get(&id)
                 .is_some_and(|note| note.is_out() || *note == AccountNote::Unfinished)
         {
             continue;
         }
-        let on_file = state_on_disk(on_disk, &record.id);
-        match record.state {
+        let on_file = state_on_disk(on_disk, &id);
+        match state {
             MailAccountStateV1::Removing if on_file == Some(MailAccountStateV1::Removing) => {
-                let note = if rows.unconfirmed.contains(&record.id) {
-                    if door.begin_check(record).is_ok() {
-                        rows.unconfirmed.remove(&record.id);
+                let Some(record) = record_of(connectors, &id) else {
+                    continue;
+                };
+                let note = if rows.unconfirmed.contains(&id) {
+                    if door.begin_check(record) {
+                        rows.unconfirmed.remove(&id);
                         AccountNote::Checking
                     } else {
                         AccountNote::NotRemoved
                     }
-                } else if door.begin_remove(record).is_ok() {
+                } else if door.begin_remove(record) {
                     AccountNote::Removing
                 } else {
                     AccountNote::NotRemoved
                 };
-                rows.notes.insert(record.id.clone(), note);
+                rows.notes.insert(id, note);
             }
             MailAccountStateV1::Removing if write_refused => {
-                record.state = on_file.unwrap_or(MailAccountStateV1::Kept);
+                if let Some(state) = state_mut(connectors, &id) {
+                    *state = on_file.unwrap_or(MailAccountStateV1::Kept);
+                }
                 moved.records_changed = true;
-                rows.notes
-                    .insert(record.id.clone(), AccountNote::NotRemoved);
+                rows.notes.insert(id, AccountNote::NotRemoved);
             }
             MailAccountStateV1::Keeping
-                if on_file == Some(MailAccountStateV1::Keeping)
-                    && !rows.asked.contains(&record.id) =>
+                if on_file == Some(MailAccountStateV1::Keeping) && !rows.asked.contains(&id) =>
             {
-                if door.begin_check(record).is_ok() {
-                    rows.asked.insert(record.id.clone());
-                    rows.notes.insert(record.id.clone(), AccountNote::Checking);
+                if record_of(connectors, &id).is_some_and(|record| door.begin_check(record)) {
+                    rows.asked.insert(id.clone());
+                    rows.notes.insert(id, AccountNote::Checking);
                 }
             }
             _ => {}
@@ -858,21 +1176,169 @@ fn settled(
     }
 }
 
-/// **The page's door**: the mail door the errands run on, the queue their answers wait in, and
-/// the wake that tells the window there is one.
+/// **A calendar errand's answer**, on [`settled`]'s terms.
+fn calendar_settled(
+    id: String,
+    outcome: Result<CalendarAnswer, CalendarError>,
+    answer_of: impl FnOnce(Result<CalendarAnswer, CalendarError>) -> ConnectorAnswer,
+) -> ConnectorAnswer {
+    match outcome {
+        Err(CalendarError::Panicked) => ConnectorAnswer::Lost { id },
+        outcome => answer_of(outcome),
+    }
+}
+
+/// **The page's door**: the mail door and the calendar door the errands run on, the queue their
+/// answers wait in, and the wake that tells the window there is one.
 pub(crate) struct ConnectorDoor {
     errands: MailErrands,
+    calendars: CalendarErrands,
     answers: Arc<Mutex<Vec<ConnectorAnswer>>>,
     wake: Arc<dyn Fn() + Send + Sync>,
 }
 
 impl ConnectorDoor {
-    /// A door over `errands`, waking the window with `wake` when an answer is queued.
-    pub(crate) fn new(errands: MailErrands, wake: impl Fn() + Send + Sync + 'static) -> Self {
+    /// A door over `errands` and `calendars`, waking the window with `wake` when an answer is
+    /// queued.
+    pub(crate) fn new(
+        errands: MailErrands,
+        calendars: CalendarErrands,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) -> Self {
         Self {
             errands,
+            calendars,
             answers: Arc::new(Mutex::new(Vec::new())),
             wake: Arc::new(wake),
+        }
+    }
+
+    /// **The calendar door**, for the calendar tools (plan ticket 27): the same door the page's
+    /// errands run on, so a read and a removal of one calendar share its held feeds.
+    #[allow(
+        dead_code,
+        reason = "T-05-CONNECTOR-TOOLS until 2027-01-31: the calendar tools (0.5.0 plan ticket 27) reach `calendar_events_between` through this door"
+    )]
+    pub(crate) fn calendar_errands(&self) -> &CalendarErrands {
+        &self.calendars
+    }
+
+    /// One calendar errand for `account`, on [`Self::begin`]'s terms.
+    fn begin_calendar(
+        &self,
+        account: CalendarAccount,
+        errand: CalendarErrand,
+        answer_of: impl FnOnce(Result<CalendarAnswer, CalendarError>) -> ConnectorAnswer
+        + Send
+        + 'static,
+    ) -> Result<(), CalendarNotStarted> {
+        let answers = Arc::clone(&self.answers);
+        let wake = Arc::clone(&self.wake);
+        let id = account.id.clone();
+        self.calendars
+            .begin_calendar_errand(account, errand, move |outcome| {
+                queue_answer(&answers, &*wake, calendar_settled(id, outcome, answer_of));
+            })
+    }
+
+    /// **Keep `address` for the calendar `record`** ([`ConnectorAnswer::Kept`] or
+    /// [`ConnectorAnswer::NotKept`]), on [`Self::begin_keep`]'s terms.
+    ///
+    /// # Errors
+    ///
+    /// The door's refusal to start the errand, after which nothing is kept.
+    pub(crate) fn begin_calendar_keep(
+        &self,
+        record: &CalendarAccountV1,
+        address: CalendarAddress,
+    ) -> Result<(), CalendarNotStarted> {
+        let id = record.id.clone();
+        let Some(account) = calendar_account_of(record) else {
+            self.answer_now(ConnectorAnswer::NotKept { id });
+            return Ok(());
+        };
+        self.begin_calendar(
+            account,
+            CalendarErrand::KeepAddress { address },
+            move |outcome| match outcome {
+                Ok(_) => ConnectorAnswer::Kept { id },
+                Err(_) => ConnectorAnswer::NotKept { id },
+            },
+        )
+    }
+
+    /// **Fetch the calendar `record`'s feed and read it** ([`ConnectorAnswer::CalendarTested`]).
+    ///
+    /// # Errors
+    ///
+    /// The door's refusal to start the errand.
+    pub(crate) fn begin_calendar_test(
+        &self,
+        record: &CalendarAccountV1,
+    ) -> Result<(), CalendarNotStarted> {
+        let (id, generation) = (record.id.clone(), record.generation);
+        let Some(account) = calendar_account_of(record) else {
+            self.answer_now(ConnectorAnswer::CalendarTested {
+                id,
+                generation,
+                outcome: CalendarTestOutcome::Refused,
+            });
+            return Ok(());
+        };
+        self.begin_calendar(account, CalendarErrand::Test, move |outcome| {
+            ConnectorAnswer::CalendarTested {
+                id,
+                generation,
+                outcome: CalendarTestOutcome::of(&outcome),
+            }
+        })
+    }
+
+    /// **Delete `record`'s secret, then hand its id back** to be removed
+    /// ([`ConnectorAnswer::Removed`]), or say the delete was refused
+    /// ([`ConnectorAnswer::NotRemoved`]). Whether the door began it.
+    fn begin_remove(&self, record: ConnectorRecord<'_>) -> bool {
+        match record {
+            ConnectorRecord::Mail(record) => self.begin_password_remove(record).is_ok(),
+            ConnectorRecord::Calendar(record) => {
+                let id = record.id.clone();
+                let Some(account) = calendar_account_of(record) else {
+                    self.answer_now(ConnectorAnswer::NotRemoved { id });
+                    return true;
+                };
+                self.begin_calendar(account, CalendarErrand::ForgetAddress, move |outcome| {
+                    match outcome {
+                        Ok(_) => ConnectorAnswer::Removed { id },
+                        Err(_) => ConnectorAnswer::NotRemoved { id },
+                    }
+                })
+                .is_ok()
+            }
+        }
+    }
+
+    /// **Ask the store whether `record`'s secret is kept** ([`ConnectorAnswer::PasswordThere`]);
+    /// a store that does not answer is [`ConnectorAnswer::Lost`]'s case. Whether the door began
+    /// it.
+    fn begin_check(&self, record: ConnectorRecord<'_>) -> bool {
+        match record {
+            ConnectorRecord::Mail(record) => self.begin_password_check(record).is_ok(),
+            ConnectorRecord::Calendar(record) => {
+                let id = record.id.clone();
+                let Some(account) = calendar_account_of(record) else {
+                    self.answer_now(ConnectorAnswer::PasswordThere { id, there: false });
+                    return true;
+                };
+                self.begin_calendar(account, CalendarErrand::HasAddress, move |outcome| {
+                    match outcome {
+                        Ok(CalendarAnswer::AddressThere(there)) => {
+                            ConnectorAnswer::PasswordThere { id, there }
+                        }
+                        _ => ConnectorAnswer::Lost { id },
+                    }
+                })
+                .is_ok()
+            }
         }
     }
 
@@ -920,14 +1386,14 @@ impl ConnectorDoor {
         )
     }
 
-    /// **Delete `record`'s password, then hand its id back** to be removed
+    /// **Delete the mail account `record`'s password, then hand its id back** to be removed
     /// ([`ConnectorAnswer::Removed`]), or say the delete was refused
     /// ([`ConnectorAnswer::NotRemoved`]).
     ///
     /// # Errors
     ///
     /// The door's refusal to start the errand, after which nothing is deleted.
-    pub(crate) fn begin_remove(&self, record: &MailAccountV1) -> Result<(), MailNotStarted> {
+    fn begin_password_remove(&self, record: &MailAccountV1) -> Result<(), MailNotStarted> {
         let id = record.id.clone();
         let Some(account) = mail_account_of(record) else {
             self.answer_now(ConnectorAnswer::NotRemoved { id });
@@ -943,13 +1409,14 @@ impl ConnectorDoor {
         )
     }
 
-    /// **Ask the store whether `record`'s password is kept** ([`ConnectorAnswer::PasswordThere`]);
-    /// a store that does not answer is [`ConnectorAnswer::Lost`]'s case, the record left pending.
+    /// **Ask the store whether the mail account `record`'s password is kept**
+    /// ([`ConnectorAnswer::PasswordThere`]); a store that does not answer is
+    /// [`ConnectorAnswer::Lost`]'s case, the record left pending.
     ///
     /// # Errors
     ///
     /// The door's refusal to start the errand.
-    pub(crate) fn begin_check(&self, record: &MailAccountV1) -> Result<(), MailNotStarted> {
+    fn begin_password_check(&self, record: &MailAccountV1) -> Result<(), MailNotStarted> {
         let id = record.id.clone();
         let Some(account) = mail_account_of(record) else {
             self.answer_now(ConnectorAnswer::PasswordThere { id, there: false });
@@ -1022,6 +1489,8 @@ pub(crate) struct Turned {
     pub redraw: bool,
     /// The window whose form an added account closes.
     pub form_done: Option<winit::window::WindowId>,
+    /// Which of its forms that is.
+    pub done_kind: Option<ConnectorKind>,
 }
 
 /// **The page's whole turn over the application's settings**: every answer queued adopted, then
@@ -1061,7 +1530,14 @@ pub(crate) fn connectors_turn(
             || form_done.is_some()
             || shown != (rows.notes.clone(), rows.add.is_some(), rows.add_refused),
         form_done,
+        done_kind: moved.done_kind,
     }
+}
+
+/// **Whether the record `id` stands as `Removing`**, in either list.
+#[must_use]
+pub(crate) fn is_removing(connectors: &ConnectorsV1, id: &str) -> bool {
+    state_on_disk(connectors, id) == Some(MailAccountStateV1::Removing)
 }
 
 /// The product's door, installed once at startup ([`install_connector_door`]).
