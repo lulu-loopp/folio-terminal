@@ -6918,12 +6918,15 @@ mod webview2_runtime_probe {
     }
 
     /// RED (Codex review of T-05-BROWSER-PROFILES, P2 acceptance) — **two named profiles keep
-    /// their cookies apart on the real engine, a Blank has none of theirs and leaves nothing, and
-    /// a named profile's folder is removed only once its browser has gone**: a cookie set on
-    /// profile A is carried by A's pages — a second page on A while the first is open, too — and
-    /// not by B's; B's own is not A's; a Blank's page carries neither, and its folder and record
-    /// are gone after its close; then, A's and B's pages closed, each profile may be removed once
-    /// its browser has exited and not before, its environment is retired, and its folder goes.
+    /// their cookies apart on the real engine, and a named profile's folder is removed only once
+    /// its browser has gone**: a cookie set on profile A is carried by A's pages — a second page
+    /// on A while the first is open, too — and not by B's; B's own is not A's; then A may not be
+    /// removed while its pages are open, and, A's and B's pages closed, each profile may be
+    /// removed once its browser has exited, its environment is retired, and its folder goes.
+    ///
+    /// A Blank is not opened here: [`a_blank_carries_no_named_profiles_cookie_and_leaves_nothing`]
+    /// is the Blank's half, kept apart so that its close (ticket 6's keeper) cannot stand in the
+    /// way of this one's retirement and folder checks.
     ///
     /// The cookies are a loopback server's of the probe's own ([`CookieServer`]); the profiles'
     /// folders are a scratch folder of the probe's own, so nothing of the person's is read or
@@ -6932,7 +6935,7 @@ mod webview2_runtime_probe {
     /// desktop session (the clean Windows 11 guest) by hand.
     #[test]
     #[ignore = "needs a WebView2 runtime, a window and a message pump: run it with --ignored"]
-    fn named_profiles_keep_their_cookies_apart_and_a_blank_leaves_nothing() {
+    fn named_profiles_keep_their_cookies_apart_and_a_retired_one_leaves_no_folder() {
         use crate::admission::{Role, enter_window_thread, loop_running, role};
         let Some(engine) = EngineThread::enter() else {
             return;
@@ -6982,31 +6985,6 @@ mod webview2_runtime_probe {
         );
 
         eprintln!("probe: A and B keep their cookies apart");
-        let blank_root = root.0.join("Blank");
-        let mut blank = open_a_blank_pane(&blank_root, "cookies", false);
-        eprintln!("probe: a Blank is open");
-        let blank_url = server.url("read/1");
-        blank.seen.clear();
-        blank.host.navigate(&blank_url).expect("a navigation");
-        wait_on_messages(|| {
-            let heard = blank.heard();
-            heard
-                .iter()
-                .any(|event| matches!(event, WebEvent::NavigationCompleted { .. }))
-                && title(heard).starts_with("1:cookie=")
-        });
-        assert_eq!(
-            title(&blank.seen),
-            "1:cookie=none",
-            "a Blank carries neither profile's"
-        );
-        eprintln!("probe: the Blank carried no cookie; it closes");
-        let browser = close_and_clean(blank, |_| {});
-        assert!(
-            has_exited(browser),
-            "the Blank's browser went with its folder"
-        );
-        eprintln!("probe: the Blank's browser and folder are gone");
 
         assert!(
             crate::may_remove_browser_profile(&profile_a).is_err(),
@@ -7025,6 +7003,75 @@ mod webview2_runtime_probe {
             std::fs::remove_dir_all(folder).expect("the folder of a retired profile goes");
             eprintln!("probe: {profile} retired once its browser exited, and its folder removed");
         }
+        drop(server);
+        drop(engine);
+        turn_the_pump();
+    }
+
+    /// RED (Codex review of T-05-BROWSER-PROFILES, P2 acceptance; the Blank's half) — **a Blank
+    /// carries no named profile's cookie, and its folder and record are gone after its close**:
+    /// a cookie set on a named profile A is not carried by a Blank's page, and closing the Blank
+    /// ends its browser and removes its folder.
+    ///
+    /// Kept apart from [`named_profiles_keep_their_cookies_apart_and_a_retired_one_leaves_no_folder`]
+    /// because the Blank's close waits on ticket 6's keeper hearing the browser's exit, which the
+    /// clean Windows 11 guest's WebView2 158 has been seen not to deliver (on main as well): this
+    /// one stays the evidence for that, and does not hold up the named profiles' checks. It needs
+    /// a WebView2 runtime, a window and a message pump; it skips in session 0 with a named reason.
+    #[test]
+    #[ignore = "needs a WebView2 runtime, a window and a message pump: run it with --ignored"]
+    fn a_blank_carries_no_named_profiles_cookie_and_leaves_nothing() {
+        use crate::admission::{Role, enter_window_thread, loop_running, role};
+        let Some(engine) = EngineThread::enter() else {
+            return;
+        };
+        if role() != Role::Window {
+            assert!(enter_window_thread());
+            assert!(loop_running());
+        }
+        let root = Scratch::make("blank-beside-named");
+        let server = CookieServer::start();
+        let profile_a = BrowserProfile::Named("p1".to_owned());
+        let folder_a = root.0.join("Named").join("p1");
+        let a = crate::EnvironmentRequest::named("p1".to_owned(), folder_a);
+
+        let mut on_a = open_a_page_on(&a);
+        let _ = on_a.cookie_at(&server, "set/{n}/a");
+        assert_eq!(
+            on_a.cookie_at(&server, "read/{n}"),
+            "who=a",
+            "A keeps its own"
+        );
+        eprintln!("probe: A's page set and read its own cookie");
+        let blank_root = root.0.join("Blank");
+        let mut blank = open_a_blank_pane(&blank_root, "cookies", false);
+        eprintln!("probe: a Blank is open");
+        let blank_url = server.url("read/1");
+        blank.seen.clear();
+        blank.host.navigate(&blank_url).expect("a navigation");
+        wait_on_messages(|| {
+            let heard = blank.heard();
+            heard
+                .iter()
+                .any(|event| matches!(event, WebEvent::NavigationCompleted { .. }))
+                && title(heard).starts_with("1:cookie=")
+        });
+        assert_eq!(
+            title(&blank.seen),
+            "1:cookie=none",
+            "a Blank carries none of A's"
+        );
+        eprintln!("probe: the Blank carried no cookie; it closes");
+        let browser = close_and_clean(blank, |_| {});
+        assert!(
+            has_exited(browser),
+            "the Blank's browser went with its folder"
+        );
+        eprintln!("probe: the Blank's browser and folder are gone");
+
+        close_the_probe_page(on_a);
+        wait_on_messages(|| crate::may_remove_browser_profile(&profile_a).is_ok());
+        crate::retire_browser_profile(&profile_a).expect("the environment is retired");
         drop(server);
         drop(engine);
         turn_the_pump();
