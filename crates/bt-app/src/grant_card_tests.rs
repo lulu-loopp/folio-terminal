@@ -42,7 +42,7 @@ pub(crate) fn landed_child(
 
 /// **The child's agent starts a conversation**, as its hook's start line says, and the run it
 /// opened.
-fn started(
+pub(crate) fn started(
     registry: &mut crate::SessionRegistry,
     session: SessionId,
     incarnation: Incarnation,
@@ -121,9 +121,9 @@ pub(crate) fn road(heard: &Heard) -> impl FnOnce(GrantReply) + 'static {
     move |reply| {
         heard.borrow_mut().push(match reply {
             GrantReply::Allowed(_) => "allowed",
-            GrantReply::Denied => "denied",
+            GrantReply::Denied(_) => "denied",
             GrantReply::AlwaysAllowed(_) => "always allowed",
-            GrantReply::NoLongerAsked => "no longer asked",
+            GrantReply::NoLongerAsked(_) => "no longer asked",
         });
     }
 }

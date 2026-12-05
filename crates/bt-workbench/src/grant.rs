@@ -479,6 +479,21 @@ impl GrantRequest {
         self
     }
 
+    /// **The resource marked social after the request was composed** — the grant door's word
+    /// when the person marked a profile as a social site's (T-05-GRANT-DOOR): never always
+    /// allowed, whatever a row or a switch says.
+    #[must_use]
+    pub const fn with_social_resource(mut self) -> Self {
+        self.resource.social = true;
+        self
+    }
+
+    /// Whether the door asks this every time ([`Self::asked_every_time`]).
+    #[must_use]
+    pub const fn asks_every_time(&self) -> bool {
+        self.every_time
+    }
+
     #[must_use]
     pub const fn requester(&self) -> &Requester {
         &self.requester
