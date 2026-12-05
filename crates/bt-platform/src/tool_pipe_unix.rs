@@ -28,7 +28,7 @@
 //!   thrown away, its head kept ([`ToolHeard::TooLong`]).
 
 use std::{
-    io::{self, Read},
+    io,
     net::Shutdown,
     os::unix::{io::AsRawFd, net::UnixStream},
     path::Path,
@@ -55,9 +55,9 @@ const DRAIN_PIECE_BYTES: usize = 64 * 1024;
 
 /// A send that never raises `SIGPIPE` where the flag exists; elsewhere the process ignores it.
 #[cfg(any(target_os = "linux", target_os = "android"))]
-const SEND_FLAGS: libc::c_int = libc::MSG_DONTWAIT | libc::MSG_NOSIGNAL;
+const SEND_FLAGS: libc::c_int = libc::MSG_NOSIGNAL;
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
-const SEND_FLAGS: libc::c_int = libc::MSG_DONTWAIT;
+const SEND_FLAGS: libc::c_int = 0;
 
 /// **Whether a string is a path the tool endpoint is ever bound at**: absolute, ending in the
 /// tool socket's suffix, and short enough for `sun_path` — checked before anything is opened.
@@ -86,15 +86,17 @@ fn out_of_time() -> io::Error {
 /// **One end of a tool connection** — the Windows arm's contract: any number of senders, one
 /// receiver at a time, [`close`](Self::close) from any thread.
 ///
-/// **A bound is a deadline, not an inactivity wait.** A bounded operation — every send, and the
-/// hello's answer — reads one deadline on the link's clock when it begins and carries it through
-/// the length, the body and the drain of a frame past the bound: each wait is a `poll` of what is
-/// left of it, and each read or write after one takes only what is there (`MSG_DONTWAIT`). A peer
-/// that keeps making progress byte by byte meets the same deadline as one that says nothing. No
-/// socket option is set: Darwin refuses `SO_RCVTIMEO` (`EINVAL`) on a socket whose peer has
-/// closed, while a read there still returns every byte the peer wrote before it closed, and a
-/// `poll` answers that socket as readable. An unbounded receive is a plain blocking read, ended
-/// by the peer or by [`Self::close`].
+/// **A bound is a deadline, not an inactivity wait.** The socket is non-blocking and every wait is
+/// one `poll`, so each read or write takes only what is there. A bounded operation — every send,
+/// and the hello's answer — reads one deadline on the link's clock when it begins and carries it
+/// through the length, the body and the drain of a frame past the bound, each `poll` of what is
+/// left of it: a peer that keeps making progress byte by byte meets the same deadline as one that
+/// says nothing. An unbounded receive's `poll` has no bound and ends on the peer's word, its end,
+/// or [`Self::close`]. No timeout option is set: Darwin refuses `SO_RCVTIMEO` (`EINVAL`) on a
+/// socket whose peer has closed, while a read there still returns every byte the peer wrote
+/// before it closed, and a `poll` answers that socket as readable. Nor is a send's own flag
+/// trusted to keep it from blocking: Darwin's `send` on a blocking Unix socket waits for room
+/// whatever `MSG_DONTWAIT` says.
 pub struct ToolLink {
     stream: UnixStream,
     /// The clock every deadline is read and waited on: the real one in the product.
@@ -106,14 +108,15 @@ pub struct ToolLink {
 }
 
 impl ToolLink {
-    fn over(stream: UnixStream, clock: Arc<dyn LaunchClock>) -> Self {
-        Self {
+    fn over(stream: UnixStream, clock: Arc<dyn LaunchClock>) -> io::Result<Self> {
+        stream.set_nonblocking(true)?;
+        Ok(Self {
             stream,
             clock,
             send_within: SEND_WITHIN,
             sending: Mutex::new(()),
             receiving: Mutex::new(()),
-        }
+        })
     }
 
     /// **Connect to the endpoint at `endpoint`, prove it is a Folio of this user, then say
@@ -180,7 +183,7 @@ impl ToolLink {
             }
             Err(error) => return Err(ToolLinkFault::Failed(error)),
         };
-        let link = Self::over(stream, clock);
+        let link = Self::over(stream, clock).map_err(ToolLinkFault::Failed)?;
         // **Who answered, before a byte is written** — on Darwin the peer's pid is answered only
         // while the connection stands, which is now.
         if vet(&link).is_err() {
@@ -288,8 +291,8 @@ impl ToolLink {
         Ok(())
     }
 
-    /// **Some bytes in**: a blocking read when no deadline is given; otherwise a wait for the
-    /// socket of what is left of `deadline`, then what is there. 0 is the end.
+    /// **Some bytes in**: a wait for the socket — of what is left of `deadline`, or without a
+    /// bound when none is given — then what is there. 0 is the end.
     fn read_by(
         &self,
         worker: &WorkerCtx,
@@ -297,30 +300,20 @@ impl ToolLink {
         deadline: Option<Instant>,
     ) -> io::Result<usize> {
         loop {
-            let read = match deadline {
-                None => (&self.stream).read(buffer),
-                Some(deadline) => {
-                    self.ready_by(worker, libc::POLLIN, deadline)?;
-                    // SAFETY: the buffer is this call's for its whole length; the descriptor is
-                    // the link's, open while it lives.
-                    let read = unsafe {
-                        libc::recv(
-                            self.stream.as_raw_fd(),
-                            buffer.as_mut_ptr().cast(),
-                            buffer.len(),
-                            libc::MSG_DONTWAIT,
-                        )
-                    };
-                    usize::try_from(read).map_err(|_| io::Error::last_os_error())
-                }
+            self.ready_by(worker, libc::POLLIN, deadline)?;
+            // SAFETY: the buffer is this call's for its whole length; the descriptor is the
+            // link's, open while it lives.
+            let read = unsafe {
+                libc::recv(
+                    self.stream.as_raw_fd(),
+                    buffer.as_mut_ptr().cast(),
+                    buffer.len(),
+                    0,
+                )
             };
-            match read {
-                Err(error)
-                    if matches!(
-                        error.kind(),
-                        io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock
-                    ) => {}
-                other => return other,
+            match usize::try_from(read) {
+                Ok(read) => return Ok(read),
+                Err(_) => again_or(io::Error::last_os_error())?,
             }
         }
     }
@@ -330,7 +323,7 @@ impl ToolLink {
     fn write_all_by(&self, worker: &WorkerCtx, bytes: &[u8], deadline: Instant) -> io::Result<()> {
         let mut left = bytes;
         while !left.is_empty() {
-            self.ready_by(worker, libc::POLLOUT, deadline)?;
+            self.ready_by(worker, libc::POLLOUT, Some(deadline))?;
             // SAFETY: the bytes are this call's for their whole length; the descriptor is the
             // link's, open while it lives.
             let sent = unsafe {
@@ -343,45 +336,32 @@ impl ToolLink {
             };
             match usize::try_from(sent) {
                 Ok(sent) => left = &left[sent..],
-                Err(_) => {
-                    let error = io::Error::last_os_error();
-                    if !matches!(
-                        error.kind(),
-                        io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock
-                    ) {
-                        return Err(error);
-                    }
-                }
+                Err(_) => again_or(io::Error::last_os_error())?,
             }
         }
         Ok(())
     }
 
-    /// **The one wait of a bounded read or write**: on the link's clock, for the socket to be
-    /// ready for `events`, up to what is left of `deadline`. A deadline already reached is
-    /// [`io::ErrorKind::TimedOut`] without a wait, whatever is there to read; readiness that is
-    /// the peer's end, or an error, is answered by the read or write that follows.
+    /// **The one wait of every read and write**: a `poll` for the socket to be ready for
+    /// `events` — without a bound when no deadline is given, otherwise on the link's clock, up to
+    /// what is left of `deadline`. A deadline already reached is [`io::ErrorKind::TimedOut`]
+    /// without a wait, whatever is there to read; readiness that is the peer's end, or an error,
+    /// is answered by the read or write that follows.
     fn ready_by(
         &self,
         _worker: &WorkerCtx,
         events: libc::c_short,
-        deadline: Instant,
+        deadline: Option<Instant>,
     ) -> io::Result<()> {
         let descriptor = self.stream.as_raw_fd();
         loop {
-            let left = deadline.saturating_duration_since(self.clock.now());
-            if left.is_zero() {
-                return Err(out_of_time());
-            }
             let mut failed = None;
-            let ready = self.clock.wait(left, &mut |bound| {
+            let mut poll = |milliseconds: libc::c_int| {
                 let mut waiting = libc::pollfd {
                     fd: descriptor,
                     events,
                     revents: 0,
                 };
-                let milliseconds = libc::c_int::try_from(bound.as_micros().div_ceil(1000))
-                    .unwrap_or(libc::c_int::MAX);
                 // SAFETY: one descriptor, the link's, open for the whole call.
                 let answered = unsafe { libc::poll(&raw mut waiting, 1, milliseconds) };
                 if answered < 0 {
@@ -391,7 +371,22 @@ impl ToolLink {
                     }
                 }
                 answered > 0
-            });
+            };
+            let ready = match deadline {
+                None => poll(-1),
+                Some(deadline) => {
+                    let left = deadline.saturating_duration_since(self.clock.now());
+                    if left.is_zero() {
+                        return Err(out_of_time());
+                    }
+                    self.clock.wait(left, &mut |bound| {
+                        poll(
+                            libc::c_int::try_from(bound.as_micros().div_ceil(1000))
+                                .unwrap_or(libc::c_int::MAX),
+                        )
+                    })
+                }
+            };
             if let Some(error) = failed {
                 return Err(error);
             }
@@ -411,6 +406,19 @@ impl ToolLink {
     #[cfg(test)]
     pub(crate) fn send_unframed(&self, worker: &WorkerCtx, bytes: &[u8]) -> io::Result<()> {
         self.send_bytes(worker, bytes)
+    }
+}
+
+/// `Ok` for a read or write the socket did not take now (it is non-blocking) or a signal broke
+/// off — the caller waits again — and the error itself otherwise.
+fn again_or(error: io::Error) -> io::Result<()> {
+    if matches!(
+        error.kind(),
+        io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock
+    ) {
+        Ok(())
+    } else {
+        Err(error)
     }
 }
 
@@ -637,10 +645,11 @@ mod server {
                     if !peer_is_this_user(&stream) {
                         continue;
                     }
-                    on_link(ToolLink::over(
-                        stream,
-                        std::sync::Arc::new(crate::launch_clock::RealClock),
-                    ));
+                    if let Ok(link) =
+                        ToolLink::over(stream, std::sync::Arc::new(crate::launch_clock::RealClock))
+                    {
+                        on_link(link);
+                    }
                 }
                 Err(error)
                     if matches!(
