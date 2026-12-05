@@ -10323,6 +10323,10 @@ mod blank_keeping;
 /// the map from profile to environment, the overrides from outside Folio, the Blank
 /// pane's cleanup record and the next start's sweep — the portable rules.
 mod browser_environment;
+/// **One WebKit data store per browser profile, and when it may be removed** (0.5.0
+/// T-05-BROWSER-PROFILES-MACOS): the store book, the Blank store's record and the start's
+/// sweep through the records only — the portable rules the macOS arm carries out.
+mod browser_stores;
 /// **A Blank browser's debugging endpoint** (0.5.0 ticket 6): the port file, its
 /// check, and the download rule of Folio's own CDP connection — the portable rules.
 mod devtools_endpoint;
@@ -10349,6 +10353,10 @@ pub use browser_environment::{
     is_the_browser, policy_value_names, runtime_meets_floor, sweep_blank_records,
     webview2_overrides_cleared,
 };
+pub use browser_stores::{
+    BlankStoreRecord, STORE_REMOVAL_TRIES, StoreAnswer, StoreBook, StoreHold, StoreLife, StoreNext,
+    StoreSweep, plan_store_sweep, read_blank_store_records,
+};
 pub use devtools_endpoint::{
     BlankBrowserEvent, BlankDownload, CdpAction, CdpSession, DebuggingEndpoint, EndpointClaim,
     EndpointNow, JSON_DEPTH, JsonValue, PORT_FILE_CEILING, PortFile, VERSION_ANSWER_CEILING,
@@ -10364,9 +10372,10 @@ pub use webview::{
     RehostCompensation, RehostOutcome, RehostSide, RehostStep, SpareParent, WEB_CLOSE_STEPS,
     WEB_SETTINGS, WebChord, WebColorScheme, WebDpiOwnership, WebEvent, WebGuards, WebHost,
     WebInstallReport, WebKey, WebMouseEvent, WebNavigationVerdict, WebRequestVerdict, WebSetting,
-    WebSettingRule, forget_web_environment, install_rollback, may_remove_browser_profile,
-    pump_web_environments, rehost_compensation, retire_browser_profile, same_resource,
-    serves_the_navigation, spare_parent, warm_web_environment, web_controller_visibility,
+    WebSettingRule, browser_profile_stores_available, forget_web_environment, install_rollback,
+    may_remove_browser_profile, mint_browser_store, pump_web_environments, rehost_compensation,
+    remove_browser_store, retire_browser_profile, same_resource, serves_the_navigation,
+    spare_parent, sweep_browser_stores, warm_web_environment, web_controller_visibility,
     web_environment_epoch, web_mouse_buttons, webview2_runtime_version,
 };
 

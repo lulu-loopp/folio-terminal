@@ -89,23 +89,26 @@
 //! bundle's stderr goes (§13.23).
 
 use std::cell::{Cell, RefCell};
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::path::Path;
 use std::ptr::NonNull;
 use std::rc::Rc;
 
 use block2::RcBlock;
-use objc2::rc::Retained;
+use objc2::rc::{Retained, Weak};
 use objc2::runtime::{AnyObject, Bool, ProtocolObject, Sel};
-use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send, sel};
+use objc2::{
+    AnyThread, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class,
+    msg_send, sel,
+};
 use objc2_app_kit::{
     NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
     NSResponder, NSView,
 };
 use objc2_foundation::{
-    NSBundle, NSError, NSHTTPURLResponse, NSObjectProtocol, NSRect, NSString, NSURL,
+    NSArray, NSBundle, NSError, NSHTTPURLResponse, NSObjectProtocol, NSRect, NSString, NSURL,
     NSURLAuthenticationChallenge, NSURLAuthenticationMethodServerTrust, NSURLCredential,
-    NSURLRequest, NSURLResponse, NSURLSessionAuthChallengeDisposition,
+    NSURLRequest, NSURLResponse, NSURLSessionAuthChallengeDisposition, NSUUID,
 };
 use objc2_web_kit::{
     WKContentRuleList, WKContentRuleListStore, WKFindConfiguration, WKFindResult, WKFrameInfo,
@@ -123,7 +126,11 @@ use super::{
 };
 use crate::admission::{WaitToken, doors};
 use crate::macos_impl::{window_for, window_thread};
-use crate::{Compositor, EnvironmentAnswer, EnvironmentRequest, NativeWindow, WebWarmUp};
+use crate::{
+    BlankStoreRecord, BrowserProfile, Compositor, EnvironmentAnswer, EnvironmentRefusal,
+    EnvironmentRequest, NativeWindow, ProcessIdentity, RemovalRefusal, StoreAnswer, StoreBook,
+    StoreHold, StoreNext, SweepLiveness, WebWarmUp, plan_store_sweep, read_blank_store_records,
+};
 
 // ── the panic that must not leave this file ────────────────────────────────
 
@@ -1324,6 +1331,11 @@ pub struct WebHost {
     /// lets go of what the closed page said and nobody read, so what a drained batch holds is
     /// judged against the page that is up when the reader comes to it.
     epoch: Cell<u64>,
+    /// **The browser profile whose store this host's pages are on**, and the store's
+    /// identifier (0.5.0 T-05-BROWSER-PROFILES-MACOS): counted in [`STORES`] from the
+    /// environment's request until the host closes or asks for another profile. `None` for
+    /// Folio's own, whose pages are on `defaultDataStore`.
+    on_store: Option<(BrowserProfile, String)>,
 }
 
 /// **Tell one page which colour scheme it prefers** — the view's own `appearance`
@@ -1386,6 +1398,7 @@ impl WebHost {
             window: None,
             color_scheme: Cell::new(None),
             epoch: Cell::new(0),
+            on_store: None,
         }
     }
 
@@ -1485,9 +1498,13 @@ impl WebHost {
     /// The event is queued on the spot rather than from a callback, which is the
     /// same shape the Windows arm takes when the environment is already cached.
     ///
-    /// **Folio's own browser profile only** (0.5.0 ticket 6): a Blank or named
-    /// profile — a `WKWebsiteDataStore` of its own — is ticket 14's, and is refused
-    /// here until then.
+    /// **For which browser profile** (0.5.0 T-05-BROWSER-PROFILES-MACOS): Folio's own
+    /// pages are on `defaultDataStore`, as before; a named profile's and a Blank's are on
+    /// the store `request` names ([`EnvironmentRequest::store`]), counted in [`STORES`]
+    /// from here — refused when the store was removed, is being let go of, or is another
+    /// profile's, and a Blank past the cap. A Blank's cleanup record is written here,
+    /// before its store is first made ([`Self::request_controller`]). No profile has a
+    /// debugging endpoint on this platform (Q34).
     ///
     /// **A door** (`doors::WebEnvironment`), the same signature as the Windows arm's.
     pub fn request_environment(
@@ -1497,14 +1514,10 @@ impl WebHost {
         generation: u64,
     ) -> Result<(), String> {
         let _ = token;
-        if *request.profile() != crate::BrowserProfile::Own {
-            return Err(
-                crate::EnvironmentRefusal::NotOnThisPlatform(request.profile().clone()).to_string(),
-            );
-        }
         let folder = request.folder();
         let what = "the page's engine";
         let mtm = window_thread(what)?;
+        self.enter_profile_store(request)?;
         std::fs::create_dir_all(folder)
             .map_err(|error| format!("{what}: {} could not be made: {error}", folder.display()))?;
         let path = NSString::from_str(&folder.to_string_lossy());
@@ -1519,6 +1532,66 @@ impl WebHost {
             error: None,
         });
         Ok(())
+    }
+
+    /// **Count this host on the store `request` names** (none for Folio's own), and off
+    /// the one it was on before: the new one first, so a host asking again for its own
+    /// Blank does not let go of it on the way.
+    fn enter_profile_store(&mut self, request: &EnvironmentRequest) -> Result<(), String> {
+        let profile = request.profile();
+        if request.endpoint() {
+            return Err(EnvironmentRefusal::NotOnThisPlatform(profile.clone()).to_string());
+        }
+        let entered = match (profile, request.store()) {
+            (BrowserProfile::Own, _) => None,
+            (_, None) => {
+                return Err(EnvironmentRefusal::NotOnThisPlatform(profile.clone()).to_string());
+            }
+            (_, Some(_)) if !browser_profile_stores_available() => {
+                return Err(EnvironmentRefusal::NotOnThisPlatform(profile.clone()).to_string());
+            }
+            (_, Some(store)) => {
+                let again = self
+                    .on_store
+                    .as_ref()
+                    .is_some_and(|(on, on_store)| on == profile && on_store == store);
+                if !again {
+                    STORES
+                        .with(|book| {
+                            book.borrow_mut().admit_store(
+                                profile,
+                                store,
+                                request.record().map(Path::to_path_buf),
+                            )
+                        })
+                        .map_err(|refusal| refusal.to_string())?;
+                    if let (BrowserProfile::Blank(id), Some(record)) = (profile, request.record())
+                        && let Err(why) = write_blank_store_record(record, id, store)
+                    {
+                        STORES.with(|book| book.borrow_mut().leave_store(profile));
+                        return Err(why);
+                    }
+                }
+                Some((profile.clone(), store.to_owned()))
+            }
+        };
+        if entered.as_ref() != self.on_store.as_ref() {
+            self.leave_profile_store();
+            self.on_store = entered;
+        }
+        Ok(())
+    }
+
+    /// **This host is no longer on its profile's store**: the last host of a Blank lets
+    /// go of it, and a later turn ([`pump_web_environments`]) removes it once its pages
+    /// are released — never this call, whose autorelease pool still holds them.
+    fn leave_profile_store(&mut self) {
+        let Some((profile, _)) = self.on_store.take() else {
+            return;
+        };
+        if STORES.with(|book| book.borrow_mut().leave_store(&profile)) {
+            (self.shared.wake)();
+        }
     }
 
     /// **The browser this host's pages were on crashed.** There is no process-wide
@@ -1580,7 +1653,21 @@ impl WebHost {
         // change to what the *product* promises rather than a question about how
         // this platform is spelled, so it is not taken here — the port keeps the
         // behaviour and M4-3 states it.
-        let store = unsafe { WKWebsiteDataStore::defaultDataStore(mtm) };
+        //
+        // **A browser profile's own store** (0.5.0 T-05-BROWSER-PROFILES-MACOS): a named
+        // profile's or a Blank's pages are on the store made for its identifier, and the book
+        // keeps a weak hold of the store object and of the view, which is what says when the
+        // store may be removed. Folio's own stays on the default store above.
+        let store = match self.on_store.as_ref() {
+            None => unsafe { WKWebsiteDataStore::defaultDataStore(mtm) },
+            Some((_, store)) => {
+                let identifier = store_identifier(store)
+                    .ok_or_else(|| format!("{what}: the profile's store is not a UUID"))?;
+                // SAFETY: a UUID that is not the nil one (`bt_persist::is_browser_store`,
+                // and a minted one never is), on the main thread.
+                unsafe { WKWebsiteDataStore::dataStoreForIdentifier(&identifier, mtm) }
+            }
+        };
         unsafe { configuration.setWebsiteDataStore(&store) };
 
         // **The bridge, shut by construction.** `IsWebMessageEnabled(false)` and
@@ -1637,6 +1724,13 @@ impl WebHost {
 
         *self.door.page.borrow_mut() = Some(view.clone());
         self.door.owed.set(Some(generation));
+        if let Some((profile, _)) = self.on_store.as_ref() {
+            let hold = PageHold {
+                view: Weak::from_retained(&view),
+                store: Weak::from_retained(&store),
+            };
+            STORES.with(|book| book.borrow_mut().store_held(profile, Box::new(hold)));
+        }
         self.pending_view = Some((generation, view, gate));
 
         // And the third door, whose answer is what the event waits for.
@@ -2216,6 +2310,9 @@ impl WebHost {
                 CloseStep::FindLatch => self.shared.found.borrow_mut().clear(),
             }
         }
+        // **And off its profile's store** (0.5.0 T-05-BROWSER-PROFILES-MACOS), after the
+        // page is let go of: a Blank's last host asks for the turn that removes it.
+        self.leave_profile_store();
     }
 
     /// Let go of the page in service: off the glass, out of the window, and with
@@ -2287,36 +2384,304 @@ fn native_window_of(view: &WKWebView) -> NativeWindow {
 /// [`CloseStep::CachedEnvironment`].
 pub fn forget_web_environment() {}
 
-/// **Carry out what the Blank keepers reported.** This platform keeps none: a Blank
-/// profile is not opened here until its own ticket (0.5.0 ticket 6; macOS: ticket 14).
-pub fn pump_web_environments() {}
+// ── the browser profiles' stores (0.5.0 T-05-BROWSER-PROFILES-MACOS) ─────────
+//
+// The order, and what WebKit was measured to do, are `crate::browser_stores`'s module note. What
+// is here is the window thread's half: the book, the weak holds it reads, the removals it asks
+// WebKit for and their answers, and the start's sweep.
 
-/// **Whether `profile` may be removed now** (BMI §4): never Folio's own. No other
-/// profile's environment is open on this platform, so nothing else is in use.
-///
-/// # Errors
-///
-/// The refusal, with its reason.
-pub fn may_remove_browser_profile(
-    profile: &crate::BrowserProfile,
-) -> Result<(), crate::RemovalRefusal> {
-    if *profile == crate::BrowserProfile::Own {
-        Err(crate::RemovalRefusal::FolioOwn)
-    } else {
-        Ok(())
+thread_local! {
+    /// **Every browser profile's store this process has open or is letting go of** — the window
+    /// thread's, as every WebKit object is.
+    static STORES: RefCell<StoreBook> = RefCell::new(StoreBook::default());
+}
+
+/// **What keeps a store in use, as WebKit counts it**: the page's view and the store object its
+/// configuration holds, weakly — a strong reference here would itself keep the store "in use (by
+/// network process)". Released once both read empty, which is when the autorelease pool the
+/// page was last touched in has drained: after the turn that closed it, never inside the close.
+struct PageHold {
+    view: Weak<WKWebView>,
+    store: Weak<WKWebsiteDataStore>,
+}
+
+impl StoreHold for PageHold {
+    fn released(&self) -> bool {
+        self.view.load().is_none() && self.store.load().is_none()
     }
 }
 
-/// **Retire `profile`'s environment for the profile's removal.** No profile but Folio's own
-/// is opened on this platform, so there is nothing to retire: refused only for Folio's own.
+/// The `NSUUID` a store's identifier text names, or `None` for text that is not one.
+fn store_identifier(store: &str) -> Option<Retained<NSUUID>> {
+    NSUUID::initWithUUIDString(NSUUID::alloc(), &NSString::from_str(store))
+}
+
+/// **This Folio, as a Blank's record names it**: its pid and the instant it started, which the
+/// next start's sweep compares before it removes anything of it.
+fn this_folio() -> Result<ProcessIdentity, String> {
+    let pid = std::process::id();
+    crate::install_flip::started_of(pid)
+        .map(|created| ProcessIdentity { pid, created })
+        .ok_or_else(|| String::from("this process's start could not be read"))
+}
+
+/// **Write a Blank's cleanup record** before its store is first made, so a Folio that dies with
+/// the pane open leaves the next start what to remove.
+fn write_blank_store_record(record: &Path, id: &str, store: &str) -> Result<(), String> {
+    let text = BlankStoreRecord {
+        id: id.to_owned(),
+        store: store.to_owned(),
+        folio: this_folio()?,
+    }
+    .store_record_text()?;
+    if let Some(root) = record.parent() {
+        std::fs::create_dir_all(root)
+            .map_err(|error| format!("the Blank's record could not be written: {error}"))?;
+    }
+    std::fs::write(record, text)
+        .map_err(|error| format!("the Blank's record could not be written: {error}"))
+}
+
+/// **Ask WebKit to remove `store`**; its answer goes to the book, and what the book says next is
+/// carried out ([`carry_out_store`]) — asked again, the record deleted and the deletion told, or
+/// left and said. The book is never borrowed across the call: an answer may arrive at once.
+fn ask_store_removal(store: String) {
+    let Some(mtm) = MainThreadMarker::new() else {
+        crate::stderr_road::say(
+            "BT_MAC_WEB a browser profile's store was not removed: off the window's thread"
+                .to_owned(),
+        );
+        return;
+    };
+    let Some(identifier) = store_identifier(&store) else {
+        let next = STORES.with(|book| {
+            book.borrow_mut()
+                .store_answered(&store, Err(String::from("not a UUID")))
+        });
+        carry_out_store(next);
+        return;
+    };
+    let answered = RcBlock::new(move |error: *mut NSError| {
+        let outcome = if error.is_null() {
+            Ok(())
+        } else {
+            // SAFETY: a live error WebKit handed to this block, read before it returns.
+            Err(unsafe { &*error }.localizedDescription().to_string())
+        };
+        let next = STORES.with(|book| book.borrow_mut().store_answered(&store, outcome));
+        carry_out_store(next);
+    });
+    // SAFETY: a UUID this function made and a block `RcBlock` keeps alive across the call, on
+    // the main thread.
+    unsafe {
+        WKWebsiteDataStore::removeDataStoreForIdentifier_completionHandler(
+            &identifier,
+            &answered,
+            mtm,
+        );
+    }
+}
+
+/// **Carry out what the book said of a removal's answer.**
+fn carry_out_store(next: StoreNext) {
+    match next {
+        StoreNext::Again(store) => ask_store_removal(store),
+        StoreNext::Removed { record, answer } => {
+            // The record goes last: the store it names is gone.
+            if let Some(record) = record
+                && let Err(error) = std::fs::remove_file(&record)
+                && error.kind() != std::io::ErrorKind::NotFound
+            {
+                crate::stderr_road::say(format!(
+                    "BT_MAC_WEB a Blank browser's store was removed and its record was left: \
+                     {error}"
+                ));
+            }
+            if let Some(answer) = answer {
+                answer(Ok(()));
+            }
+        }
+        StoreNext::Left {
+            record,
+            answer,
+            why,
+        } => {
+            crate::stderr_road::say(format!(
+                "BT_MAC_WEB a browser profile's store was not removed ({}): {why}",
+                if record.is_some() {
+                    "left to the next start"
+                } else {
+                    "its deletion can be asked again"
+                }
+            ));
+            if let Some(answer) = answer {
+                answer(Err(why));
+            }
+        }
+        StoreNext::Unknown => {}
+    }
+}
+
+/// **Remove the stores whose pages are released** — on the window thread, from the turn a
+/// host's close asked for (the WebPageSpoke turn). A store whose page is still held waits for a
+/// later turn; one that never is released stays until the next start's sweep, which runs in a
+/// process where nothing holds it.
+pub fn pump_web_environments() {
+    let due = STORES.with(|book| book.borrow_mut().stores_due());
+    for store in due {
+        ask_store_removal(store);
+    }
+}
+
+/// **Whether `profile` may be removed now** (BMI §4): never Folio's own; not while a page of this
+/// process is on its store, nor while a closed page of it is not yet let go of or its removal is
+/// under way.
 ///
 /// # Errors
 ///
 /// The refusal, with its reason.
-pub fn retire_browser_profile(
-    profile: &crate::BrowserProfile,
-) -> Result<(), crate::RemovalRefusal> {
-    may_remove_browser_profile(profile)
+pub fn may_remove_browser_profile(profile: &BrowserProfile) -> Result<(), RemovalRefusal> {
+    STORES.with(|book| book.borrow().may_remove_store(profile))
+}
+
+/// **Retire `profile`'s store for the profile's deletion**: refused as
+/// [`may_remove_browser_profile`] refuses; otherwise nothing of this process holds it, and its
+/// removal ([`remove_browser_store`]) follows.
+///
+/// # Errors
+///
+/// The refusal, with its reason.
+pub fn retire_browser_profile(profile: &BrowserProfile) -> Result<(), RemovalRefusal> {
+    STORES.with(|book| book.borrow_mut().retire_store(profile))
+}
+
+/// **Whether this Mac has the stores a browser profile needs**: `WKWebsiteDataStore`'s
+/// `+dataStoreForIdentifier:`, `+removeDataStoreForIdentifier:completionHandler:` and
+/// `+fetchAllDataStoreIdentifiers:`, which macOS 14 introduced. Asked of the class at run time,
+/// so a Mac before 14 offers no profile but Folio's own instead of calling a method it lacks.
+#[must_use]
+pub fn browser_profile_stores_available() -> bool {
+    let class = WKWebsiteDataStore::class().metaclass();
+    [
+        sel!(dataStoreForIdentifier:),
+        sel!(removeDataStoreForIdentifier:completionHandler:),
+        sel!(fetchAllDataStoreIdentifiers:),
+    ]
+    .into_iter()
+    .all(|selector| class.responds_to(selector))
+}
+
+/// **A new store identifier**: a random UUID, in lowercase canonical text
+/// (`bt_persist::is_browser_store`). Minted once per profile and per Blank pane, and never
+/// handed out again.
+#[must_use]
+pub fn mint_browser_store() -> Option<String> {
+    Some(NSUUID::new().UUIDString().to_string().to_lowercase())
+}
+
+/// **Remove the named profile `profile`'s store `store`**, for its deletion, and tell `answer`
+/// how it ended — once nothing of this process holds it, at most
+/// [`crate::STORE_REMOVAL_TRIES`] asks. Refused, and told so at once, while a page of this
+/// process is on it.
+pub fn remove_browser_store(profile: &BrowserProfile, store: &str, answer: StoreAnswer) {
+    let begun = STORES.with(|book| {
+        book.borrow_mut()
+            .begin_store_removal(profile, store, answer)
+    });
+    match begun {
+        Ok(()) => pump_web_environments(),
+        Err((refusal, answer)) => answer(Err(refusal.to_string())),
+    }
+}
+
+/// **The start's sweep of the Blank stores a Folio that died left behind** — on the window
+/// thread, through this data folder's records under `root` only (ruling Q1, 2026-12-05): a
+/// record whose Folio is gone has its store removed, then the record; a running Folio's record
+/// and one whose Folio cannot be asked are left; an identifier no record names — not a Blank
+/// record's, not one of the named profiles' `named` — is counted and never removed: every
+/// Folio data folder on this Mac shares the application's one store area, and a removal from
+/// this process would delete a store another Folio is showing. `say` is told what was done, by
+/// counts — no identifier is written in a line.
+///
+/// **WebKit first** (measured on macOS 26.6.2, 2026-12-05): `+fetchAllDataStoreIdentifiers:`
+/// as the process's first WebKit call crashes it (SIGSEGV in `WTF::RunLoop::dispatch`, WebKit's
+/// main run loop not yet made); making a store object first does not. So the default store's
+/// object is made — an object, not its data — before the list is asked for.
+pub fn sweep_browser_stores(root: &Path, named: BTreeSet<String>, say: Box<dyn Fn(String)>) {
+    let Some(mtm) = MainThreadMarker::new() else {
+        say(String::from(
+            "web: the browser profiles' stores were not swept: off the window's thread",
+        ));
+        return;
+    };
+    if !browser_profile_stores_available() {
+        return;
+    }
+    let records = read_blank_store_records(root);
+    // SAFETY: a class method on the main thread; it makes the store object, nothing more.
+    let first = unsafe { WKWebsiteDataStore::defaultDataStore(mtm) };
+    drop(first);
+    let pending = RefCell::new(Some((records, named, say)));
+    let listed = RcBlock::new(move |list: NonNull<NSArray<NSUUID>>| {
+        let Some((records, named, say)) = pending.borrow_mut().take() else {
+            return;
+        };
+        // SAFETY: a live array WebKit handed to this block, read before it returns.
+        let listed: BTreeSet<String> = unsafe { list.as_ref() }
+            .to_vec()
+            .iter()
+            .map(|identifier| identifier.UUIDString().to_string().to_lowercase())
+            .collect();
+        let sweep = plan_store_sweep(records, &named, &listed, &|folio| {
+            match crate::install_flip::started_of(folio.pid) {
+                Some(created) if created == folio.created => SweepLiveness::Alive,
+                _ => SweepLiveness::Dead,
+            }
+        });
+        let removing = sweep
+            .remove
+            .into_iter()
+            .filter(|(id, store, record)| {
+                STORES.with(|book| {
+                    book.borrow_mut().sweep_store(
+                        &BrowserProfile::Blank(id.clone()),
+                        store,
+                        record.clone(),
+                    )
+                })
+            })
+            .map(|(_, store, _)| store)
+            .collect::<Vec<_>>();
+        if !removing.is_empty() {
+            say(format!(
+                "web: {} Blank browser store(s) a Folio that stopped left behind are being removed",
+                removing.len()
+            ));
+        }
+        if !sweep.another_instance.is_empty() {
+            say(format!(
+                "web: {} Blank browser store(s) of a Folio still running were left alone",
+                sweep.another_instance.len()
+            ));
+        }
+        for (_, why) in &sweep.left {
+            say(format!(
+                "web: a Blank browser store's record was left: {why}"
+            ));
+        }
+        if sweep.unnamed > 0 {
+            say(format!(
+                "web: {} browser store(s) no record of this data folder names were left alone",
+                sweep.unnamed
+            ));
+        }
+        for store in removing {
+            ask_store_removal(store);
+        }
+    });
+    // SAFETY: a block `RcBlock` keeps alive across the call, on the main thread, after a
+    // WebKit object exists (above).
+    unsafe { WKWebsiteDataStore::fetchAllDataStoreIdentifiers(&listed, mtm) };
 }
 
 /// **Which environment the process has** (0.4.5 ticket 60). There is no process-wide environment
