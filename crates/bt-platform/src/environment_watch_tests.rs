@@ -20,9 +20,10 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     ICoreWebView2CreateCoreWebView2CompositionControllerCompletedHandler,
     ICoreWebView2CreateCoreWebView2ControllerCompletedHandler, ICoreWebView2Environment,
     ICoreWebView2Environment_Impl, ICoreWebView2Environment2_Impl, ICoreWebView2Environment3_Impl,
-    ICoreWebView2Environment4_Impl, ICoreWebView2Environment5, ICoreWebView2Environment5_Impl,
+    ICoreWebView2Environment4_Impl, ICoreWebView2Environment5_Impl, ICoreWebView2Environment6_Impl,
+    ICoreWebView2Environment7, ICoreWebView2Environment7_Impl,
     ICoreWebView2NewBrowserVersionAvailableEventHandler, ICoreWebView2PointerInfo,
-    ICoreWebView2WebResourceRequest, ICoreWebView2WebResourceResponse,
+    ICoreWebView2PrintSettings, ICoreWebView2WebResourceRequest, ICoreWebView2WebResourceResponse,
 };
 use windows::Win32::Foundation::{E_NOTIMPL, HWND};
 use windows::Win32::System::Com::IStream;
@@ -32,13 +33,16 @@ use super::*;
 
 /// **An environment that keeps runtime 158's measured rule**: any removal of an
 /// event's handler drops every handler of that event. It counts the removals,
-/// and raises its two events when the test says so.
-#[implement(ICoreWebView2Environment5)]
+/// and raises its two events when the test says so. It answers the user data
+/// folder it was made for (`ICoreWebView2Environment7`), which the product checks
+/// on a named profile's environment.
+#[implement(ICoreWebView2Environment7)]
 struct MeasuredEnvironment {
     exits: RefCell<Vec<ICoreWebView2BrowserProcessExitedEventHandler>>,
     versions: RefCell<Vec<ICoreWebView2NewBrowserVersionAvailableEventHandler>>,
     next_token: Cell<i64>,
     removals: Cell<u32>,
+    folder: RefCell<String>,
 }
 
 impl MeasuredEnvironment {
@@ -48,6 +52,7 @@ impl MeasuredEnvironment {
             versions: RefCell::new(Vec::new()),
             next_token: Cell::new(20),
             removals: Cell::new(0),
+            folder: RefCell::new(String::new()),
         })
     }
 
@@ -62,7 +67,7 @@ impl MeasuredEnvironment {
 /// caller asks a COM object.
 fn as_environment(environment: &ComObject<MeasuredEnvironment>) -> ICoreWebView2Environment {
     environment
-        .to_interface::<ICoreWebView2Environment5>()
+        .to_interface::<ICoreWebView2Environment7>()
         .cast()
         .expect("the environment answers for its base interface")
 }
@@ -160,6 +165,19 @@ impl ICoreWebView2Environment4_Impl for MeasuredEnvironment_Impl {
     }
 }
 
+impl ICoreWebView2Environment7_Impl for MeasuredEnvironment_Impl {
+    fn UserDataFolder(&self, value: *mut PWSTR) -> windows::core::Result<()> {
+        unsafe { *value = webview2_com::pwstr_from_str(&self.folder.borrow()) };
+        Ok(())
+    }
+}
+
+impl ICoreWebView2Environment6_Impl for MeasuredEnvironment_Impl {
+    fn CreatePrintSettings(&self) -> windows::core::Result<ICoreWebView2PrintSettings> {
+        Err(E_NOTIMPL.into())
+    }
+}
+
 impl ICoreWebView2Environment5_Impl for MeasuredEnvironment_Impl {
     fn add_BrowserProcessExited(
         &self,
@@ -213,7 +231,20 @@ fn a_pane() -> WebHost {
 /// [`environment_arrived`] — the owner's watch put on it — with a browser started
 /// on it. Answers the entry and the environment's lifetime.
 fn arrived(environment: &ComObject<MeasuredEnvironment>) -> (u64, u64) {
-    let request = EnvironmentRequest::own(bt_testpath::temp_path("folio-environment-watch"));
+    arrived_as(
+        environment,
+        &EnvironmentRequest::own(bt_testpath::temp_path("folio-environment-watch")),
+    )
+}
+
+/// **`request`'s profile's environment, arrived as `environment`**, the way
+/// [`arrived`] brings Folio's own.
+fn arrived_as(
+    environment: &ComObject<MeasuredEnvironment>,
+    request: &EnvironmentRequest,
+) -> (u64, u64) {
+    let request = request.clone();
+    *environment.folder.borrow_mut() = request.folder().to_string_lossy().into_owned();
     let asked = ENVIRONMENTS
         .with(|cell| cell.borrow_mut().map.ask(&request, Box::new(|_| {})))
         .expect("the map takes the ask");
@@ -221,7 +252,7 @@ fn arrived(environment: &ComObject<MeasuredEnvironment>) -> (u64, u64) {
         panic!("the first ask is a creation");
     };
     environment_arrived(&request, &ticket, Ok(as_environment(environment)));
-    let profile = BrowserProfile::Own;
+    let profile = request.profile().clone();
     ENVIRONMENTS.with(|cell| {
         let mut environments = cell.borrow_mut();
         let entry = environments.map.entry_id(&profile).expect("an entry");
@@ -250,6 +281,14 @@ fn a_pane_on_it() -> WebHost {
     pane.attach_environment_events()
         .expect("the pane listens to the environment");
     pane
+}
+
+/// What `pane` was told, each event with the epoch it was told under.
+fn told(pane: &WebHost) -> Vec<(Option<u64>, WebEvent)> {
+    pane.drain()
+        .into_iter()
+        .map(|heard| (heard.epoch, heard.event))
+        .collect()
 }
 
 /// Whether the owner still takes a browser to run on Folio's own environment.
@@ -291,38 +330,115 @@ fn a_panes_close_leaves_the_owner_hearing_its_environments_exit() {
     );
 }
 
-/// RED without ticket 6b — **two panes on one environment; one closes; the other
-/// still hears the next exit and the version notice, and the closed one hears
-/// nothing**: the owner fans the environment's two events out to the panes on it.
+/// RED without ticket 6b — **three panes on one environment; one closes; the two
+/// left still hear the next exit and the version notice, each under the epoch it
+/// joined the watch with, and the closed one hears nothing**: the owner fans the
+/// environment's two events out to the panes on it, as their page events
+/// (ticket 10's epoch, Codex review of 6b, nit 1).
 #[test]
 fn the_panes_left_on_an_environment_hear_its_exit_and_version_after_one_closes() {
     let environment = MeasuredEnvironment::new();
     let (entry, lifetime) = arrived(&environment);
     let mut closed = a_pane_on_it();
-    let mut left = a_pane_on_it();
+    let mut first = a_pane_on_it();
+    let mut second = a_pane_on_it();
 
     closed.close();
     raise_version(&environment);
     raise_exit(&environment, 1);
 
-    assert_eq!(
-        left.drain()
-            .into_iter()
-            .map(|heard| heard.event)
-            .collect::<Vec<_>>(),
-        vec![
-            WebEvent::NewBrowserVersionAvailable,
-            WebEvent::BrowserProcessExited { kind: 1 },
-        ],
-        "the pane left on the environment hears both, once each"
-    );
-    assert!(closed.drain().is_empty(), "the closed pane is told nothing");
+    for (pane, name) in [(&first, "the first"), (&second, "the second")] {
+        let epoch = Some(pane.page_epoch());
+        assert_eq!(
+            told(pane),
+            vec![
+                (epoch, WebEvent::NewBrowserVersionAvailable),
+                (epoch, WebEvent::BrowserProcessExited { kind: 1 }),
+            ],
+            "{name} pane left on the environment hears both, once each, under its own epoch"
+        );
+    }
+    assert!(told(&closed).is_empty(), "the closed pane is told nothing");
     assert!(
         !owner_sees_a_browser(entry, lifetime),
         "the owner heard the exit too"
     );
     assert_eq!(environment.removals.get(), 0);
 
-    left.close();
+    first.close();
+    second.close();
+    forget_web_environment();
+}
+
+/// **A pane moved from one profile's environment to another's hears only the new
+/// one, under its new epoch, while the two panes left on the old one hear the
+/// old one's** (ticket 10's profile move through ticket 6b's watch; Codex review of
+/// 6b, nit 1): the listener the pane left behind is gone with its close, and the
+/// one it joined carries the epoch after the close, not before.
+#[test]
+fn a_pane_moved_to_another_profile_hears_only_its_new_environment_under_its_new_epoch() {
+    let old = MeasuredEnvironment::new();
+    let new = MeasuredEnvironment::new();
+    let (old_entry, old_lifetime) = arrived(&old);
+    let named = EnvironmentRequest::named(
+        "p1".to_owned(),
+        bt_testpath::temp_path("folio-environment-watch-named"),
+    );
+    let (new_entry, new_lifetime) = arrived_as(&new, &named);
+    let mut moved = a_pane_on_it();
+    let mut first = a_pane_on_it();
+    let mut second = a_pane_on_it();
+    let before = moved.page_epoch();
+
+    moved.close();
+    moved.asked_for = Some(named.clone());
+    moved
+        .adopt_environment()
+        .expect("the pane is on the named profile's environment");
+    moved
+        .attach_environment_events()
+        .expect("the pane listens to the named profile's environment");
+    let after = moved.page_epoch();
+    assert_ne!(before, after, "the move closed the pane's controller epoch");
+
+    raise_exit(&old, 1);
+    assert!(
+        told(&moved).is_empty(),
+        "the old environment's exit is not told to the pane that left it"
+    );
+    for (pane, name) in [(&first, "the first"), (&second, "the second")] {
+        assert_eq!(
+            told(pane),
+            vec![(
+                Some(pane.page_epoch()),
+                WebEvent::BrowserProcessExited { kind: 1 }
+            )],
+            "{name} pane left on the old environment hears its exit"
+        );
+    }
+    assert!(!owner_sees_a_browser(old_entry, old_lifetime));
+
+    raise_version(&new);
+    raise_exit(&new, 2);
+    assert_eq!(
+        told(&moved),
+        vec![
+            (Some(after), WebEvent::NewBrowserVersionAvailable),
+            (Some(after), WebEvent::BrowserProcessExited { kind: 2 }),
+        ],
+        "the moved pane hears its new environment, under the epoch after its move"
+    );
+    assert!(told(&first).is_empty() && told(&second).is_empty());
+    assert!(ENVIRONMENTS.with(|cell| {
+        !cell
+            .borrow()
+            .map
+            .may_have_a_browser(named.profile(), new_entry, new_lifetime)
+    }));
+    assert_eq!(old.removals.get() + new.removals.get(), 0);
+
+    moved.close();
+    first.close();
+    second.close();
     forget_web_environment();
 }

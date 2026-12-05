@@ -40,9 +40,20 @@
 //! deleted and a named profile never became removable. So the environment's
 //! owner puts exactly one `BrowserProcessExited` and one
 //! `NewBrowserVersionAvailable` handler on each environment it adopts, and takes
-//! them off only when the environment itself is let go of; the panes on it are
-//! listeners the owner tells ([`crate::ExitWatches`]), and a pane's close removes
-//! no handler from the environment.
+//! them off only when the owner is done watching that environment; the panes on
+//! it are listeners the owner tells ([`crate::ExitWatches`]), and a pane's close
+//! removes no handler from the environment.
+//!
+//! The owner is done watching, and a handler comes off, at exactly these points,
+//! none of them a pane's and none while a pane listens on that environment:
+//! [`watch_exits`] taking its own exit handler off again when the version handler
+//! cannot be added (the environment is refused, never adopted);
+//! [`environment_arrived`] for an arrival the map does not take; [`exit_heard`]
+//! for a retiring watch once its exit is heard; [`settle_watches`] for a retiring
+//! watch no browser can be heard on any more; [`erase_blank`] for a Blank's entry
+//! once its browser is gone; [`retire_browser_profile`] for a named profile
+//! retired for its removal; and [`forget_web_environment`] when the window thread
+//! lets every environment go. All but the first go through [`unwatch`].
 
 // **The data half of this file is compiled everywhere and the engine half is
 // not** (M1-1). `bt-app`'s `webhost.rs` names thirteen items from this module
@@ -1044,8 +1055,10 @@ pub fn pump_web_environments() {
 }
 
 /// **Take an owner's watch off the environment it was put on** — both its
-/// handlers, and only ever when that environment is let go of: the one place a
-/// handler is removed from an environment.
+/// handlers, once the owner is done watching that environment. Every removal of
+/// an adopted environment's handler comes through here; the one other removal is
+/// [`watch_exits`] taking its own exit handler off an environment it refuses (the
+/// module doc lists the points it is called from).
 #[cfg(windows)]
 fn unwatch(watch: ExitWatch) {
     if let Ok(environment5) = watch.environment.cast::<ICoreWebView2Environment5>() {
