@@ -15,11 +15,15 @@
 //!   The edit is the hooks' span splice (`attention_hooks::splice`), which changes only Folio's
 //!   extent; its check is **by value** ([`claude_kept`]), because Claude Code rewrites this file whole
 //!   at every start in its own layout. The file is read again just before it is replaced, and the
-//!   replace goes ahead only when it still holds the value that was read ([`claude_same`],
-//!   `Config::land_by`): a file only reformatted since passes, a file whose value changed is not
-//!   written, and the whole operation is made again from a fresh read, at most
-//!   [`LANDING_ATTEMPTS`] times in all — then refused, never forced (the coordinator's ruling Q-B,
-//!   2026-12-05).
+//!   replace goes ahead only when it still holds **the whole value that was read, Folio's own key
+//!   included** ([`claude_same`], `Config::land_by`): a file only reformatted since passes; a file
+//!   in which any value changed — another program's, or `mcpServers.folio` itself after a person's
+//!   edit or another copy's press — refuses that landing, so a landing never undoes a change made
+//!   since its read. The whole operation is then made again from a fresh read, which sees the
+//!   change and decides on it — it may land, keeping the change — at most [`LANDING_ATTEMPTS`]
+//!   times in all, then refused, never forced (the coordinator's ruling Q-B and its acceptance of
+//!   the stricter compare, 2026-12-05). A carry-pass repair is held to its own reason on every
+//!   fresh read: an entry the person removed meanwhile stays removed ([`Purpose::Repair`]).
 //! - **Codex**: `[mcp_servers.folio]` in `config.toml` in the folder `CODEX_HOME` names (by default
 //!   `~/.codex`), with `command`, `args = ["mcp"]` and `env_vars = ["FOLIO_TOOL_CAP",
 //!   "FOLIO_TOOL_PIPE"]`, which Codex needs to forward the two (S-5). **No comment inside it**, no
@@ -599,8 +603,10 @@ fn claude_kept(before: &str, after: &str, exe: &Path, install: bool) -> bool {
 }
 
 /// **Whether `.claude.json` still says what was read** — `Config::land_by`'s compare for this file
-/// (ruling Q-B): the same value, key order and layout aside. A reformat passes; any changed value,
-/// Folio's own key included, does not — a write over it would undo somebody's change.
+/// (ruling Q-B): the same whole value, key order and layout aside. A reformat passes; any changed
+/// value, Folio's own key included, refuses **that landing** — a write over it would undo somebody's
+/// change. The operation is then made again from a fresh read ([`apply_resolved`]), which decides on
+/// the file as it now stands and may land.
 #[must_use]
 pub(crate) fn claude_same(read: &str, now: &str) -> bool {
     match (claude_value(read), claude_value(now)) {
@@ -1152,13 +1158,22 @@ impl AgentFolders {
     }
 }
 
-/// **`mcp-entries.json`** ([`RECORD_FILE`]): the folders Folio wrote its entry in (`written`,
-/// recorded before each write, so the uninstall finds every one) and the folders the person
-/// answered *Not now* for (`not_now`, offered again only from Settings ▸ Agents, ticket 26).
+/// **`mcp-entries.json`** ([`RECORD_FILE`]): three lists of folders per agent.
+///
+/// - `attempting` — **recorded before every write** of an entry, so the uninstall finds every
+///   folder Folio may have written in, a write that died between the record and the landing
+///   included. It suppresses nothing.
+/// - `written` — recorded **only after a landing succeeded**, under the same lock: a folder Folio
+///   wrote its entry in, which is not offered again. An install refused after its retries leaves
+///   `attempting` and no `written`, so the folder is offered again (Codex's review of 2026-12-05,
+///   finding 2).
+/// - `not_now` — the folders the person answered *Not now* for, offered again only from Settings ▸
+///   Agents (ticket 26).
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct EntryRecord {
     pub(crate) version: u32,
+    pub(crate) attempting: AgentFolders,
     pub(crate) written: AgentFolders,
     pub(crate) not_now: AgentFolders,
 }
@@ -1167,6 +1182,7 @@ impl Default for EntryRecord {
     fn default() -> Self {
         Self {
             version: RECORD_VERSION,
+            attempting: AgentFolders::default(),
             written: AgentFolders::default(),
             not_now: AgentFolders::default(),
         }
@@ -1186,7 +1202,7 @@ impl EntryRecord {
                 if record.version != RECORD_VERSION {
                     return Err(io::Error::other("an entry record of another version"));
                 }
-                let folders = [&record.written, &record.not_now];
+                let folders = [&record.attempting, &record.written, &record.not_now];
                 if folders
                     .iter()
                     .flat_map(|folders| folders.claude.iter().chain(&folders.codex))
@@ -1219,19 +1235,30 @@ fn note_folder(
     if !folder.is_absolute() {
         return Err(Text::AgentHooksRootUnstable.text());
     }
-    let failed = || Text::AgentHooksRecordFailed.text();
     let lock = crate::shell_integration::profile_marks::lock(
         data,
         crate::shell_integration::profile_marks::Asker::InApp,
     )
-    .map_err(|_| failed())?;
+    .map_err(|_| Text::AgentHooksRecordFailed.text())?;
+    note_folder_held(data, agent, folder, list)?;
+    Ok(lock)
+}
+
+/// [`note_folder`]'s write, for a caller already holding the integration marks' lock.
+fn note_folder_held(
+    data: &Path,
+    agent: McpAgent,
+    folder: &Path,
+    list: fn(&mut EntryRecord) -> &mut AgentFolders,
+) -> Result<(), &'static str> {
+    let failed = || Text::AgentHooksRecordFailed.text();
     let mut record = EntryRecord::read(data).map_err(|_| failed())?;
     let folders = list(&mut record);
     if !folders.holds(agent, folder) {
         folders.of_mut(agent).push(folder.to_path_buf());
         record.write(data).map_err(|_| failed())?;
     }
-    Ok(lock)
+    Ok(())
 }
 
 /// **The person answered *Not now* for `folder`**: recorded, and the folder is not offered again
@@ -1246,6 +1273,19 @@ pub(crate) fn note_not_now(
 
 // ── The one operation ────────────────────────────────────────────────────────────────────────
 
+/// **Why an operation writes**, held on every attempt of it.
+#[derive(Clone, Copy)]
+pub(crate) enum Purpose<'a> {
+    /// A person's press, or the uninstall: the decision is the whole reason.
+    Press,
+    /// **The carry pass's repair** (R1: a gone copy's entry, this copy's drifted one), with the
+    /// machine `look` answers about. Every attempt — the fresh reads of a retry included — asks
+    /// again whether the entry it reads is one a repair writes, and writes nothing when it is not:
+    /// **a repair never adds** an entry, not even one the person removed between the scan and the
+    /// landing (Codex's review of 2026-12-05, finding 1).
+    Repair(&'a dyn ownership::Look),
+}
+
 /// **Put Folio's entry in, or take it out, of `agent`'s file at `path`**, `data` the data folder
 /// the record is in — the seam the press, the uninstall and the tests press.
 pub(crate) fn apply_at(
@@ -1256,7 +1296,15 @@ pub(crate) fn apply_at(
     data: &Path,
 ) -> EntryOutcome {
     match Config::resolve(path) {
-        Ok(config) => apply_resolved(agent, &config, &decision, exe, data, &mut |_| {}),
+        Ok(config) => apply_resolved(
+            agent,
+            &config,
+            &decision,
+            Purpose::Press,
+            exe,
+            data,
+            &mut |_| {},
+        ),
         Err(Unresolved::Refused(reason)) => EntryOutcome::Refused(reason),
         Err(Unresolved::Unreadable) => EntryOutcome::Refused(Text::AgentHooksUnreadable.text()),
     }
@@ -1273,6 +1321,7 @@ pub(crate) fn apply_resolved(
     agent: McpAgent,
     config: &Config,
     decision: &Decision,
+    purpose: Purpose<'_>,
     exe: &Path,
     data: &Path,
     before_landing: &mut dyn FnMut(&Path),
@@ -1289,12 +1338,20 @@ pub(crate) fn apply_resolved(
     };
     // The first attempt on the read the caller holds (the carry pass classified those bytes); every
     // later one from a fresh read of the same resolution.
-    match apply_once(agent, config, decision, exe, data, before_landing) {
+    match apply_once(agent, config, decision, purpose, exe, data, before_landing) {
         Attempt::Done(outcome) => return outcome,
         Attempt::Changed => {}
     }
     for _ in 1..attempts {
-        match apply_once(agent, &config.afresh(), decision, exe, data, before_landing) {
+        match apply_once(
+            agent,
+            &config.afresh(),
+            decision,
+            purpose,
+            exe,
+            data,
+            before_landing,
+        ) {
             Attempt::Done(outcome) => return outcome,
             Attempt::Changed => {}
         }
@@ -1312,6 +1369,7 @@ fn apply_once(
     agent: McpAgent,
     config: &Config,
     decision: &Decision,
+    purpose: Purpose<'_>,
     exe: &Path,
     data: &Path,
     before_landing: &mut dyn FnMut(&Path),
@@ -1329,6 +1387,12 @@ fn apply_once(
     };
     // Nothing of Folio's to take out: a removal has nothing to do, whatever else the file holds.
     if !install && read == EntryRead::Absent {
+        return Done(EntryOutcome::Unchanged);
+    }
+    // A repair writes only an entry a repair is for, read again on this attempt's snapshot.
+    if let Purpose::Repair(look) = purpose
+        && !repair_is_due(&read, exe, look)
+    {
         return Done(EntryOutcome::Unchanged);
     }
     let owners = match &read {
@@ -1363,8 +1427,9 @@ fn apply_once(
         .named()
         .parent()
         .expect("an absolute file has a folder");
-    let _record = if install {
-        match note_folder(data, agent, folder, |record| &mut record.written) {
+    // Intent before the write; `written` only once it landed, under the same lock.
+    let record = if install {
+        match note_folder(data, agent, folder, |record| &mut record.attempting) {
             Ok(lock) => Some(lock),
             Err(reason) => return Done(EntryOutcome::Refused(reason)),
         }
@@ -1377,7 +1442,21 @@ fn apply_once(
         McpAgent::Codex => config.land(&existing, "toml", written.as_bytes()),
     };
     match landing {
-        Landing::Landed if install => Done(EntryOutcome::Installed),
+        Landing::Landed if install => {
+            // The entry is on disk whatever this answers: a `written` that could not be recorded
+            // only lets the folder's offer be found again, where an entry of this copy's in today's
+            // form already stands and no offer is due — said in the diagnostics log.
+            if let Err(reason) = note_folder_held(data, agent, folder, |record| &mut record.written)
+            {
+                crate::diagnostics::stderr_line(format!(
+                    "BT_MCP_ENTRY {} written but not recorded ({reason}) at={}",
+                    agent.tag(),
+                    config.named().display()
+                ));
+            }
+            drop(record);
+            Done(EntryOutcome::Installed)
+        }
         Landing::Landed => Done(EntryOutcome::Removed),
         Landing::Changed => Attempt::Changed,
         Landing::NoDirectory => Done(EntryOutcome::Refused(
@@ -1387,6 +1466,22 @@ fn apply_once(
         Landing::NotWritten => Done(EntryOutcome::Refused(
             "the agent's configuration file could not be written",
         )),
+    }
+}
+
+/// **Whether the entry an attempt read is one a repair writes**: an entry of Folio's whose owner is
+/// gone, or this copy's in an older form — the scan's [`EntryFound::wants_repair`] on that read.
+/// No entry, a person's entry, a living copy's and an owner the machine will not say about are not.
+fn repair_is_due(read: &EntryRead, exe: &Path, look: &dyn ownership::Look) -> bool {
+    match read {
+        EntryRead::Ours { owner, today } => {
+            let today = *today;
+            ownership::classify_owners(std::slice::from_ref(owner), exe, look, || {
+                if today { Form::Today } else { Form::Old }
+            })
+            .wants_repair()
+        }
+        EntryRead::Absent | EntryRead::Theirs(_) => false,
     }
 }
 
@@ -1606,8 +1701,15 @@ impl McpEntryStep {
                 let how = if *held.get_or_insert_with(|| defer(Writer::AgentHooksRepair)) {
                     "held".to_owned()
                 } else if let Some(_latch) = self.take_latch(agent) {
-                    match apply_resolved(agent, &config, &Decision::Install, exe, data, &mut |_| {})
-                    {
+                    match apply_resolved(
+                        agent,
+                        &config,
+                        &Decision::Install,
+                        Purpose::Repair(look),
+                        exe,
+                        data,
+                        &mut |_| {},
+                    ) {
                         EntryOutcome::Installed => {
                             let was = found.diagnostic_word().to_owned();
                             found = scan_resolved(agent, &config.afresh(), exe, look);
@@ -1616,6 +1718,10 @@ impl McpEntryStep {
                             } else {
                                 format!("lost ({})", found.diagnostic_word())
                             }
+                        }
+                        EntryOutcome::Unchanged => {
+                            found = scan_resolved(agent, &config.afresh(), exe, look);
+                            format!("not due ({})", found.diagnostic_word())
                         }
                         outcome => format!("refused ({outcome:?})"),
                     }
@@ -1701,11 +1807,25 @@ pub(crate) fn run_mcp_entry_step(_ctx: &WorkerCtx) -> Option<MemberAnswer<()>> {
     })
 }
 
-/// **The folders recorded in `data` that Folio wrote `agent`'s entry in** — the uninstall's list
-/// beside the account's own. A record that does not read lists none.
+/// **The folders recorded in `data` that Folio may have written an entry in** — the uninstall's
+/// list beside the account's own: every folder a write was attempted in, and every one written.
 pub(crate) fn recorded_folders(data: &Path) -> io::Result<[Vec<PathBuf>; 2]> {
     let record = EntryRecord::read(data)?;
-    Ok([record.written.claude, record.written.codex])
+    let mut folders = [record.attempting.claude, record.attempting.codex];
+    for (index, written) in [record.written.claude, record.written.codex]
+        .into_iter()
+        .enumerate()
+    {
+        for folder in written {
+            if !folders[index]
+                .iter()
+                .any(|held| crate::explorer_menu::same_path(held, &folder))
+            {
+                folders[index].push(folder);
+            }
+        }
+    }
+    Ok(folders)
 }
 
 #[cfg(test)]

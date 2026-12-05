@@ -215,6 +215,7 @@ fn a_file_reformatted_under_the_landing_still_lands() {
         McpAgent::ClaudeCode,
         &Config::resolve(&file).unwrap_or_else(|_| panic!("resolves")),
         &Decision::Install,
+        Purpose::Press,
         &exe,
         &data_of(&dir),
         &mut |target| {
@@ -243,6 +244,7 @@ fn a_changed_value_is_kept_and_the_write_is_made_again_from_a_fresh_read() {
         McpAgent::ClaudeCode,
         &Config::resolve(&file).unwrap_or_else(|_| panic!("resolves")),
         &Decision::Install,
+        Purpose::Press,
         &exe,
         &data_of(&dir),
         &mut |target| {
@@ -280,6 +282,7 @@ fn a_file_busy_at_every_attempt_is_refused_after_the_bound_and_nothing_is_writte
         McpAgent::ClaudeCode,
         &Config::resolve(&file).unwrap_or_else(|_| panic!("resolves")),
         &Decision::Install,
+        Purpose::Press,
         &exe,
         &data_of(&dir),
         &mut |target| {
@@ -309,6 +312,10 @@ fn a_file_busy_at_every_attempt_is_refused_after_the_bound_and_nothing_is_writte
         copies.is_empty(),
         "no dated copy of an attempt that did not land"
     );
+    // The intent was recorded, the folder was not: it is offered again (finding 2).
+    let record = EntryRecord::read(&data_of(&dir)).unwrap();
+    assert!(record.attempting.holds(McpAgent::ClaudeCode, &folder));
+    assert!(!record.written.holds(McpAgent::ClaudeCode, &folder));
 }
 
 /// RED (Q-F) — **a drifted entry of this copy is brought to today's form where it stands**, keeping
@@ -803,6 +810,7 @@ fn the_carry_pass_repairs_a_gone_copys_entry_and_never_adds_one() {
     );
     assert_eq!(
         offers.press(
+            &step,
             McpAgent::ClaudeCode,
             &reported,
             OfferVerb::NotNow,
@@ -838,6 +846,7 @@ fn the_carry_pass_repairs_a_gone_copys_entry_and_never_adds_one() {
     }]));
     assert_eq!(
         offers.press(
+            &step,
             McpAgent::ClaudeCode,
             &other_folder,
             OfferVerb::Add,
@@ -862,32 +871,240 @@ fn the_carry_pass_repairs_a_gone_copys_entry_and_never_adds_one() {
     );
 }
 
-/// RED — **a report is asked about once per folder in a process**, and a pane whose agent reports
-/// a folder an offer already stands for wears that offer without another read.
+/// RED (Codex's review of 2026-12-05, finding 4) — **a report is asked about once per folder in a
+/// process, and every pane that reported it wears the offer**: a second pane's report before the
+/// carry pass answered is kept, and one after it wears the standing offer without another read.
+///
+/// PLANT 05-21-P10: keep only the first reporter's session — session 2 wears nothing, red here.
 #[test]
 fn a_reported_folder_is_asked_about_once() {
+    let step = McpEntryStep::new();
     let mut offers = McpOffers::default();
     let folder = PathBuf::from("cfg");
     assert_eq!(
-        offers.hear(McpAgent::Codex, Some(folder.clone()), None, session(1)),
+        offers.hear(
+            &step,
+            McpAgent::Codex,
+            Some(folder.clone()),
+            None,
+            session(1)
+        ),
         Heard::Asked
     );
     assert_eq!(
-        offers.hear(McpAgent::Codex, Some(folder.clone()), None, session(2)),
-        Heard::Nothing
+        offers.hear(
+            &step,
+            McpAgent::Codex,
+            Some(folder.clone()),
+            None,
+            session(2)
+        ),
+        Heard::Nothing,
+        "the folder's file is read once"
     );
-    let _ = MCP_ENTRIES.take_offers();
     assert!(offers.adopt(vec![Offered {
         agent: McpAgent::Codex,
         folder: folder.clone(),
         file: entry_file(McpAgent::Codex, &folder),
         session: session(1),
     }]));
+    assert!(offers.strip_of(session(1)).is_some());
+    assert!(
+        offers.strip_of(session(2)).is_some(),
+        "a pane that reported before the answer wears the offer too"
+    );
     assert_eq!(
-        offers.hear(McpAgent::Codex, Some(folder), None, session(5)),
+        offers.hear(&step, McpAgent::Codex, Some(folder), None, session(5)),
         Heard::Shown
     );
     assert!(offers.strip_of(session(5)).is_some());
+}
+
+/// A standing offer for `folder`, reported by session 7, and the desk holding it.
+fn offer_for(folder: &Path) -> McpOffers {
+    let mut offers = McpOffers::default();
+    assert!(offers.adopt(vec![Offered {
+        agent: McpAgent::ClaudeCode,
+        folder: folder.to_path_buf(),
+        file: entry_file(McpAgent::ClaudeCode, folder),
+        session: session(7),
+    }]));
+    offers
+}
+
+/// RED (finding 2; the coordinator's ruling of 2026-12-05) — **an *Add* that was not added keeps
+/// the offer and says so**: a person's own `folio` entry standing there by the time of the press
+/// is `LeftTheirs`, the strip reads *The entry was not added.* with both answers, and nothing is
+/// recorded as written; a *Not now* whose record cannot be written keeps the offer too.
+///
+/// PLANT 05-21-P8: take the offer down before the answer is known — red here.
+#[test]
+fn an_answer_that_did_not_take_effect_keeps_the_offer_and_says_so() {
+    let dir = scratch("offer-failed");
+    let exe = this_copy_in(&dir);
+    let data = data_of(&dir);
+    let folder = dir.join("config");
+    std::fs::create_dir_all(&folder).unwrap();
+    let file = entry_file(McpAgent::ClaudeCode, &folder);
+    let theirs = "{\"mcpServers\": {\"folio\": {\"command\": \"/opt/tool/folio-notes\"}}}";
+    std::fs::write(&file, theirs).unwrap();
+    let step = McpEntryStep::new();
+    let mut offers = offer_for(&folder);
+    assert_eq!(
+        offers.press(
+            &step,
+            McpAgent::ClaudeCode,
+            &folder,
+            OfferVerb::Add,
+            Some(&exe),
+            &data
+        ),
+        Some(EntryOutcome::LeftTheirs("/opt/tool/folio-notes".to_owned()))
+    );
+    let strip = offers.strip_of(session(7)).expect("the offer stands");
+    assert!(
+        strip.sentence.ends_with(Text::McpOfferNotAdded.text()),
+        "{}",
+        strip.sentence
+    );
+    assert_eq!(strip.verbs.len(), 2, "both answers again");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), theirs);
+    assert!(
+        EntryRecord::read(&data)
+            .is_ok_and(|record| !record.written.holds(McpAgent::ClaudeCode, &folder))
+    );
+    // A *Not now* whose record cannot be written: the data folder is a file.
+    let blocked = dir.join("not-a-folder");
+    std::fs::write(&blocked, "x").unwrap();
+    assert!(matches!(
+        offers.press(
+            &step,
+            McpAgent::ClaudeCode,
+            &folder,
+            OfferVerb::NotNow,
+            Some(&exe),
+            &blocked
+        ),
+        Some(EntryOutcome::Refused(_))
+    ));
+    assert!(offers.strip_of(session(7)).is_some(), "not dismissed");
+    // The entry room cleared, an *Add* lands and the offer goes.
+    std::fs::write(&file, "{}").unwrap();
+    assert_eq!(
+        offers.press(
+            &step,
+            McpAgent::ClaudeCode,
+            &folder,
+            OfferVerb::Add,
+            Some(&exe),
+            &data
+        ),
+        Some(EntryOutcome::Installed)
+    );
+    assert_eq!(offers.strip_of(session(7)), None);
+    assert!(
+        EntryRecord::read(&data)
+            .is_ok_and(|record| record.written.holds(McpAgent::ClaudeCode, &folder))
+    );
+}
+
+/// RED (finding 3) — **an *Add* while the carry pass's repair holds the agent's latch does not
+/// enter the writer**: it is refused as a press beside a repair, the file is untouched, and the
+/// offer stands saying it was not added.
+///
+/// PLANT 05-21-P9: write whether or not the latch was taken — red here.
+#[test]
+fn an_add_beside_a_repair_is_refused_without_writing() {
+    let dir = scratch("offer-latch");
+    let exe = this_copy_in(&dir);
+    let data = data_of(&dir);
+    let folder = dir.join("config");
+    std::fs::create_dir_all(&folder).unwrap();
+    let file = entry_file(McpAgent::ClaudeCode, &folder);
+    std::fs::write(&file, "{}").unwrap();
+    let step = McpEntryStep::new();
+    let mut offers = offer_for(&folder);
+    let held = step
+        .take_latch(McpAgent::ClaudeCode)
+        .expect("the repair's latch");
+    assert_eq!(
+        offers.press(
+            &step,
+            McpAgent::ClaudeCode,
+            &folder,
+            OfferVerb::Add,
+            Some(&exe),
+            &data
+        ),
+        Some(EntryOutcome::Refused(Text::AgentHooksBeingRepaired.text()))
+    );
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        "{}",
+        "the writer was not entered"
+    );
+    assert!(
+        offers
+            .strip_of(session(7))
+            .is_some_and(|strip| strip.sentence.ends_with(Text::McpOfferNotAdded.text()))
+    );
+    drop(held);
+    assert_eq!(
+        offers.press(
+            &step,
+            McpAgent::ClaudeCode,
+            &folder,
+            OfferVerb::Add,
+            Some(&exe),
+            &data
+        ),
+        Some(EntryOutcome::Installed)
+    );
+}
+
+/// RED (finding 1) — **a repair never adds, on any attempt**: the person removes Folio's entry
+/// between the carry pass's scan and its landing; that landing is refused, and the fresh read finds
+/// no entry, so the repair writes nothing and the entry stays removed.
+///
+/// PLANT 05-21-P7: drop the repair's check on the fresh read — the entry comes back, red here.
+#[test]
+fn a_repair_never_brings_back_an_entry_removed_under_it() {
+    let dir = scratch("repair-removed");
+    let exe = this_copy_in(&dir);
+    let gone = gone_copy_in(&dir);
+    let file = dir.join("config").join(".claude.json");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(
+        &file,
+        format!(
+            "{{\"numStartups\": 1, \"mcpServers\": {{\"folio\": {{\"type\": \"stdio\", \"command\": {}, \"args\": [\"mcp\"]}}}}}}",
+            quoted(&gone)
+        ),
+    )
+    .unwrap();
+    let config = Config::resolve(&file)
+        .unwrap_or_else(|_| panic!("resolves"))
+        .with_one_read();
+    let mut landings = 0;
+    let outcome = apply_resolved(
+        McpAgent::ClaudeCode,
+        &config,
+        &Decision::Install,
+        Purpose::Repair(&ownership::what_stands),
+        &exe,
+        &data_of(&dir),
+        &mut |target| {
+            landings += 1;
+            std::fs::write(target, "{\"numStartups\": 2, \"mcpServers\": {}}").unwrap();
+        },
+    );
+    assert_eq!(outcome, EntryOutcome::Unchanged);
+    assert_eq!(landings, 1, "the fresh read found nothing a repair writes");
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        "{\"numStartups\": 2, \"mcpServers\": {}}",
+        "the person's removal stands"
+    );
 }
 
 /// **The evidence run's register step** (§5.0's acceptance; not a gate): writes, or with
@@ -914,5 +1131,11 @@ fn evidence_run_registers_into_throwaway_folders() {
         let outcome = apply_at(agent, &file, decision.clone(), &exe, &root.join("data"));
         println!("EVIDENCE {agent:?} {outcome:?} {}", file.display());
         println!("{}", std::fs::read_to_string(&file).unwrap_or_default());
+        let expected = if decision.installs() {
+            EntryOutcome::Installed
+        } else {
+            EntryOutcome::Removed
+        };
+        assert_eq!(outcome, expected, "{agent:?} at {}", file.display());
     }
 }

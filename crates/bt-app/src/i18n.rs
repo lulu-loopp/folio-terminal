@@ -443,6 +443,9 @@ text_entries! {
     McpOfferAdd,
     /// The offer strip's answer that writes nothing and does not ask again.
     McpOfferNotNow,
+    /// The offer strip after an *Add* that did not write the entry (approved by the coordinator,
+    /// 2026-12-05); the reason goes to the diagnostics log.
+    McpOfferNotAdded,
     /// Codex's `config.toml` holds its MCP servers, or Folio's entry, in a form Folio's edit does
     /// not read (an inline table, dotted keys): the refusal.
     McpEntryFormRefused,
@@ -6049,10 +6052,11 @@ impl Text {
             ),
             Self::McpOfferAdd => pick(lang, "Add", "添加"),
             Self::McpOfferNotNow => pick(lang, "Not now", "暂不"),
+            Self::McpOfferNotAdded => pick(lang, "The entry was not added.", "条目未添加。"),
             Self::McpEntryFormRefused => pick(
                 lang,
-                "config.toml writes its MCP servers in a form Folio does not edit.",
-                "config.toml 中 MCP 服务器的写法 Folio 不编辑。",
+                "This config.toml lists its MCP servers in a form Folio does not edit.",
+                "此 config.toml 列出 MCP 服务器的写法 Folio 不编辑。",
             ),
             Self::CleanupKindPerCopy => pick(lang, "per-copy", "按副本"),
             Self::CleanupKindPerAccount => pick(lang, "per-account", "按账户"),

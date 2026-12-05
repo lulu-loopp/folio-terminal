@@ -23029,7 +23029,13 @@ fn hear_mcp_folders(offers: &mut mcp_offer::McpOffers, arrivals: &[AttentionArri
             .and_then(|heard| heard.home.as_deref())
             .map(std::path::PathBuf::from);
         let cwd = heard.map(|heard| std::path::PathBuf::from(&heard.cwd));
-        asked |= offers.hear(agent, folder, cwd, arrival.session) == mcp_offer::Heard::Asked;
+        asked |= offers.hear(
+            &mcp_registration::MCP_ENTRIES,
+            agent,
+            folder,
+            cwd,
+            arrival.session,
+        ) == mcp_offer::Heard::Asked;
     }
     asked
 }

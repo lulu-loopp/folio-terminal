@@ -915,6 +915,7 @@ impl<B: Backend> Runtime<'_, B> {
         };
         let exe = crate::attention_ownership::this_copy();
         if let Some(outcome) = self.app.mcp_offers.press(
+            &crate::mcp_registration::MCP_ENTRIES,
             strip.agent,
             &strip.folder,
             verb,
