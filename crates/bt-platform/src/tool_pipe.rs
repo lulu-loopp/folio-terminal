@@ -43,42 +43,38 @@
 //! `folio mcp` uses the client half ([`ToolLink::connect`]). The server half ([`ToolPipe::start`])
 //! is opened by the running Folio — its use, the request door to the window thread and the tool
 //! face behind it, is ticket 24's (T-05-MCP-PANE-TOOLS), which brings the host those calls need.
+//! Until that caller exists the server half is built for tests alone — this crate's, and a
+//! dependent's through the `trust-harness` feature on its dev-dependency — so the shipped program
+//! holds no endpoint nothing opens.
+//!
+//! # Whose thread waits
+//!
+//! Every wait here is a worker's: each operation that settles an overlapped call, and each that
+//! signals the stop event, takes the worker's [`WorkerCtx`] (the thread-door programme's door
+//! bodies). Only [`ToolPipe`]'s drop signals without one, and it waits for nothing.
 
 use std::{
     io,
-    path::Path,
-    sync::{Mutex, PoisonError, mpsc},
-    thread::JoinHandle,
+    sync::{Mutex, PoisonError},
     time::Duration,
 };
 
 use windows::Win32::{
     Foundation::{
-        ERROR_FILE_NOT_FOUND, ERROR_IO_PENDING, ERROR_MORE_DATA, ERROR_NO_DATA,
-        ERROR_PIPE_CONNECTED, GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE,
-        WAIT_OBJECT_0,
+        ERROR_FILE_NOT_FOUND, ERROR_IO_PENDING, ERROR_MORE_DATA, GENERIC_READ, GENERIC_WRITE,
+        HANDLE, WAIT_OBJECT_0,
     },
-    Security::SECURITY_ATTRIBUTES,
-    Storage::FileSystem::{
-        FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, PIPE_ACCESS_DUPLEX, ReadFile,
-        WriteFile,
-    },
+    Storage::FileSystem::{ReadFile, WriteFile},
     System::{
         IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED},
-        Pipes::{
-            ConnectNamedPipe, CreateNamedPipeW, NAMED_PIPE_MODE, PIPE_READMODE_MESSAGE,
-            PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_MESSAGE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
-            SetNamedPipeHandleState,
-        },
+        Pipes::{PIPE_READMODE_MESSAGE, SetNamedPipeHandleState},
         Threading::{CreateEventW, INFINITE, SetEvent, WaitForMultipleObjects},
     },
 };
 use windows::core::PCWSTR;
 
-use crate::attention_pipe::{
-    Overlapped, OwnedHandle, SecurityDescriptor, SendHandle, logon_sid, open_client,
-    security_descriptor_sddl, session_tag, unguessable_bits, wide, win32_io_error, win32_of,
-};
+use crate::admission::WorkerCtx;
+use crate::attention_pipe::{Overlapped, OwnedHandle, open_client, wide, win32_io_error, win32_of};
 use crate::launch_clock::RealClock;
 use crate::tool_frame::{
     MAX_TOOL_FRAME_BYTES, MAX_TOOL_FRAME_HEAD_BYTES, ToolFrame, ToolFrameKind, ToolHeard,
@@ -95,18 +91,9 @@ pub const HELLO_WITHIN: Duration = Duration::from_secs(5);
 /// connection is over.
 pub const SEND_WITHIN: Duration = Duration::from_secs(10);
 
-/// How long [`ToolPipe::start`] waits for its listener's first word — the first instance created,
-/// or why not. One `CreateNamedPipeW` waits for nothing, so this is the bound on a thread that was
-/// never scheduled.
-const FIRST_WORD_WITHIN: Duration = Duration::from_secs(5);
-
 /// **One read's piece of a message**: a frame longer than this is read in several pieces, and its
 /// pieces past [`MAX_TOOL_FRAME_BYTES`] are thrown away as they come.
 const READ_PIECE_BYTES: usize = 64 * 1024;
-
-/// The pipe's own buffers, each way: a piece's size. A frame larger than the buffer is written
-/// whole all the same; the write simply waits for the reader to take it.
-const PIPE_BUFFER_BYTES: u32 = 64 * 1024;
 
 /// The name's fixed front.
 const NAME_PREFIX: &str = r"\\.\pipe\folio-tool-";
@@ -165,6 +152,7 @@ struct Settled {
 /// or the bound cancels the operation and **still collects it** before this returns (the attention
 /// endpoint's R2-1 rule).
 fn settle(
+    _worker: &WorkerCtx,
     pipe: HANDLE,
     overlapped: &OVERLAPPED,
     event: HANDLE,
@@ -232,8 +220,12 @@ impl ToolLink {
     /// [`ToolLinkFault::NotFolio`] when what answered is not this program, **and nothing was
     /// written to it**; [`ToolLinkFault::Refused`] with Folio's word; [`ToolLinkFault::NoAnswer`];
     /// [`ToolLinkFault::Failed`] for anything else the transport said.
-    pub fn connect(endpoint: &str, hello: &[u8]) -> Result<Self, ToolLinkFault> {
-        Self::connect_vetted(endpoint, hello, |link| {
+    pub fn connect(
+        worker: &WorkerCtx,
+        endpoint: &str,
+        hello: &[u8],
+    ) -> Result<Self, ToolLinkFault> {
+        Self::connect_vetted(worker, endpoint, hello, |link| {
             crate::launch_pipe::vetted_server(link.pipe.0).map(drop)
         })
     }
@@ -241,6 +233,7 @@ impl ToolLink {
     /// [`Self::connect`] with the question of who answered asked by `vet` — the product's is the
     /// kernel's process id and the image's name; a test's may refuse.
     pub(crate) fn connect_vetted(
+        worker: &WorkerCtx,
         endpoint: &str,
         hello: &[u8],
         vet: impl FnOnce(&Self) -> io::Result<()>,
@@ -272,9 +265,9 @@ impl ToolLink {
         if vet(&link).is_err() {
             return Err(ToolLinkFault::NotFolio);
         }
-        link.send(&ToolFrame::new(ToolFrameKind::Hello, 0, hello))
+        link.send(worker, &ToolFrame::new(ToolFrameKind::Hello, 0, hello))
             .map_err(ToolLinkFault::Failed)?;
-        match link.receive_within(Some(HELLO_WITHIN)) {
+        match link.receive_within(worker, Some(HELLO_WITHIN)) {
             Ok(ToolHeard::Frame(frame)) if frame.kind == ToolFrameKind::Welcome => Ok(link),
             Ok(ToolHeard::Frame(frame)) if frame.kind == ToolFrameKind::Refused => Err(
                 ToolLinkFault::Refused(String::from_utf8_lossy(&frame.body).into_owned()),
@@ -289,11 +282,11 @@ impl ToolLink {
     ///
     /// A frame past [`MAX_TOOL_FRAME_BYTES`] (nothing written), a closed link, a peer that did not
     /// take it in time, or the pipe's own error.
-    pub fn send(&self, frame: &ToolFrame) -> io::Result<()> {
-        self.send_bytes(&encode_tool_frame(frame)?)
+    pub fn send(&self, worker: &WorkerCtx, frame: &ToolFrame) -> io::Result<()> {
+        self.send_bytes(worker, &encode_tool_frame(frame)?)
     }
 
-    fn send_bytes(&self, bytes: &[u8]) -> io::Result<()> {
+    fn send_bytes(&self, worker: &WorkerCtx, bytes: &[u8]) -> io::Result<()> {
         let _turn = self.sending.lock().unwrap_or_else(PoisonError::into_inner);
         let event = Overlapped::new()?;
         let mut overlapped = Box::new(event.overlapped());
@@ -307,6 +300,7 @@ impl ToolLink {
             Err(error) => return Err(win32_io_error(error)),
         }
         let settled = settle(
+            worker,
             self.pipe.0,
             &overlapped,
             event.handle(),
@@ -333,12 +327,16 @@ impl ToolLink {
     ///
     /// The connection's end (the peer closed it, or this end did), or the pipe's own error. Every
     /// error is the end: a link that answered one is not read again.
-    pub fn receive(&self) -> io::Result<ToolHeard> {
-        self.receive_within(None)
+    pub fn receive(&self, worker: &WorkerCtx) -> io::Result<ToolHeard> {
+        self.receive_within(worker, None)
     }
 
     /// [`Self::receive`], giving up after `within` when one is given.
-    fn receive_within(&self, within: Option<Duration>) -> io::Result<ToolHeard> {
+    fn receive_within(
+        &self,
+        worker: &WorkerCtx,
+        within: Option<Duration>,
+    ) -> io::Result<ToolHeard> {
         let _turn = self
             .receiving
             .lock()
@@ -367,7 +365,14 @@ impl ToolLink {
                         || win32_of(&error) == ERROR_MORE_DATA.0 => {}
                 Err(error) => return Err(win32_io_error(error)),
             }
-            let settled = settle(self.pipe.0, &overlapped, event.handle(), self.stop.0, wait);
+            let settled = settle(
+                worker,
+                self.pipe.0,
+                &overlapped,
+                event.handle(),
+                self.stop.0,
+                wait,
+            );
             let more = match &settled.done {
                 Ok(()) => false,
                 Err(error) if win32_of(error) == ERROR_MORE_DATA.0 => true,
@@ -395,7 +400,7 @@ impl ToolLink {
 
     /// **End the link from this end**: a receive waiting anywhere returns, and every later send
     /// and receive fails. The handle itself closes when the link is dropped.
-    pub fn close(&self) {
+    pub fn close(&self, _worker: &WorkerCtx) {
         // SAFETY: the link owns the event; signalling it twice is signalling it once.
         unsafe {
             let _ = SetEvent(self.stop.0);
@@ -405,243 +410,300 @@ impl ToolLink {
     /// Raw bytes as one message, past every bound — a test's way to send what no product sender
     /// can.
     #[cfg(test)]
-    pub(crate) fn send_unframed(&self, bytes: &[u8]) -> io::Result<()> {
-        self.send_bytes(bytes)
+    pub(crate) fn send_unframed(&self, worker: &WorkerCtx, bytes: &[u8]) -> io::Result<()> {
+        self.send_bytes(worker, bytes)
     }
 }
 
-/// **The server half: Folio's tool endpoint.** Live from the moment [`ToolPipe::start`] returns,
-/// closed by [`ToolPipe::retire_within`] — the family's explicit door (T-DROP-DOORS, D-79).
-#[must_use = "an endpoint is retired through `ToolPipe::retire_within`, never by its drop"]
-pub struct ToolPipe {
-    name: String,
-    stop: SendHandle,
-    listener: Option<JoinHandle<()>>,
-    ended: mpsc::Receiver<()>,
-}
+#[cfg(any(test, feature = "trust-harness"))]
+pub use server::ToolPipe;
 
-// SAFETY: `ended` is received on only by `retire_within`, which takes the value by `self`; `stop`
-// is a kernel event signalled there and in the drop. Written out because a process-wide endpoint
-// lives in a `static`.
-unsafe impl Sync for ToolPipe {}
+/// **The server half**, built for tests alone until ticket 24 (T-05-MCP-PANE-TOOLS) brings the
+/// running Folio's caller, its `# completions` row and the counted-only row of its drop.
+#[cfg(any(test, feature = "trust-harness"))]
+mod server {
+    use std::{path::Path, sync::mpsc, thread::JoinHandle, time::Duration};
 
-impl ToolPipe {
-    /// **Open this process's tool endpoint and start listening**: a minted name, the logon
-    /// session's descriptor, message mode, remote clients rejected, as many instances as clients.
-    /// Each connected client is handed to `on_link` on the listener's thread, which must not wait
-    /// on it: it gives the link to a thread of its own (the server's reads, writes and the hello's
-    /// answer are its caller's). `directory` is the Unix arm's; a pipe needs none.
-    ///
-    /// # Errors
-    ///
-    /// A token with no logon SID (no endpoint, never a default descriptor), or the kernel's refusal.
-    #[allow(
-        dead_code,
-        reason = "T-05-MCP-PANE-TOOLS until 2027-01-31: ticket 24 opens the tool endpoint at Folio's start, beside the tool face and the host it needs"
-    )]
-    pub fn start(
-        _directory: &Path,
-        on_link: impl FnMut(ToolLink) + Send + 'static,
-    ) -> io::Result<Self> {
-        let Some(sid) = logon_sid() else {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "this process's token has no logon session, so the tool endpoint has no principal",
-            ));
-        };
-        let name = tool_pipe_name(&session_tag(&sid), std::process::id(), unguessable_bits());
-        let descriptor = SecurityDescriptor::from_sddl(&security_descriptor_sddl(&sid))?;
-        let stop = new_event()?.into_raw();
-        let stop = SendHandle(stop);
-        let (armed, first_word) = mpsc::channel::<io::Result<()>>();
-        let (alive, ended) = mpsc::channel::<()>();
-        let listener_name = name.clone();
-        let listener = crate::spawn_at_priority(
-            "folio-tool-endpoint",
-            crate::ThreadPriority::Normal,
-            move |_ctx| {
-                let _alive = alive;
-                listen(&listener_name, &descriptor, stop, &armed, on_link);
+    use windows::Win32::{
+        Foundation::{ERROR_IO_PENDING, ERROR_NO_DATA, ERROR_PIPE_CONNECTED, INVALID_HANDLE_VALUE},
+        Security::SECURITY_ATTRIBUTES,
+        Storage::FileSystem::{
+            FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, PIPE_ACCESS_DUPLEX,
+        },
+        System::{
+            Pipes::{
+                ConnectNamedPipe, CreateNamedPipeW, NAMED_PIPE_MODE, PIPE_READMODE_MESSAGE,
+                PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_MESSAGE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
             },
-        );
-        let listener = match listener {
-            Ok(listener) => listener,
-            Err(error) => {
-                drop(OwnedHandle(stop.0));
-                return Err(error);
-            }
-        };
-        match crate::listener_says_within(&first_word, FIRST_WORD_WITHIN) {
-            Ok(Ok(())) => Ok(Self {
-                name,
-                stop,
-                listener: Some(listener),
-                ended,
-            }),
-            Ok(Err(error)) => {
-                let _ = listener.join();
-                drop(OwnedHandle(stop.0));
-                Err(error)
-            }
-            Err(_) => {
-                // SAFETY: the event is this endpoint's.
-                unsafe {
-                    let _ = SetEvent(stop.0);
+            Threading::{INFINITE, SetEvent},
+        },
+    };
+    use windows::core::PCWSTR;
+
+    use super::{ToolLink, new_event, settle, tool_pipe_name};
+    use crate::admission::WorkerCtx;
+    use crate::attention_pipe::{
+        Overlapped, OwnedHandle, SecurityDescriptor, SendHandle, logon_sid,
+        security_descriptor_sddl, session_tag, unguessable_bits, wide, win32_io_error, win32_of,
+    };
+    use std::io;
+
+    /// How long [`ToolPipe::start`] waits for its listener's first word — the first instance
+    /// created, or why not. One `CreateNamedPipeW` waits for nothing, so this is the bound on a
+    /// thread that was never scheduled.
+    const FIRST_WORD_WITHIN: Duration = Duration::from_secs(5);
+
+    /// The pipe's own buffers, each way: a read piece's size. A frame larger than the buffer is
+    /// written whole all the same; the write simply waits for the reader to take it.
+    const PIPE_BUFFER_BYTES: u32 = 64 * 1024;
+
+    /// **Folio's tool endpoint.** Live from the moment [`ToolPipe::start`] returns, closed by
+    /// [`ToolPipe::retire_within`] — the family's explicit door (T-DROP-DOORS, D-79).
+    #[must_use = "an endpoint is retired through `ToolPipe::retire_within`, never by its drop"]
+    pub struct ToolPipe {
+        name: String,
+        stop: SendHandle,
+        listener: Option<JoinHandle<()>>,
+        ended: mpsc::Receiver<()>,
+    }
+
+    // SAFETY: `ended` is received on only by `retire_within`, which takes the value by `self`;
+    // `stop` is a kernel event signalled there and in the drop. Written out because a process-wide
+    // endpoint lives in a `static`.
+    unsafe impl Sync for ToolPipe {}
+
+    impl ToolPipe {
+        /// **Open this process's tool endpoint and start listening**: a minted name, the logon
+        /// session's descriptor, message mode, remote clients rejected, as many instances as
+        /// clients. Each connected client is handed to `on_link` on the listener's thread, which
+        /// must not wait on it: it gives the link to a thread of its own (the server's reads,
+        /// writes and the hello's answer are its caller's). `directory` is the Unix arm's; a pipe
+        /// needs none.
+        ///
+        /// # Errors
+        ///
+        /// A token with no logon SID (no endpoint, never a default descriptor), or the kernel's
+        /// refusal.
+        pub fn start(
+            _worker: &WorkerCtx,
+            _directory: &Path,
+            on_link: impl FnMut(ToolLink) + Send + 'static,
+        ) -> io::Result<Self> {
+            let Some(sid) = logon_sid() else {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "this process's token has no logon session, so the tool endpoint has no \
+                     principal",
+                ));
+            };
+            let name = tool_pipe_name(&session_tag(&sid), std::process::id(), unguessable_bits());
+            let descriptor = SecurityDescriptor::from_sddl(&security_descriptor_sddl(&sid))?;
+            let stop = SendHandle(new_event()?.into_raw());
+            let (armed, first_word) = mpsc::channel::<io::Result<()>>();
+            let (alive, ended) = mpsc::channel::<()>();
+            let listener_name = name.clone();
+            let listener = crate::spawn_at_priority(
+                "folio-tool-endpoint",
+                crate::ThreadPriority::Normal,
+                move |ctx| {
+                    let _alive = alive;
+                    listen(ctx, &listener_name, &descriptor, stop, &armed, on_link);
+                },
+            );
+            let listener = match listener {
+                Ok(listener) => listener,
+                Err(error) => {
+                    drop(OwnedHandle(stop.0));
+                    return Err(error);
                 }
-                Err(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    "the tool endpoint's listener did not start",
-                ))
+            };
+            match crate::listener_says_within(&first_word, FIRST_WORD_WITHIN) {
+                Ok(Ok(())) => Ok(Self {
+                    name,
+                    stop,
+                    listener: Some(listener),
+                    ended,
+                }),
+                // The listener said why and returned: nothing of it is left to wait for.
+                Ok(Err(error)) => {
+                    drop(listener);
+                    drop(OwnedHandle(stop.0));
+                    Err(error)
+                }
+                Err(_) => {
+                    // SAFETY: the event is this endpoint's; the listener may still wait on it, so
+                    // it is the process's to close.
+                    unsafe {
+                        let _ = SetEvent(stop.0);
+                    }
+                    Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        "the tool endpoint's listener did not start",
+                    ))
+                }
             }
         }
-    }
 
-    /// The name this endpoint listens on — `FOLIO_TOOL_PIPE`'s value.
-    #[must_use]
-    pub fn name(&self) -> &str {
-        &self.name
-    }
-
-    /// **The door: stop listening and wait — up to `bound` — for the listener to leave.** Answers
-    /// whether it left in time. Links already handed out are their owners' to close.
-    pub fn retire_within(mut self, bound: Duration) -> bool {
-        // SAFETY: the event is this endpoint's.
-        unsafe {
-            let _ = SetEvent(self.stop.0);
+        /// The name this endpoint listens on — `FOLIO_TOOL_PIPE`'s value.
+        #[must_use]
+        pub fn name(&self) -> &str {
+            &self.name
         }
-        let left = match self.listener.take() {
-            Some(listener) => match crate::listener_says_within(&self.ended, bound) {
-                Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    let _ = listener.join();
-                    true
-                }
-                Ok(()) | Err(mpsc::RecvTimeoutError::Timeout) => false,
-            },
-            None => true,
-        };
-        if left {
-            drop(OwnedHandle(self.stop.0));
-        }
-        left
-    }
-}
 
-impl Drop for ToolPipe {
-    /// Waits for nothing: tells the listener to stop, lets it go, and says so once.
-    fn drop(&mut self) {
-        if let Some(listener) = self.listener.take() {
-            // SAFETY: the event is this endpoint's; the listener may still wait on it, so it is the
-            // process's to close.
+        /// **The door: stop listening and wait — up to `bound` — for the listener to leave.**
+        /// Answers whether it left in time. Links already handed out are their owners' to close.
+        pub fn retire_within(mut self, _worker: &WorkerCtx, bound: Duration) -> bool {
+            // SAFETY: the event is this endpoint's.
             unsafe {
                 let _ = SetEvent(self.stop.0);
             }
-            drop(listener);
-            crate::door_skipped::say(
-                "the tool endpoint (`ToolPipe`)",
-                "its retire door",
-                "its listener was told to stop and let go of, and its stop event is the \
-                 process's to close",
-            );
-        }
-    }
-}
-
-/// One listening instance: created, and a connect put on it.
-fn create_instance(
-    wide_name: &[u16],
-    attributes: &SECURITY_ATTRIBUTES,
-    first: bool,
-) -> io::Result<OwnedHandle> {
-    let mut flags = PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED;
-    if first {
-        // A check rather than a flag: it fails if the name already exists, so nobody who took
-        // this name before us is ever handed a client.
-        flags |= FILE_FLAG_FIRST_PIPE_INSTANCE;
-    }
-    // SAFETY: `wide_name` is NUL-terminated and outlives the call; `attributes` points at a
-    // descriptor the listener keeps alive for its whole life.
-    let pipe = unsafe {
-        CreateNamedPipeW(
-            PCWSTR(wide_name.as_ptr()),
-            flags,
-            NAMED_PIPE_MODE(
-                PIPE_TYPE_MESSAGE.0
-                    | PIPE_READMODE_MESSAGE.0
-                    | PIPE_WAIT.0
-                    | PIPE_REJECT_REMOTE_CLIENTS.0,
-            ),
-            PIPE_UNLIMITED_INSTANCES,
-            PIPE_BUFFER_BYTES,
-            PIPE_BUFFER_BYTES,
-            0,
-            Some(&raw const *attributes),
-        )
-    };
-    if pipe == INVALID_HANDLE_VALUE {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(OwnedHandle(pipe))
-}
-
-/// **Wait for a client on `pipe`**: `true` once one is connected, `false` when told to stop.
-fn await_a_client(pipe: &OwnedHandle, stop: SendHandle) -> io::Result<bool> {
-    let event = Overlapped::new()?;
-    let mut overlapped = Box::new(event.overlapped());
-    // SAFETY: the boxed structure outlives the operation, which is collected below on every path.
-    let issued = unsafe { ConnectNamedPipe(pipe.0, Some(&raw mut *overlapped)) };
-    match issued {
-        Ok(()) => return Ok(true),
-        // Already attached in the moment between the create and the connect; `ERROR_NO_DATA` is a
-        // client that came and already went — its link's first read says so.
-        Err(error)
-            if win32_of(&error) == ERROR_PIPE_CONNECTED.0
-                || win32_of(&error) == ERROR_NO_DATA.0 =>
-        {
-            return Ok(true);
-        }
-        Err(error) if win32_of(&error) == ERROR_IO_PENDING.0 => {}
-        Err(error) => return Err(win32_io_error(error)),
-    }
-    let settled = settle(pipe.0, &overlapped, event.handle(), stop.0, INFINITE);
-    if settled.interrupted {
-        return Ok(false);
-    }
-    settled.done.map_err(win32_io_error)?;
-    Ok(true)
-}
-
-/// **The listener**: one instance waiting at a time, each connected client handed over and a fresh
-/// instance put up behind it, until told to stop.
-fn listen(
-    name: &str,
-    descriptor: &SecurityDescriptor,
-    stop: SendHandle,
-    armed: &mpsc::Sender<io::Result<()>>,
-    mut on_link: impl FnMut(ToolLink),
-) {
-    let attributes = descriptor.attributes();
-    let wide_name = wide(name);
-    let mut first = true;
-    loop {
-        let pipe = match create_instance(&wide_name, &attributes, first) {
-            Ok(pipe) => pipe,
-            Err(error) => {
-                if first {
-                    let _ = armed.send(Err(error));
-                }
-                return;
+            let left = match self.listener.take() {
+                Some(listener) => match crate::listener_says_within(&self.ended, bound) {
+                    Err(mpsc::RecvTimeoutError::Disconnected) => {
+                        let _ = listener.join();
+                        true
+                    }
+                    Ok(()) | Err(mpsc::RecvTimeoutError::Timeout) => false,
+                },
+                None => true,
+            };
+            if left {
+                drop(OwnedHandle(self.stop.0));
             }
-        };
-        if first {
-            let _ = armed.send(Ok(()));
-            first = false;
+            left
         }
-        match await_a_client(&pipe, stop) {
-            Ok(true) => match ToolLink::over(pipe) {
-                Ok(link) => on_link(link),
-                Err(_) => return,
-            },
-            Ok(false) | Err(_) => return,
+    }
+
+    impl Drop for ToolPipe {
+        /// Waits for nothing: tells the listener to stop, lets it go, and says so once.
+        fn drop(&mut self) {
+            if let Some(listener) = self.listener.take() {
+                // SAFETY: the event is this endpoint's; the listener may still wait on it, so it
+                // is the process's to close.
+                unsafe {
+                    let _ = SetEvent(self.stop.0);
+                }
+                drop(listener);
+                crate::door_skipped::say(
+                    "the tool endpoint (`ToolPipe`)",
+                    "its retire door",
+                    "its listener was told to stop and let go of, and its stop event is the \
+                     process's to close",
+                );
+            }
+        }
+    }
+
+    /// One listening instance: created, and a connect put on it.
+    fn create_instance(
+        wide_name: &[u16],
+        attributes: &SECURITY_ATTRIBUTES,
+        first: bool,
+    ) -> io::Result<OwnedHandle> {
+        let mut flags = PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED;
+        if first {
+            // A check rather than a flag: it fails if the name already exists, so nobody who took
+            // this name before us is ever handed a client.
+            flags |= FILE_FLAG_FIRST_PIPE_INSTANCE;
+        }
+        // SAFETY: `wide_name` is NUL-terminated and outlives the call; `attributes` points at a
+        // descriptor the listener keeps alive for its whole life.
+        let pipe = unsafe {
+            CreateNamedPipeW(
+                PCWSTR(wide_name.as_ptr()),
+                flags,
+                NAMED_PIPE_MODE(
+                    PIPE_TYPE_MESSAGE.0
+                        | PIPE_READMODE_MESSAGE.0
+                        | PIPE_WAIT.0
+                        | PIPE_REJECT_REMOTE_CLIENTS.0,
+                ),
+                PIPE_UNLIMITED_INSTANCES,
+                PIPE_BUFFER_BYTES,
+                PIPE_BUFFER_BYTES,
+                0,
+                Some(&raw const *attributes),
+            )
+        };
+        if pipe == INVALID_HANDLE_VALUE {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(OwnedHandle(pipe))
+    }
+
+    /// **Wait for a client on `pipe`**: `true` once one is connected, `false` when told to stop.
+    fn await_a_client(
+        worker: &WorkerCtx,
+        pipe: &OwnedHandle,
+        stop: SendHandle,
+    ) -> io::Result<bool> {
+        let event = Overlapped::new()?;
+        let mut overlapped = Box::new(event.overlapped());
+        // SAFETY: the boxed structure outlives the operation, which is collected below on every
+        // path.
+        let issued = unsafe { ConnectNamedPipe(pipe.0, Some(&raw mut *overlapped)) };
+        match issued {
+            Ok(()) => return Ok(true),
+            // Already attached in the moment between the create and the connect; `ERROR_NO_DATA`
+            // is a client that came and already went — its link's first read says so.
+            Err(error)
+                if win32_of(&error) == ERROR_PIPE_CONNECTED.0
+                    || win32_of(&error) == ERROR_NO_DATA.0 =>
+            {
+                return Ok(true);
+            }
+            Err(error) if win32_of(&error) == ERROR_IO_PENDING.0 => {}
+            Err(error) => return Err(win32_io_error(error)),
+        }
+        let settled = settle(
+            worker,
+            pipe.0,
+            &overlapped,
+            event.handle(),
+            stop.0,
+            INFINITE,
+        );
+        if settled.interrupted {
+            return Ok(false);
+        }
+        settled.done.map_err(win32_io_error)?;
+        Ok(true)
+    }
+
+    /// **The listener**: one instance waiting at a time, each connected client handed over and a
+    /// fresh instance put up behind it, until told to stop.
+    fn listen(
+        worker: &WorkerCtx,
+        name: &str,
+        descriptor: &SecurityDescriptor,
+        stop: SendHandle,
+        armed: &mpsc::Sender<io::Result<()>>,
+        mut on_link: impl FnMut(ToolLink),
+    ) {
+        let attributes = descriptor.attributes();
+        let wide_name = wide(name);
+        let mut first = true;
+        loop {
+            let pipe = match create_instance(&wide_name, &attributes, first) {
+                Ok(pipe) => pipe,
+                Err(error) => {
+                    if first {
+                        let _ = armed.send(Err(error));
+                    }
+                    return;
+                }
+            };
+            if first {
+                let _ = armed.send(Ok(()));
+                first = false;
+            }
+            match await_a_client(worker, &pipe, stop) {
+                Ok(true) => match ToolLink::over(pipe) {
+                    Ok(link) => on_link(link),
+                    Err(_) => return,
+                },
+                Ok(false) | Err(_) => return,
+            }
         }
     }
 }

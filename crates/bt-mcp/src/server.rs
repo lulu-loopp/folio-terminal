@@ -21,6 +21,7 @@ use std::io::{self, BufRead, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
 
+use bt_effects::admission::WorkerCtx;
 use serde_json::{Map, Value};
 
 use crate::message::{
@@ -477,7 +478,8 @@ fn initialize_result(info: &McpServerInfo, asked: Option<&str>) -> Value {
 
 /// **Serve one MCP session over `input` and `output`** until `input` ends.
 ///
-/// The calling thread reads; a thread `spawn` starts writes. When `input` ends the backend is told
+/// The calling thread reads — a worker, whose context `worker` is: at the end it waits for the
+/// writer to finish — and a thread `spawn` starts writes. When `input` ends the backend is told
 /// ([`McpBackend::ended`]), the requests still waiting are forgotten (their answers go nowhere), the
 /// lines already written are flushed, and this returns.
 ///
@@ -486,6 +488,7 @@ fn initialize_result(info: &McpServerInfo, asked: Option<&str>) -> Value {
 /// When the writer's thread cannot be started. A read error on `input` ends the session as its end
 /// does; a write error on `output` ends the writing, and the reader goes on to its end.
 pub fn serve_mcp<B: McpBackend>(
+    _worker: &WorkerCtx,
     mut input: impl BufRead,
     mut output: impl Write + Send + 'static,
     info: McpServerInfo,

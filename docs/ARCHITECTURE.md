@@ -329,7 +329,7 @@ and `bt-term`'s last `bt-math` edge gone 2026-10-09):
 
 ```
 bt-unicode      ← bt-transcript, bt-platform, bt-viewport, bt-render, bt-detect
-bt-effects      ← bt-platform, bt-render, bt-math, bt-term (itself: std and
+bt-effects      ← bt-platform, bt-render, bt-math, bt-term, bt-mcp (itself: std and
                   web-time only; bt-app, bt-persist and bt-lint-probe name
                   it through bt-platform's re-exports)
 bt-transcript   ← bt-doc, bt-detect, bt-viewport, bt-render, bt-term, bt-pty,
@@ -338,8 +338,9 @@ bt-doc          ← bt-detect, bt-viewport, bt-render, bt-term, bt-math, bt-comp
 bt-layout       ← bt-app (itself: no dependencies at all; pure solver)
 bt-workbench    ← bt-app (itself: no dependencies at all; its `bt-layout` edge,
                   §3.3's shrink-only exception, went with A4 on 2026-12-04)
-bt-mcp          ← bt-app (itself: serde_json only; MCP's JSON-RPC wire and its
-                  loop, 2026-12-04, T-05-MCP-SERVER)
+bt-mcp          ← bt-app (itself: bt-effects and serde_json; MCP's JSON-RPC wire
+                  and its loop, 2026-12-04, T-05-MCP-SERVER; layer 1 since its
+                  reader took the worker's context, 2026-12-05)
 bt-platform     ← bt-persist, bt-app, bt-lint-probe
 bt-viewport     ← bt-render, bt-term, bt-compose, bt-render-probe
 bt-detect       ← bt-term, bt-compose, bt-app (the preview reads `fence`, `table` and
@@ -594,6 +595,13 @@ those manifests actually practise, restated here from what they say:
   Tests that join the ledger to `bt-term`'s parser therefore live in `bt-app`
   (`tests::the_bytes_of_a_standing_request_become_one_episode_charged_to_the_osc_lane`
   and its two neighbours), not beside the ledger.
+- **`bt-mcp`'s place** (T-05-MCP-SERVER, 2026-12-05): layer 1 of
+  `scripts/ci/crate-layers.tsv`, beside `bt-transcript`. Its one first-party edge
+  goes down to `bt-effects` (layer 0) for `admission::WorkerCtx`: `serve_mcp`'s
+  reader waits at the end for its writer, and that wait is a worker's door body,
+  so the reader takes the worker's context. It names no platform crate and no
+  `#[cfg]` arm, and starts no thread: the writer comes from the caller's spawner.
+  Its one dependent is `bt-app`.
 
 ---
 
@@ -1951,6 +1959,7 @@ process.
 | update transaction sweep | `<Machine as World>::on_a_worker` | bt-update-sweep | detached | a refused spawn keeps the transaction for the next start; a failed step is one line; a panic ends the process under the resident hook | one per transaction | — | D-86 |
 | the uninstaller's door process | `uninstall::run` | folio-uninstall-cleanup | return | each entry's fate in the door's report; a refused spawn is a refused entry; a started remover is let go with no handle kept and no completion sink; a panic is the door's exit with Rust's own panic code, since this process installs no panic hook | one per process | the door's report and its exit code | D-86 |
 | the copied native remover | `uninstall::remover_standalone` | folio-uninstall-remove | return | the removal's failure is written beside the plan and is its exit code; the remover is let go once started, with no handle kept and no completion sink; a panic is its exit with Rust's own panic code, since this process installs no panic hook | one per process | the plan's folder | D-86 |
+| `folio mcp`'s door process | `mcp_server::run_verb` | folio-mcp, folio-mcp-link, folio-mcp-pipe | return | a malformed line is refused on standard error and is exit 2; a thread the session needs that cannot start ends the session, exit 1; a link that cannot be made, or that ends, answers each request waiting on it with its structured error and the loop goes on; a panic is the process's exit with Rust's own panic code, since this process installs no panic hook | one per process; requests on the one link by their own request ids, a cancelled one forgotten | standard output, the session's own; an answer whose request was cancelled or whose session ended is written nowhere | conforms |
 | stale claim sweep | `main` | folio-claim-sweep | detached | a refused start, or a panic contained by the lane executor, is said once; a sweep is one line | one per start | — | conforms |
 | Blank browsers left behind | `main` | folio-blank-sweep | detached | a refused start is said once in `diagnostics.log`; a record the sweep cannot settle is left for the next start and said, one line each; a panic ends the worker and leaves every record unsettled for the next start | one per start | — | conforms |
 | an agent's Blank browser kept, closed and ended | `bt_platform::webview::start_keeper` | folio-blank-keeper, folio-blank-ender | WebPageSpoke | a worker that cannot start refuses the environment, which is the page's fault card; the keeper's failures are its reports (`KeeperReport`), read by `pump_web_environments` on the spoke; a panic ends that worker: the keeper's leaves the folder and its record for the next start's sweep, the ender's leaves the browser to its `Browser.close` and, failing that, to the next start's sweep | one keeper and one ender per Blank profile, never asked for twice | the profile's owner on the window thread: a report whose pane is gone is still carried out (the exit, the cleanup) and its outcome is told to no pane | conforms |

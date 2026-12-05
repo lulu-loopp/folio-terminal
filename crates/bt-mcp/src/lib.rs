@@ -17,9 +17,17 @@
 //!   whole, in the order replies complete, each with its own id. What the tools are and how a call
 //!   is answered is the caller's [`McpBackend`].
 //!
-//! **Portable, and nothing else** (`docs/ARCHITECTURE.md` §3.3): no workspace crate, no platform
-//! code, no `#[cfg]` arm, and no thread started here — the writer's thread comes from the caller's
-//! [`McpSpawn`], which in the product is `bt_platform`'s thread door.
+//! **Portable, and nothing else** (`docs/ARCHITECTURE.md` §3.3, layer 1): no platform code, no
+//! `#[cfg]` arm, and no thread started here — the writer's thread comes from the caller's
+//! [`McpSpawn`], which in the product is `bt_platform`'s thread door. Its one workspace edge is to
+//! `bt-effects`, for the worker's context the reader is lent: [`serve_mcp`]'s last wait, for the
+//! writer to finish, is a worker's.
+
+#![cfg_attr(test, allow(clippy::disallowed_methods))]
+// Standard output is the MCP stream: nothing but the loop's own writer writes to it, and nothing
+// here writes to standard error either. Tests: `clippy.toml`'s `allow-print-in-tests`.
+#![deny(clippy::print_stderr)]
+#![deny(clippy::print_stdout)]
 
 pub mod message;
 pub mod server;

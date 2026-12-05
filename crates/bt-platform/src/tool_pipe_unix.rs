@@ -30,16 +30,13 @@
 use std::{
     io::{self, Read, Write},
     net::Shutdown,
-    os::unix::{
-        fs::PermissionsExt,
-        io::{AsRawFd, RawFd},
-        net::{UnixListener, UnixStream},
-    },
-    path::{Path, PathBuf},
-    sync::{Mutex, PoisonError, mpsc},
-    thread::JoinHandle,
+    os::unix::net::UnixStream,
+    path::Path,
+    sync::{Mutex, PoisonError},
     time::Duration,
 };
+
+use crate::admission::WorkerCtx;
 
 use crate::tool_frame::{
     MAX_TOOL_FRAME_BYTES, MAX_TOOL_FRAME_HEAD_BYTES, ToolFrame, ToolFrameKind, ToolHeard,
@@ -96,14 +93,19 @@ impl ToolLink {
     /// running); [`ToolLinkFault::NotFolio`] for an endpoint file or a peer that fails the checks,
     /// **with nothing written**; [`ToolLinkFault::Refused`]; [`ToolLinkFault::NoAnswer`];
     /// [`ToolLinkFault::Failed`].
-    pub fn connect(endpoint: &str, hello: &[u8]) -> Result<Self, ToolLinkFault> {
-        Self::connect_vetted(endpoint, hello, |link| {
+    pub fn connect(
+        worker: &WorkerCtx,
+        endpoint: &str,
+        hello: &[u8],
+    ) -> Result<Self, ToolLinkFault> {
+        Self::connect_vetted(worker, endpoint, hello, |link| {
             crate::launch_pipe::vetted_peer(&link.stream).map(drop)
         })
     }
 
     /// [`Self::connect`] with the peer's question asked by `vet`.
     pub(crate) fn connect_vetted(
+        worker: &WorkerCtx,
         endpoint: &str,
         hello: &[u8],
         vet: impl FnOnce(&Self) -> io::Result<()>,
@@ -140,9 +142,9 @@ impl ToolLink {
         if vet(&link).is_err() {
             return Err(ToolLinkFault::NotFolio);
         }
-        link.send(&ToolFrame::new(ToolFrameKind::Hello, 0, hello))
+        link.send(worker, &ToolFrame::new(ToolFrameKind::Hello, 0, hello))
             .map_err(ToolLinkFault::Failed)?;
-        match link.receive_within(Some(HELLO_WITHIN)) {
+        match link.receive_within(worker, Some(HELLO_WITHIN)) {
             Ok(ToolHeard::Frame(frame)) if frame.kind == ToolFrameKind::Welcome => Ok(link),
             Ok(ToolHeard::Frame(frame)) if frame.kind == ToolFrameKind::Refused => Err(
                 ToolLinkFault::Refused(String::from_utf8_lossy(&frame.body).into_owned()),
@@ -157,11 +159,11 @@ impl ToolLink {
     ///
     /// A frame past [`MAX_TOOL_FRAME_BYTES`] (nothing written), a closed link, a peer that did not
     /// take it in time, or the socket's own error.
-    pub fn send(&self, frame: &ToolFrame) -> io::Result<()> {
-        self.send_bytes(&encode_tool_frame(frame)?)
+    pub fn send(&self, worker: &WorkerCtx, frame: &ToolFrame) -> io::Result<()> {
+        self.send_bytes(worker, &encode_tool_frame(frame)?)
     }
 
-    fn send_bytes(&self, bytes: &[u8]) -> io::Result<()> {
+    fn send_bytes(&self, _worker: &WorkerCtx, bytes: &[u8]) -> io::Result<()> {
         let Ok(length) = u32::try_from(bytes.len()) else {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -180,11 +182,15 @@ impl ToolLink {
     /// # Errors
     ///
     /// The connection's end, or the socket's own error; every error is the end.
-    pub fn receive(&self) -> io::Result<ToolHeard> {
-        self.receive_within(None)
+    pub fn receive(&self, worker: &WorkerCtx) -> io::Result<ToolHeard> {
+        self.receive_within(worker, None)
     }
 
-    fn receive_within(&self, within: Option<Duration>) -> io::Result<ToolHeard> {
+    fn receive_within(
+        &self,
+        _worker: &WorkerCtx,
+        within: Option<Duration>,
+    ) -> io::Result<ToolHeard> {
         let _turn = self
             .receiving
             .lock()
@@ -231,216 +237,248 @@ impl ToolLink {
 
     /// **End the link from this end**: a receive waiting anywhere returns, every later send and
     /// receive fails, and the peer hears the end.
-    pub fn close(&self) {
+    pub fn close(&self, _worker: &WorkerCtx) {
         let _ = self.stream.shutdown(Shutdown::Both);
     }
 
     /// Raw bytes as one frame, past every bound — a test's way to send what no product sender can.
     #[cfg(test)]
-    pub(crate) fn send_unframed(&self, bytes: &[u8]) -> io::Result<()> {
-        self.send_bytes(bytes)
+    pub(crate) fn send_unframed(&self, worker: &WorkerCtx, bytes: &[u8]) -> io::Result<()> {
+        self.send_bytes(worker, bytes)
     }
 }
 
-/// **The server half: Folio's tool endpoint**, closed by [`ToolPipe::retire_within`].
-#[must_use = "an endpoint is retired through `ToolPipe::retire_within`, never by its drop"]
-pub struct ToolPipe {
-    name: String,
-    path: PathBuf,
-    /// The write end of the self-pipe the listener also waits on.
-    stop: RawFd,
-    listener: Option<JoinHandle<()>>,
-    ended: mpsc::Receiver<()>,
-}
+#[cfg(any(test, feature = "trust-harness"))]
+pub use server::ToolPipe;
 
-// SAFETY: `ended` is received on only by `retire_within`, which takes the value by `self`; `stop`
-// is a raw descriptor written only there and in the drop. Written out because a process-wide
-// endpoint lives in a `static`.
-unsafe impl Sync for ToolPipe {}
+/// **The server half**, built for tests alone until ticket 24 (T-05-MCP-PANE-TOOLS) brings the
+/// running Folio's caller, its `# completions` row and the counted-only row of its drop.
+#[cfg(any(test, feature = "trust-harness"))]
+mod server {
+    use std::{
+        io,
+        os::unix::{
+            fs::PermissionsExt,
+            io::{AsRawFd, RawFd},
+            net::{UnixListener, UnixStream},
+        },
+        path::{Path, PathBuf},
+        sync::mpsc,
+        thread::JoinHandle,
+        time::Duration,
+    };
 
-impl ToolPipe {
-    /// **Open the tool endpoint for `directory` and start listening**: bound and listening before
-    /// this returns, mode `0600` inside the `0700` runtime directory. Each client running as this
-    /// user is handed to `on_link` on the listener's thread, which must not wait on it.
-    ///
-    /// # Errors
-    ///
-    /// A path that does not fit `sun_path` or is not text, a name already bound (a live Folio, or a
-    /// stale file the claim had not cleared), or the kernel's refusal.
-    #[allow(
-        dead_code,
-        reason = "T-05-MCP-PANE-TOOLS until 2027-01-31: ticket 24 opens the tool endpoint at Folio's start, beside the tool face and the host it needs"
-    )]
-    pub fn start(
-        directory: &Path,
-        on_link: impl FnMut(ToolLink) + Send + 'static,
-    ) -> io::Result<Self> {
-        let path = crate::instance::tool_socket_path(directory);
-        if !crate::instance::fits_a_socket_path(&path) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "the tool endpoint's path does not fit sun_path",
-            ));
-        }
-        let Some(name) = path.to_str().map(str::to_owned) else {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "the tool endpoint's path is not text",
-            ));
-        };
-        crate::instance::prepare_runtime_directory()?;
-        let listener = UnixListener::bind(&path)?;
-        // Set, not left to the umask: a process started under `umask 0` would otherwise stand up
-        // a door anyone could open; the `0700` directory is the first lock and this the second.
-        if let Err(error) = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
-        {
-            let _ = std::fs::remove_file(&path);
-            return Err(error);
-        }
-        let (alive, ended) = mpsc::channel::<()>();
-        let (wake, stop) = match crate::launch_pipe::self_pipe() {
-            Ok(pair) => pair,
-            Err(error) => {
+    use super::ToolLink;
+    use crate::admission::WorkerCtx;
+
+    /// **Folio's tool endpoint**, closed by [`ToolPipe::retire_within`].
+    #[must_use = "an endpoint is retired through `ToolPipe::retire_within`, never by its drop"]
+    pub struct ToolPipe {
+        name: String,
+        path: PathBuf,
+        /// The write end of the self-pipe the listener also waits on.
+        stop: RawFd,
+        listener: Option<JoinHandle<()>>,
+        ended: mpsc::Receiver<()>,
+    }
+
+    // SAFETY: `ended` is received on only by `retire_within`, which takes the value by `self`;
+    // `stop` is a raw descriptor written only there and in the drop. Written out because a
+    // process-wide endpoint lives in a `static`.
+    unsafe impl Sync for ToolPipe {}
+
+    impl ToolPipe {
+        /// **Open the tool endpoint for `directory` and start listening**: bound and listening
+        /// before this returns, mode `0600` inside the `0700` runtime directory. Each client
+        /// running as this user is handed to `on_link` on the listener's thread, which must not
+        /// wait on it.
+        ///
+        /// # Errors
+        ///
+        /// A path that does not fit `sun_path` or is not text, a name already bound (a live Folio,
+        /// or a stale file the claim had not cleared), or the kernel's refusal.
+        pub fn start(
+            _worker: &WorkerCtx,
+            directory: &Path,
+            on_link: impl FnMut(ToolLink) + Send + 'static,
+        ) -> io::Result<Self> {
+            let path = crate::instance::tool_socket_path(directory);
+            if !crate::instance::fits_a_socket_path(&path) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "the tool endpoint's path does not fit sun_path",
+                ));
+            }
+            let Some(name) = path.to_str().map(str::to_owned) else {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "the tool endpoint's path is not text",
+                ));
+            };
+            crate::instance::prepare_runtime_directory()?;
+            let listener = UnixListener::bind(&path)?;
+            // Set, not left to the umask: a process started under `umask 0` would otherwise stand
+            // up a door anyone could open; the `0700` directory is the first lock and this the
+            // second.
+            if let Err(error) =
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
+            {
                 let _ = std::fs::remove_file(&path);
                 return Err(error);
             }
-        };
-        let listener = crate::spawn_at_priority(
-            "folio-tool-endpoint",
-            crate::ThreadPriority::Normal,
-            move |_ctx| {
-                let _alive = alive;
-                listen(&listener, wake, on_link);
-            },
-        );
-        match listener {
-            Ok(listener) => Ok(Self {
-                name,
-                path,
-                stop,
-                listener: Some(listener),
-                ended,
-            }),
-            Err(error) => {
-                // SAFETY: nothing else ever had either descriptor.
-                unsafe {
-                    libc::close(wake);
-                    libc::close(stop);
+            let (alive, ended) = mpsc::channel::<()>();
+            let (wake, stop) = match crate::launch_pipe::self_pipe() {
+                Ok(pair) => pair,
+                Err(error) => {
+                    let _ = std::fs::remove_file(&path);
+                    return Err(error);
                 }
-                let _ = std::fs::remove_file(&path);
-                Err(error)
-            }
-        }
-    }
-
-    /// The path this endpoint listens on — `FOLIO_TOOL_PIPE`'s value.
-    #[must_use]
-    pub fn name(&self) -> &str {
-        &self.name
-    }
-
-    /// **The door: stop listening, wait — up to `bound` — for the listener to leave, and take the
-    /// name down.** Answers whether it left in time.
-    pub fn retire_within(mut self, bound: Duration) -> bool {
-        self.hang_up();
-        let left = match self.listener.take() {
-            Some(listener) => match crate::listener_says_within(&self.ended, bound) {
-                Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    let _ = listener.join();
-                    true
-                }
-                Ok(()) | Err(mpsc::RecvTimeoutError::Timeout) => false,
-            },
-            None => true,
-        };
-        let _ = std::fs::remove_file(&self.path);
-        left
-    }
-
-    fn hang_up(&self) {
-        let word = [1u8];
-        // SAFETY: the write end is this value's own descriptor, written and closed once, on the
-        // one road (door or drop) that reaches it.
-        unsafe {
-            libc::write(self.stop, word.as_ptr().cast(), 1);
-            libc::close(self.stop);
-        }
-    }
-}
-
-impl Drop for ToolPipe {
-    /// Waits for nothing: hangs up the stop pipe, takes the name down, lets the listener go, and
-    /// says so once.
-    fn drop(&mut self) {
-        if let Some(listener) = self.listener.take() {
-            self.hang_up();
-            drop(listener);
-            let _ = std::fs::remove_file(&self.path);
-            crate::door_skipped::say(
-                "the tool endpoint (`ToolPipe`)",
-                "its retire door",
-                "its listener was told to stop and let go of",
+            };
+            let listener = crate::spawn_at_priority(
+                "folio-tool-endpoint",
+                crate::ThreadPriority::Normal,
+                move |ctx| {
+                    let _alive = alive;
+                    listen(ctx, &listener, wake, on_link);
+                },
             );
+            match listener {
+                Ok(listener) => Ok(Self {
+                    name,
+                    path,
+                    stop,
+                    listener: Some(listener),
+                    ended,
+                }),
+                Err(error) => {
+                    // SAFETY: nothing else ever had either descriptor.
+                    unsafe {
+                        libc::close(wake);
+                        libc::close(stop);
+                    }
+                    let _ = std::fs::remove_file(&path);
+                    Err(error)
+                }
+            }
+        }
+
+        /// The path this endpoint listens on — `FOLIO_TOOL_PIPE`'s value.
+        #[must_use]
+        pub fn name(&self) -> &str {
+            &self.name
+        }
+
+        /// **The door: stop listening, wait — up to `bound` — for the listener to leave, and take
+        /// the name down.** Answers whether it left in time.
+        pub fn retire_within(mut self, _worker: &WorkerCtx, bound: Duration) -> bool {
+            let word = [1u8];
+            // SAFETY: the write end is this value's own descriptor, written and closed once: the
+            // listener is taken below, so the drop finds none and leaves it alone.
+            unsafe {
+                libc::write(self.stop, word.as_ptr().cast(), 1);
+                libc::close(self.stop);
+            }
+            let left = match self.listener.take() {
+                Some(listener) => match crate::listener_says_within(&self.ended, bound) {
+                    Err(mpsc::RecvTimeoutError::Disconnected) => {
+                        let _ = listener.join();
+                        true
+                    }
+                    Ok(()) | Err(mpsc::RecvTimeoutError::Timeout) => false,
+                },
+                None => true,
+            };
+            let _ = std::fs::remove_file(&self.path);
+            left
         }
     }
-}
 
-/// Whether the peer runs as this user.
-fn peer_is_this_user(stream: &UnixStream) -> bool {
-    // SAFETY: `geteuid` reads this process's own credentials and cannot fail.
-    let mine = unsafe { libc::geteuid() };
-    crate::peer::credentials(stream).is_ok_and(|peer| peer.uid == mine)
-}
-
-/// **The listener**: every connection of this user handed over, until the stop pipe speaks.
-fn listen(listener: &UnixListener, wake: RawFd, mut on_link: impl FnMut(ToolLink)) {
-    loop {
-        let mut waiting = [
-            libc::pollfd {
-                fd: listener.as_raw_fd(),
-                events: libc::POLLIN,
-                revents: 0,
-            },
-            libc::pollfd {
-                fd: wake,
-                events: libc::POLLIN,
-                revents: 0,
-            },
-        ];
-        // SAFETY: both descriptors are open for the whole call.
-        let ready = unsafe { libc::poll(waiting.as_mut_ptr(), 2, -1) };
-        if ready < 0 {
-            if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
-                continue;
+    impl Drop for ToolPipe {
+        /// Waits for nothing: hangs up the stop pipe, lets the listener go, and says so once. The
+        /// name stays until the data directory's next claim unlinks it, as a Folio that died
+        /// leaves it.
+        fn drop(&mut self) {
+            if let Some(listener) = self.listener.take() {
+                let word = [1u8];
+                // SAFETY: the write end is this value's own descriptor; the door took the
+                // listener when it wrote and closed it, so this road is the only other one.
+                unsafe {
+                    libc::write(self.stop, word.as_ptr().cast(), 1);
+                    libc::close(self.stop);
+                }
+                drop(listener);
+                crate::door_skipped::say(
+                    "the tool endpoint (`ToolPipe`)",
+                    "its retire door",
+                    "its listener was told to stop and let go of, and its name is the next \
+                     claim's to unlink",
+                );
             }
-            break;
         }
-        if waiting[1].revents != 0 {
-            break;
-        }
-        if waiting[0].revents & libc::POLLIN == 0 {
-            continue;
-        }
-        match listener.accept() {
-            Ok((stream, _)) => {
-                if !peer_is_this_user(&stream) {
+    }
+
+    /// Whether the peer runs as this user.
+    fn peer_is_this_user(stream: &UnixStream) -> bool {
+        // SAFETY: `geteuid` reads this process's own credentials and cannot fail.
+        let mine = unsafe { libc::geteuid() };
+        crate::peer::credentials(stream).is_ok_and(|peer| peer.uid == mine)
+    }
+
+    /// **The listener**: every connection of this user handed over, until the stop pipe speaks.
+    fn listen(
+        _worker: &WorkerCtx,
+        listener: &UnixListener,
+        wake: RawFd,
+        mut on_link: impl FnMut(ToolLink),
+    ) {
+        loop {
+            let mut waiting = [
+                libc::pollfd {
+                    fd: listener.as_raw_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                },
+                libc::pollfd {
+                    fd: wake,
+                    events: libc::POLLIN,
+                    revents: 0,
+                },
+            ];
+            // SAFETY: both descriptors are open for the whole call.
+            let ready = unsafe { libc::poll(waiting.as_mut_ptr(), 2, -1) };
+            if ready < 0 {
+                if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
                     continue;
                 }
-                if let Ok(link) = ToolLink::over(stream) {
-                    on_link(link);
-                }
+                break;
             }
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock
-                ) => {}
-            Err(_) => break,
+            if waiting[1].revents != 0 {
+                break;
+            }
+            if waiting[0].revents & libc::POLLIN == 0 {
+                continue;
+            }
+            match listener.accept() {
+                Ok((stream, _)) => {
+                    if !peer_is_this_user(&stream) {
+                        continue;
+                    }
+                    if let Ok(link) = ToolLink::over(stream) {
+                        on_link(link);
+                    }
+                }
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock
+                    ) => {}
+                Err(_) => break,
+            }
         }
-    }
-    // SAFETY: the read end is this thread's, closed once on its way out.
-    unsafe {
-        libc::close(wake);
+        // SAFETY: the read end is this thread's, closed once on its way out.
+        unsafe {
+            libc::close(wake);
+        }
     }
 }
 

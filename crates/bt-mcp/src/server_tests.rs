@@ -84,7 +84,10 @@ impl Harness {
             let backend = Fake {
                 to_test: Mutex::new(to_test),
             };
+            // The test's own thread, lent the worker's context the product's reader has.
+            let worker = bt_effects::admission::lend_worker("mcp-test-reader");
             serve_mcp(
+                &worker,
                 BufReader::new(input_read),
                 output_write,
                 info,

@@ -323,6 +323,10 @@ bt-platform	[windows]	crate::blank_keeper::reserve_fresh	std::fs::create_dir_all
 bt-platform	[windows]	crate::blank_keeper::write_new_record	std::fs::File::sync_all 1	worker-door-body	WorkerCtx	
 bt-platform	[windows]	crate::blank_keeper::<WindowsKeeper as KeeperEffects>::reserve	std::fs::canonicalize 1	worker-door-body	WorkerCtx	
 bt-platform	-	crate::blank_keeping::end_by_deadline	std::sync::mpsc::Receiver::recv 1	worker-door-body	WorkerCtx	
+bt-platform	[windows]	crate::tool_pipe::settle	windows::Win32::System::IO::GetOverlappedResult 1, windows::Win32::System::Threading::WaitForMultipleObjects 1	worker-door-body	WorkerCtx	
+bt-platform	[windows]	crate::tool_pipe::ToolLink::close	windows::Win32::System::Threading::SetEvent 1	worker-door-body	WorkerCtx	
+bt-mcp	-	crate::server::serve_mcp	std::sync::mpsc::Receiver::recv 1	worker-door-body	WorkerCtx	
+bt-app	-	crate::mcp_server::work	std::sync::mpsc::Receiver::recv 1	worker-door-body	WorkerCtx	
 bt-render	-	crate::WindowRenderer::compose_frame	wgpu::Queue::present 1, wgpu::Queue::submit 1	owner-door-body	WaitToken	PresentFrame
 bt-render	-	crate::WindowRenderer::handle_surface_failure	wgpu::Queue::submit 1	owner-door-body	WaitToken	PresentFrame
 
@@ -465,6 +469,7 @@ update leave guard	update_handoff::leave_armed	main (row 29)	return	a timeout or
 update transaction sweep	<Machine as World>::on_a_worker	bt-update-sweep	detached	a refused spawn keeps the transaction for the next start; a failed step is one line; a panic ends the process under the resident hook	one per transaction	—	D-86
 the uninstaller's door process	uninstall::run	folio-uninstall-cleanup	return	each entry's fate in the door's report; a refused spawn is a refused entry; a started remover is let go with no handle kept and no completion sink; a panic is the door's exit with Rust's own panic code, since this process installs no panic hook	one per process	the door's report and its exit code	D-86
 the copied native remover	uninstall::remover_standalone	folio-uninstall-remove	return	the removal's failure is written beside the plan and is its exit code; the remover is let go once started, with no handle kept and no completion sink; a panic is its exit with Rust's own panic code, since this process installs no panic hook	one per process	the plan's folder	D-86
+`folio mcp`'s door process	mcp_server::run_verb	folio-mcp, folio-mcp-link, folio-mcp-pipe	return	a malformed line is refused on standard error and is exit 2; a thread the session needs that cannot start ends the session, exit 1; a link that cannot be made, or that ends, answers each request waiting on it with its structured error and the loop goes on; a panic is the process's exit with Rust's own panic code, since this process installs no panic hook	one per process; requests on the one link by their own request ids, a cancelled one forgotten	standard output, the session's own; an answer whose request was cancelled or whose session ended is written nowhere	conforms
 stale claim sweep	main	folio-claim-sweep	detached	a refused start, or a panic contained by the lane executor, is said once; a sweep is one line	one per start	—	conforms
 Blank browsers left behind	main	folio-blank-sweep	detached	a refused start is said once in `diagnostics.log`; a record the sweep cannot settle is left for the next start and said, one line each; a panic ends the worker and leaves every record unsettled for the next start	one per start	—	conforms
 an agent's Blank browser kept, closed and ended	bt_platform::webview::start_keeper	folio-blank-keeper, folio-blank-ender	WebPageSpoke	a worker that cannot start refuses the environment, which is the page's fault card; the keeper's failures are its reports (`KeeperReport`), read by `pump_web_environments` on the spoke; a panic ends that worker: the keeper's leaves the folder and its record for the next start's sweep, the ender's leaves the browser to its `Browser.close` and, failing that, to the next start's sweep	one keeper and one ender per Blank profile, never asked for twice	the profile's owner on the window thread: a report whose pane is gone is still carried out (the exit, the cleanup) and its outcome is told to no pane	conforms
@@ -595,6 +600,7 @@ update_trial::begin_watch	window	bt_platform::spawn_at_priority@2, bt_platform::
 <Machine as World>::on_a_worker	main (before the loop)	—	—	—
 uninstall::run	door process	—	—	—
 uninstall::remover_standalone	door process	—	—	—
+mcp_server::run_verb	door process	—	—	—
 main	main (before the loop)	—	—	—
 bt_platform::video::prewarm	main (before the loop)	—	—	—
 VideoSeats::open	window	bt_platform::spawn_at_priority@2, bt_platform::spawn_at_priority_with_stack@3	—	lane::lock

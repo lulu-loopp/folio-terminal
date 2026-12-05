@@ -57,6 +57,7 @@ use bt_mcp::{
     INVALID_REQUEST, McpBackend, McpCallKey, McpError, McpNotifier, McpReply, McpServerInfo,
     McpSpawn, ToolsAsk,
 };
+use bt_platform::admission::WorkerCtx;
 use bt_platform::tool_frame::{ToolFrame, ToolFrameKind, ToolHeard, ToolLinkFault};
 use bt_platform::tool_pipe::ToolLink;
 use serde_json::{Map, Value};
@@ -219,38 +220,43 @@ pub(crate) fn environment_of(cap: Option<OsString>, pipe: Option<OsString>) -> T
     }
 }
 
-/// **The two effects `folio mcp` has on the machine beyond its own streams**: connecting to the
-/// endpoint, and starting a thread. Nothing starts a process; nothing listens.
+/// **The one effect `folio mcp` has on the machine beyond its own streams and threads**:
+/// connecting to the endpoint. Nothing starts a process; nothing listens. Its threads come from the
+/// thread door, each started where it is named.
 pub(crate) trait ToolsWorld: Send + Sync + 'static {
-    /// Connect to `endpoint` and say `hello` ([`ToolLink::connect`] in the product).
-    fn connect(&self, endpoint: &str, hello: &[u8]) -> Result<ToolLink, ToolLinkFault>;
-
-    /// Run `body` on a new thread called `name` (the thread door in the product).
-    fn spawn(&self, name: &'static str, body: Box<dyn FnOnce() + Send>) -> io::Result<()>;
+    /// Connect to `endpoint` and say `hello` ([`ToolLink::connect`] in the product), on the link's
+    /// worker.
+    fn connect(
+        &self,
+        worker: &WorkerCtx,
+        endpoint: &str,
+        hello: &[u8],
+    ) -> Result<ToolLink, ToolLinkFault>;
 }
 
 /// The product's world.
 struct Machine;
 
 impl ToolsWorld for Machine {
-    fn connect(&self, endpoint: &str, hello: &[u8]) -> Result<ToolLink, ToolLinkFault> {
-        ToolLink::connect(endpoint, hello)
-    }
-
-    fn spawn(&self, name: &'static str, body: Box<dyn FnOnce() + Send>) -> io::Result<()> {
-        bt_platform::spawn_at_priority(name, bt_platform::ThreadPriority::Normal, move |_ctx| {
-            body();
-        })
-        .map(drop)
+    fn connect(
+        &self,
+        worker: &WorkerCtx,
+        endpoint: &str,
+        hello: &[u8],
+    ) -> Result<ToolLink, ToolLinkFault> {
+        ToolLink::connect(worker, endpoint, hello)
     }
 }
 
-/// The world as the loop's spawner.
-struct Spawner(Arc<dyn ToolsWorld>);
+/// The loop's writer, started by the thread door.
+struct Spawner;
 
 impl McpSpawn for Spawner {
     fn spawn(&self, name: &'static str, body: Box<dyn FnOnce() + Send>) -> io::Result<()> {
-        self.0.spawn(name, body)
+        bt_platform::spawn_at_priority(name, bt_platform::ThreadPriority::Normal, move |_worker| {
+            body();
+        })
+        .map(drop)
     }
 }
 
@@ -389,6 +395,7 @@ fn answer_of(body: &[u8]) -> Result<Value, McpError> {
 /// **The link's reader**: each answer to the request it names, each change told, and — when the
 /// link ends — every request still waiting answered that Folio is gone.
 fn read_link(
+    worker: &WorkerCtx,
     link: &ToolLink,
     waiting: &Mutex<Waiting>,
     notifier: &Mutex<Option<McpNotifier>>,
@@ -396,7 +403,7 @@ fn read_link(
 ) {
     let lock = || waiting.lock().unwrap_or_else(PoisonError::into_inner);
     loop {
-        match link.receive() {
+        match link.receive(worker) {
             Ok(ToolHeard::Frame(frame)) => match frame.kind {
                 ToolFrameKind::Listed | ToolFrameKind::Answered => {
                     let reply = lock().take(frame.request);
@@ -439,6 +446,7 @@ fn read_link(
 /// **The link's worker**: connects when a request finds no link standing, sends each request under
 /// a fresh request id, forwards cancellations, and closes the link when the session ends.
 fn work(
+    worker: &WorkerCtx,
     orders: &mpsc::Receiver<Order>,
     world: &Arc<dyn ToolsWorld>,
     endpoint: &str,
@@ -461,7 +469,7 @@ fn work(
                 }
                 let standing = match live.take() {
                     Some(standing) => standing,
-                    None => match connect(world, endpoint, credential, &notifier) {
+                    None => match connect(worker, world, endpoint, credential, &notifier) {
                         Ok(standing) => standing,
                         Err(fault) => {
                             reply.answer(Err(fault.error()));
@@ -480,7 +488,10 @@ fn work(
                     waiting.request_of.insert(key, request);
                     waiting.by_request.insert(request, reply);
                 }
-                if let Err(error) = standing.link.send(&ToolFrame::new(kind, request, body)) {
+                if let Err(error) = standing
+                    .link
+                    .send(worker, &ToolFrame::new(kind, request, body))
+                {
                     let reply = standing
                         .waiting
                         .lock()
@@ -511,11 +522,10 @@ fn work(
                         request
                     };
                     if let Some(request) = request {
-                        let _ = standing.link.send(&ToolFrame::new(
-                            ToolFrameKind::Cancel,
-                            request,
-                            Vec::new(),
-                        ));
+                        let _ = standing.link.send(
+                            worker,
+                            &ToolFrame::new(ToolFrameKind::Cancel, request, Vec::new()),
+                        );
                     }
                 }
             }
@@ -523,19 +533,20 @@ fn work(
         }
     }
     if let Some(standing) = live {
-        standing.link.close();
+        standing.link.close(worker);
     }
 }
 
 /// **Make the link**: connect, say the hello, and start the link's reader.
 fn connect(
+    worker: &WorkerCtx,
     world: &Arc<dyn ToolsWorld>,
     endpoint: &str,
     credential: &HeldCredential,
     notifier: &Arc<Mutex<Option<McpNotifier>>>,
 ) -> Result<Live, ToolsFault> {
     let link = world
-        .connect(endpoint, &hello_of(credential))
+        .connect(worker, endpoint, &hello_of(credential))
         .map_err(ToolsFault::of_link)?;
     let live = Live {
         link: Arc::new(link),
@@ -546,15 +557,15 @@ fn connect(
     let waiting = Arc::clone(&live.waiting);
     let ended = Arc::clone(&live.ended);
     let notifier = Arc::clone(notifier);
-    world
-        .spawn(
-            "folio-mcp-pipe",
-            Box::new(move || read_link(&link, &waiting, &notifier, &ended)),
-        )
-        .map_err(|_| {
-            live.link.close();
-            ToolsFault::FolioNotRunning
-        })?;
+    bt_platform::spawn_at_priority(
+        "folio-mcp-pipe",
+        bt_platform::ThreadPriority::Normal,
+        move |reader| read_link(reader, &link, &waiting, &notifier, &ended),
+    )
+    .map_err(|_| {
+        live.link.close(worker);
+        ToolsFault::FolioNotRunning
+    })?;
     Ok(live)
 }
 
@@ -565,12 +576,12 @@ fn connect(
 ///
 /// When a thread the session needs cannot be started.
 pub(crate) fn serve_tools(
+    worker: &WorkerCtx,
     environment: ToolsEnvironment,
     input: impl io::BufRead,
     output: impl io::Write + Send + 'static,
     world: Arc<dyn ToolsWorld>,
 ) -> io::Result<()> {
-    let spawner = Spawner(Arc::clone(&world));
     let info = |instructions: Option<String>| McpServerInfo {
         name: "folio",
         version: crate::version::VERSION,
@@ -580,21 +591,23 @@ pub(crate) fn serve_tools(
         ToolsEnvironment::Outside => {
             let fault = ToolsFault::OutsidePane;
             bt_mcp::serve_mcp(
+                worker,
                 input,
                 output,
                 info(Some(fault.sentence())),
                 &NoTools(fault),
-                &spawner,
+                &Spawner,
             )
         }
         ToolsEnvironment::Missing(variable) => {
             let fault = ToolsFault::VariableMissing(variable);
             bt_mcp::serve_mcp(
+                worker,
                 input,
                 output,
                 info(Some(fault.sentence())),
                 &NoTools(fault),
-                &spawner,
+                &Spawner,
             )
         }
         ToolsEnvironment::Present {
@@ -602,15 +615,17 @@ pub(crate) fn serve_tools(
             endpoint,
         } => {
             let (orders, worker_orders) = mpsc::channel();
-            let worker_world = Arc::clone(&world);
-            world.spawn(
+            bt_platform::spawn_at_priority(
                 "folio-mcp-link",
-                Box::new(move || work(&worker_orders, &worker_world, &endpoint, &credential)),
+                bt_platform::ThreadPriority::Normal,
+                move |link_worker| {
+                    work(link_worker, &worker_orders, &world, &endpoint, &credential)
+                },
             )?;
             let tools = LinkedTools {
                 orders: Mutex::new(orders),
             };
-            bt_mcp::serve_mcp(input, output, info(None), &tools, &spawner)
+            bt_mcp::serve_mcp(worker, input, output, info(None), &tools, &Spawner)
         }
     }
 }
@@ -627,8 +642,9 @@ pub(crate) fn run_verb(call: Result<(), crate::cli::McpFault>) -> i32 {
     }
     let (cap, pipe) = crate::tool_credential::tool_variables_of_this_process();
     let environment = environment_of(cap, pipe);
-    let served = bt_platform::admission::enter_standalone_main("folio-mcp", |_worker| {
+    let served = bt_platform::admission::enter_standalone_main("folio-mcp", |worker| {
         serve_tools(
+            worker,
             environment,
             io::stdin().lock(),
             io::stdout(),

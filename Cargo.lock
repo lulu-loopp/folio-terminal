@@ -414,6 +414,7 @@ dependencies = [
 name = "bt-mcp"
 version = "0.4.11"
 dependencies = [
+ "bt-effects",
  "serde_json",
 ]
 

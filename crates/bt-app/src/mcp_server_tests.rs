@@ -20,8 +20,8 @@ const RETIRE_BOUND: Duration = Duration::from_secs(10);
 /// The credential every present environment here is given: it must never be seen again.
 const SECRET: &str = "cred-0123456789abcdef-never-said";
 
-/// **A world that counts its connects** and starts threads plainly. `absent` makes every connect
-/// find nothing listening; otherwise it is the product's connect.
+/// **A world that counts its connects**. `absent` makes every connect find nothing listening;
+/// otherwise it is the product's connect.
 struct Counted {
     connects: AtomicUsize,
     absent: bool,
@@ -41,20 +41,25 @@ impl Counted {
 }
 
 impl ToolsWorld for Counted {
-    fn connect(&self, endpoint: &str, hello: &[u8]) -> Result<ToolLink, ToolLinkFault> {
+    fn connect(
+        &self,
+        worker: &WorkerCtx,
+        endpoint: &str,
+        hello: &[u8],
+    ) -> Result<ToolLink, ToolLinkFault> {
         self.connects.fetch_add(1, Ordering::SeqCst);
         if self.absent {
             return Err(ToolLinkFault::Absent);
         }
-        ToolLink::connect(endpoint, hello)
+        ToolLink::connect(worker, endpoint, hello)
     }
+}
 
-    fn spawn(&self, name: &'static str, body: Box<dyn FnOnce() + Send>) -> io::Result<()> {
-        std::thread::Builder::new()
-            .name(name.to_owned())
-            .spawn(body)
-            .map(drop)
-    }
+/// **A thread of the thread door's**, so its body holds the worker's context the link's calls
+/// take.
+fn worker<T: Send + 'static>(body: impl FnOnce(&WorkerCtx) -> T + Send + 'static) -> JoinHandle<T> {
+    bt_platform::spawn_at_priority("mcp-test", bt_platform::ThreadPriority::Normal, body)
+        .expect("the test's worker starts")
 }
 
 /// One `folio mcp` session: the client's two ends and the server's thread. Standard output is
@@ -71,8 +76,14 @@ impl Session {
     fn start(environment: ToolsEnvironment, world: Arc<Counted>) -> Self {
         let (input_read, input) = std::io::pipe().expect("a pipe for standard input");
         let (output, output_write) = std::io::pipe().expect("a pipe for standard output");
-        let served = std::thread::spawn(move || {
-            serve_tools(environment, BufReader::new(input_read), output_write, world)
+        let served = worker(move |worker| {
+            serve_tools(
+                worker,
+                environment,
+                BufReader::new(input_read),
+                output_write,
+                world,
+            )
         });
         let (lines, output_lines) = channel();
         std::thread::spawn(move || {
@@ -344,11 +355,15 @@ fn the_verb_is_recognised_alone_and_takes_no_argument() {
 
 /// **A fake Folio on a real tool endpoint, in this process**: every link it is handed, each read
 /// on a thread of its own.
-#[cfg(any(windows, unix))]
 mod against_an_endpoint {
     use bt_platform::tool_pipe::ToolPipe;
 
     use super::*;
+
+    /// `body` on a worker, its panic the test's.
+    fn on_a_worker(body: impl FnOnce(&WorkerCtx) + Send + 'static) {
+        worker(body).join().expect("the test's worker");
+    }
 
     struct FakeFolio {
         pipe: ToolPipe,
@@ -362,12 +377,12 @@ mod against_an_endpoint {
     }
 
     impl FakeFolio {
-        fn start(tag: &str) -> Self {
+        fn start(ctx: &WorkerCtx, tag: &str) -> Self {
             let directory = bt_testpath::temp_path(&format!("bt-app-mcp-{tag}"));
             std::fs::create_dir_all(&directory).expect("the scratch directory is made");
             let (to_test, links) = channel();
             let to_test = Mutex::new(to_test);
-            let pipe = ToolPipe::start(&directory, move |link| {
+            let pipe = ToolPipe::start(ctx, &directory, move |link| {
                 let _ = to_test
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
@@ -383,13 +398,13 @@ mod against_an_endpoint {
 
         /// The next connection: its hello must carry the wire's version and the credential, and
         /// is answered with `answer` (`refused` with `word`).
-        fn accept(&self, answer: ToolFrameKind, word: &str) -> Held {
+        fn accept(&self, ctx: &WorkerCtx, answer: ToolFrameKind, word: &str) -> Held {
             let link = self.links.recv().expect("a connection arrives");
             let (heard_tx, heard) = channel();
             let reading = Arc::clone(&link);
-            std::thread::spawn(move || {
+            worker(move |ctx| {
                 loop {
-                    match reading.receive() {
+                    match reading.receive(ctx) {
                         Ok(frame) => {
                             if heard_tx.send(Some(frame)).is_err() {
                                 return;
@@ -408,13 +423,13 @@ mod against_an_endpoint {
             let said: Value = serde_json::from_slice(&hello.body).expect("the hello is JSON");
             assert_eq!(said, json!({"wire": 1, "credential": SECRET}));
             held.link
-                .send(&ToolFrame::new(answer, 0, word.as_bytes().to_vec()))
+                .send(ctx, &ToolFrame::new(answer, 0, word.as_bytes().to_vec()))
                 .expect("the hello is answered");
             held
         }
 
-        fn retire(self) {
-            assert!(self.pipe.retire_within(RETIRE_BOUND));
+        fn retire(self, ctx: &WorkerCtx) {
+            assert!(self.pipe.retire_within(ctx, RETIRE_BOUND));
         }
     }
 
@@ -426,13 +441,16 @@ mod against_an_endpoint {
             }
         }
 
-        fn answer(&self, request: u64, body: &Value) {
+        fn answer(&self, ctx: &WorkerCtx, request: u64, body: &Value) {
             self.link
-                .send(&ToolFrame::new(
-                    ToolFrameKind::Answered,
-                    request,
-                    body.to_string().into_bytes(),
-                ))
+                .send(
+                    ctx,
+                    &ToolFrame::new(
+                        ToolFrameKind::Answered,
+                        request,
+                        body.to_string().into_bytes(),
+                    ),
+                )
                 .expect("the answer is written");
         }
     }
@@ -442,173 +460,188 @@ mod against_an_endpoint {
     /// a change each reach the client as what they are; one connect for all of it.
     #[test]
     fn calls_on_one_connection_are_answered_by_their_own_ids_in_folios_order() {
-        let folio = FakeFolio::start("order");
-        let name = folio.name();
-        let world = Counted::new(false);
-        let mut session = Session::start(present(&name), Arc::clone(&world));
-        session.initialize();
-        session.call(11, "first");
-        let held = folio.accept(ToolFrameKind::Welcome, "");
-        session.call(12, "second");
-        let first = held.frame();
-        let second = held.frame();
-        assert_eq!(first.kind, ToolFrameKind::Call);
-        assert_eq!(
-            serde_json::from_slice::<Value>(&first.body).expect("a call body"),
-            json!({"name": "first", "arguments": {"n": 11}})
-        );
-        assert_ne!(
-            first.request, second.request,
-            "request ids are unique on the link"
-        );
-        held.answer(
-            second.request,
-            &json!({"result": {"content": [], "said": "second"}}),
-        );
-        held.answer(
-            first.request,
-            &json!({"result": {"content": [], "said": "first"}}),
-        );
-        let answered = session.next();
-        assert_eq!(answered["id"], 12);
-        assert_eq!(answered["result"]["said"], "second");
-        let answered = session.next();
-        assert_eq!(answered["id"], 11);
-        assert_eq!(answered["result"]["said"], "first");
+        on_a_worker(|ctx| {
+            let folio = FakeFolio::start(ctx, "order");
+            let name = folio.name();
+            let world = Counted::new(false);
+            let mut session = Session::start(present(&name), Arc::clone(&world));
+            session.initialize();
+            session.call(11, "first");
+            let held = folio.accept(ctx, ToolFrameKind::Welcome, "");
+            session.call(12, "second");
+            let first = held.frame();
+            let second = held.frame();
+            assert_eq!(first.kind, ToolFrameKind::Call);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&first.body).expect("a call body"),
+                json!({"name": "first", "arguments": {"n": 11}})
+            );
+            assert_ne!(
+                first.request, second.request,
+                "request ids are unique on the link"
+            );
+            held.answer(
+                ctx,
+                second.request,
+                &json!({"result": {"content": [], "said": "second"}}),
+            );
+            held.answer(
+                ctx,
+                first.request,
+                &json!({"result": {"content": [], "said": "first"}}),
+            );
+            let answered = session.next();
+            assert_eq!(answered["id"], 12);
+            assert_eq!(answered["result"]["said"], "second");
+            let answered = session.next();
+            assert_eq!(answered["id"], 11);
+            assert_eq!(answered["result"]["said"], "first");
 
-        session.list(13);
-        let list = held.frame();
-        assert_eq!(list.kind, ToolFrameKind::List);
-        held.link
-            .send(&ToolFrame::new(
-                ToolFrameKind::Listed,
-                list.request,
-                json!({"result": {"tools": [{"name": "pane_list"}]}})
-                    .to_string()
-                    .into_bytes(),
-            ))
-            .expect("the list is written");
-        let listed = session.next();
-        assert_eq!(listed["id"], 13);
-        assert_eq!(listed["result"]["tools"][0]["name"], "pane_list");
+            session.list(13);
+            let list = held.frame();
+            assert_eq!(list.kind, ToolFrameKind::List);
+            held.link
+                .send(
+                    ctx,
+                    &ToolFrame::new(
+                        ToolFrameKind::Listed,
+                        list.request,
+                        json!({"result": {"tools": [{"name": "pane_list"}]}})
+                            .to_string()
+                            .into_bytes(),
+                    ),
+                )
+                .expect("the list is written");
+            let listed = session.next();
+            assert_eq!(listed["id"], 13);
+            assert_eq!(listed["result"]["tools"][0]["name"], "pane_list");
 
-        session.call(14, "refused_by_folio");
-        let call = held.frame();
-        held.answer(
-            call.request,
-            &json!({"error": {"code": -32_010, "message": "Not allowed.", "data": {"reason": "denied"}}}),
-        );
-        let refused = session.next();
-        assert_eq!(refused["id"], 14);
-        assert_eq!(refused["error"]["code"], -32_010);
-        assert_eq!(refused["error"]["data"]["reason"], "denied");
+            session.call(14, "refused_by_folio");
+            let call = held.frame();
+            held.answer(
+                ctx,
+                call.request,
+                &json!({"error": {"code": -32_010, "message": "Not allowed.", "data": {"reason": "denied"}}}),
+            );
+            let refused = session.next();
+            assert_eq!(refused["id"], 14);
+            assert_eq!(refused["error"]["code"], -32_010);
+            assert_eq!(refused["error"]["data"]["reason"], "denied");
 
-        held.link
-            .send(&ToolFrame::new(ToolFrameKind::Changed, 0, Vec::new()))
-            .expect("the change is written");
-        let changed = session.next();
-        assert_eq!(changed["method"], "notifications/tools/list_changed");
-        assert!(changed.get("id").is_none());
+            held.link
+                .send(ctx, &ToolFrame::new(ToolFrameKind::Changed, 0, Vec::new()))
+                .expect("the change is written");
+            let changed = session.next();
+            assert_eq!(changed["method"], "notifications/tools/list_changed");
+            assert!(changed.get("id").is_none());
 
-        session.ping(15);
-        let lines = session.finish();
-        assert_eq!(
-            held.heard.recv().expect("the end is heard"),
-            None,
-            "the session's end closes the link"
-        );
-        assert_eq!(world.connects(), 1);
-        assert_nothing_secret(&lines, &name);
-        folio.retire();
+            session.ping(15);
+            let lines = session.finish();
+            assert_eq!(
+                held.heard.recv().expect("the end is heard"),
+                None,
+                "the session's end closes the link"
+            );
+            assert_eq!(world.connects(), 1);
+            assert_nothing_secret(&lines, &name);
+            folio.retire(ctx);
+        });
     }
 
     /// **A cancelled call reaches Folio as a cancel under its request id**, and Folio's late
     /// answer to it is never written.
     #[test]
     fn a_cancel_reaches_folio_and_a_late_answer_is_not_written() {
-        let folio = FakeFolio::start("cancel");
-        let name = folio.name();
-        let mut session = Session::start(present(&name), Counted::new(false));
-        session.initialize();
-        session.call(21, "slow");
-        let held = folio.accept(ToolFrameKind::Welcome, "");
-        let call = held.frame();
-        session.send(&json!({
-            "jsonrpc": "2.0", "method": "notifications/cancelled",
-            "params": {"requestId": 21, "reason": "the person pressed Esc"}
-        }));
-        let cancel = held.frame();
-        assert_eq!(
-            (cancel.kind, cancel.request),
-            (ToolFrameKind::Cancel, call.request)
-        );
-        held.answer(call.request, &json!({"result": {"content": []}}));
-        session.ping(22);
-        let lines = session.finish();
-        assert_nothing_secret(&lines, &name);
-        folio.retire();
+        on_a_worker(|ctx| {
+            let folio = FakeFolio::start(ctx, "cancel");
+            let name = folio.name();
+            let mut session = Session::start(present(&name), Counted::new(false));
+            session.initialize();
+            session.call(21, "slow");
+            let held = folio.accept(ctx, ToolFrameKind::Welcome, "");
+            let call = held.frame();
+            session.send(&json!({
+                "jsonrpc": "2.0", "method": "notifications/cancelled",
+                "params": {"requestId": 21, "reason": "the person pressed Esc"}
+            }));
+            let cancel = held.frame();
+            assert_eq!(
+                (cancel.kind, cancel.request),
+                (ToolFrameKind::Cancel, call.request)
+            );
+            held.answer(ctx, call.request, &json!({"result": {"content": []}}));
+            session.ping(22);
+            let lines = session.finish();
+            assert_nothing_secret(&lines, &name);
+            folio.retire(ctx);
+        });
     }
 
     /// **A Folio that stops mid-call**: the call waiting is answered that its outcome is unknown;
     /// the next request connects again.
     #[test]
     fn folio_stopping_mid_call_is_told_and_the_next_call_connects_again() {
-        let folio = FakeFolio::start("gone");
-        let name = folio.name();
-        let world = Counted::new(false);
-        let mut session = Session::start(present(&name), Arc::clone(&world));
-        session.initialize();
-        session.call(31, "waits");
-        let held = folio.accept(ToolFrameKind::Welcome, "");
-        let _call = held.frame();
-        held.link.close();
-        // Folio's end of the connection goes with its last holder.
-        drop(held);
-        assert_fault(&session.next(), 31, &ToolsFault::FolioGone);
-        session.call(32, "again");
-        let again = folio.accept(ToolFrameKind::Welcome, "");
-        let call = again.frame();
-        again.answer(
-            call.request,
-            &json!({"result": {"content": [], "said": "again"}}),
-        );
-        let answered = session.next();
-        assert_eq!(answered["id"], 32);
-        assert_eq!(answered["result"]["said"], "again");
-        let lines = session.finish();
-        assert_eq!(world.connects(), 2);
-        assert_nothing_secret(&lines, &name);
-        folio.retire();
+        on_a_worker(|ctx| {
+            let folio = FakeFolio::start(ctx, "gone");
+            let name = folio.name();
+            let world = Counted::new(false);
+            let mut session = Session::start(present(&name), Arc::clone(&world));
+            session.initialize();
+            session.call(31, "waits");
+            let held = folio.accept(ctx, ToolFrameKind::Welcome, "");
+            let _call = held.frame();
+            held.link.close(ctx);
+            // Folio's end of the connection goes with its last holder.
+            drop(held);
+            assert_fault(&session.next(), 31, &ToolsFault::FolioGone);
+            session.call(32, "again");
+            let again = folio.accept(ctx, ToolFrameKind::Welcome, "");
+            let call = again.frame();
+            again.answer(
+                ctx,
+                call.request,
+                &json!({"result": {"content": [], "said": "again"}}),
+            );
+            let answered = session.next();
+            assert_eq!(answered["id"], 32);
+            assert_eq!(answered["result"]["said"], "again");
+            let lines = session.finish();
+            assert_eq!(world.connects(), 2);
+            assert_nothing_secret(&lines, &name);
+            folio.retire(ctx);
+        });
     }
 
     /// **A refused credential is said with the face's word**, any other word as `refused`; each
     /// request after a refusal asks again.
     #[test]
     fn a_refused_credential_is_said_with_the_faces_word() {
-        let folio = FakeFolio::start("refused");
-        let name = folio.name();
-        let world = Counted::new(false);
-        let mut session = Session::start(present(&name), Arc::clone(&world));
-        session.initialize();
-        session.call(41, "x");
-        let _first = folio.accept(ToolFrameKind::Refused, "unknown_credential");
-        assert_fault(
-            &session.next(),
-            41,
-            &ToolsFault::CredentialRefused("unknown_credential".to_owned()),
-        );
-        session.call(42, "x");
-        let _second = folio.accept(ToolFrameKind::Refused, "something_else");
-        let answer = session.next();
-        assert_fault(
-            &answer,
-            42,
-            &ToolsFault::CredentialRefused("refused".to_owned()),
-        );
-        assert!(!answer.to_string().contains("something_else"));
-        let lines = session.finish();
-        assert_eq!(world.connects(), 2);
-        assert_nothing_secret(&lines, &name);
-        folio.retire();
+        on_a_worker(|ctx| {
+            let folio = FakeFolio::start(ctx, "refused");
+            let name = folio.name();
+            let world = Counted::new(false);
+            let mut session = Session::start(present(&name), Arc::clone(&world));
+            session.initialize();
+            session.call(41, "x");
+            let _first = folio.accept(ctx, ToolFrameKind::Refused, "unknown_credential");
+            assert_fault(
+                &session.next(),
+                41,
+                &ToolsFault::CredentialRefused("unknown_credential".to_owned()),
+            );
+            session.call(42, "x");
+            let _second = folio.accept(ctx, ToolFrameKind::Refused, "something_else");
+            let answer = session.next();
+            assert_fault(
+                &answer,
+                42,
+                &ToolsFault::CredentialRefused("refused".to_owned()),
+            );
+            assert!(!answer.to_string().contains("something_else"));
+            let lines = session.finish();
+            assert_eq!(world.connects(), 2);
+            assert_nothing_secret(&lines, &name);
+            folio.retire(ctx);
+        });
     }
 }

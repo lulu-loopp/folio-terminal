@@ -2103,7 +2103,8 @@ the machine probes and the hang watchdog. **The exceptions, which stay at
 role does not decide its band): the playback engines (`folio-video-engine`, both
 platforms), first-frame extraction (`folio-video-frame`), launch and attention
 ingress (`folio-launch-endpoint`, `folio-attention-endpoint`, and the tool endpoint's
-`folio-tool-endpoint`, 2026-12-04), clipboard saves
+`folio-tool-endpoint`, 2026-12-04, built for tests alone until ticket 24 opens the
+endpoint in Folio), clipboard saves
 (`clipboard-picture`) and the three standalone-process workers, with `folio mcp`'s three
 (`folio-mcp-link`, `folio-mcp-pipe`, `folio-mcp-writer`, 2026-12-04); and **one walk of one
 worker**: the `program-walk` worker serves a walk a pane waits on at `Normal` — the

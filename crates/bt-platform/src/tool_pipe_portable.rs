@@ -3,8 +3,11 @@
 //! `folio mcp` here finds no Folio ([`ToolLinkFault::Failed`] with `Unsupported`), and a Folio here
 //! opens no endpoint, so no pane is ever told a `FOLIO_TOOL_PIPE`.
 
-use std::{io, path::Path, time::Duration};
+#[cfg(any(test, feature = "trust-harness"))]
+use std::path::Path;
+use std::{io, time::Duration};
 
+use crate::admission::WorkerCtx;
 use crate::tool_frame::{ToolFrame, ToolHeard, ToolLinkFault};
 
 /// The Windows arm's bound, unchanged: wire policy, not the transport's.
@@ -35,36 +38,44 @@ impl ToolLink {
     /// # Errors
     ///
     /// Always: [`ToolLinkFault::NotAnEndpoint`].
-    pub fn connect(_endpoint: &str, _hello: &[u8]) -> Result<Self, ToolLinkFault> {
+    pub fn connect(
+        _worker: &WorkerCtx,
+        _endpoint: &str,
+        _hello: &[u8],
+    ) -> Result<Self, ToolLinkFault> {
         Err(ToolLinkFault::NotAnEndpoint)
     }
 
     /// # Errors
     ///
     /// Always `Unsupported`.
-    pub fn send(&self, _frame: &ToolFrame) -> io::Result<()> {
+    pub fn send(&self, _worker: &WorkerCtx, _frame: &ToolFrame) -> io::Result<()> {
         Err(absent())
     }
 
     /// # Errors
     ///
     /// Always `Unsupported`.
-    pub fn receive(&self) -> io::Result<ToolHeard> {
+    pub fn receive(&self, _worker: &WorkerCtx) -> io::Result<ToolHeard> {
         Err(absent())
     }
 
     /// Nothing to close.
-    pub fn close(&self) {}
+    pub fn close(&self, _worker: &WorkerCtx) {}
 }
 
-/// An endpoint that is never opened.
+/// An endpoint that is never opened; built where the other arms build theirs (tests, and a
+/// dependent's tests through `trust-harness`) until ticket 24 brings its caller.
+#[cfg(any(test, feature = "trust-harness"))]
 pub struct ToolPipe(());
 
+#[cfg(any(test, feature = "trust-harness"))]
 impl ToolPipe {
     /// # Errors
     ///
     /// Always `Unsupported`.
     pub fn start(
+        _worker: &WorkerCtx,
         _directory: &Path,
         _on_link: impl FnMut(ToolLink) + Send + 'static,
     ) -> io::Result<Self> {
@@ -79,7 +90,7 @@ impl ToolPipe {
 
     /// Nothing to retire.
     #[must_use]
-    pub fn retire_within(self, _bound: Duration) -> bool {
+    pub fn retire_within(self, _worker: &WorkerCtx, _bound: Duration) -> bool {
         true
     }
 }
