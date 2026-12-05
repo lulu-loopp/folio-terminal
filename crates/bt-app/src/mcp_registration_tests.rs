@@ -79,7 +79,10 @@ fn claude_corpus() -> Vec<(&'static str, String)> {
         ("whitespace", "\n\n".to_owned()),
         ("bom-empty-object", "\u{feff}{}\n".to_owned()),
         ("two-space", "{\n  \"numStartups\": 3,\n  \"theme\": \"dark\"\n}\n".to_owned()),
-        ("four-space-crlf", "{\r\n    \"numStartups\": 3,\r\n    \"mcpServers\": {}\r\n}\r\n".to_owned()),
+        (
+            "four-space-crlf",
+            "{\r\n@\"numStartups\": 3,\r\n@\"mcpServers\": {}\r\n}\r\n".replace('@', &" ".repeat(4)),
+        ),
         ("tabs", "{\n\t\"mcpServers\": {\n\t\t\"glance\": {\n\t\t\t\"type\": \"stdio\",\n\t\t\t\"command\": \"glance\",\n\t\t\t\"args\": []\n\t\t}\n\t}\n}".to_owned()),
         ("minified", "{\"numStartups\":3,\"mcpServers\":{\"other\":{\"type\":\"stdio\",\"command\":\"other\",\"args\":[\"x\"],\"env\":{\"K\":\"v\"}}}}".to_owned()),
         ("odd-spacing", "{ \"a\" :1 , \"mcpServers\" : { \"b\" : { \"url\" : \"https://example.invalid/\" } } }".to_owned()),
@@ -185,7 +188,7 @@ fn a_shadowing_local_entry_is_reported_and_never_written() {
 /// PLANT 05-21-P1: compare `.claude.json` by bytes — red here and in the landing test below.
 #[test]
 fn claude_json_is_compared_by_value_and_not_by_bytes() {
-    let read = "{\n    \"numStartups\": 3,\n    \"theme\": \"dark\",\n    \"mcpServers\": {}\n}\n";
+    let read = "{\n\t\"numStartups\": 3,\n\t\"theme\": \"dark\",\n\t\"mcpServers\": {}\n}\n";
     let reformatted = "{\n  \"theme\": \"dark\",\n  \"mcpServers\": {},\n  \"numStartups\": 3\n}";
     let changed = "{\n  \"theme\": \"dark\",\n  \"mcpServers\": {},\n  \"numStartups\": 4\n}";
     assert!(claude_same(read, reformatted), "a reformat passes");
@@ -196,7 +199,7 @@ fn claude_json_is_compared_by_value_and_not_by_bytes() {
 }
 
 /// The fixture the landing tests start from.
-const CLAUDE_STATE: &str = "{\n    \"numStartups\": 3,\n    \"theme\": \"dark\"\n}\n";
+const CLAUDE_STATE: &str = "{\n\t\"numStartups\": 3,\n\t\"theme\": \"dark\"\n}\n";
 
 /// RED (ruling Q-B) — **a file reformatted between the read and the write lands on the first
 /// attempt**; Folio's entry is in it and the values Claude Code holds are kept.
@@ -315,7 +318,7 @@ fn a_drifted_entry_is_brought_to_todays_form_keeping_the_persons_keys() {
     let dir = scratch("drift");
     let exe = this_copy_in(&dir);
     let drifted = format!(
-        "{{\n  \"mcpServers\": {{\n    \"folio\": {{\n      \"command\": {},\n      \"args\": [\"mcp\", \"--old\"],\n      \"timeout\": 30,\n      \"env\": {{\"FOLIO_TOOL_PIPE\": \"x\"}}\n    }}\n  }}\n}}\n",
+        "{{\n\t\"mcpServers\": {{\n\t\t\"folio\": {{\n\t\t\t\"command\": {},\n\t\t\t\"args\": [\"mcp\", \"--old\"],\n\t\t\t\"timeout\": 30,\n\t\t\t\"env\": {{\"FOLIO_TOOL_PIPE\": \"x\"}}\n\t\t}}\n\t}}\n}}\n",
         quoted(&exe)
     );
     let repaired = claude_edited(&drifted, &exe, true).unwrap().unwrap();

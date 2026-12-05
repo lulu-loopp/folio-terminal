@@ -174,3 +174,9 @@ trust::tests::the_released_windows_assets_carry_an_identity_oid
 # naming the variable (0.4.11 plan row 8). Everything it exercises except the real
 # elevation is pinned in the normal suite by the fake-peer tests of elevated_pipe::tests.
 elevated_pipe::tests::vm_row
+
+# T-05-REGISTRATION (0.5.0 ticket 21): the evidence run's register step, run by hand on the build
+# box with FOLIO_T0521_EVIDENCE naming a throwaway folder (both agents' files are written there
+# and nowhere else); without the variable it refuses to run. Everything it calls is pinned in
+# the normal suite by mcp_registration::tests.
+mcp_registration::tests::evidence_run_registers_into_throwaway_folders
