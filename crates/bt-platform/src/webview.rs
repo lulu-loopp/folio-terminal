@@ -967,6 +967,25 @@ pub fn web_environment_epoch() -> u64 {
     ENVIRONMENTS.with(|cell| cell.borrow().map.epoch(&BrowserProfile::Own))
 }
 
+/// **Whether an agent's Blank browser may be asked for now** (0.5.0 ticket 20): the
+/// Blank entries this window thread's map counts against the cap, the registry's
+/// policies, and the runtime the loader names, asked of
+/// [`crate::agent_blank_admission`].
+///
+/// # Errors
+///
+/// The refusal, said as the reply's sentence.
+#[cfg(windows)]
+pub fn agent_blank_admitted(request: &EnvironmentRequest) -> Result<(), crate::AgentBlankRefusal> {
+    let blanks = ENVIRONMENTS.with(|cell| cell.borrow().map.blank_count());
+    crate::agent_blank_admission(
+        blanks,
+        &crate::read_webview2_policies(),
+        webview2_runtime_version(),
+        request,
+    )
+}
+
 /// **Whether `profile` may be removed now** (BMI §4): never Folio's own, never
 /// while a pane uses it or its browser runs.
 ///
@@ -1251,9 +1270,16 @@ fn keep_the_browser(
                     .map(|owner| owner.keeper.keep(browser))
             });
         }
-        Err(why) => crate::stderr_road::say(format!(
-            "web: {profile}: its browser is not kept, so it has no endpoint and no kill: {why}"
-        )),
+        Err(why) => {
+            crate::stderr_road::say(format!(
+                "web: {profile}: its browser is not kept, so it has no endpoint and no kill: {why}"
+            ));
+            tell_panes(
+                profile,
+                entry,
+                &crate::BlankBrowserEvent::NoEndpoint(format!("its browser is not kept: {why}")),
+            );
+        }
     }
 }
 
@@ -1382,14 +1408,26 @@ fn blank_reported(profile: &BrowserProfile, entry: u64, report: crate::KeeperRep
                     owner.endpoint = Some(crate::DebuggingEndpoint::on_port(port));
                 })
             });
-            if published.is_none() {
-                say(
-                    "an endpoint checked for an environment that is no longer current is dropped"
-                        .to_owned(),
+            // **Told without its port** (0.5.0 ticket 20): the panes hear that the
+            // endpoint stands or that it never will; the port stays in the host's one
+            // reader.
+            if published.is_some() {
+                tell_panes(profile, entry, &crate::BlankBrowserEvent::EndpointTold);
+            } else {
+                let why =
+                    "an endpoint checked for an environment that is no longer current is dropped";
+                say(why.to_owned());
+                tell_panes(
+                    profile,
+                    entry,
+                    &crate::BlankBrowserEvent::NoEndpoint(why.to_owned()),
                 );
             }
         }
-        KeeperReport::EndpointRefused(why) => say(format!("no debugging endpoint: {why}")),
+        KeeperReport::EndpointRefused(why) => {
+            say(format!("no debugging endpoint: {why}"));
+            tell_panes(profile, entry, &crate::BlankBrowserEvent::NoEndpoint(why));
+        }
         KeeperReport::Download(outcome) => {
             let not_cancelled = matches!(outcome, crate::BlankDownload::NotCancelled { .. });
             match &outcome {

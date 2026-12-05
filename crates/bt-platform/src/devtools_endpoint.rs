@@ -117,7 +117,9 @@ pub const VERSION_ANSWER_CEILING: usize = 16 * 1024;
 ///
 /// # Errors
 ///
-/// Why the answer is not the file's browser.
+/// Why the answer is not the file's browser, in words that repeat nothing of the
+/// answer: its address names a port and the browser's own path (0.5.0 ticket 20:
+/// the port is told in one reply and nowhere else).
 pub fn version_answer_matches(body: &str, file: &PortFile) -> Result<(), String> {
     if body.len() > VERSION_ANSWER_CEILING {
         return Err(format!("an answer of {} bytes", body.len()));
@@ -129,22 +131,22 @@ pub fn version_answer_matches(body: &str, file: &PortFile) -> Result<(), String>
         .ok_or("the answer names no webSocketDebuggerUrl")?;
     let rest = url
         .strip_prefix("ws://")
-        .ok_or_else(|| format!("not a WebSocket address: {url}"))?;
+        .ok_or("the answer names no WebSocket address")?;
     let (authority, path) = rest
         .find('/')
         .map(|at| rest.split_at(at))
-        .ok_or_else(|| format!("no path in {url}"))?;
+        .ok_or("the answer's address has no path")?;
     let (host, port) = authority
         .rsplit_once(':')
-        .ok_or_else(|| format!("no port in {url}"))?;
+        .ok_or("the answer's address has no port")?;
     if !matches!(host, "127.0.0.1" | "localhost") {
-        return Err(format!("not loopback: {url}"));
+        return Err("the answer's address is not loopback".to_owned());
     }
     if port.parse::<u16>().ok() != Some(file.port) {
-        return Err(format!("another port: {url}"));
+        return Err("the answer names another port".to_owned());
     }
     if path != file.browser_path {
-        return Err(format!("another browser: {path}"));
+        return Err("the answer names another browser".to_owned());
     }
     Ok(())
 }
@@ -268,6 +270,14 @@ pub enum BlankBrowserEvent {
     /// Folio's own connection ended while the browser ran: the rule no longer held,
     /// so the browser is being closed. Why it ended.
     ConnectionLost(String),
+    /// The browser's endpoint is checked and published: the host's one reader,
+    /// `debugging_endpoint`, answers it from now on (0.5.0 ticket 20). The event
+    /// carries no port: the port is told only in the reply to the agent that
+    /// opened the pane, never in an event, a trace line or a log line.
+    EndpointTold,
+    /// The browser will have no endpoint: it was refused, dropped as no longer
+    /// current, or the browser could not be kept. Why, in words that name no port.
+    NoEndpoint(String),
 }
 
 /// A command whose answer the connection waits for.

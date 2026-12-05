@@ -1612,6 +1612,70 @@ pub fn runtime_meets_floor(version: &str, floor: [u32; 4]) -> bool {
     }
 }
 
+/// **What refuses an agent's Blank browser before its pane exists** (0.5.0 ticket 20,
+/// BMI §2 and §3): the cap, a policy that would defeat it, or a runtime older than
+/// the floor. Each is said as one sentence, the reply's detail.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum AgentBlankRefusal {
+    /// As many Blank browsers as [`BLANK_ENVIRONMENT_CAP`] allows are counted
+    /// already: how many. None is closed for this one.
+    Cap(usize),
+    /// A policy on this machine refuses it (the owner's packet Q4).
+    Policy(PolicyRefusal),
+    /// The runtime here is older than [`BLANK_RUNTIME_FLOOR`], or none could be
+    /// read: what was read, or why nothing was.
+    RuntimeTooOld(String),
+}
+
+impl fmt::Display for AgentBlankRefusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Cap(open) => write!(
+                f,
+                "{open} of {BLANK_ENVIRONMENT_CAP} Blank browsers are open; close one of your \
+                 browser panes."
+            ),
+            Self::Policy(refusal) => write!(f, "{refusal}."),
+            Self::RuntimeTooOld(read) => write!(
+                f,
+                "The WebView2 runtime here is {read}, older than {}, the oldest an agent's Blank \
+                 browser is opened on.",
+                BLANK_RUNTIME_FLOOR.map(|part| part.to_string()).join(".")
+            ),
+        }
+    }
+}
+
+/// **Whether an agent's Blank browser may be asked for now** (ticket 20): `blanks`
+/// counted against the cap ([`EnvironmentMap::blank_count`]), the policy `findings`
+/// for `request`, and the `runtime` version the loader names. The map, the policy and
+/// the environment refuse each of these again where they are asked: this answers
+/// before a pane is made, so a refusal leaves nothing in the person's tab.
+///
+/// # Errors
+///
+/// The first refusal, in that order.
+pub fn agent_blank_admission(
+    blanks: usize,
+    findings: &PolicyFindings,
+    runtime: Result<String, String>,
+    request: &EnvironmentRequest,
+) -> Result<(), AgentBlankRefusal> {
+    if blanks >= BLANK_ENVIRONMENT_CAP {
+        return Err(AgentBlankRefusal::Cap(blanks));
+    }
+    if let Some(refusal) = findings.refusal_for(request) {
+        return Err(AgentBlankRefusal::Policy(refusal));
+    }
+    match runtime {
+        Ok(version) if runtime_meets_floor(&version, BLANK_RUNTIME_FLOOR) => Ok(()),
+        Ok(version) => Err(AgentBlankRefusal::RuntimeTooOld(version)),
+        Err(why) => Err(AgentBlankRefusal::RuntimeTooOld(format!(
+            "unreadable ({why})"
+        ))),
+    }
+}
+
 // ── The browser's identity ──────────────────────────────────────────────────
 
 /// **A process, named so that a later program reusing its number is not it**
