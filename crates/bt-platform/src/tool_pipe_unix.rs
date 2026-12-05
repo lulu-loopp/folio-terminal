@@ -187,7 +187,7 @@ impl ToolLink {
             return Err(ToolLinkFault::NotFolio);
         }
         link.send(worker, &ToolFrame::new(ToolFrameKind::Hello, 0, hello))
-            .map_err(|fault| ToolLinkFault::Failed(fault.into()))?;
+            .map_err(|fault| ToolLinkFault::Failed(fault.into_error()))?;
         let deadline = link.clock.now() + HELLO_WITHIN;
         match link.receive_by(worker, Some(deadline)) {
             Ok(ToolHeard::Frame(frame)) if frame.kind == ToolFrameKind::Welcome => Ok(link),

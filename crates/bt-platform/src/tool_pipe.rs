@@ -269,7 +269,7 @@ impl ToolLink {
             return Err(ToolLinkFault::NotFolio);
         }
         link.send(worker, &ToolFrame::new(ToolFrameKind::Hello, 0, hello))
-            .map_err(|fault| ToolLinkFault::Failed(fault.into()))?;
+            .map_err(|fault| ToolLinkFault::Failed(fault.into_error()))?;
         match link.receive_within(worker, Some(HELLO_WITHIN)) {
             Ok(ToolHeard::Frame(frame)) if frame.kind == ToolFrameKind::Welcome => Ok(link),
             Ok(ToolHeard::Frame(frame)) if frame.kind == ToolFrameKind::Refused => Err(

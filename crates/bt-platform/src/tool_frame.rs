@@ -196,12 +196,13 @@ pub enum ToolSendFault {
     Broken(io::Error),
 }
 
-impl From<ToolSendFault> for io::Error {
+impl ToolSendFault {
     /// The transport's own error, or `InvalidInput` for a frame too long.
-    fn from(fault: ToolSendFault) -> Self {
-        match fault {
-            ToolSendFault::TooLong => io::ErrorKind::InvalidInput.into(),
-            ToolSendFault::Broken(error) => error,
+    #[must_use]
+    pub fn into_error(self) -> io::Error {
+        match self {
+            Self::TooLong => io::ErrorKind::InvalidInput.into(),
+            Self::Broken(error) => error,
         }
     }
 }
