@@ -5,7 +5,7 @@ use crate::PtyTarget;
 use crate::TermViewPorts;
 use crate::clipboard_lane::{
     Answered, Ask, ClipboardId, ClipboardRequest, ClipboardTerminal, Declined, Held, OwedCopy,
-    OwedPaste, PASTES_OWED, PasteHold, PasteInto, Reply,
+    OwedPaste, PASTES_OWED, PasteInto, Reply,
 };
 use crate::lane::{self, Terminal};
 use crate::runtime::keyboard::ime_owner;
@@ -189,7 +189,9 @@ impl<B: Backend> Runtime<'_, B> {
         let Some(source) = self.window.tabs[index]
             .sessions
             .get(&target.seat)
-            .and_then(|TerminalPane { session: leaf, .. }| leaf.session.math_source(anchor))
+            .and_then(|TerminalPane { session: leaf, .. }| {
+                leaf.terminal_model().math_source(anchor)
+            })
             .map(str::to_owned)
         else {
             return Ok(());
@@ -223,11 +225,10 @@ impl<B: Backend> Runtime<'_, B> {
                 let Some(leaf) = self.window.tabs[index].sessions.get_mut(&target.seat) else {
                     return Ok(());
                 };
-                if !clear_copied_selection(
-                    &mut leaf.session.session,
-                    &mut leaf.view.projection,
-                    &copied,
-                ) {
+                if !leaf
+                    .session
+                    .drop_copied_selection(&mut leaf.view.projection, &copied)
+                {
                     return Ok(());
                 }
                 self.publish_interaction_frame()
@@ -342,7 +343,7 @@ impl<B: Backend> Runtime<'_, B> {
             return Ok(());
         };
         let leaf = &pane.session;
-        let Some(text) = selection_to_copy(&leaf.session, false) else {
+        let Some(text) = selection_to_copy(leaf.terminal_model(), false) else {
             return Ok(());
         };
         // The pane the selection was made in, named now: its copy lands on a later turn.
@@ -368,10 +369,12 @@ impl<B: Backend> Runtime<'_, B> {
     /// selection just made that the hand means, and there is only one pane it was
     /// ever made in.
     pub(in crate::runtime) fn copy_selection_on_release(&mut self, seat: SeatId) -> Result<()> {
-        let Some(text) = self
-            .sessions
-            .get(&seat)
-            .and_then(|TerminalPane { session: leaf, .. }| selection_to_copy(&leaf.session, true))
+        let Some(text) =
+            self.sessions
+                .get(&seat)
+                .and_then(|TerminalPane { session: leaf, .. }| {
+                    selection_to_copy(leaf.terminal_model(), true)
+                })
         else {
             return Ok(());
         };
@@ -525,7 +528,7 @@ impl<B: Backend> Runtime<'_, B> {
     /// **The clipboard is asked on its own lane** (`clipboard_lane`), and its
     /// answer lands on a later turn, where the gesture was made: the pane is named
     /// now, by tab, seat and incarnation (review X-1), and the person's input to
-    /// it waits behind the paste until the answer is spent ([`PasteHold`]).
+    /// it waits behind the paste until the answer is spent ([`crate::clipboard_lane::PasteHold`]).
     pub(in crate::runtime) fn paste_from_clipboard_into(&mut self, seat: SeatId) -> Result<()> {
         if self.a_surface_above_the_clipboard_rung_holds_the_keyboard() {
             return Ok(());
@@ -549,7 +552,7 @@ impl<B: Backend> Runtime<'_, B> {
     /// What the window owes is settled first ([`Self::settle_clipboard`]). A paste still owed is
     /// never replaced by a later one: this one queues behind it — both read the clipboard, in
     /// order — and a terminal's pane holds this paste's place behind whatever it already holds
-    /// ([`PasteHold`]), so `Ctrl+V`, `k`, `Ctrl+V` reaches the shell as the first paste, `k`, the
+    /// ([`crate::clipboard_lane::PasteHold`]), so `Ctrl+V`, `k`, `Ctrl+V` reaches the shell as the first paste, `k`, the
     /// second. A window owes at most [`PASTES_OWED`]; a paste past that desk, or one the lane
     /// refuses at its door, is said once in the log and, for a terminal, once on screen.
     ///
@@ -591,9 +594,7 @@ impl<B: Backend> Runtime<'_, B> {
         if let PasteInto::Terminal(target) = into
             && let Some(leaf) = self.paste_leaf_mut(target)
         {
-            leaf.paste_hold
-                .get_or_insert_with(PasteHold::default)
-                .queue_paste(id);
+            leaf.hold_paste(id);
         }
         Ok(())
     }
@@ -709,7 +710,7 @@ impl<B: Backend> Runtime<'_, B> {
             .flat_map(|tab| {
                 tab.sessions
                     .iter()
-                    .filter(|(_, TerminalPane { session: leaf, .. })| leaf.paste_hold.is_some())
+                    .filter(|(_, TerminalPane { session: leaf, .. })| leaf.holds_a_paste())
                     .map(move |(seat, pane)| PasteTarget {
                         tab: tab.id,
                         seat: *seat,
@@ -735,9 +736,7 @@ impl<B: Backend> Runtime<'_, B> {
         let mut held = Vec::new();
         for tab in &self.window.tabs {
             for TerminalPane { session: leaf, .. } in tab.sessions.values() {
-                if let Some(hold) = &leaf.paste_hold {
-                    held.extend(hold.pastes());
-                }
+                held.extend(leaf.paste_places_held());
             }
         }
         held
@@ -766,8 +765,7 @@ impl<B: Backend> Runtime<'_, B> {
         let over = match into {
             PasteInto::Terminal(target) => self
                 .paste_leaf_mut(target)
-                .and_then(|leaf| leaf.paste_hold.as_ref())
-                .is_some_and(PasteHold::over_the_cap),
+                .is_some_and(|leaf| leaf.paste_hold_over_the_cap()),
             PasteInto::Field(_) | PasteInto::Preview(_) => false,
         };
         over.then_some(Withdrawn::HeldOverTheCap)
@@ -783,10 +781,10 @@ impl<B: Backend> Runtime<'_, B> {
             let Some(leaf) = self.paste_leaf_mut(target) else {
                 return Ok(());
             };
-            if leaf.pending_paste.is_some() {
+            if leaf.pending_paste().is_some() {
                 return Ok(());
             }
-            let Some(hold) = leaf.paste_hold.take() else {
+            let Some(hold) = leaf.take_paste_hold() else {
                 return Ok(());
             };
             let Some(front) = hold.pop_front() else {
@@ -794,12 +792,9 @@ impl<B: Backend> Runtime<'_, B> {
             };
             match front {
                 Held::Typed(bytes) => {
-                    let written = offer_pty_input(
-                        leaf.input_target(),
-                        &bytes,
-                        "release the input held behind a paste to PTY",
-                    );
-                    leaf.paste_hold = Some(hold);
+                    let written =
+                        leaf.offer_input(&bytes, "release the input held behind a paste to PTY");
+                    leaf.restore_paste_hold(hold);
                     written?;
                 }
                 Held::Paste(id) => {
@@ -813,7 +808,7 @@ impl<B: Backend> Runtime<'_, B> {
                         Some(at) if self.window.clipboard.pastes[at].ended.is_none() => {
                             hold.push_front(Held::Paste(id));
                             if let Some(leaf) = self.paste_leaf_mut(target) {
-                                leaf.paste_hold = Some(hold);
+                                leaf.restore_paste_hold(hold);
                             }
                             return Ok(());
                         }
@@ -824,7 +819,7 @@ impl<B: Backend> Runtime<'_, B> {
                                 None => Ok(()),
                             };
                             if let Some(leaf) = self.paste_leaf_mut(target) {
-                                leaf.paste_hold = Some(hold);
+                                leaf.restore_paste_hold(hold);
                             }
                             spent?;
                         }
@@ -832,7 +827,7 @@ impl<B: Backend> Runtime<'_, B> {
                         // another window while it was owed there): it holds nothing back.
                         None => {
                             if let Some(leaf) = self.paste_leaf_mut(target) {
-                                leaf.paste_hold = Some(hold);
+                                leaf.restore_paste_hold(hold);
                             }
                         }
                     }
@@ -950,8 +945,8 @@ impl<B: Backend> Runtime<'_, B> {
         else {
             return Ok(());
         };
-        let recipient = leaf.launch.paste_recipient.clone();
-        let leading_space = input_line_needs_a_space_first(&leaf.session);
+        let recipient = leaf.launch_facts().paste_recipient.clone();
+        let leading_space = input_line_needs_a_space_first(leaf.terminal_model());
         let mut prepared = prepare_clipboard_paste(payload, &recipient, leading_space);
         // **The picture cannot travel down [`Self::deliver_paste`], because there is
         // no text yet** (§7.61): what a picture pastes is the path of a file nobody
@@ -1027,8 +1022,8 @@ impl<B: Backend> Runtime<'_, B> {
             return Ok(false);
         };
         let TerminalPane { session: leaf, .. } = &self.window.tabs[index].sessions[&target.seat];
-        let recipient = leaf.launch.paste_recipient.clone();
-        let leading_space = input_line_needs_a_space_first(&leaf.session);
+        let recipient = leaf.launch_facts().paste_recipient.clone();
+        let leading_space = input_line_needs_a_space_first(leaf.terminal_model());
         let prepared = prepare_dropped_paste(paths, &recipient, leading_space);
         self.deliver_paste(target, prepared, from)
     }
@@ -1154,13 +1149,7 @@ impl<B: Backend> Runtime<'_, B> {
         };
         let seat = target.seat;
         let Some(TerminalPane {
-            session:
-                ShellSession {
-                    life,
-                    session,
-                    paste_hold,
-                    ..
-                },
+            session,
             view: crate::TermView { projection, .. },
             ..
         }) = self.window.tabs[active].sessions.get_mut(&seat)
@@ -1176,13 +1165,7 @@ impl<B: Backend> Runtime<'_, B> {
         // **Behind a paste this pane is still owed**, as every input of the person's is: the
         // paste the clipboard lane answers takes the hold off before it writes, so only what was
         // offered after it — a drop, a picture's path — waits here (`clipboard_lane`).
-        let target = match paste_hold {
-            Some(hold) => PtyTarget::BehindAPaste(hold),
-            None => PtyTarget::of(life.pty(), life.birth()),
-        };
-        let landed = paste_body(session, projection, body, |bytes| {
-            offer_pty_input(target, bytes, context)
-        })?;
+        let landed = session.paste(projection, body, context)?;
         // A paste is one gesture landing in one named pane, so it answers whatever that pane was
         // asking — and it is the pane the clipboard went into, not the one holding the keyboard
         // (`attention` plan §10.3.2 row 3).
@@ -1229,14 +1212,14 @@ impl<B: Backend> Runtime<'_, B> {
     /// and repainted, and an answer is spent.
     pub(in crate::runtime) fn press_paste_card_key(&mut self, key: PasteCardKey) -> Result<()> {
         let active = self.window.active_tab;
-        let Some(pending) = self.window.tabs[active]
+        let Some(step) = self.window.tabs[active]
             .sessions
             .values_mut()
-            .find_map(|TerminalPane { session: leaf, .. }| leaf.pending_paste.as_mut())
+            .find_map(|TerminalPane { session: leaf, .. }| leaf.step_pending_paste(key))
         else {
             return Ok(());
         };
-        match paste_card_step(pending, key) {
+        match step {
             Some(answer) => self.answer_paste_card(answer),
             None => {
                 if self.refresh_overlay() {
@@ -1264,7 +1247,7 @@ impl<B: Backend> Runtime<'_, B> {
         };
         let held = self
             .paste_leaf_mut(pending.target)
-            .and_then(|leaf| leaf.paste_hold.take());
+            .and_then(|leaf| leaf.take_paste_hold());
         self.window.paste_card_hover = None;
         if self.refresh_overlay() {
             self.present_chrome_change()?;
@@ -1276,7 +1259,7 @@ impl<B: Backend> Runtime<'_, B> {
         if let Some(held) = held
             && let Some(leaf) = self.paste_leaf_mut(pending.target)
         {
-            leaf.paste_hold = Some(held);
+            leaf.restore_paste_hold(held);
         }
         self.advance_the_hold(pending.target)
     }
@@ -1302,7 +1285,7 @@ impl<B: Backend> Runtime<'_, B> {
     pub(in crate::runtime) fn paste_card_layout(&mut self) -> Option<restore::PasteCardLayout> {
         let tab = self.window.tabs.get(self.window.active_tab)?;
         let (seat, pending) = pending_paste_in(tab)?;
-        let shell = profile_banner_name(&tab.sessions.get(&seat)?.session.launch.profile);
+        let shell = profile_banner_name(&tab.sessions.get(&seat)?.session.launch_facts().profile);
         let (width, height) = self.window.renderer.presentation_geometry().swapchain_size;
         let (width, height) = (width as f32, height as f32);
         let scale = self.window.renderer.scale_factor() as f32;
@@ -1721,24 +1704,24 @@ pub(crate) fn stage_paste(
     let Some(TerminalPane { session: leaf, .. }) = tab.sessions.get(&target.seat) else {
         return StagedPaste::Send(text);
     };
-    let mark = line_continuation_mark(leaf.launch.paste_recipient.encoder.grammar);
+    let mark = line_continuation_mark(leaf.launch_facts().paste_recipient.encoder.grammar);
     match paste_road(&text, PasteFacts::of(leaf, clipboard_text, ask, host)) {
         PasteRoad::AsTyped => StagedPaste::Send(text),
         PasteRoad::InputLine => StagedPaste::InputLine(powershell_input_line(&text)),
         PasteRoad::Ask { lines } => {
             for TerminalPane { session: leaf, .. } in tab.sessions.values_mut() {
-                leaf.pending_paste = None;
+                leaf.stage_pending_paste(None);
             }
             if let Some(TerminalPane { session: leaf, .. }) = tab.sessions.get_mut(&target.seat) {
                 let continued = mark.filter(|mark| input::continued_by(&text, *mark));
-                leaf.pending_paste = Some(PendingPaste {
+                leaf.stage_pending_paste(Some(PendingPaste {
                     target,
                     text,
                     lines,
                     continued,
                     moved_focus: None,
                     context,
-                });
+                }));
             }
             StagedPaste::Held
         }
@@ -1750,7 +1733,9 @@ pub(crate) fn pending_paste_in(tab: &TabState) -> Option<(SeatId, &PendingPaste)
     tab.sessions
         .iter()
         .find_map(|(seat, TerminalPane { session: leaf, .. })| {
-            leaf.pending_paste.as_ref().map(|pending| (*seat, pending))
+            leaf.pending_paste()
+                .as_ref()
+                .map(|pending| (*seat, pending))
         })
 }
 
@@ -1759,7 +1744,7 @@ pub(crate) fn pending_paste_in(tab: &TabState) -> Option<(SeatId, &PendingPaste)
 pub(crate) fn take_pending_paste(tab: &mut TabState) -> Option<PendingPaste> {
     tab.sessions
         .values_mut()
-        .find_map(|TerminalPane { session: leaf, .. }| leaf.pending_paste.take())
+        .find_map(|TerminalPane { session: leaf, .. }| leaf.take_staged_paste())
 }
 
 /// **What a spent answer writes**, or nothing for `Cancel`.

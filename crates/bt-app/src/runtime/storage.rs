@@ -1,11 +1,11 @@
 //! **The storage lane's answers, every asker's in the order the lane admitted them**
 //! (T-STORAGE-LANE-ORDER-BY-CONSTRUCTION, 0.4.9 plan row 104).
 //!
-//! The storage worker serves the four hand-editable documents' stores, the preview's saves and
-//! an update's hand-over on one queue (`persist::StorageLane`), and its contract declares its
-//! answers delivered in admission order (`lane::STORAGE`). No asker takes its own: one drain
-//! reads the lane's earliest request still owed once, takes every asker's answers below it, and
-//! merges them by the order the lane admitted them ([`App::storage_answers`],
+//! The storage worker serves the four hand-editable documents' stores, the grant records', the
+//! preview's saves and an update's hand-over on one queue (`persist::StorageLane`), and its
+//! contract declares its answers delivered in admission order (`lane::STORAGE`). No asker takes
+//! its own: one drain reads the lane's earliest request still owed once, takes every asker's
+//! answers below it, and merges them by the order the lane admitted them ([`App::storage_answers`],
 //! `lane::in_admission_order`); the application then hears each in that order, in the asker
 //! that holds it ([`FolioApp::answer_storage`]). A request that ends while the askers are read
 //! waits for the next drain, so what one drain hears is a prefix of the admission order and the
@@ -20,7 +20,7 @@ use crate::persist::{Ended, InAdmissionOrder};
 use crate::window_seam::prelude::*;
 use crate::{App, FolioApp, lane, preview, update_handoff};
 use anyhow::Result;
-use bt_persist::{KeybindingsV1, PinsV1, ProfilesV1, SettingsV1};
+use bt_persist::{GrantsV1, KeybindingsV1, PinsV1, ProfilesV1, SettingsV1};
 
 /// **One answer the storage drain took**, with the asker that holds it.
 pub(crate) enum StorageAnswer {
@@ -28,6 +28,7 @@ pub(crate) enum StorageAnswer {
     Keybindings(StoreAnswer<KeybindingsV1>),
     Profiles(StoreAnswer<ProfilesV1>),
     Pins(StoreAnswer<PinsV1>),
+    Grants(StoreAnswer<GrantsV1>),
     /// A preview save's, heard by the buffer that asked, in whichever window it stands.
     Preview(preview::SaveAnswer),
     /// The update's hand-over's, looked at by the quit's way out.
@@ -35,9 +36,16 @@ pub(crate) enum StorageAnswer {
 }
 
 impl<B: Backend> App<B> {
+    /// **`grants.json` read again** (0.5.0 T-05-CARD fix round): the storage watch's due re-read
+    /// (`Runtime::advance_storage_watch`), asked beside the drain that hears its answer, so the
+    /// store keeps one writer module — this one.
+    pub(crate) fn ask_grants_reread(&mut self) {
+        self.grant_store.ask_reread();
+    }
+
     /// **One drain's answers, every asker's, in admission order**: the lane's earliest request
     /// still owed, read once (`persist::StorageLane::drain_mark`); each asker's answers below
-    /// it — the four stores', the preview desk's and the hand-over's; merged by the order the
+    /// it — the five stores', the preview desk's and the hand-over's; merged by the order the
     /// lane admitted them (`lane::in_admission_order`). Never waits.
     pub(crate) fn storage_answers(&mut self) -> Vec<StorageAnswer> {
         let mark = self.session_store.lane().drain_mark();
@@ -60,6 +68,10 @@ impl<B: Backend> App<B> {
             (
                 (),
                 tagged(self.pins_store.answered(&mark), StorageAnswer::Pins),
+            ),
+            (
+                (),
+                tagged(self.grant_store.answered(&mark), StorageAnswer::Grants),
             ),
             (
                 (),
@@ -89,6 +101,7 @@ impl<B: Backend> App<B> {
             StorageAnswer::Keybindings(answer) => self.keybindings_store.hear(answer),
             StorageAnswer::Profiles(answer) => self.profiles_store.hear(answer),
             StorageAnswer::Pins(answer) => self.pins_store.hear(answer),
+            StorageAnswer::Grants(answer) => self.grant_store.hear(answer),
             StorageAnswer::Preview(answer) => return Some(answer),
             StorageAnswer::Handoff(ended) => self.keep_handoff_answer(ended),
         }
@@ -101,6 +114,7 @@ impl<B: Backend> App<B> {
         self.keybindings_store.answers_heard();
         self.profiles_store.answers_heard();
         self.pins_store.answers_heard();
+        self.grant_store.answers_heard();
     }
 }
 
@@ -175,6 +189,7 @@ impl StorageAnswer {
             Self::Keybindings(_) => "keybindings",
             Self::Profiles(_) => "profiles",
             Self::Pins(_) => "pins",
+            Self::Grants(_) => "grants",
             Self::Preview(_) => "preview",
             Self::Handoff(_) => "handoff",
         }

@@ -885,7 +885,7 @@ pub(crate) fn rescan_leaf_for_search(
     road: SearchRefresh,
     timed: bool,
 ) -> LeafSearchRescan {
-    let transcript = leaf.session.transcript();
+    let transcript = leaf.terminal_model().transcript();
     // **The previous answer, and only while it is an answer to the same question.** Seat and
     // revision are what "the same question" means here; the plane having moved under it is not a
     // reason to throw it away, it is the reason it is passed in.
@@ -902,14 +902,18 @@ pub(crate) fn rescan_leaf_for_search(
     // frozen. Their cost is a property of the screen, so re-scanning them unconditionally is what
     // buys "the word you are typing is findable the instant it is echoed".
     let live: Vec<search::LiveRow> = leaf
-        .session
+        .terminal_model()
         .live_rows()
         .iter()
         .enumerate()
         .map(|(row, captured)| search::live_row(row as u32, &captured.cells))
         .collect();
-    let volatile_hits =
-        search::scan_volatile(compiled, transcript, &live, leaf.session.grid_generation());
+    let volatile_hits = search::scan_volatile(
+        compiled,
+        transcript,
+        &live,
+        leaf.terminal_model().grid_generation(),
+    );
     // Nothing happened when the question, the lines read and the volatile hits are all the ones the
     // last scan saw. `reads_as` stands in for the history hits because it is what they are a
     // function of — and it moves with a walk's cursor, so a slice is never mistaken for nothing.

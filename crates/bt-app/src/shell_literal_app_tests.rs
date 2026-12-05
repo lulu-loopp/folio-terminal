@@ -102,7 +102,7 @@ fn paste_bytes_sent(tab: &mut TabState, seat: SeatId, text: &str) -> Vec<u8> {
     let leaf = tab.sessions.get_mut(&seat).expect("the seat has a shell");
     let mut sent = Vec::new();
     paste_text(
-        &mut leaf.session.session,
+        leaf.session.terminal_for_test(),
         &mut leaf.view.projection,
         text,
         |bytes| {
@@ -171,7 +171,7 @@ fn a_dropped_path_is_never_asked() {
     let (mut tab, target) = paste_tab(paste_leaf(shell_literal::ShellGrammar::Cmd, b""));
     let recipient = tab.sessions[&target.seat]
         .session
-        .launch
+        .launch_facts()
         .paste_recipient
         .clone();
     let prepared = prepare_dropped_paste(vec![file.clone(), file], &recipient, false);
@@ -231,7 +231,7 @@ fn a_multi_line_paste_into_cmd_sends_nothing_until_answered() {
         "held exactly as the clipboard gave it"
     );
     // The card's line, from the profile the pane shows.
-    let shell = profile_banner_name(&tab.sessions[&seat].session.launch.profile);
+    let shell = profile_banner_name(&tab.sessions[&seat].session.launch_facts().profile);
     let title = i18n::paste_card_title(pending.lines, &shell);
     assert!(
         title.starts_with("3 ") && title.ends_with(&format!("→ {shell}")),
@@ -354,7 +354,7 @@ fn paste_card_keys(
         let pending = tab
             .sessions
             .values_mut()
-            .find_map(|leaf| leaf.session.pending_paste.as_mut())
+            .find_map(|leaf| leaf.session.pending_paste_for_test().as_mut())
             .expect("the card is up");
         answer = paste_card_key(key, modifiers, pending.focus())
             .and_then(|key| paste_card_step(pending, key));
@@ -539,7 +539,12 @@ fn an_answer_spent_after_the_tab_moved_sends_nothing() {
     let guard = send
         .find("letSome(active)=self.live_paste_target(target)else{returnOk(false);};")
         .expect("the writer re-asks the address");
-    assert!(guard < send.find("paste_body(").expect("and then writes"));
+    assert!(
+        guard
+            < send
+                .find("session.paste(projection,body,")
+                .expect("and then writes")
+    );
 }
 
 /// RED (0.4.4 ticket 02) — **with the setting off, a multi-line paste is sent exactly as today.**
@@ -697,7 +702,7 @@ fn a_transformed_paste_never_takes_the_clipboard_road() {
     ));
     let recipient = tab.sessions[&target.seat]
         .session
-        .launch
+        .launch_facts()
         .paste_recipient
         .clone();
     let prepared = prepare_clipboard_paste(

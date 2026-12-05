@@ -2728,6 +2728,26 @@ pub fn pane_notice_strip(
     ])
 }
 
+/// **The pane's room under its notice strip** (0.5.0 T-05-CARD): what a grant strip's record
+/// may stand over — the seat less its head, from the strip's foot to the seat's own. `None`
+/// when the seat wears no strip.
+#[must_use]
+pub fn pane_below_notice(
+    seats: &Seats,
+    layout: &SeatLayout,
+    seat: SeatId,
+    scale: f32,
+) -> Option<[f32; 4]> {
+    let strip = pane_notice_strip(seats, layout, seat, scale)?;
+    let viewport = pane_body_below_head(seats, layout, seat, scale)?;
+    Some([
+        strip[0],
+        strip[3],
+        strip[2],
+        viewport.y.saturating_add(viewport.height) as f32,
+    ])
+}
+
 /// The drawable body of a preview seat: its rectangle, less its head **and less
 /// its path strip**.
 ///

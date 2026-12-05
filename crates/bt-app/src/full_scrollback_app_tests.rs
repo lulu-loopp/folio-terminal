@@ -37,8 +37,7 @@ impl Window {
             .get_mut(&seat)
             .expect("the fixture's seat holds a shell")
             .session
-            .session
-            .set_frozen_quota(NonZeroUsize::new(CAPACITY).expect("a positive capacity"));
+            .model_set_frozen_quota(NonZeroUsize::new(CAPACITY).expect("a positive capacity"));
         let mut folio = HeadlessFolio::with_tabs("full-scrollback", vec![tab], 0);
         // The window's layout resized the pane, and a resize holds the rows it moves until the
         // child has been asked for the size and gone quiet. This pane has no child, so the ask is
@@ -46,10 +45,10 @@ impl Window {
         // ends the transaction, as the turn loop does.
         let leaf = &mut folio.window.tabs[0].shell_pane_mut().session;
         let (columns, rows) = (
-            NonZeroU32::from(leaf.grid.columns),
-            NonZeroU32::from(leaf.grid.rows),
+            NonZeroU32::from(leaf.proposed_grid().columns),
+            NonZeroU32::from(leaf.proposed_grid().rows),
         );
-        leaf.session
+        leaf.terminal_for_test()
             .mark_pty_resize_requested_at(columns, rows, Instant::now());
         folio
             .runtime()
@@ -59,7 +58,7 @@ impl Window {
             folio.window.tabs[0]
                 .shell_pane()
                 .session
-                .session
+                .terminal_model()
                 .resize_finish_deadline()
                 .is_none(),
             "no resize is standing when the flood begins"
@@ -78,12 +77,12 @@ impl Window {
                 self.lines += 1;
             }
             let leaf = &mut self.folio.window.tabs[0].shell_pane_mut().session;
-            leaf.session.begin_feed_turn();
-            leaf.session
+            leaf.model_begin_feed_turn();
+            leaf.terminal_for_test()
                 .feed_at(&slice, Instant::now())
                 .expect("the flood is plain text");
-            leaf.session.end_feed_turn();
-            leaf.output_revision = leaf.output_revision.wrapping_add(1);
+            leaf.model_end_feed_turn();
+            *leaf.output_revision_for_test() = leaf.revision_of_output().wrapping_add(1);
             let mut runtime = self.folio.runtime();
             runtime
                 .publish_frame(FrameTrigger {
@@ -108,7 +107,7 @@ fn a_full_scrollback_holds_still_in_the_window() {
     let frozen = window.folio.window.tabs[0]
         .shell_pane()
         .session
-        .session
+        .terminal_model()
         .transcript()
         .frozen()
         .len();
@@ -131,7 +130,7 @@ fn a_full_scrollback_holds_still_in_the_window() {
     let vendor_rows = window.folio.window.tabs[0]
         .shell_pane()
         .session
-        .session
+        .terminal_model()
         .terminal()
         .alacritty_history_size();
     assert_eq!(

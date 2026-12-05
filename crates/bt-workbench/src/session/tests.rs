@@ -9,11 +9,18 @@ fn registry() -> Registry<Line> {
     Registry::new(Boot::from_bits(0xb007))
 }
 
+/// A verifier told apart by `n` (the adapter's digest stands in for it here).
+fn verifier(n: u128) -> ToolVerifier {
+    let mut digest = [0; 32];
+    digest[..16].copy_from_slice(&n.to_le_bytes());
+    ToolVerifier::from_digest(digest)
+}
+
 /// Fresh bits for the `n`th child of a test: attention and tool drawn from disjoint ranges.
 fn fresh(n: u128) -> FreshCredentials {
     FreshCredentials {
         attention: 0xa000 + n,
-        tool: Some(0x7000 + n),
+        tool: Some(verifier(0x7000 + n)),
     }
 }
 
@@ -21,8 +28,8 @@ fn attention(n: u128) -> AttentionCap {
     AttentionCap(0xa000 + n)
 }
 
-fn tool(n: u128) -> ToolCap {
-    ToolCap(0x7000 + n)
+fn tool(n: u128) -> ToolVerifier {
+    verifier(0x7000 + n)
 }
 
 /// A session with its first child committed and running.
@@ -583,9 +590,9 @@ fn a_session_at_the_last_number_refuses_a_child() {
     assert!(registry.by_attention(attention(101)).is_some());
 }
 
-/// **Case 14** — credential types: an attention capability presented to the tool lookup, and a
-/// tool credential presented to the attention lookup, resolve to nothing, even when the bits are
-/// the same.
+/// **Case 14** — credential types: the tool lookup takes only a verifier, so an attention
+/// capability's bits digested as a tool credential resolve to nothing, and a tool credential's bits
+/// presented to the attention lookup resolve to nothing, even when the bits are the same.
 #[test]
 fn an_attention_capability_is_no_tool_credential_and_the_reverse() {
     let mut registry = registry();
@@ -596,7 +603,7 @@ fn an_attention_capability_is_no_tool_credential_and_the_reverse() {
             ChildPurpose::Spawn,
             FreshCredentials {
                 attention: 0x51,
-                tool: Some(0x52),
+                tool: Some(verifier(0x52)),
             },
             ChildProgram::Shell,
             None,
@@ -606,9 +613,9 @@ fn an_attention_capability_is_no_tool_credential_and_the_reverse() {
         .commit_child(token, ChildLanding::Running)
         .expect("committed");
     assert!(registry.by_attention(AttentionCap(0x51)).is_some());
-    assert!(registry.by_tool(ToolCap(0x52)).is_some());
+    assert!(registry.by_tool(verifier(0x52)).is_some());
     assert_eq!(
-        registry.by_tool(ToolCap(0x51)),
+        registry.by_tool(verifier(0x51)),
         None,
         "the attention bits as a tool credential"
     );
@@ -634,7 +641,7 @@ fn an_attention_capability_is_no_tool_credential_and_the_reverse() {
     registry
         .commit_child(token, ChildLanding::Running)
         .expect("committed");
-    assert_eq!(registry.by_tool(ToolCap(0x61)), None);
+    assert_eq!(registry.by_tool(verifier(0x61)), None);
 }
 
 /// **Case 11, the registry's half** — same-boot restore: an id never issued in this boot is kept;
@@ -689,5 +696,80 @@ fn a_credential_is_read_only_in_its_own_spelling() {
     assert_eq!(
         SessionId::parse("00000000000000000000000000000001"),
         Some(SessionId(1))
+    );
+}
+
+/// **The verifier comparison reads every byte** (the T-05-17 review, item 4; structural, not
+/// timing): the fold behind [`ToolVerifier::matches`] consumes all 32 pairs whether the digests
+/// differ at the first byte, the last, or nowhere, and answers a difference wherever it is.
+#[test]
+fn a_verifier_comparison_reads_every_byte_whatever_the_first_difference() {
+    let held = [0x5a_u8; 32];
+    for differs_at in [Some(0), Some(15), Some(31), None] {
+        let mut presented = held;
+        if let Some(at) = differs_at {
+            presented[at] ^= 0x01;
+        }
+        let mut read = 0;
+        let difference =
+            digest_difference(held.iter().zip(presented.iter()).inspect(|_| read += 1));
+        assert_eq!(read, 32, "{differs_at:?}");
+        assert_eq!(difference == 0, differs_at.is_none(), "{differs_at:?}");
+        assert_eq!(
+            ToolVerifier::from_digest(held).matches(&ToolVerifier::from_digest(presented)),
+            differs_at.is_none()
+        );
+    }
+}
+
+/// **Two verifiers that share the index are both found, each only by itself**: the index is the
+/// digest's first eight bytes, and the whole digest decides. Removing one leaves the other.
+#[test]
+fn verifiers_that_share_an_index_are_told_apart_by_the_whole_digest() {
+    let mut registry = registry();
+    let first = registry.create(1).expect("fresh");
+    let second = registry.create(2).expect("fresh");
+    let mut digest = [7_u8; 32];
+    let one = ToolVerifier::from_digest(digest);
+    digest[31] = 8;
+    let other = ToolVerifier::from_digest(digest);
+    digest[0] = 9;
+    let stranger = ToolVerifier::from_digest(digest);
+    assert_eq!(one.index(), other.index());
+    for (session, verifier, attention) in [(first, one, 0xb001), (second, other, 0xb002)] {
+        let token = registry
+            .reserve_child(
+                session,
+                ChildPurpose::Spawn,
+                FreshCredentials {
+                    attention,
+                    tool: Some(verifier),
+                },
+                ChildProgram::Shell,
+                None,
+            )
+            .expect("reserved");
+        registry
+            .commit_child(token, ChildLanding::Running)
+            .expect("committed");
+    }
+    assert_eq!(
+        registry.by_tool(one).map(|found| found.session),
+        Some(first)
+    );
+    assert_eq!(
+        registry.by_tool(other).map(|found| found.session),
+        Some(second)
+    );
+    assert_eq!(registry.by_tool(stranger), None);
+    assert!(registry.end(first));
+    assert_eq!(
+        registry.by_tool(one),
+        None,
+        "the ended session's verifier names nothing"
+    );
+    assert_eq!(
+        registry.by_tool(other).map(|found| found.session),
+        Some(second)
     );
 }

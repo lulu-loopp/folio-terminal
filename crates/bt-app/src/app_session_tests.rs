@@ -244,7 +244,7 @@ fn a_restarted_shell_answers_nothing_to_its_predecessors_capability() {
             .reserve_child(
                 pane.identity,
                 purpose,
-                fresh_child_credentials(),
+                crate::tool_credential::mint_child_credentials(None).fresh,
                 bt_workbench::session::ChildProgram::Shell,
                 None,
             )
@@ -256,12 +256,9 @@ fn a_restarted_shell_answers_nothing_to_its_predecessors_capability() {
         let mut successor = leaf_saying("");
         successor.identity = pane.identity;
         successor.child = PaneChild::Reserved(token);
-        await_shell(
-            &mut successor.session,
-            a_quiet_birth(kept),
-            decision(),
-            &LeafSeed::default(),
-        );
+        successor
+            .session
+            .await_shell(a_quiet_birth(kept), decision(), &LeafSeed::default());
         pane.await_successor(Box::new(successor));
 
         let early = line(after, "UserPromptSubmit");
@@ -330,19 +327,15 @@ fn a_pane_closed_before_its_shell_lands_installs_nothing() {
         .reserve_child(
             session,
             ChildPurpose::Spawn,
-            fresh_child_credentials(),
+            crate::tool_credential::mint_child_credentials(None).fresh,
             bt_workbench::session::ChildProgram::Shell,
             None,
         )
         .expect("a new session takes its first child");
     let capability = registry.attention_of(&token).expect("reserved");
     pane.child = PaneChild::Reserved(token);
-    await_shell(
-        &mut pane.session,
-        a_quiet_birth(kept),
-        decision(),
-        &LeafSeed::default(),
-    );
+    pane.session
+        .await_shell(a_quiet_birth(kept), decision(), &LeafSeed::default());
 
     end_leaves_of(
         [(0, &mut tab)],
@@ -364,7 +357,10 @@ fn a_pane_closed_before_its_shell_lands_installs_nothing() {
         landed.refusal.is_some(),
         "the landing says it installed nothing"
     );
-    assert!(pane.session.life.pty().is_none(), "and installed nothing");
+    assert!(
+        pane.session.shell_life().pty().is_none(),
+        "and installed nothing"
+    );
     assert!(landed.replay.is_empty());
     drop(pane);
     drop(hygiene);

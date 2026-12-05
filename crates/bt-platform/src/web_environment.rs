@@ -23,6 +23,16 @@
 //! answers every one of them, success or failure, once. A failure leaves the
 //! state empty, so the next ask makes a new call; a success leaves the
 //! environment for every later ask to be answered with on the spot.
+//!
+//! **And no two native calls overlap** (0.5.0 ticket 6, C4; Codex's review of C4,
+//! finding 1). [`EnvironmentSlot::forget`] lets go of a request in flight without
+//! cancelling its call — the call cannot be cancelled, and a timeout is not a
+//! cancellation. Until ticket 6 the next ask then made a second call beside the
+//! first. Now a new creation is refused while an earlier call is still
+//! outstanding: the ask waits ([`EnvironmentAsk::AfterOutstanding`]), and once
+//! the earlier call completes, the one creation made for everybody waiting is
+//! handed out by [`EnvironmentSlot::take_retry`]. What the slot guarantees is
+//! one current, adoptable request, and at most one native call outstanding.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -79,6 +89,10 @@ pub enum EnvironmentAsk {
     /// [`EnvironmentSlot::warm`] only: somebody has already asked, or the
     /// environment is already here. The answer was dropped.
     AlreadyAsked,
+    /// **A creation call forgotten while in flight has still not completed**, so a
+    /// new one is refused until it does: the answer waits, and the creation made
+    /// for it once the earlier call completes is [`EnvironmentSlot::take_retry`]'s.
+    AfterOutstanding,
 }
 
 enum State<E> {
@@ -109,6 +123,13 @@ pub struct EnvironmentSlot<E> {
     /// recovery road of its own: another seat's rebuild forgets the environment, and a spare made
     /// under the old one can no longer be handed to a page (`holds_the_process_environment`).
     epoch: u64,
+    /// **The native creation calls made and not yet completed** (ticket 6): the one in
+    /// flight, and one forgotten while in flight whose callback has not come. A new call is
+    /// made only when this is empty.
+    outstanding: Vec<u64>,
+    /// The creation made for the carried waiters once the last outstanding call completed,
+    /// for the caller to make ([`Self::take_retry`]).
+    retry: Option<u64>,
 }
 
 impl<E: Clone> Default for EnvironmentSlot<E> {
@@ -126,6 +147,8 @@ impl<E: Clone> EnvironmentSlot<E> {
             next_ticket: 1,
             carried: Vec::new(),
             epoch: 0,
+            outstanding: Vec::new(),
+            retry: None,
         }
     }
 
@@ -165,12 +188,35 @@ impl<E: Clone> EnvironmentSlot<E> {
         if let State::Ready(_) = self.state {
             return EnvironmentAsk::Answer(answer);
         }
-        let ticket = self.next_ticket;
-        self.next_ticket += 1;
+        if !self.outstanding.is_empty() {
+            self.carried.push(answer);
+            return EnvironmentAsk::AfterOutstanding;
+        }
         let mut waiting = std::mem::take(&mut self.carried);
         waiting.push(answer);
+        EnvironmentAsk::Create(self.request(waiting))
+    }
+
+    /// A new creation call for `waiting`: its ticket, now outstanding.
+    fn request(&mut self, waiting: Vec<EnvironmentAnswer>) -> u64 {
+        let ticket = self.next_ticket;
+        self.next_ticket += 1;
         self.state = State::Requested(ticket, waiting);
-        EnvironmentAsk::Create(ticket)
+        self.outstanding.push(ticket);
+        ticket
+    }
+
+    /// **The creation the carried waiters are owed**, made by the completion of the last
+    /// outstanding call (ticket 6). The caller makes the native call for this ticket, as for
+    /// [`EnvironmentAsk::Create`]; `None` when nothing is owed.
+    pub fn take_retry(&mut self) -> Option<u64> {
+        self.retry.take()
+    }
+
+    /// Whether a native creation call is out and has not completed.
+    #[must_use]
+    pub fn has_outstanding(&self) -> bool {
+        !self.outstanding.is_empty()
     }
 
     /// **The warm-up's ask**: a new call only when nobody has asked, and
@@ -179,8 +225,8 @@ impl<E: Clone> EnvironmentSlot<E> {
     /// did nothing but add a second reader of its answer.
     pub fn warm(&mut self, answer: EnvironmentAnswer) -> EnvironmentAsk {
         match self.state {
-            State::None => self.ask(answer),
-            State::Requested(..) | State::Ready(_) => EnvironmentAsk::AlreadyAsked,
+            State::None if self.outstanding.is_empty() => self.ask(answer),
+            State::None | State::Requested(..) | State::Ready(_) => EnvironmentAsk::AlreadyAsked,
         }
     }
 
@@ -189,17 +235,27 @@ impl<E: Clone> EnvironmentSlot<E> {
     /// be answered outside the borrow with the error (or `None`).
     ///
     /// A completion whose ticket is not the one in flight is for a request that
-    /// was forgotten: it answers nobody and is not adopted.
+    /// was forgotten: it answers nobody and is not adopted. If it was the last call
+    /// outstanding and answers were carried while it was, the creation they are owed is
+    /// made now and handed out by [`Self::take_retry`] (ticket 6).
     #[must_use]
     pub fn arrived(
         &mut self,
         ticket: u64,
         result: Result<E, String>,
     ) -> (Vec<EnvironmentAnswer>, Option<String>) {
+        self.outstanding.retain(|out| *out != ticket);
         let waiting = match std::mem::replace(&mut self.state, State::None) {
             State::Requested(current, waiting) if current == ticket => waiting,
             other => {
                 self.state = other;
+                if matches!(self.state, State::None)
+                    && self.outstanding.is_empty()
+                    && !self.carried.is_empty()
+                {
+                    let carried = std::mem::take(&mut self.carried);
+                    self.retry = Some(self.request(carried));
+                }
                 return (Vec::new(), None);
             }
         };
@@ -224,6 +280,7 @@ impl<E: Clone> EnvironmentSlot<E> {
     /// has heard and there is nothing left to say.
     #[must_use]
     pub fn refused(&mut self, ticket: u64) -> bool {
+        self.outstanding.retain(|out| *out != ticket);
         if matches!(self.state, State::Requested(current, _) if current == ticket) {
             self.state = State::None;
             true
@@ -1002,6 +1059,10 @@ mod environment_slot_tests {
     /// RED (54) — **a forgotten request is not waited on, and its waiters get
     /// the next environment**; a late completion for it is not adopted.
     ///
+    /// Since ticket 6 (C4, Codex finding 1) the next environment's creation is not made
+    /// beside the forgotten call: the rebuild's ask waits until that call completes, and
+    /// the one creation made then answers the page and the rebuild together.
+    ///
     /// MUTATION: have `forget` drop the waiters of a request in flight and the
     /// page that was waiting never hears anything.
     #[test]
@@ -1013,11 +1074,16 @@ mod environment_slot_tests {
         };
         slot.forget();
         assert_eq!(slot.phase(), WebEnvironmentPhase::None);
-        let EnvironmentAsk::Create(fresh) = slot.ask(listener(&heard, "rebuild")) else {
-            panic!("the rebuild makes a new call");
-        };
+        assert!(
+            matches!(
+                slot.ask(listener(&heard, "rebuild")),
+                EnvironmentAsk::AfterOutstanding
+            ),
+            "no second call while the first is out"
+        );
         let (late, _) = slot.arrived(stale, Ok(1));
         assert!(late.is_empty(), "the forgotten call answers nobody");
+        let fresh = slot.take_retry().expect("the creation they are owed");
         assert_eq!(slot.phase(), WebEnvironmentPhase::Requested);
         let (waiting, error) = slot.arrived(fresh, Ok(2));
         answer_all(waiting, error);
@@ -1025,5 +1091,53 @@ mod environment_slot_tests {
         assert_eq!(slot.environment(), Some(2));
         slot.forget();
         assert_eq!(slot.phase(), WebEnvironmentPhase::None);
+    }
+
+    /// RED (0.5.0 ticket 6, Codex's review of C4 finding 1) — **a forget and retry while the
+    /// first call is outstanding is refused until it completes**: no two native creation calls
+    /// for one environment overlap, whoever asks — a page, the warm-up or a second pane.
+    ///
+    /// MUTATION: drop the `outstanding` check from `ask` and the retry makes a second call
+    /// while the first is still out.
+    #[test]
+    fn no_second_creation_call_is_made_while_a_forgotten_one_is_outstanding() {
+        let heard: Heard = Rc::default();
+        let mut slot = EnvironmentSlot::<u32>::new();
+        let mut calls = Vec::new();
+        let EnvironmentAsk::Create(first) = slot.ask(listener(&heard, "page")) else {
+            panic!("the first ask makes the call");
+        };
+        calls.push(first);
+        slot.forget();
+        for who in ["retry", "second pane"] {
+            match slot.ask(listener(&heard, who)) {
+                EnvironmentAsk::Create(ticket) => calls.push(ticket),
+                EnvironmentAsk::AfterOutstanding => {}
+                _ => panic!("nothing is here"),
+            }
+        }
+        assert!(
+            matches!(
+                slot.warm(listener(&heard, "warm-up")),
+                EnvironmentAsk::AlreadyAsked
+            ),
+            "the warm-up does not make one either"
+        );
+        assert_eq!(calls, vec![first], "one native call out at a time");
+        assert!(slot.has_outstanding());
+        assert!(
+            slot.take_retry().is_none(),
+            "nothing is owed until it completes"
+        );
+        let _ = slot.arrived(first, Err("never adopted".to_owned()));
+        let retry = slot.take_retry().expect("made once the first completed");
+        assert!(slot.take_retry().is_none(), "and handed out once");
+        let (waiting, error) = slot.arrived(retry, Ok(5));
+        answer_all(waiting, error);
+        assert_eq!(
+            *heard.borrow(),
+            vec![("page", None), ("retry", None), ("second pane", None)],
+            "everybody carried hears the one creation"
+        );
     }
 }

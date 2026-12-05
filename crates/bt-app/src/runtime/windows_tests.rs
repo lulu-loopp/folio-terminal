@@ -896,12 +896,13 @@ fn an_ended_tab_waits_for_its_saves_and_closes_at_the_bound_when_only_clean_ones
         let runtime = saving.application.runtime();
         for tab in runtime.window.tabs.iter_mut() {
             for (_, leaf) in tab.leaves_mut() {
-                leaf.life.land(Some(bt_pty::PtySession::fake_exited(
-                    std::time::Duration::from_secs(60),
-                    0,
-                    b"",
-                    false,
-                )));
+                leaf.life_for_test()
+                    .land(Some(bt_pty::PtySession::fake_exited(
+                        std::time::Duration::from_secs(60),
+                        0,
+                        b"",
+                        false,
+                    )));
             }
         }
     }
@@ -3000,12 +3001,14 @@ fn closing_the_only_tab_asks_as_the_final_tab() {
 #[test]
 fn a_final_tab_whose_shells_exited_asks_as_the_shells_exit() {
     let mut leaf = crate::test_support::leaf_saying("终了 ended");
-    leaf.session.life.land(Some(bt_pty::PtySession::fake_exited(
-        std::time::Duration::from_secs(60),
-        23,
-        b"",
-        false,
-    )));
+    leaf.session
+        .life_for_test()
+        .land(Some(bt_pty::PtySession::fake_exited(
+            std::time::Duration::from_secs(60),
+            23,
+            b"",
+            false,
+        )));
     let mut folio = HeadlessFolio::with_tabs(
         "close-road-shells-exited",
         vec![crate::test_support::tab_holding(leaf)],
@@ -3033,12 +3036,13 @@ fn a_final_tab_whose_shells_exited_beside_unsaved_edits_closes_only_as_the_perso
     {
         let mut runtime = application.runtime();
         for (_, leaf) in runtime.window.tabs[0].leaves_mut() {
-            leaf.life.land(Some(bt_pty::PtySession::fake_exited(
-                std::time::Duration::from_secs(60),
-                23,
-                b"",
-                false,
-            )));
+            leaf.life_for_test()
+                .land(Some(bt_pty::PtySession::fake_exited(
+                    std::time::Duration::from_secs(60),
+                    23,
+                    b"",
+                    false,
+                )));
         }
         runtime
             .reap_exited_tabs(Instant::now())

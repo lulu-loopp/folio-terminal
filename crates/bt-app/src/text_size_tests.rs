@@ -90,10 +90,12 @@ fn snapshot(leaf: &TerminalPane) -> String {
             leaf.view.text_scale,
             leaf.view.metrics,
             leaf.view.presented_metrics,
-            leaf.session.grid,
-            leaf.session.conpty_grid,
-            leaf.session.pending_pty_resize.map(|pending| pending.grid),
-            leaf.session.session.layout_key(),
+            leaf.session.proposed_grid(),
+            leaf.session.conpty_grid(),
+            leaf.session
+                .pending_pty_resize()
+                .map(|pending| pending.grid),
+            leaf.session.terminal_model().layout_key(),
             leaf.view.projection.cell_height_subpixels(),
         )
     )
@@ -118,8 +120,8 @@ fn stepping_one_pane_changes_its_metrics_and_leaves_its_neighbour_byte_identical
     let mut sibling = pane_at_rest("right");
     let target_before = (
         target.view.metrics,
-        target.session.grid,
-        target.session.session.layout_key(),
+        target.session.proposed_grid(),
+        target.session.terminal_model().layout_key(),
         target.view.projection.cell_height_subpixels(),
     );
     let sibling_before = snapshot(&sibling);
@@ -134,11 +136,18 @@ fn stepping_one_pane_changes_its_metrics_and_leaves_its_neighbour_byte_identical
     assert_eq!(target.view.text_scale.percent(), 150);
     assert_eq!(target.view.metrics, fixture_cell_metrics(1.0, 24.0));
     assert_ne!(target.view.metrics, target_before.0);
-    assert!(target.session.grid.columns < target_before.1.columns);
-    assert!(target.session.grid.rows < target_before.1.rows);
-    assert_ne!(target.session.session.layout_key(), target_before.2);
+    assert!(target.session.proposed_grid().columns < target_before.1.columns);
+    assert!(target.session.proposed_grid().rows < target_before.1.rows);
+    assert_ne!(
+        target.session.terminal_model().layout_key(),
+        target_before.2
+    );
     assert_eq!(
-        target.session.session.layout_key().font_size_subpixels,
+        target
+            .session
+            .terminal_model()
+            .layout_key()
+            .font_size_subpixels,
         target.view.metrics.font_size_subpixels().get()
     );
     assert_ne!(
@@ -148,9 +157,9 @@ fn stepping_one_pane_changes_its_metrics_and_leaves_its_neighbour_byte_identical
     assert_eq!(
         target
             .session
-            .pending_pty_resize
+            .pending_pty_resize()
             .map(|pending| pending.grid),
-        Some(target.session.grid),
+        Some(target.session.proposed_grid()),
         "the child is owed the new grid"
     );
     assert_eq!(
@@ -191,7 +200,7 @@ fn a_burst_of_notches_tells_the_child_at_most_once_with_the_final_grid() {
 
     // Six 20-pixel reports are one notch; then three whole notches — all inside the quiet window.
     let mut leaf = pane_at_rest("burst");
-    let told_before = leaf.session.conpty_grid;
+    let told_before = leaf.session.conpty_grid();
     let mut slot = None;
     for index in 0..6 {
         turn(
@@ -216,7 +225,8 @@ fn a_burst_of_notches_tells_the_child_at_most_once_with_the_final_grid() {
     }
     assert_eq!(leaf.view.text_scale.percent(), 175);
     assert_eq!(
-        leaf.session.conpty_grid, told_before,
+        leaf.session.conpty_grid(),
+        told_before,
         "nothing told inside the window"
     );
     assert!(
@@ -226,10 +236,11 @@ fn a_burst_of_notches_tells_the_child_at_most_once_with_the_final_grid() {
     let commit = settle(&mut leaf, started + Duration::from_secs(2)).expect("one release");
     assert!(commit.told_the_child, "the child is told once");
     assert_eq!(
-        leaf.session.conpty_grid, leaf.session.grid,
+        leaf.session.conpty_grid(),
+        leaf.session.proposed_grid(),
         "and told the final grid"
     );
-    assert_ne!(leaf.session.conpty_grid, told_before);
+    assert_ne!(leaf.session.conpty_grid(), told_before);
     assert!(
         settle(&mut leaf, started + Duration::from_secs(4)).is_none(),
         "and never again"
@@ -253,7 +264,7 @@ fn a_burst_of_notches_tells_the_child_at_most_once_with_the_final_grid() {
 
     // Up and back down inside the quiet window ends where the child already is.
     let mut round = pane_at_rest("round");
-    let grid = round.session.conpty_grid;
+    let grid = round.session.conpty_grid();
     let mut slot = None;
     turn(
         &mut round,
@@ -274,7 +285,7 @@ fn a_burst_of_notches_tells_the_child_at_most_once_with_the_final_grid() {
         commit.is_none_or(|commit| !commit.told_the_child),
         "a round trip back to the child's grid tells it nothing"
     );
-    assert_eq!(round.session.conpty_grid, grid);
+    assert_eq!(round.session.conpty_grid(), grid);
 }
 
 /// NEW (37) — **a Settings change then a display change, the display change then the Settings
@@ -322,8 +333,8 @@ fn settings_then_dpi_equals_dpi_then_settings_equals_a_direct_measure() {
     assert_eq!(first.view.metrics, direct);
     assert_eq!(second.view.metrics, direct);
     assert_eq!(
-        first.session.session.layout_key(),
-        second.session.session.layout_key()
+        first.session.terminal_model().layout_key(),
+        second.session.terminal_model().layout_key()
     );
     assert_eq!(first.view.text_scale, rung, "neither change moved the rung");
 
@@ -334,7 +345,11 @@ fn settings_then_dpi_equals_dpi_then_settings_equals_a_direct_measure() {
     assert_eq!(moved.view.text_scale, rung);
     assert_eq!(moved.view.metrics, fixture_cell_metrics(2.0, 27.0));
     assert_eq!(
-        moved.session.session.layout_key().font_size_subpixels,
+        moved
+            .session
+            .terminal_model()
+            .layout_key()
+            .font_size_subpixels,
         moved.view.metrics.font_size_subpixels().get()
     );
 }
@@ -819,7 +834,7 @@ fn a_size_change_with_an_unchanged_grid_still_presents_and_input_uses_the_displa
         metrics,
     };
     let leaf = tab.focused_pane_mut().unwrap();
-    let grid = leaf.session.grid;
+    let grid = leaf.session.proposed_grid();
     // A face a tenth of a pixel smaller measures to the same cell box: the one case where
     // nothing but the face size tells the two pictures apart.
     let smaller = fixture_cell_metrics(1.0, 15.9);
@@ -829,7 +844,11 @@ fn a_size_change_with_an_unchanged_grid_still_presents_and_input_uses_the_displa
         "the fixture's two sizes share one cell"
     );
     assert!(apply_leaf_metrics(leaf, smaller));
-    assert_eq!(leaf.session.grid, grid, "the apply operation moved no grid");
+    assert_eq!(
+        leaf.session.proposed_grid(),
+        grid,
+        "the apply operation moved no grid"
+    );
     let after = focused_frame(&mut tab);
     assert!(frame_matches_grid(&after, grid), "the grid is unchanged");
     assert!(
@@ -950,7 +969,7 @@ fn the_text_size_derivation_holds_at_its_edges() {
     assert_eq!(leaf.view.metrics, home);
     // Behind another tab: given the grid, reflowed at release.
     let mut behind = pane_at_rest("behind");
-    let grid = behind.session.grid;
+    let grid = behind.session.proposed_grid();
     step_leaf_text_scale(&mut behind, TextStep::Larger, 3, derive_at(1.0, BASE)).unwrap();
     let next = behind.session.grid_for(&behind.view.metrics, body());
     let now = Instant::now();
@@ -968,10 +987,10 @@ fn the_text_size_derivation_holds_at_its_edges() {
             .unwrap(),
         "a hidden pane does not reflow now"
     );
-    assert_eq!(behind.session.grid, grid);
+    assert_eq!(behind.session.proposed_grid(), grid);
     let commit = settle(&mut behind, now + Duration::from_secs(1)).expect("released");
     assert!(commit.reflowed && commit.told_the_child);
-    assert_eq!(behind.session.grid, next);
+    assert_eq!(behind.session.proposed_grid(), next);
 }
 
 // ── input ────────────────────────────────────────────────────────────────────

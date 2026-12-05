@@ -700,7 +700,7 @@ impl<B: Backend> Runtime<'_, B> {
             for (_, leaf) in tab.leaves_mut() {
                 let amended = bt_doc::LayoutKey {
                     line_wrapping: wrapping,
-                    ..leaf.session.layout_key()
+                    ..leaf.terminal_model().layout_key()
                 };
                 leaf.propose_layout(amended);
             }
@@ -13325,7 +13325,7 @@ impl<B: Backend> Runtime<'_, B> {
                 .iter()
                 .flat_map(|tab| tab.sessions.values())
                 .filter_map(|crate::TerminalPane { session: leaf, .. }| {
-                    leaf.session.status().progress
+                    leaf.terminal_model().status().progress
                 }),
         );
         // Borrowed apart rather than through `self`, because the mirror is a

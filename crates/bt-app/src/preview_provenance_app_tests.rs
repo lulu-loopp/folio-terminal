@@ -75,45 +75,28 @@ fn every_pane_of_a_tab_hands_its_decoration_work_to_the_worker() {
     assert_eq!(seats.len(), 2, "the fixture is a split tab");
     let started = Instant::now();
     for (_, leaf) in tab.leaves_mut() {
-        leaf.session.set_math_layout_options(MathLayoutOptions {
+        leaf.model_set_math_layout_options(MathLayoutOptions {
             detect_image_paths: true,
             ..MathLayoutOptions::default()
         });
         // Wide enough that the absolute path is one unwrapped line for the detector — and
         // carried through the real transaction, because a resize left open withholds every
         // decoration for as long as it stays open (`decorations_allowed`).
-        let local_grid = leaf.grid;
-        let integration = leaf.launch.integration;
-        commit_leaf_resize(
-            &mut leaf.session,
-            None,
-            ResizeReanchor {
-                pending: &mut leaf.pending_psreadline_resize_reanchor,
-                integration,
-            },
-            ReleaseGrids {
-                local: local_grid,
-                conpty: leaf.conpty_grid,
-                next: grid_of(200, 8),
-            },
-            PhysicalSize::new(1600, 200),
-            started,
-        )
-        .unwrap();
-        leaf.grid = grid_of(200, 8);
-        leaf.conpty_grid = grid_of(200, 8);
+        leaf.commit_resize_for_test(grid_of(200, 8), PhysicalSize::new(1600, 200), started, true);
         let settled = leaf
-            .session
+            .terminal_model()
             .resize_finish_deadline()
             .expect("the committed resize arms its own quiescence");
-        leaf.session.finish_resize_if_quiescent(settled).unwrap();
-        leaf.session
+        leaf.terminal_for_test()
+            .finish_resize_if_quiescent(settled)
+            .unwrap();
+        leaf.terminal_for_test()
             .feed_at(
                 format!("[Image: source: \"{}\"]\r\nprompt", path.display()).as_bytes(),
                 settled,
             )
             .unwrap();
-        leaf.session
+        leaf.terminal_for_test()
             .advance_live_stability(settled + Duration::from_secs(1));
     }
 

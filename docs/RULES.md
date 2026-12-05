@@ -95,7 +95,7 @@ represents, and a ticket that moves a hop keeps it:
    solve that moved either grid queues a release and never cancels one, because
    only a release closes the transaction `resize_at` opened; a solve that moved
    neither schedules nothing. A shell still being born is owed the size it missed
-   and is told it when it lands (`apply_owed_shell_resize`).
+   and is told it when it lands (`ShellSession::apply_owed_resize`).
 The release runs once per window turn, after every other task that can change a
 session (`Runtime::turn`), and the transaction closes in a later turn
 (`Runtime::finish_resize_if_quiescent`). All of it is on the window thread today

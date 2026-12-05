@@ -2255,7 +2255,7 @@ impl HeadlessApplication {
 
 /// **The askers of `app`'s storage drain that are not on its session store's lane**, by name:
 /// none, in an application whose storage is laid out as the product's is — the session store's
-/// lane, and the other five askers on it (`App::storage_answers` reads its one mark from that
+/// lane, and the other six askers on it (`App::storage_answers` reads its one mark from that
 /// lane's ledger and hands it to all of them).
 pub(crate) fn askers_off_the_storage_lane(app: &App<Headless>) -> Vec<&'static str> {
     let lane = app.session_store.lane();
@@ -2264,6 +2264,7 @@ pub(crate) fn askers_off_the_storage_lane(app: &App<Headless>) -> Vec<&'static s
         ("keybindings", app.keybindings_store.lane()),
         ("profiles", app.profiles_store.lane()),
         ("pins", app.pins_store.lane()),
+        ("grants", app.grant_store.lane()),
         ("preview", app.preview_saves.lane()),
     ]
     .into_iter()
@@ -2272,7 +2273,7 @@ pub(crate) fn askers_off_the_storage_lane(app: &App<Headless>) -> Vec<&'static s
     .collect()
 }
 
-/// **The five storage askers an application holds besides its session store**, built on `lane`
+/// **The six storage askers an application holds besides its session store**, built on `lane`
 /// over the documents of `folder` — as the product builds them on `session_store.lane()` in its
 /// one data folder, the shortcut table read from the keybindings store as a launch reads it.
 struct StorageAskers {
@@ -2281,12 +2282,13 @@ struct StorageAskers {
     shortcuts: crate::shortcuts::Shortcuts,
     profiles_store: crate::persist::ProfilesStore,
     pins_store: crate::pins::PinsStore,
+    grant_store: crate::grant_records::GrantStore,
     preview_saves: crate::preview::PreviewSaves,
 }
 
 impl StorageAskers {
     fn on(folder: &Path, lane: &crate::persist::StorageLane) -> Self {
-        // In the product's order (`Runtime::create`): settings, profiles, pins, then the
+        // In the product's order (`Runtime::create`): settings, profiles, pins, grants, then the
         // keybindings and the shortcut table read from them, then the preview saves.
         let mut settings_store = crate::persist::SettingsStore::at_on(
             folder.join(crate::persist::SETTINGS_FILE_NAME),
@@ -2306,6 +2308,10 @@ impl StorageAskers {
         );
         let pins_store =
             crate::pins::PinsStore::at_on(folder.join(crate::pins::PINS_FILE_NAME), lane.clone());
+        let grant_store = crate::grant_records::GrantStore::at_on(
+            folder.join(crate::grant_records::GRANTS_FILE_NAME),
+            lane.clone(),
+        );
         let mut keybindings_store = crate::persist::KeybindingsStore::at_on(
             folder.join(crate::persist::KEYBINDINGS_FILE_NAME),
             lane.clone(),
@@ -2320,15 +2326,16 @@ impl StorageAskers {
             shortcuts,
             profiles_store,
             pins_store,
+            grant_store,
             preview_saves: crate::preview::PreviewSaves::on(lane.clone()),
         }
     }
 }
 
 impl App<Headless> {
-    /// **This application's storage, on `session_store`'s lane**: the store in, and the five
+    /// **This application's storage, on `session_store`'s lane**: the store in, and the six
     /// other askers built again on its lane over the documents of its folder — the product's
-    /// layout (one lane, its six askers; `App::storage_answers` reads its one mark from that
+    /// layout (one lane, its seven askers; `App::storage_answers` reads its one mark from that
     /// lane's ledger), for a harness that serves the lane itself (a scripted lane, a worker held
     /// at a gate, a lane that refuses). The one door a test puts a session store in by.
     pub(crate) fn storage_on(&mut self, session_store: crate::persist::SessionStore) {
@@ -2338,6 +2345,7 @@ impl App<Headless> {
             shortcuts,
             profiles_store,
             pins_store,
+            grant_store,
             preview_saves,
         } = StorageAskers::on(session_store.folder(), &session_store.lane());
         self.settings_store = settings_store;
@@ -2345,6 +2353,7 @@ impl App<Headless> {
         self.shortcuts = shortcuts;
         self.profiles_store = profiles_store;
         self.pins_store = pins_store;
+        self.grant_store = grant_store;
         self.preview_saves = preview_saves;
         self.session_store = session_store;
     }
@@ -2353,7 +2362,7 @@ impl App<Headless> {
 /// **A headless application**: every field at the value a launch with nothing on disk gives it,
 /// its stores at `root`, its workers started and waking `proxy`. Its storage is the product's:
 /// one storage lane with a worker of its own, the session store's, woken as the product's wakes
-/// the loop (`AppEvent::DocumentsAnswered`), and the other five askers on it
+/// the loop (`AppEvent::DocumentsAnswered`), and the other six askers on it
 /// ([`StorageAskers::on`]). What its documents' stores write lands in `root`, the test's scratch
 /// folder; a test that needs the lane served otherwise puts a session store in through
 /// [`App::storage_on`].
@@ -2376,6 +2385,7 @@ pub(crate) fn headless_app(gpu: HeadlessDevice, proxy: LoopProxy, root: &Path) -
         shortcuts,
         profiles_store,
         pins_store,
+        grant_store,
         preview_saves,
     } = StorageAskers::on(root, &session_store.lane());
     let git_mutations = git_mutation_lane::GitMutationLane::new(
@@ -2438,6 +2448,7 @@ pub(crate) fn headless_app(gpu: HeadlessDevice, proxy: LoopProxy, root: &Path) -
         profiles_fault: None,
         pins_store,
         pins_fault: None,
+        grant_store,
         settings_fault: None,
         session_fault: None,
         recent: seed::SeedVault::default(),
@@ -2629,8 +2640,8 @@ mod tests {
     use winit::window::CursorIcon;
 
     /// RED (T-HEADLESS-HARNESS-ONE-STORAGE-LANE, plan row 123) — **a headless application's
-    /// storage askers are on its session store's lane**, as the product's six are
-    /// (`SessionStore::open`, and the settings, keybindings, profiles and pins stores and the
+    /// storage askers are on its session store's lane**, as the product's seven are
+    /// (`SessionStore::open`, and the settings, keybindings, profiles, pins and grant stores and the
     /// preview saves built on its `lane()`): the drain reads its one mark from that lane's
     /// ledger and asks every asker under it, so an asker on another lane is asked under a mark
     /// that is not its ledger's.

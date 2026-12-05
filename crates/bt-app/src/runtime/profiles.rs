@@ -369,7 +369,9 @@ impl<B: Backend> Runtime<'_, B> {
         let panes = self
             .sessions
             .values()
-            .filter(|crate::TerminalPane { session: leaf, .. }| leaf.launch.profile == subject)
+            .filter(|crate::TerminalPane { session: leaf, .. }| {
+                leaf.launch_facts().profile == subject
+            })
             .count();
         let Some(removed) = profiles::delete(index) else {
             return Ok(());

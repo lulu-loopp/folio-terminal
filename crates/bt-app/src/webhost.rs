@@ -585,7 +585,7 @@ pub(crate) enum Recovered {
 /// `digest` has already moved the machine; this decides whether what it asked for is carried
 /// out. A page's answer is the identity. A parked spare's rebuilds, reloads and a fall into
 /// `Failed` are a retirement — `WebMachine::close`'s wait for the browser, through the same
-/// executor, and never `forget_web_environment` or a second environment request, so a page and
+/// executor, and never an environment invalidation or a second environment request, so a page and
 /// the spare hearing one browser event rebuild once, whichever hears it first.
 pub(crate) fn recovery_under(
     policy: RecoveryPolicy,
@@ -750,6 +750,71 @@ pub(crate) fn user_data_folder() -> Option<PathBuf> {
     web_engine_folder(bt_platform::host_platform(), |name: &str| {
         std::env::var_os(name)
     })
+}
+
+/// **Where an agent's Blank browser profiles keep their folders and cleanup
+/// records** (0.5.0 ticket 6, BMI §3): beside the web folder of Folio's own
+/// profile, `Folio\BrowserProfiles\Blank`, one folder and one `.record` per Blank
+/// profile. Each is deleted when its pane closes; what a Folio that died left
+/// behind is deleted by the next start, through the records only.
+pub(crate) fn blank_profiles_root_beside(web_folder: &Path) -> Option<PathBuf> {
+    web_folder
+        .parent()
+        .map(|folio| folio.join("BrowserProfiles").join("Blank"))
+}
+
+/// The same, on this machine: on Windows, the only machine that opens a Blank
+/// profile yet (macOS: ticket 14).
+pub(crate) fn blank_profiles_root() -> Option<PathBuf> {
+    match bt_platform::host_platform() {
+        bt_platform::HostPlatform::Windows => {
+            user_data_folder().and_then(|folder| blank_profiles_root_beside(&folder))
+        }
+        bt_platform::HostPlatform::MacOs | bt_platform::HostPlatform::OtherUnix => None,
+    }
+}
+
+/// **The lines a start's sweep of the Blank browsers says**: one for each record it
+/// cleaned and one for each it left, with why; nothing for a record of another
+/// Folio still running.
+pub(crate) fn blank_sweep_lines(report: &bt_platform::SweepReport) -> Vec<String> {
+    let cleaned = report.cleaned.iter().map(|record| {
+        format!(
+            "web: a Blank browser a Folio that stopped left behind was cleaned up ({})",
+            record.display()
+        )
+    });
+    let left = report.left.iter().map(|(record, why)| {
+        format!(
+            "web: a Blank browser's cleanup is left for the next start ({}): {why}",
+            record.display()
+        )
+    });
+    cleaned.chain(left).collect()
+}
+
+/// **Sweep, once at start and on a worker, what Blank browsers a Folio that died
+/// left behind** (BMI §3, *After Folio's own crash*): a browser ended only through
+/// an identity check, a folder deleted only when its record names it, the record
+/// removed last; a record of a Folio still running is left alone.
+pub(crate) fn sweep_blank_browsers_at_start() {
+    let Some(root) = blank_profiles_root() else {
+        return;
+    };
+    let started = bt_platform::spawn_at_priority(
+        "folio-blank-sweep",
+        bt_platform::ThreadPriority::BelowNormal,
+        move |worker| {
+            for line in blank_sweep_lines(&bt_platform::sweep_blank_browsers(worker, &root)) {
+                crate::diagnostics::note(&line);
+            }
+        },
+    );
+    if let Err(error) = started {
+        crate::diagnostics::note(&format!(
+            "web: the sweep of Blank browsers left behind could not start: {error}"
+        ));
+    }
 }
 
 // ── The keyboard contract ──────────────────────────────────────────────────
@@ -2196,7 +2261,10 @@ pub(crate) struct WebSeat {
     /// one thing [`WebSeat::rehost`] moves, and the one thing every rebuild
     /// reads.
     address: SeatAddress,
-    folder: PathBuf,
+    /// **Which browser profile its pages are on, over which folder** (0.5.0 ticket
+    /// 6): Folio's own for every seat this build opens; an agent's Blank profile is
+    /// ticket 20's to ask for.
+    environment: bt_platform::EnvironmentRequest,
     machine: WebMachine,
     host: WebHost,
     /// What this pane asked for. Shared with the navigation gate, which runs
@@ -2547,7 +2615,7 @@ impl WebSeat {
         );
         let mut web = Self {
             address,
-            folder,
+            environment: bt_platform::EnvironmentRequest::own(folder),
             machine: WebMachine::new(),
             host,
             mint,
@@ -3230,6 +3298,18 @@ impl WebSeat {
                 )));
                 WebEffect::Ignore
             }
+            // **What became of an agent's Blank browser** (0.5.0 ticket 6): ticket 20's
+            // reply and action log are its readers; until then it is a trace line. The
+            // browser's close, when the outcome asks for one, is the platform's own.
+            WebEvent::BlankBrowser(event) => {
+                crate::web_trace::line(|| {
+                    format!(
+                        "blank_browser {} {event:?}",
+                        crate::web_trace::seat(self.address.page),
+                    )
+                });
+                WebEffect::Ignore
+            }
             WebEvent::DownloadStarting { uri, file_name } => {
                 crate::web_trace::line(|| {
                     format!(
@@ -3552,7 +3632,9 @@ impl WebSeat {
                 // its process tree ended.
                 self.host.close();
                 self.the_controller_has_been_told_nothing();
-                bt_platform::forget_web_environment();
+                // Its environment, once for every pane on it (ticket 6): a sibling that
+                // reports the same crash finds it already invalidated.
+                self.host.invalidate_environment();
                 self.start_environment(outcomes);
                 Ok(None)
             }
@@ -3566,7 +3648,7 @@ impl WebSeat {
                 if !self.may_rebuild_for_a_new_version(outcomes) {
                     return Ok(None);
                 }
-                bt_platform::forget_web_environment();
+                self.host.invalidate_environment_for_update();
                 self.start_environment(outcomes);
                 Ok(None)
             }
@@ -3736,7 +3818,7 @@ impl WebSeat {
     /// It reports nothing itself, so a refusal is never *only* a log line.
     fn start_environment(&mut self, outcomes: &mut Vec<WebOutcome>) {
         let generation = self.machine.generation();
-        let folder = self.folder.clone();
+        let environment = self.environment.clone();
         // **Its own station** (ticket 43): the first page in the process
         // spends the loader and the browser's launch request here, inside
         // whichever gesture asked for the page.
@@ -3744,7 +3826,8 @@ impl WebSeat {
         // An owner-thread door (`doors::WebEnvironment`, whose station the meter enters): a
         // refusal is the engine not starting, as a refused creation call is.
         let asked = admitted::<doors::WebEnvironment, _>(|token| {
-            self.host.request_environment(token, &folder, generation)
+            self.host
+                .request_environment(token, &environment, generation)
         })
         .unwrap_or_else(|refused| Err(refused.to_string()));
         match asked {
@@ -5312,7 +5395,7 @@ mod rehost_address_tests {
     pub(super) fn detached(address: SeatAddress) -> WebSeat {
         WebSeat {
             address,
-            folder: PathBuf::from(r"C:\nowhere"),
+            environment: bt_platform::EnvironmentRequest::own(PathBuf::from(r"C:\nowhere")),
             machine: WebMachine::new(),
             host: bt_platform::WebHost::new(
                 Box::new(|_| bt_platform::WebNavigationVerdict::Proceed),

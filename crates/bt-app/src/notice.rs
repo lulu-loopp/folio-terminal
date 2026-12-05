@@ -87,18 +87,349 @@ pub enum NoticeVerb {
     /// edit: a refusal with no way out is a refusal that leaves the reader
     /// holding the file and nothing to do with it.
     OpenExternally,
+    /// **An answer on a grant strip** (0.5.0 T-05-CARD, the coordinator's ruling of
+    /// 2026-12-04: option A) — *Allow*, *Deny* or *Always allow*, pressed with the pointer only.
+    Grant(crate::grant_card::GrantVerb),
+    /// **The grant strip's `⌄`**: the write's record, and the agent's reason, shown under the
+    /// strip or put back — with, in a pane too narrow for them, the answers the row had no room
+    /// for. Drawn as the house's chevron rather than as a word.
+    GrantRecord,
+    /// **The strip a pane wears while every question its agent asked was put away**: *Show*, the
+    /// person's way back to the oldest of them (the fix round of 2026-12-04).
+    GrantReopen,
+    /// The record's pager, one page back. A chevron, turned to the left.
+    RecordEarlier,
+    /// The record's pager, one page on. A chevron, turned to the right.
+    RecordLater,
 }
 
 impl NoticeVerb {
-    /// The word.
+    /// The word — empty for the `⌄`, which is a mark.
     #[must_use]
     pub fn text(self) -> &'static str {
         match self {
             Self::ReloadFromDisk => Text::PreviewDiskReload.text(),
             Self::KeepMyEdits => Text::PreviewDiskKeep.text(),
             Self::OpenExternally => Text::PreviewOpenExternally.text(),
+            Self::Grant(verb) => {
+                <crate::grant_card::GrantVerb as crate::update_card::Verbs>::text(verb)
+            }
+            Self::GrantReopen => Text::GrantStripShow.text(),
+            Self::GrantRecord | Self::RecordEarlier | Self::RecordLater => "",
         }
     }
+
+    /// **Drawn as a mark in the close tool's box** rather than as a word: measured as
+    /// [`tool_verb_width`], not against the font.
+    #[must_use]
+    pub fn is_mark(self) -> bool {
+        matches!(
+            self,
+            Self::GrantRecord | Self::RecordEarlier | Self::RecordLater
+        )
+    }
+
+    /// **Which of a grant strip's verbs gives way first** in a narrow pane ([`NoticeDrops::ByRank`]):
+    /// the higher the sooner. *Always allow* goes first, *Allow* and *Deny* go together — a row
+    /// that offered one of the two answers and not the other would lean the person towards it —
+    /// and the `⌄`, which opens what the row had no room for, is never ranked away.
+    fn drop_rank(self) -> u8 {
+        match self {
+            Self::Grant(crate::grant_card::GrantVerb::AlwaysAllow) => 2,
+            Self::Grant(_) => 1,
+            _ => 0,
+        }
+    }
+}
+
+/// **The width a mark-sized verb is measured as** (the grant strip's `⌄`), in physical pixels:
+/// what [`verb_box_width`] pads out to the close tool's own 22 px box.
+#[must_use]
+pub fn tool_verb_width(scale: f32) -> f32 {
+    ((CLOSE_BOX_LOGICAL_PX * scale).round() - 2.0 * (VERB_PADDING_X_LOGICAL_PX * scale).round())
+        .max(0.0)
+}
+
+/// **The record under a grant strip, opened by its `⌄`** (0.5.0 T-05-CARD): a panel over the top
+/// of the pane's body, on the ground every floating surface in this window takes. It claims the
+/// pointer over its whole frame, as the strip does.
+///
+/// **The whole of it, never cut** (the fix round of 2026-12-04): every entry is wrapped to the
+/// panel's width ([`wrap_record`]) — a value with lines of its own keeps them — and what does not
+/// fit is a page away, behind the pager in its foot. The answers a narrow strip had no room for
+/// stand in its foot too, so a pane too narrow for the row still offers every answer.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NoticeRecord {
+    pub frame: [f32; 4],
+    /// Each line of this page: its box and its words.
+    pub lines: Vec<([f32; 4], String)>,
+    /// The page shown, counted from 0, and how many there are.
+    pub page: usize,
+    pub pages: usize,
+    /// **The foot**: the pager's two marks when there is more than one page, then the answers the
+    /// strip's row dropped, each in its box.
+    pub verbs: Vec<(NoticeVerb, [f32; 4])>,
+    /// `n / m`, between the pager's marks.
+    pub page_label: Option<([f32; 4], String)>,
+}
+
+/// One line of the record panel, in logical pixels: the strip's own 12 px type on an 18 px line.
+const RECORD_LINE_LOGICAL_PX: f32 = 18.0;
+/// The panel's padding, the strip's own leading and a gap above and below.
+const RECORD_PAD_Y_LOGICAL_PX: f32 = 6.0;
+/// One row of the panel's foot: a verb's 22 px box with 3 px above and below it.
+const RECORD_FOOT_ROW_LOGICAL_PX: f32 = 28.0;
+/// The pager's `n / m`, between its two marks.
+const RECORD_PAGE_LABEL_LOGICAL_PX: f32 = 56.0;
+/// **The most lines one page shows**, so the panel never covers the whole of a tall pane: a
+/// longer record is a page away.
+pub const RECORD_PAGE_LINES: usize = 12;
+/// **The least of the sentence a grant strip keeps** before its verbs give way, in logical
+/// pixels: enough to say who asks, ellipsized — the request stays on the row.
+const SENTENCE_FLOOR_LOGICAL_PX: f32 = 120.0;
+
+/// **How wide a line of the record panel under `bar` may be**, in physical pixels: the panel is
+/// the strip's own width less the strip's leading on both sides.
+#[must_use]
+pub fn record_text_width(bar: &NoticeBar, scale: f32) -> f32 {
+    (bar.frame[2] - bar.frame[0] - 2.0 * (PADDING_LEFT_LOGICAL_PX * scale).round()).max(0.0)
+}
+
+/// **The record's entries as the panel's lines**: each entry's own lines kept, and each of those
+/// wrapped to `width` at the last space that fits — or, in a run with no space in it, at the
+/// last character that fits. Nothing is dropped and nothing is ellipsized; an empty entry is an
+/// empty line.
+///
+/// `measure` answers a text's width at `font_px` against the font that will draw it; each
+/// character is measured once.
+#[must_use]
+pub fn wrap_record(
+    entries: &[String],
+    width: f32,
+    font_px: f32,
+    measure: &mut dyn FnMut(&str, f32) -> f32,
+) -> Vec<String> {
+    let mut widths: std::collections::HashMap<char, f32> = std::collections::HashMap::new();
+    let mut wrapped = Vec::new();
+    for entry in entries {
+        let mut paragraphs = entry.lines().peekable();
+        if paragraphs.peek().is_none() {
+            wrapped.push(String::new());
+            continue;
+        }
+        for paragraph in paragraphs {
+            let characters: Vec<char> = paragraph.chars().collect();
+            let mut width_of = |character: char| {
+                *widths
+                    .entry(character)
+                    .or_insert_with(|| measure(&character.to_string(), font_px))
+            };
+            let line_of = |from: usize, to: usize| -> String {
+                characters[from..to]
+                    .iter()
+                    .collect::<String>()
+                    .trim_end()
+                    .to_owned()
+            };
+            let mut start = 0;
+            let mut used = 0.0;
+            let mut last_space: Option<usize> = None;
+            let mut at = 0;
+            while at < characters.len() {
+                let character = characters[at];
+                let advance = width_of(character);
+                if used + advance > width && at > start {
+                    if character.is_whitespace() {
+                        // The space that would overrun is the break itself.
+                        wrapped.push(line_of(start, at));
+                        start = at + 1;
+                        used = 0.0;
+                        last_space = None;
+                        at += 1;
+                        continue;
+                    }
+                    match last_space {
+                        Some(space) => {
+                            wrapped.push(line_of(start, space));
+                            start = space + 1;
+                            used = characters[start..at]
+                                .iter()
+                                .map(|character| width_of(*character))
+                                .sum();
+                        }
+                        None => {
+                            wrapped.push(line_of(start, at));
+                            start = at;
+                            used = 0.0;
+                        }
+                    }
+                    last_space = None;
+                }
+                if character.is_whitespace() {
+                    last_space = Some(at);
+                }
+                used += advance;
+                at += 1;
+            }
+            wrapped.push(line_of(start, characters.len()));
+        }
+    }
+    wrapped
+}
+
+/// **The record panel laid out under `bar`**, from the top of `body` (the pane's body below the
+/// strip): `page` of `wrapped` ([`wrap_record`]'s lines), at most [`RECORD_PAGE_LINES`] of them
+/// and as many as the body has room for, and a foot flowed in rows the panel's width — the pager
+/// first when there is more than one page, then `spill`, the answers the strip had no room for,
+/// with their measured widths. `page` past the last is the last. `None` only when there is
+/// nothing to show.
+///
+/// **The panel always opens** (Codex second pass, 2026-12-04): a body too short for the padded
+/// panel loses the padding first, and a page is never less than one line. A body shorter than
+/// one line and the foot's rows — a pane squeezed to a sliver — gets that much all the same: the
+/// panel hangs past the body's foot over what is below, as a menu does, so the `⌄` always shows
+/// the record and the answers the row dropped.
+#[must_use]
+pub fn lay_out_record(
+    bar: &NoticeBar,
+    body: [f32; 4],
+    wrapped: &[String],
+    page: usize,
+    spill: &[(NoticeVerb, f32)],
+    scale: f32,
+) -> Option<NoticeRecord> {
+    let total = wrapped.len();
+    if total == 0 && spill.is_empty() {
+        return None;
+    }
+    let line = (RECORD_LINE_LOGICAL_PX * scale).round().max(1.0);
+    let foot_row = (RECORD_FOOT_ROW_LOGICAL_PX * scale).round().max(1.0);
+    let pad_y = (RECORD_PAD_Y_LOGICAL_PX * scale).round();
+    let pad_x = (PADDING_LEFT_LOGICAL_PX * scale).round();
+    let gap = gap_px(scale);
+    let inner = [bar.frame[0] + pad_x, bar.frame[2] - pad_x];
+    let tool = (CLOSE_BOX_LOGICAL_PX * scale).round();
+    let label = (RECORD_PAGE_LABEL_LOGICAL_PX * scale).round();
+    let answers: Vec<(NoticeVerb, f32)> = spill
+        .iter()
+        .map(|(verb, width)| (*verb, verb_box_width(*width, scale)))
+        .collect();
+    let height = body[3] - body[1];
+
+    // How many lines a page shows above a foot of `rows` rows, and the padding it keeps: padded
+    // while a padded line still fits, unpadded after, and never fewer than one line.
+    let lines_above = |rows: usize| -> (usize, f32) {
+        let left = height - foot_row * rows as f32;
+        let pad = if left - 2.0 * pad_y >= line {
+            pad_y
+        } else {
+            0.0
+        };
+        let fit = ((left - 2.0 * pad) / line).floor().max(1.0) as usize;
+        (fit.min(RECORD_PAGE_LINES), pad)
+    };
+    let answer_widths: Vec<f32> = answers.iter().map(|(_, width)| *width).collect();
+    let plain = flow_record_foot(&answer_widths, inner[1] - inner[0], gap);
+    let (fit, pad) = lines_above(plain.len());
+    let (pager, rows, per_page, pad) = if total <= fit {
+        (false, plain, total, pad)
+    } else {
+        // The pager is the foot's first unit, so it shares a row with the answers it has room for.
+        let widths: Vec<f32> = std::iter::once(2.0 * tool + label)
+            .chain(answer_widths.iter().copied())
+            .collect();
+        let rows = flow_record_foot(&widths, inner[1] - inner[0], gap);
+        let (per_page, pad) = lines_above(rows.len());
+        (true, rows, per_page, pad)
+    };
+    let pages = if pager { total.div_ceil(per_page) } else { 1 };
+    let page = page.min(pages - 1);
+    let first = page * per_page;
+    let shown = &wrapped[first.min(total)..(first + per_page).min(total)];
+    // A paged record keeps one height on every page, so the pager does not move under the hand.
+    let shown_rows = if pager { per_page } else { shown.len() };
+
+    let top = bar.frame[3];
+    let mut y = top + pad;
+    let lines = shown
+        .iter()
+        .enumerate()
+        .map(|(at, text)| {
+            let line_top = y + line * at as f32;
+            (
+                [inner[0], line_top, inner[1], line_top + line],
+                text.clone(),
+            )
+        })
+        .collect();
+    y += line * shown_rows as f32;
+
+    let verb_height = (VERB_HEIGHT_LOGICAL_PX * scale).round();
+    let mut verbs = Vec::new();
+    let mut page_label = None;
+    for row in &rows {
+        let row_top = (y + (foot_row - verb_height) / 2.0).round();
+        let mut left = inner[0];
+        for &unit in row {
+            if pager && unit == 0 {
+                let earlier = [left, row_top, left + tool, row_top + verb_height];
+                let label_box = [
+                    earlier[2],
+                    row_top,
+                    earlier[2] + label,
+                    row_top + verb_height,
+                ];
+                let later = [
+                    label_box[2],
+                    row_top,
+                    label_box[2] + tool,
+                    row_top + verb_height,
+                ];
+                verbs.push((NoticeVerb::RecordEarlier, earlier));
+                verbs.push((NoticeVerb::RecordLater, later));
+                page_label = Some((label_box, format!("{} / {}", page + 1, pages)));
+                left = later[2] + gap;
+            } else {
+                let (verb, box_width) = answers[if pager { unit - 1 } else { unit }];
+                verbs.push((
+                    verb,
+                    [left, row_top, left + box_width, row_top + verb_height],
+                ));
+                left += box_width + gap;
+            }
+        }
+        y += foot_row;
+    }
+    let frame = [bar.frame[0], top, bar.frame[2], y + pad];
+    Some(NoticeRecord {
+        frame,
+        lines,
+        page,
+        pages,
+        verbs,
+        page_label,
+    })
+}
+
+/// **The record panel's foot, flowed**: each unit of `widths` in order, a row taking units while
+/// they fit `room` with `gap` between them; a unit wider than `room` stands alone on its row.
+/// Answers each row's units by index.
+fn flow_record_foot(widths: &[f32], room: f32, gap: f32) -> Vec<Vec<usize>> {
+    let mut rows: Vec<Vec<usize>> = Vec::new();
+    let mut used = 0.0;
+    for (at, &width) in widths.iter().enumerate() {
+        match rows.last_mut() {
+            Some(row) if used + gap + width <= room => {
+                row.push(at);
+                used += gap + width;
+            }
+            _ => {
+                rows.push(vec![at]);
+                used = width;
+            }
+        }
+    }
+    rows
 }
 
 /// What the strip is saying, which decides what it offers.
@@ -178,6 +509,24 @@ pub struct NoticeSay<'a> {
     pub text: &'a str,
     pub verbs: &'a [NoticeVerb],
     pub shape: NoticeShape,
+    /// Whether a band wears its `×`. A pill never does, whatever this says.
+    pub closable: bool,
+    /// What gives way when the row is too narrow for everything on it.
+    pub drops: NoticeDrops,
+}
+
+/// **What gives way on a row too narrow for it**, in what order.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum NoticeDrops {
+    /// The house's order since §7.43: the sentence first, then the verbs leftmost first.
+    #[default]
+    LeftmostFirst,
+    /// **A grant strip's order** (the fix round of 2026-12-04): the sentence keeps a floor
+    /// (`SENTENCE_FLOOR_LOGICAL_PX`), so the request stays on the row, and the verbs give way by
+    /// [`NoticeVerb::drop_rank`] — *Always allow* first, then *Allow* and *Deny* together — into
+    /// the record its `⌄` opens. The `⌄` stays while it has something to open: the record
+    /// (`opens_record`) or an answer the row dropped.
+    ByRank { opens_record: bool },
 }
 
 impl<'a> NoticeSay<'a> {
@@ -188,6 +537,28 @@ impl<'a> NoticeSay<'a> {
             text: notice.text(),
             verbs: notice.verbs(),
             shape: NoticeShape::Band,
+            closable: true,
+            drops: NoticeDrops::LeftmostFirst,
+        }
+    }
+
+    /// **A grant strip** (0.5.0 T-05-CARD): the band, with the desk's own sentence and verbs, its
+    /// verbs giving way by rank ([`NoticeDrops::ByRank`]). `opens_record` is whether its `⌄` has a
+    /// record to open; `closable` is false on the strip that only says the agent is waiting,
+    /// which has nothing left to put away.
+    #[must_use]
+    pub fn grant(
+        text: &'a str,
+        verbs: &'a [NoticeVerb],
+        opens_record: bool,
+        closable: bool,
+    ) -> Self {
+        Self {
+            text,
+            verbs,
+            shape: NoticeShape::Band,
+            closable,
+            drops: NoticeDrops::ByRank { opens_record },
         }
     }
 
@@ -198,6 +569,8 @@ impl<'a> NoticeSay<'a> {
             text,
             verbs,
             shape: NoticeShape::Pill,
+            closable: false,
+            drops: NoticeDrops::LeftmostFirst,
         }
     }
 }
@@ -233,6 +606,11 @@ pub struct NoticeBar {
     /// `Keep my edits` is the `×` said in words, which is the door
     /// `Runtime::close_pane_notice` has always been (user ruling 2026-08-29).
     pub close: Option<[f32; 4]>,
+    /// **The grant strip's record, when its `⌄` has opened it** — `None` on every other strip.
+    pub record: Option<NoticeRecord>,
+    /// **The verbs the row had no room for**, in the order they were given. On a grant strip they
+    /// stand in the foot of the record its `⌄` opens.
+    pub dropped: Vec<NoticeVerb>,
 }
 
 /// The gap between two things on a notice, in physical pixels — a whole number,
@@ -346,7 +724,7 @@ pub fn lay_out(strip: [f32; 4], say: NoticeSay<'_>, widths: &[f32], scale: f32) 
 
     // **A pill has no `×`** — its own verbs are the whole of what it offers, and
     // the trailing column they would have kept clear of one is theirs.
-    let close = (!pill).then(|| {
+    let close = (!pill && say.closable).then(|| {
         let close_box = px(CLOSE_BOX_LOGICAL_PX).round();
         let (close_top, close_bottom) = centred_box(close_box);
         let close_right = (strip[2] - px(PADDING_RIGHT_LOGICAL_PX)).round();
@@ -369,10 +747,54 @@ pub fn lay_out(strip: [f32; 4], say: NoticeSay<'_>, widths: &[f32], scale: f32) 
     let text_left = (strip[0] + pad_left).round();
     let mut right = match close {
         Some(close) => close[0] - px(VERB_TRAILING_GAP_LOGICAL_PX).round(),
-        None => strip[2] - pill_pad_x(scale),
+        None if pill => strip[2] - pill_pad_x(scale),
+        None => (strip[2] - px(PADDING_RIGHT_LOGICAL_PX)).round(),
     };
+    let mut offered: Vec<(NoticeVerb, f32)> = say
+        .verbs
+        .iter()
+        .copied()
+        .zip(widths.iter().copied())
+        .collect();
+    let mut dropped: Vec<NoticeVerb> = Vec::new();
+    if let NoticeDrops::ByRank { opens_record } = say.drops {
+        // **The request keeps its floor and the answers give way by rank**, into the record the
+        // `⌄` opens: a grant strip whose sentence had gone would be a row of answers to a
+        // question nobody can read.
+        let floor = px(SENTENCE_FLOOR_LOGICAL_PX).round();
+        let room = right - text_left;
+        let run = |offered: &[(NoticeVerb, f32)]| -> f32 {
+            offered
+                .iter()
+                .map(|(_, width)| verb_box_width(*width, scale) + gap)
+                .sum()
+        };
+        // The run, the gap that keeps the sentence off it, and the sentence's floor.
+        while run(&offered) + gap + floor > room {
+            let Some(rank) = offered
+                .iter()
+                .map(|(verb, _)| verb.drop_rank())
+                .max()
+                .filter(|rank| *rank > 0)
+            else {
+                break;
+            };
+            offered.retain(|(verb, _)| {
+                let keep = verb.drop_rank() != rank;
+                if !keep {
+                    dropped.push(*verb);
+                }
+                keep
+            });
+        }
+        // The `⌄` with nothing to open is not offered.
+        if !opens_record && dropped.is_empty() {
+            offered.retain(|(verb, _)| *verb != NoticeVerb::GrantRecord);
+        }
+    }
     let mut verbs: Vec<(NoticeVerb, [f32; 4])> = Vec::new();
-    for (verb, width) in say.verbs.iter().rev().zip(widths.iter().rev()) {
+    let mut placed = 0;
+    for (verb, width) in offered.iter().rev() {
         let box_width = verb_box_width(*width, scale);
         let left = right - box_width;
         // **A word that does not fit is a word that is not offered**, and every
@@ -385,12 +807,23 @@ pub fn lay_out(strip: [f32; 4], say: NoticeSay<'_>, widths: &[f32], scale: f32) 
         }
         verbs.push((*verb, [left, verb_top, right, verb_bottom]));
         right = left - gap;
+        placed += 1;
     }
+    let unplaced: Vec<NoticeVerb> = offered[..offered.len() - placed]
+        .iter()
+        .map(|(verb, _)| *verb)
+        .collect();
+    let all_placed = unplaced.is_empty();
+    dropped.splice(0..0, unplaced);
     // A word had to be dropped, so the row is already narrower than the strip's
     // own furniture: the sentence is gone rather than creeping back into the
     // space the dropped word left, which would be a notice that grows its prose
-    // as the pane gets smaller.
-    let all_offered = verbs.len() == say.verbs.len();
+    // as the pane gets smaller. A grant strip keeps its sentence: its words were
+    // dropped so that it could.
+    let all_offered = match say.drops {
+        NoticeDrops::LeftmostFirst => all_placed,
+        NoticeDrops::ByRank { .. } => true,
+    };
     // Laid out right to left and read left to right, which is the order the
     // caller's `widths` are in and the order a hit test walks.
     verbs.reverse();
@@ -422,6 +855,8 @@ pub fn lay_out(strip: [f32; 4], say: NoticeSay<'_>, widths: &[f32], scale: f32) 
         text: [text_left, strip[1], text_right, strip[3]],
         verbs,
         close,
+        record: None,
+        dropped,
     }
 }
 
@@ -460,6 +895,15 @@ pub fn sentence(
 #[must_use]
 pub fn hit(bar: &NoticeBar, x: f32, y: f32) -> Option<NoticeElement> {
     let inside = |rect: [f32; 4]| x >= rect[0] && x < rect[2] && y >= rect[1] && y < rect[3];
+    if let Some(record) = bar.record.as_ref().filter(|record| inside(record.frame)) {
+        return Some(
+            record
+                .verbs
+                .iter()
+                .find(|(_, box_)| inside(*box_))
+                .map_or(NoticeElement::Body, |(verb, _)| NoticeElement::Verb(*verb)),
+        );
+    }
     if !inside(bar.frame) {
         return None;
     }
@@ -596,6 +1040,17 @@ pub fn build(
                 1.0,
             ));
         }
+        if verb.is_mark() {
+            sprites.push(verb_mark(
+                *verb,
+                *box_,
+                bar.record.is_some(),
+                hovered,
+                palette,
+                scale,
+            ));
+            continue;
+        }
         labels.push(ChromeLabel {
             mono: false,
             text: verb.text().to_owned(),
@@ -646,12 +1101,122 @@ pub fn build(
         ));
     }
 
+    if let Some(record) = &bar.record {
+        // The record stands over the pane's body as a menu does: the raised ground every floating
+        // surface in this window takes, inside the ring a menu wears, opaque — the terminal under
+        // it is not the thing being read.
+        let border = px(1.0).round().max(1.0);
+        quads.push(OverlayQuad {
+            rect: record.frame,
+            color: palette.menu_border,
+            alpha: alpha(palette.menu_border_alpha),
+        });
+        quads.push(OverlayQuad {
+            rect: [
+                record.frame[0] + border,
+                record.frame[1],
+                record.frame[2] - border,
+                record.frame[3] - border,
+            ],
+            color: palette.menu_surface,
+            alpha: 1.0,
+        });
+        for (rect, text) in &record.lines {
+            labels.push(ChromeLabel {
+                mono: false,
+                text: text.clone(),
+                rect: *rect,
+                font_size_px: px(FONT_LOGICAL_PX),
+                color: palette.title_text,
+                align_right: false,
+                align_center: false,
+                letter_spacing_em: 0.0,
+                weight: ChromeLabelWeight::Regular,
+                tabular_numerals: false,
+                clip: Some(*rect),
+            });
+        }
+        if let Some((rect, text)) = &record.page_label {
+            labels.push(ChromeLabel {
+                mono: false,
+                text: text.clone(),
+                rect: *rect,
+                font_size_px: px(FONT_LOGICAL_PX),
+                color: palette.title_text_muted,
+                align_right: false,
+                align_center: true,
+                letter_spacing_em: 0.0,
+                weight: ChromeLabelWeight::Regular,
+                tabular_numerals: true,
+                clip: Some(*rect),
+            });
+        }
+        // **The foot's verbs**: the pager's marks, and the answers the row had no room for, drawn
+        // as the row draws its own.
+        for (verb, box_) in &record.verbs {
+            let hovered = hover == Some(NoticeElement::Verb(*verb));
+            if hovered {
+                quads.extend(rounded_overlay_fill(
+                    *box_,
+                    px(VERB_RADIUS_LOGICAL_PX),
+                    palette.caption_hover,
+                    1.0,
+                ));
+            }
+            if verb.is_mark() {
+                sprites.push(verb_mark(*verb, *box_, true, hovered, palette, scale));
+                continue;
+            }
+            labels.push(ChromeLabel {
+                mono: false,
+                text: verb.text().to_owned(),
+                rect: *box_,
+                font_size_px: px(FONT_LOGICAL_PX),
+                color: palette.title_text_hover,
+                align_right: false,
+                align_center: true,
+                letter_spacing_em: 0.0,
+                weight: ChromeLabelWeight::Medium,
+                tabular_numerals: false,
+                clip: Some(*box_),
+            });
+        }
+    }
+
     OverlayLayer {
         quads,
         labels,
         sprites,
         ..OverlayLayer::default()
     }
+}
+
+/// **A verb drawn as a mark**, in the close tool's box and ink: the `⌄` pointing down while the
+/// record is put back and up while it shows (`open`), and the pager's chevron turned to the side
+/// it pages towards.
+fn verb_mark(
+    verb: NoticeVerb,
+    box_: [f32; 4],
+    open: bool,
+    hovered: bool,
+    palette: &ChromePalette,
+    scale: f32,
+) -> ChromeSprite {
+    let turned_degrees = match verb {
+        NoticeVerb::RecordEarlier => 90,
+        NoticeVerb::RecordLater => 270,
+        _ if open => 180,
+        _ => 0,
+    };
+    ChromeSprite::new(
+        ChromeMark::Chevron { turned_degrees },
+        centred(box_, CLOSE_GLYPH_LOGICAL_PX * scale),
+        if hovered {
+            palette.title_text_hover
+        } else {
+            palette.title_text_muted
+        },
+    )
 }
 
 /// A box of `size` centred in `rect`.
@@ -1158,6 +1723,202 @@ mod tests {
                 "{:?} does not fit the box it is drawn in: {:?}",
                 label.text,
                 label.rect
+            );
+        }
+    }
+
+    /// Ten pixels a character: a font a test can count.
+    fn ten_a_character(text: &str, _size: f32) -> f32 {
+        text.chars().count() as f32 * 10.0
+    }
+
+    /// RED (the fix round of 2026-12-04, Codex P1 3) — **a record entry is wrapped whole**: at the
+    /// last space that fits, a run with no space at the last character that fits, a value's own
+    /// lines kept as lines, an empty entry as an empty line — and every character is still there.
+    ///
+    /// MUTATION: cut each entry to its first line that fits (the panel before the fix round) —
+    /// the rest of every long value is gone.
+    #[test]
+    fn a_record_entry_is_wrapped_whole() {
+        let newline = char::from(10);
+        let entries = vec![
+            "one two three four".to_owned(),
+            "abcdefghijklmnop".to_owned(),
+            format!("first{newline}second"),
+            String::new(),
+        ];
+        let lines = wrap_record(&entries, 80.0, 12.0, &mut ten_a_character);
+        assert_eq!(
+            lines,
+            [
+                "one two", "three", "four", "abcdefgh", "ijklmnop", "first", "second", ""
+            ]
+        );
+        assert!(lines.iter().all(|line| ten_a_character(line, 12.0) <= 80.0));
+    }
+
+    /// RED (the fix round of 2026-12-04, Codex P1 3) — **a record longer than a page is paged**:
+    /// at most `RECORD_PAGE_LINES` a page and no more than the body holds, a pager in the foot
+    /// with `n / m`, a page past the last shown as the last, and the answers the row dropped
+    /// flowed into the foot under it.
+    ///
+    /// MUTATION: lay out every line that fits on one page with no pager — the lines past it are
+    /// never reachable.
+    #[test]
+    fn a_long_record_is_paged_with_the_dropped_answers_in_its_foot() {
+        let bar = lay_out(
+            [0.0, 0.0, 400.0, 30.0],
+            NoticeSay::band(Notice::DiskDeleted),
+            &[],
+            1.0,
+        );
+        let wrapped: Vec<String> = (0..30).map(|at| format!("line {at}")).collect();
+        let body = [0.0, 30.0, 400.0, 1000.0];
+        let spill = [
+            (NoticeVerb::Grant(crate::grant_card::GrantVerb::Allow), 40.0),
+            (NoticeVerb::Grant(crate::grant_card::GrantVerb::Deny), 40.0),
+        ];
+        let first = lay_out_record(&bar, body, &wrapped, 0, &spill, 1.0).expect("a panel");
+        assert_eq!(first.lines.len(), RECORD_PAGE_LINES);
+        assert_eq!(first.pages, 3);
+        assert_eq!(
+            first.page_label.as_ref().map(|(_, label)| label.as_str()),
+            Some("1 / 3")
+        );
+        let foot: Vec<NoticeVerb> = first.verbs.iter().map(|(verb, _)| *verb).collect();
+        assert_eq!(
+            foot[..2],
+            [NoticeVerb::RecordEarlier, NoticeVerb::RecordLater]
+        );
+        assert_eq!(foot[2..], spill.map(|(verb, _)| verb));
+        let past = lay_out_record(&bar, body, &wrapped, 9, &spill, 1.0).expect("a panel");
+        assert_eq!(past.page, 2, "past the last is the last");
+        assert_eq!(past.lines[0].1, "line 24");
+        assert_eq!(past.lines.len(), 6);
+        assert_eq!(past.frame, first.frame, "one height on every page");
+
+        let short = [0.0, 30.0, 400.0, 30.0 + 12.0 + 18.0 * 5.0];
+        let squeezed = lay_out_record(&bar, short, &wrapped, 0, &[], 1.0).expect("a panel");
+        assert!(squeezed.lines.len() < 5, "no taller than the body");
+        assert!(squeezed.frame[3] <= short[3]);
+        let all = squeezed.pages * squeezed.lines.len();
+        assert!(all >= wrapped.len(), "every line on some page");
+        let sliver = lay_out_record(&bar, [0.0, 30.0, 400.0, 40.0], &wrapped, 0, &[], 1.0)
+            .expect("a body with no room for a line still opens the panel");
+        assert_eq!(sliver.lines.len(), 1, "one line, never none");
+        assert!(
+            sliver.page_label.is_some(),
+            "and the pager to reach the rest"
+        );
+        assert!(
+            lay_out_record(&bar, body, &[], 0, &[], 1.0).is_none(),
+            "nothing to show is no panel"
+        );
+    }
+
+    /// **A short pane still opens the whole record and every dropped answer** (Codex second
+    /// pass, 2026-12-04): an 80 px body under a strip whose row dropped two answers, over a
+    /// multiline record, used to leave no line once the padding, the pager's row and the
+    /// answers' row were taken — `None`, and the `⌄` opened nothing. Now the pager shares the
+    /// answers' row and the padding gives way: every height opens a panel with at least one
+    /// line, the pager and every answer; from the first height that holds one line and the foot
+    /// it fits inside the body, and below that it hangs past the body's foot.
+    #[test]
+    fn a_short_pane_opens_the_record_with_its_pager_and_its_answers() {
+        use crate::grant_card::GrantVerb;
+        let bar = lay_out(
+            [0.0, 0.0, 400.0, 30.0],
+            NoticeSay::band(Notice::DiskDeleted),
+            &[],
+            1.0,
+        );
+        // A multiline record: each of its lines is one of the panel's.
+        let wrapped: Vec<String> = [
+            "program: claude",
+            "root: ~/.claude",
+            "resource: mail · work",
+            "operation: read",
+            "why: the agent asked to read today's mail",
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        let spill = [
+            (NoticeVerb::Grant(GrantVerb::Allow), 40.0),
+            (NoticeVerb::Grant(GrantVerb::AlwaysAllow), 90.0),
+        ];
+        let at = |height: f32| {
+            let body = [0.0, 30.0, 400.0, 30.0 + height];
+            let record = lay_out_record(&bar, body, &wrapped, 0, &spill, 1.0)
+                .unwrap_or_else(|| panic!("a {height} px body opens the panel"));
+            (body, record)
+        };
+        let foot = |record: &NoticeRecord| -> Vec<NoticeVerb> {
+            record.verbs.iter().map(|(verb, _)| *verb).collect()
+        };
+
+        let (body, eighty) = at(80.0);
+        assert!(!eighty.lines.is_empty(), "an 80 px body shows the record");
+        assert_eq!(eighty.lines[0].1, "program: claude");
+        assert_eq!(
+            foot(&eighty),
+            [
+                NoticeVerb::RecordEarlier,
+                NoticeVerb::RecordLater,
+                NoticeVerb::Grant(GrantVerb::Allow),
+                NoticeVerb::Grant(GrantVerb::AlwaysAllow),
+            ],
+            "the pager and both answers the row dropped"
+        );
+        assert!(eighty.frame[3] <= body[3], "inside the body");
+        assert!(
+            eighty.pages * eighty.lines.len() >= wrapped.len(),
+            "every line on some page"
+        );
+        let last = lay_out_record(&bar, body, &wrapped, usize::MAX, &spill, 1.0).expect("a panel");
+        assert_eq!(
+            last.lines.last().map(|(_, text)| text.as_str()),
+            Some("why: the agent asked to read today's mail"),
+            "the last page reaches the last line"
+        );
+
+        // One line and one foot row, unpadded, is the first height that fits.
+        let first_fit = RECORD_LINE_LOGICAL_PX + RECORD_FOOT_ROW_LOGICAL_PX;
+        let (body, fits) = at(first_fit);
+        assert_eq!(fits.lines.len(), 1);
+        assert!(
+            fits.frame[3] <= body[3],
+            "the first height that fits holds the panel"
+        );
+        assert_eq!(foot(&fits), foot(&eighty));
+        let (body, short) = at(first_fit - 1.0);
+        assert_eq!(short.lines.len(), 1, "one line all the same");
+        assert_eq!(foot(&short), foot(&eighty), "and the whole foot");
+        assert!(short.frame[3] > body[3], "hanging past the body's foot");
+        for height in 0..=200 {
+            let (body, record) = at(height as f32);
+            assert!(!record.lines.is_empty(), "{height} px: a line");
+            let answers = foot(&record)
+                .into_iter()
+                .filter(|verb| matches!(verb, NoticeVerb::Grant(_)))
+                .collect::<Vec<_>>();
+            assert_eq!(
+                answers,
+                spill.map(|(verb, _)| verb),
+                "{height} px: every answer"
+            );
+            assert_eq!(
+                record.page_label.is_some(),
+                record.pages > 1,
+                "{height} px: a pager whenever there is more than one page"
+            );
+            assert!(
+                record.pages * record.lines.len() >= wrapped.len(),
+                "{height} px: every line on some page"
+            );
+            assert_eq!(
+                record.frame[3] <= body[3],
+                height as f32 >= first_fit,
+                "{height} px: inside the body exactly from the first height that fits"
             );
         }
     }

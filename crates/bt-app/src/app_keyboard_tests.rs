@@ -1088,7 +1088,7 @@ fn a_commit_with_no_composition_in_front_of_it_still_reaches_the_child() {
         .find("Ime::Commit(text) => {")
         .expect("the composition door has a commit arm");
     let write = door[commit..]
-        .find("write_pty_input(")
+        .find("write_person_input(")
         .expect("and that arm ends in the write into the child");
     let statements = door[commit..commit + write]
         .lines()
@@ -1422,7 +1422,7 @@ fn with_the_restore_card_up_ctrl_v_pastes_nothing_into_the_shell() {
     );
     let apply = squeezed_body("Runtime", "apply_clipboard_payload");
     let recipient = apply
-        .find("leaf.launch.paste_recipient.clone()")
+        .find("leaf.launch_facts().paste_recipient.clone()")
         .expect("the apply step resolves the recipient");
     let delivered = apply
         .find("self.deliver_paste(")

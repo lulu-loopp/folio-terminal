@@ -2962,6 +2962,12 @@ impl<B: Backend> Runtime<'_, B> {
             Instant::now(),
             attention_trace::global(),
         );
+        // **And the grant questions its agents asked end with them** (0.5.0 T-05-CARD, the fix
+        // round of 2026-12-04): their sessions have just ended in the registry, so each asker
+        // hears *no longer asked* now, once, while the window is still letting go — not at the
+        // loop's next turn. A tab a handover is carrying out keeps its sessions, and its
+        // questions with them.
+        self.app.settle_grant_cards();
         Ok(())
     }
 
@@ -3276,7 +3282,9 @@ pub(crate) fn dirty_gate_names(
         restore::GateRequest::ClearScrollback(seat) => active_item(tabs, active_tab)
             .sessions
             .get(seat)
-            .map(|crate::TerminalPane { session: leaf, .. }| leaf.session.scrollback_line_count())
+            .map(|crate::TerminalPane { session: leaf, .. }| {
+                leaf.terminal_model().scrollback_line_count()
+            })
             .filter(|lines| *lines > 0)
             .map(|lines| vec![lines_phrase(lines)])
             .unwrap_or_default(),

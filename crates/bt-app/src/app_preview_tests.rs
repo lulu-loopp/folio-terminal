@@ -3674,14 +3674,12 @@ fn everything_a_tab_is_named_from_is_watched_for_change() {
     // The folder layer — the one that names most tabs, and the one that was
     // not being watched.
     leaf.session
-        .session
-        .feed(b"\x1b]7;file:///D:\\src\x1b\\")
+        .feed_locally(b"\x1b]7;file:///D:\\src\x1b\\")
         .unwrap();
     let moved = leaf.session.name_evidence();
     assert_ne!(moved, start, "an OSC 7 report moves the name");
     leaf.session
-        .session
-        .feed(b"\x1b]7;file:///D:\\other\x1b\\")
+        .feed_locally(b"\x1b]7;file:///D:\\other\x1b\\")
         .unwrap();
     assert_ne!(
         leaf.session.name_evidence(),
@@ -3692,15 +3690,14 @@ fn everything_a_tab_is_named_from_is_watched_for_change() {
     // The title layer, still watched.
     let before_title = leaf.session.name_evidence();
     leaf.session
-        .session
-        .feed(b"\x1b]0;vim main.rs\x07")
+        .feed_locally(b"\x1b]0;vim main.rs\x07")
         .unwrap();
     assert_ne!(leaf.session.name_evidence(), before_title);
 
     // And ordinary output moves neither, so this does not relabel the strip
     // on every byte a shell prints.
     let quiet = leaf.session.name_evidence();
-    leaf.session.session.feed(b"hello\r\nworld\r\n").unwrap();
+    leaf.session.feed_locally(b"hello\r\nworld\r\n").unwrap();
     assert_eq!(leaf.session.name_evidence(), quiet);
 
     // The two halves are told apart, because they drive different machines:
@@ -3708,8 +3705,7 @@ fn everything_a_tab_is_named_from_is_watched_for_change() {
     // of this leaf in `session.json` and has to reach the file.
     let (title_before, place_before) = leaf.session.name_evidence();
     leaf.session
-        .session
-        .feed(b"\x1b]0;vim other.rs\x07")
+        .feed_locally(b"\x1b]0;vim other.rs\x07")
         .unwrap();
     let (title_after, place_after) = leaf.session.name_evidence();
     assert_ne!(title_after, title_before, "the title moved");

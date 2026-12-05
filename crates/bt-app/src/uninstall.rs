@@ -144,6 +144,7 @@ const DATA_FOLDER_WRITERS: &[Writer] = &[
     Writer::Keybindings,
     Writer::Profiles,
     Writer::Pins,
+    Writer::Grants,
     Writer::UpdateCheck,
     Writer::RecoveredAnnouncement,
 ];

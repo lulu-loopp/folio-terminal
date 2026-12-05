@@ -10707,7 +10707,7 @@ mod tests {
                         .reserve_child(
                             pane_session,
                             bt_workbench::session::ChildPurpose::Spawn,
-                            crate::fresh_child_credentials(),
+                            crate::tool_credential::mint_child_credentials(None).fresh,
                             crate::agent_resume::child_program(std::path::Path::new(id)),
                             Some(crate::agent_resume::resume_as_seed(resume)),
                         )
@@ -12635,7 +12635,11 @@ mod tests {
     ) {
         let mut seen = Vec::new();
         while !String::from_utf8_lossy(&seen).contains(marker) {
-            let chunk = leaf.life.pty().expect("the pane's shell").read_output();
+            let chunk = leaf
+                .shell_life()
+                .pty()
+                .expect("the pane's shell")
+                .read_output();
             if chunk.is_empty() {
                 crate::lane::wait_for_a_wake(
                     wakes,
@@ -12646,7 +12650,7 @@ mod tests {
                 );
                 continue;
             }
-            leaf.session.feed(&chunk).unwrap();
+            leaf.feed_locally(&chunk).unwrap();
             seen.extend(chunk);
         }
     }
@@ -12699,10 +12703,10 @@ mod tests {
         let (pty, hygiene) = shell.into_session();
         let mut leaf = crate::test_support::leaf_saying("");
         leaf.session
-            .session
+            .terminal_for_test()
             .set_spawn_directory(Some(start.clone()));
-        leaf.session.launch.spawn_place = Some(start.clone());
-        leaf.session.life.land(Some(pty));
+        leaf.session.launch_for_test().spawn_place = Some(start.clone());
+        leaf.session.life_for_test().land(Some(pty));
         let door = crate::pane_folder::SystemProcessFolders;
 
         feed_leaf_until(&mut leaf.session, &wakes, "start>");
@@ -12715,14 +12719,14 @@ mod tests {
         }
 
         leaf.session
-            .life
+            .shell_life()
             .pty()
             .unwrap()
             .write(b"cd moved-here\r")
             .unwrap();
         feed_leaf_until(&mut leaf.session, &wakes, "moved-here>");
         assert_eq!(
-            leaf.session.session.working_directory(),
+            leaf.session.terminal_model().working_directory(),
             None,
             "no report was made"
         );
@@ -12749,7 +12753,12 @@ mod tests {
             "an unknown folder: a new tab beside carries nothing, as before"
         );
         // That refusal is this moment's read; one more prompt is a new moment for the real door.
-        leaf.session.life.pty().unwrap().write(b"\r").unwrap();
+        leaf.session
+            .shell_life()
+            .pty()
+            .unwrap()
+            .write(b"\r")
+            .unwrap();
         feed_leaf_until(&mut leaf.session, &wakes, "moved-here>");
         match leaf.session.folder(&door) {
             crate::pane_folder::PaneFolder::Process(folder) => assert!(
@@ -12772,7 +12781,7 @@ mod tests {
             ),
             other => panic!("after cd, what a new tab beside carries: {other:?}"),
         }
-        let mut pty = leaf.session.life.retire().unwrap();
+        let mut pty = leaf.session.life_for_test().retire().unwrap();
         pty.write(b"exit\r").unwrap();
         pty.shutdown().unwrap();
         drop(pty);

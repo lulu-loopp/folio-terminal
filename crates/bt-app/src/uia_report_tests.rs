@@ -73,8 +73,7 @@ fn an_unchanged_frame_builds_nothing_and_new_text_is_paced() {
             .get_mut(&seat)
             .expect("the pane")
             .session
-            .session
-            .feed(bytes)
+            .feed_locally(bytes)
             .expect("feed the shell");
         folio.draw();
     };
@@ -170,7 +169,7 @@ fn a_frame_the_turn_presents_is_published_by_that_turn() {
             .runtime()
             .sessions
             .values()
-            .any(|leaf| leaf.session.session.resize_transaction_open())
+            .any(|leaf| leaf.session.terminal_model().resize_transaction_open())
     };
     for _ in 0..8 {
         if !resizing(&mut folio) {
@@ -201,8 +200,7 @@ fn a_frame_the_turn_presents_is_published_by_that_turn() {
         .next()
         .expect("the tab's one shell")
         .session
-        .session
-        .feed(b"Compiling bt-app\r\n")
+        .feed_locally(b"Compiling bt-app\r\n")
         .expect("the fixture's bytes parse");
     folio.window.pty_coalesce.first_unpublished = Some(now);
     folio.window.pty_coalesce.until = Some(now);
