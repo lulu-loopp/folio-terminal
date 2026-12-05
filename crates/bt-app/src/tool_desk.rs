@@ -102,7 +102,7 @@ impl ToolDesk {
     }
 
     /// **A call answered later**, by its operation id.
-    pub(crate) fn answered_later(&mut self, operation: OperationId, reply: ToolReply) {
+    fn answered_later(&mut self, operation: OperationId, reply: ToolReply) {
         self.progress(operation, CallProgress::Replied(reply));
     }
 }
@@ -121,34 +121,45 @@ pub(crate) fn caller_stands(registry: &SessionRegistry, caller: &ToolCaller) -> 
         }
 }
 
+impl<B: Backend> crate::App<B> {
+    /// **The tool endpoint the claim-gated door opened**, if it opened one: its frames are this
+    /// application's to answer.
+    pub(crate) fn adopt_tool_endpoint(&mut self, endpoint: Option<ToolEndpoint>) {
+        self.tool_desk.endpoint = endpoint;
+    }
+
+    /// **The process is going: every agent's question still waiting is gone** — each `card_ask`
+    /// answered `gone` once, through the tool face, before the endpoint's writers go with the
+    /// process.
+    pub(crate) fn end_every_tool_question(&mut self) {
+        self.question_desk.end_every_question();
+        for (operation, answer) in self.question_desk.take_answers() {
+            if let Some(reply) = self.tool_desk.face.card_answered(operation, answer) {
+                self.tool_desk.answered_later(operation, reply);
+            }
+        }
+    }
+}
+
 impl<B: Backend> FolioApp<B> {
     /// **`body` with the face, the registry and the product's host for this turn.**
     fn with_tool_face<R>(
         &mut self,
         body: impl FnOnce(&mut ToolDesk, &SessionRegistry, &mut ProductHost<'_, B>) -> R,
     ) -> Option<R> {
-        let Self { app, windows, .. } = self;
-        let crate::App {
-            tool_desk,
-            session_registry,
-            grant_desk,
-            grant_store,
-            settings_store,
-            question_desk,
-            host_roads,
-            ..
-        } = app.as_mut()?;
+        let windows = &self.windows;
+        let app = self.app.as_mut()?;
         let mut host = ProductHost {
             windows,
-            registry: session_registry,
-            grant_desk,
-            grant_store,
-            settings: settings_store.loaded(),
-            questions: question_desk,
-            roads: host_roads,
+            registry: &app.session_registry,
+            grant_desk: &mut app.grant_desk,
+            grant_store: &app.grant_store,
+            settings: app.settings_store.loaded(),
+            questions: &mut app.question_desk,
+            roads: &mut app.host_roads,
             root_now: None,
         };
-        Some(body(tool_desk, session_registry, &mut host))
+        Some(body(&mut app.tool_desk, &app.session_registry, &mut host))
     }
 
     /// **Everything the tool endpoint heard since the last look, answered** (`AppEvent::ToolSpoke`).
@@ -313,7 +324,7 @@ impl<B: Backend> FolioApp<B> {
     pub(crate) fn serve_tools_turn(&mut self) {
         let mut withdrawn = WithdrawnGrants::default();
         if let Some(app) = self.app.as_mut() {
-            app.grant_store.hand_withdrawn_grants(&mut withdrawn);
+            app.take_withdrawn_grants(&mut withdrawn);
         }
         self.with_tool_face(|desk, registry, host| {
             let answers = std::mem::take(&mut *host.roads.grant_answers.borrow_mut());

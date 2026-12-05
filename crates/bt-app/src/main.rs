@@ -36671,7 +36671,7 @@ impl Runtime<'_, Native> {
         });
         // The tool endpoint the claim-gated door opened, if it opened one: its frames are this
         // application's to answer.
-        app.tool_desk.endpoint = tool_endpoint;
+        app.adopt_tool_endpoint(tool_endpoint);
         // **The rest of the file's windows, queued at the door.** A window that
         // held a pinned tab opens straight away, through the very same door
         // `Ctrl+Shift+M` goes through; a window that held none is a question, and
@@ -37905,18 +37905,6 @@ impl<B: Backend> App<B> {
         session: bt_workbench::session::SessionId,
     ) -> Option<bt_workbench::grant::AskId> {
         self.grant_desk.reopen_grant(session)
-    }
-
-    /// **The process is going: every agent's question still waiting is gone** — each `card_ask`
-    /// answered `gone` once, through the tool face, before the endpoint's writers go with the
-    /// process.
-    fn end_every_tool_question(&mut self) {
-        self.question_desk.end_every_question();
-        for (operation, answer) in self.question_desk.take_answers() {
-            if let Some(reply) = self.tool_desk.face.card_answered(operation, answer) {
-                self.tool_desk.answered_later(operation, reply);
-            }
-        }
     }
 
     /// **The process is going: every grant question still waiting ends**, and each asker hears
