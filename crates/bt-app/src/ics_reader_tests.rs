@@ -755,3 +755,94 @@ SUMMARY:renamed\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
         ]
     );
 }
+
+/// RED (review r2 P2-1) — **an occurrence moved far from its own start is found without
+/// expanding the time between**: an hourly series from 1 January 2026 whose 1 December
+/// occurrence is moved to 00:00:30 on 1 January is in the first minute of the year with the
+/// series' own first hour, and the answer is not cut.
+///
+/// MUTATION: look for an override's occurrence among the starts its move widens the window by —
+/// the expansion stops after 5,001 starts in July and the moved occurrence is missing.
+#[test]
+fn an_occurrence_moved_far_is_found_without_expanding_the_time_between() {
+    let calendar = calendar_of(
+        "BEGIN:VEVENT\r\nUID:h\r\nDTSTART:20260101T000000Z\r\nDURATION:PT10M\r\n\
+RRULE:FREQ=HOURLY\r\nSUMMARY:hourly\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nUID:h\r\n\
+RECURRENCE-ID:20261201T000000Z\r\nDTSTART:20260101T000030Z\r\nDURATION:PT10M\r\n\
+SUMMARY:moved\r\nEND:VEVENT\r\n",
+    );
+    let minute = calendar.events_between(at(2026, 1, 1, 0, 0), at(2026, 1, 1, 0, 1));
+    let placed: Vec<(i64, &str)> = minute
+        .occurrences
+        .iter()
+        .map(|occurrence| (occurrence.starts_at, occurrence.summary.as_str()))
+        .collect();
+    assert_eq!(
+        placed,
+        vec![
+            (at(2026, 1, 1, 0, 0), "hourly"),
+            (at(2026, 1, 1, 0, 0) + 30, "moved"),
+        ]
+    );
+    assert!(!minute.cut, "{minute:#?}");
+    // The occurrence it names is one the series makes: an override of a start the rule does
+    // not make is no occurrence.
+    let stray = calendar_of(
+        "BEGIN:VEVENT\r\nUID:h\r\nDTSTART:20260101T000000Z\r\nDURATION:PT10M\r\n\
+RRULE:FREQ=HOURLY\r\nSUMMARY:hourly\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nUID:h\r\n\
+RECURRENCE-ID:20261201T000500Z\r\nDTSTART:20260101T000030Z\r\nDURATION:PT10M\r\n\
+SUMMARY:moved\r\nEND:VEVENT\r\n",
+    )
+    .events_between(at(2026, 1, 1, 0, 0), at(2026, 1, 1, 0, 1));
+    assert_eq!(stray.occurrences.len(), 1, "{stray:#?}");
+}
+
+/// RED (review r2 P2-2) — **a THISANDFUTURE move is looked for on the override's clock**: a
+/// daily 17:00Z series from 1 March 2026, moved from its first occurrence to 12:00 New York time
+/// on 8 March (a week on in New York's wall-clock time: 167 hours then, 168 once its clocks go
+/// back), has 29 November's occurrence at 17:00Z on 6 December.
+///
+/// MUTATION: bound the search by the override's move in instants — the search begins an hour
+/// after 29 November's start, and 6 December is empty and not cut.
+#[test]
+fn a_this_and_future_move_is_looked_for_on_the_overrides_clock() {
+    let calendar = calendar_of(
+        "BEGIN:VEVENT\r\nUID:w\r\nDTSTART:20260301T170000Z\r\nDURATION:PT30M\r\n\
+RRULE:FREQ=DAILY\r\nSUMMARY:daily\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nUID:w\r\n\
+RECURRENCE-ID;RANGE=THISANDFUTURE:20260301T170000Z\r\n\
+DTSTART;TZID=America/New_York:20260308T120000\r\nDURATION:PT30M\r\nSUMMARY:moved\r\n\
+END:VEVENT\r\n",
+    );
+    let minute = calendar.events_between(at(2026, 12, 6, 17, 0), at(2026, 12, 6, 17, 1));
+    let placed: Vec<(i64, &str)> = minute
+        .occurrences
+        .iter()
+        .map(|occurrence| (occurrence.starts_at, occurrence.summary.as_str()))
+        .collect();
+    assert_eq!(
+        placed,
+        vec![(at(2026, 12, 6, 17, 0), "moved")],
+        "{minute:#?}"
+    );
+    assert!(!minute.cut);
+}
+
+/// RED (review r2 P2-3) — **a start stated as an instant ends a length after that instant**:
+/// in the hour a New York morning repeats, an `RDATE` period 06:30Z for an hour, and an `RDATE`
+/// of 06:30Z lasting the series' hour, both end at 07:30Z and are in 06:45–07:00Z.
+///
+/// MUTATION: end an hour after the wall-clock start read again in the zone — the first 01:30,
+/// 05:30Z — and both end as they start and are not in the window.
+#[test]
+fn a_start_stated_as_an_instant_ends_a_length_after_it() {
+    let calendar = calendar_of(
+        "BEGIN:VEVENT\r\nUID:p\r\nDTSTART;TZID=America/New_York:20261025T013000\r\n\
+DURATION:PT1H\r\nRDATE;VALUE=PERIOD:20261101T063000Z/PT1H\r\nEND:VEVENT\r\n\
+BEGIN:VEVENT\r\nUID:d\r\nDTSTART;TZID=America/New_York:20261025T013000\r\n\
+DURATION:PT1H\r\nRDATE:20261101T063000Z\r\nEND:VEVENT\r\n",
+    );
+    let window = calendar.events_between(at(2026, 11, 1, 6, 45), at(2026, 11, 1, 7, 0));
+    let hour = vec![(at(2026, 11, 1, 6, 30), at(2026, 11, 1, 7, 30))];
+    assert_eq!(starts_of(&window, "p"), hour, "{window:#?}");
+    assert_eq!(starts_of(&window, "d"), hour, "{window:#?}");
+}

@@ -1436,6 +1436,30 @@ impl<'a> Zones<'a> {
             .max()
             .unwrap_or(0)
     }
+
+    /// **The earliest instant whose wall-clock time in `zone` is at or after `local`**: the
+    /// wall-clock time read in the greatest offset in force a day either side of it.
+    fn utc_from(&self, zone: &ZoneRef<'_>, local: i64) -> i64 {
+        let guess = local - self.offset_in(zone, local);
+        local
+            - [guess - DAY, guess, guess + DAY]
+                .into_iter()
+                .map(|at| self.offset_in(zone, at))
+                .max()
+                .unwrap_or(0)
+    }
+
+    /// **The latest instant whose wall-clock time in `zone` is at or before `local`**: the
+    /// wall-clock time read in the least offset in force a day either side of it.
+    fn utc_until(&self, zone: &ZoneRef<'_>, local: i64) -> i64 {
+        let guess = local - self.offset_in(zone, local);
+        local
+            - [guess - DAY, guess, guess + DAY]
+                .into_iter()
+                .map(|at| self.offset_in(zone, at))
+                .min()
+                .unwrap_or(0)
+    }
 }
 
 // ── events ──────────────────────────────────────────────────────────────────────────────────
@@ -1821,64 +1845,156 @@ impl IcsCalendar {
             })
             .collect();
         overrides.sort_by_key(|(instance, _, _)| *instance);
-        // **Where the starts are looked for**: an occurrence overlaps `[from, to)` when it starts
-        // before `to` and ends after `from`, so a start is looked for from `from` less the
-        // longest an occurrence lasts, and an override may move an occurrence by its own move
-        // — the start it overrides is looked for that much further either side. The bounds are
-        // instants, read as wall-clock times in the series' zone at their least and greatest
-        // offset.
-        let master_length = length_bound(master, &master.length, &master.start, zones, date_only);
-        let move_of = |id: &OccurrenceId, event: &IcsEvent| {
-            let (zone, _) = zone_of(&event.start, zones);
-            let new = utc_of(&event.start, zones, &zone);
-            match id {
-                OccurrenceId::At(at) => (new - at).abs(),
-                OccurrenceId::Day(day) => (new - day * DAY).abs(),
+        // **Whether the series makes the occurrence `id`**: one of its `RDATE`s, or a start of
+        // its rules (its `DTSTART` when it has none) — that one identity looked for, not the
+        // starts between it and the window.
+        let makes = |id: OccurrenceId, answer: &mut EventsBetween| {
+            if master
+                .dates
+                .iter()
+                .any(|(date, _)| instance_of_time(date) == id)
+            {
+                return true;
             }
-        };
-        let before = overrides
-            .iter()
-            .map(|(id, _, event)| {
-                let event_date_only = matches!(event.start, IcsTime::Date(_));
-                length_bound(event, &event.length, &event.start, zones, event_date_only)
-                    + move_of(id, event)
-            })
-            .chain(std::iter::once(master_length))
-            .max()
-            .unwrap_or(master_length);
-        let after = overrides
-            .iter()
-            .map(|(id, _, event)| move_of(id, event))
-            .max()
-            .unwrap_or(0);
-        let (utc_first, utc_last) = (from - before, to + after);
-        let first = zones.wall_from(&zone, utc_first);
-        let last = zones.wall_until(&zone, utc_last);
-        let mut starts: Vec<SeriesStart> = Vec::new();
-        for rule in &master.rules {
-            let clock = SeriesClock {
-                until: rule.until.as_ref(),
-                zone: &zone,
-                zones,
-                date_only,
+            if master.rules.is_empty() {
+                return instance_of(start_local) == id;
+            }
+            let (first, last) = match id {
+                OccurrenceId::At(at) => {
+                    let local = zones.to_local(&zone, at);
+                    (local, local)
+                }
+                OccurrenceId::Day(day) => (day * DAY, day * DAY + DAY - 1),
             };
-            let found = rule.expand_starts(start_local, first, last, &clock);
-            answer.periods += found.periods;
-            answer.cut |= found.cut;
-            starts.extend(found.starts.into_iter().map(|local| SeriesStart {
-                local,
-                id: instance_of(local),
-                at: None,
-                length: None,
-            }));
+            master.rules.iter().any(|rule| {
+                let found = rule.expand_starts(
+                    start_local,
+                    first,
+                    last,
+                    &SeriesClock {
+                        until: rule.until.as_ref(),
+                        zone: &zone,
+                        zones,
+                        date_only,
+                    },
+                );
+                answer.periods += found.periods;
+                answer.cut |= found.cut;
+                found
+                    .starts
+                    .into_iter()
+                    .any(|local| instance_of(local) == id)
+            })
+        };
+        // **An override's own occurrence** is where the override says, however far that is from
+        // the start it replaces: it is placed on its own span, when the series makes the
+        // occurrence it names, and the starts between cost nothing.
+        for (id, _, event) in &overrides {
+            if event.cancelled || exceptions.contains(id) {
+                continue;
+            }
+            if let Some(occurrence) = single_in(event, zones, from, to, recurring)
+                && makes(*id, answer)
+            {
+                keep(occurrence, answer);
+            }
         }
-        if master.rules.is_empty() && start_local >= first && start_local <= last {
-            starts.push(SeriesStart {
-                local: start_local,
-                id: instance_of(start_local),
-                at: None,
-                length: None,
-            });
+        // **Where the other starts are looked for**, as wall-clock spans in the series' zone. An
+        // occurrence overlaps `[from, to)` when it starts before `to` and ends after `from`, so
+        // a start is looked for from `from` less the longest an occurrence lasts. A start a
+        // THISANDFUTURE override moves is looked for where that move — made on the override's
+        // own clock, so read through its zone's offsets either side — brings it into the
+        // window, from the override's own occurrence up to the next such override's.
+        let master_length = length_bound(master, &master.length, &master.start, zones, date_only);
+        let mut windows = vec![(
+            zones.wall_from(&zone, from - master_length),
+            zones.wall_until(&zone, to),
+        )];
+        let futures: Vec<(OccurrenceId, &IcsEvent)> = overrides
+            .iter()
+            .filter(|(_, future, _)| *future)
+            .map(|(id, _, event)| (*id, *event))
+            .collect();
+        for (index, (id, event)) in futures.iter().enumerate() {
+            if event.cancelled {
+                continue;
+            }
+            let (event_zone, _) = zone_of(&event.start, zones);
+            let (low, high) = match id {
+                OccurrenceId::At(at) => {
+                    let event_date_only = matches!(event.start, IcsTime::Date(_));
+                    let length =
+                        length_bound(event, &event.length, &event.start, zones, event_date_only);
+                    let shift = local_of(&event.start, zones, &event_zone)
+                        - zones.to_local(&event_zone, *at);
+                    let low = zones.utc_from(
+                        &event_zone,
+                        zones.wall_from(&event_zone, from - length) - shift,
+                    );
+                    let high =
+                        zones.utc_until(&event_zone, zones.wall_until(&event_zone, to) - shift);
+                    (
+                        zones.wall_from(&zone, low.max(*at)),
+                        zones.wall_until(&zone, high),
+                    )
+                }
+                OccurrenceId::Day(day) => {
+                    let length = length_bound(event, &event.length, &event.start, zones, true);
+                    let shift = local_of(&event.start, zones, &event_zone) - day * DAY;
+                    (
+                        (zones.wall_from(&zone, from - length) - shift).max(day * DAY),
+                        zones.wall_until(&zone, to) - shift,
+                    )
+                }
+            };
+            let high = match futures.get(index + 1) {
+                Some((OccurrenceId::At(next), _)) => high.min(zones.wall_until(&zone, *next)),
+                Some((OccurrenceId::Day(next), _)) => high.min(next * DAY + DAY - 1),
+                None => high,
+            };
+            if low <= high {
+                windows.push((low, high));
+            }
+        }
+        windows.sort_unstable();
+        let mut spans: Vec<(i64, i64)> = Vec::new();
+        for (low, high) in windows {
+            match spans.last_mut() {
+                Some(span) if low <= span.1 => span.1 = span.1.max(high),
+                _ => spans.push((low, high)),
+            }
+        }
+        let mut starts: Vec<SeriesStart> = Vec::new();
+        for &(first, last) in &spans {
+            for rule in &master.rules {
+                let found = rule.expand_starts(
+                    start_local,
+                    first,
+                    last,
+                    &SeriesClock {
+                        until: rule.until.as_ref(),
+                        zone: &zone,
+                        zones,
+                        date_only,
+                    },
+                );
+                answer.periods += found.periods;
+                answer.cut |= found.cut;
+                starts.extend(found.starts.into_iter().map(|local| SeriesStart {
+                    local,
+                    id: instance_of(local),
+                    at: None,
+                    length: None,
+                }));
+            }
+            if master.rules.is_empty() && start_local >= first && start_local <= last {
+                starts.push(SeriesStart {
+                    local: start_local,
+                    id: instance_of(start_local),
+                    at: None,
+                    length: None,
+                });
+            }
         }
         // An `RDATE` is looked for on its own span: a period that began long before the window
         // and runs into it is in it.
@@ -1895,7 +2011,10 @@ impl IcsCalendar {
             let own = length.as_ref().map_or(master_length, |length| {
                 length_bound(master, length, date, zones, date_only)
             });
-            if starts_at >= from - own.max(before) && starts_at <= utc_last {
+            let in_span = spans
+                .iter()
+                .any(|&(first, last)| local >= first && local <= last);
+            if in_span || (starts_at >= from - own && starts_at < to) {
                 starts.push(SeriesStart {
                     local,
                     id,
@@ -1910,22 +2029,18 @@ impl IcsCalendar {
         starts.dedup_by_key(|start| start.id);
         for start in starts {
             let instance = start.id;
-            if exceptions.contains(&instance) {
+            // An overridden occurrence was placed above, as its override says.
+            if exceptions.contains(&instance) || overrides.iter().any(|(id, _, _)| *id == instance)
+            {
                 continue;
             }
-            // The override of this occurrence, or the latest THISANDFUTURE one before it.
-            let exact = overrides.iter().find(|(id, _, _)| *id == instance);
+            // The latest THISANDFUTURE override before this occurrence.
             let future = overrides
                 .iter()
                 .rev()
                 .find(|(id, future, _)| *future && *id < instance);
-            match (exact, future) {
-                (Some((_, _, event)), _) => {
-                    if !event.cancelled {
-                        push_single(event, zones, from, to, recurring, answer);
-                    }
-                }
-                (None, Some((id, _, event))) => {
+            match future {
+                Some((id, _, event)) => {
                     if event.cancelled {
                         continue;
                     }
@@ -1962,7 +2077,7 @@ impl IcsCalendar {
                         answer,
                     );
                 }
-                (None, None) => {
+                None => {
                     if master.cancelled {
                         continue;
                     }
@@ -2071,10 +2186,23 @@ fn push_single(
     recurring: bool,
     answer: &mut EventsBetween,
 ) {
+    if let Some(occurrence) = single_in(event, zones, from, to, recurring) {
+        keep(occurrence, answer);
+    }
+}
+
+/// An event's own occurrence, where it states it, if it overlaps `[from, to)`.
+fn single_in(
+    event: &IcsEvent,
+    zones: &Zones<'_>,
+    from: i64,
+    to: i64,
+    recurring: bool,
+) -> Option<CalendarOccurrence> {
     let (zone, zone_use) = zone_of(&event.start, zones);
     let date_only = matches!(event.start, IcsTime::Date(_));
     let local = local_of(&event.start, zones, &zone);
-    push_occurrence(
+    occurrence_in(
         event,
         &event.length,
         local,
@@ -2086,13 +2214,21 @@ fn push_single(
         to,
         recurring,
         date_only,
-        answer,
-    );
+    )
 }
 
-/// **One occurrence starting at wall-clock `local` in `zone`** — at the instant `at` when the
-/// start was stated as one — ended by `length`, kept if it overlaps `[from, to)` (one with no
-/// length, if it starts inside).
+/// An occurrence found in the window, kept while the answer holds fewer than
+/// [`OCCURRENCE_CEILING`]; past that, the answer is cut.
+fn keep(occurrence: CalendarOccurrence, answer: &mut EventsBetween) {
+    if answer.occurrences.len() >= OCCURRENCE_CEILING {
+        answer.cut = true;
+    } else {
+        answer.occurrences.push(occurrence);
+    }
+}
+
+/// **One occurrence starting at wall-clock `local` in `zone`**, kept if it overlaps the window
+/// ([`occurrence_in`]).
 #[allow(
     clippy::too_many_arguments,
     reason = "one occurrence's facts, each from a different place in the series"
@@ -2115,6 +2251,33 @@ fn push_occurrence(
         answer.cut = true;
         return;
     }
+    if let Some(occurrence) = occurrence_in(
+        event, length, local, at, zone, zone_use, zones, from, to, recurring, date_only,
+    ) {
+        answer.occurrences.push(occurrence);
+    }
+}
+
+/// **One occurrence starting at wall-clock `local` in `zone`** — at the instant `at` when the
+/// start was stated as one — ended by `length`, if it overlaps `[from, to)` (one with no
+/// length, if it starts inside).
+#[allow(
+    clippy::too_many_arguments,
+    reason = "one occurrence's facts, each from a different place in the series"
+)]
+fn occurrence_in(
+    event: &IcsEvent,
+    length: &EventLength,
+    local: i64,
+    at: Option<i64>,
+    zone: &ZoneRef<'_>,
+    zone_use: ZoneUse,
+    zones: &Zones<'_>,
+    from: i64,
+    to: i64,
+    recurring: bool,
+    date_only: bool,
+) -> Option<CalendarOccurrence> {
     if date_only {
         let first = local.div_euclid(DAY);
         let until = match length {
@@ -2133,22 +2296,19 @@ fn push_occurrence(
         };
         let start = zones.to_utc(&ZoneRef::Local, first * DAY);
         let end = zones.to_utc(&ZoneRef::Local, until * DAY);
-        if start < to && end > from {
-            answer.occurrences.push(CalendarOccurrence {
-                uid: event.uid.clone(),
-                summary: event.summary.clone(),
-                location: event.location.clone(),
-                description: event.description.clone(),
-                span: OccurrenceSpan::AllDay {
-                    first: CivilDate::of_days(first),
-                    until: CivilDate::of_days(until),
-                },
-                recurring,
-                zone: ZoneUse::Floating,
-                starts_at: start,
-            });
-        }
-        return;
+        return (start < to && end > from).then(|| CalendarOccurrence {
+            uid: event.uid.clone(),
+            summary: event.summary.clone(),
+            location: event.location.clone(),
+            description: event.description.clone(),
+            span: OccurrenceSpan::AllDay {
+                first: CivilDate::of_days(first),
+                until: CivilDate::of_days(until),
+            },
+            recurring,
+            zone: ZoneUse::Floating,
+            starts_at: start,
+        });
     }
     let start = at.unwrap_or_else(|| zones.to_utc(zone, local));
     let end = match length {
@@ -2162,7 +2322,9 @@ fn push_occurrence(
             };
             start + (utc_of(end, zones, &end_zone) - stated_start).max(0)
         }
-        // Days are wall-clock days in the event's zone; the rest is exact.
+        // Days are wall-clock days in the event's zone; the rest is exact, from the start's own
+        // instant (one stated as an instant keeps it, in an hour a zone repeats too).
+        EventLength::Lasting(duration) if duration.days == 0 => start + duration.seconds,
         EventLength::Lasting(duration) => {
             zones.to_utc(zone, local + duration.days * DAY) + duration.seconds
         }
@@ -2178,18 +2340,16 @@ fn push_occurrence(
     } else {
         start < to && end > from
     };
-    if overlaps {
-        answer.occurrences.push(CalendarOccurrence {
-            uid: event.uid.clone(),
-            summary: event.summary.clone(),
-            location: event.location.clone(),
-            description: event.description.clone(),
-            span: OccurrenceSpan::Timed { start, end },
-            recurring,
-            zone: zone_use,
-            starts_at: start,
-        });
-    }
+    overlaps.then(|| CalendarOccurrence {
+        uid: event.uid.clone(),
+        summary: event.summary.clone(),
+        location: event.location.clone(),
+        description: event.description.clone(),
+        span: OccurrenceSpan::Timed { start, end },
+        recurring,
+        zone: zone_use,
+        starts_at: start,
+    })
 }
 
 /// The day an all-day event's own `DTSTART` names.
