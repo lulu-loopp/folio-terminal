@@ -1539,9 +1539,9 @@ fn blank_reported(profile: &BrowserProfile, entry: u64, report: crate::KeeperRep
             let not_cancelled = matches!(outcome, crate::BlankDownload::NotCancelled { .. });
             match &outcome {
                 crate::BlankDownload::Cancelled { .. } => {}
-                crate::BlankDownload::ClientsOwn { guid } => say(format!(
-                    "a download ({guid}) had no outcome before Folio's own connection went; \
-                     it is the client's"
+                crate::BlankDownload::OutcomeUnknown { guid } => say(format!(
+                    "a download ({guid}) was not answered before Folio's own connection went; \
+                     its outcome is unknown to Folio"
                 )),
                 crate::BlankDownload::NotCancelled { guid, why } => say(format!(
                     "a download ({guid}) no browser context would cancel ({why}); the browser \
@@ -7257,8 +7257,8 @@ mod webview2_runtime_probe {
     /// folder, the Blank's folder
     /// goes with its browser, and the account's Downloads folder is never written. The message
     /// Folio could not read was the download's own beginning, so it names no guid; a download
-    /// whose beginning it did read is said to be the client's
-    /// (`blank_keeping::tests::a_redirected_download_whose_outcome_the_lost_connection_took_is_the_clients`).
+    /// whose beginning it did read is said to have an outcome unknown to Folio
+    /// (`blank_keeping::tests::a_download_the_lost_connection_left_unanswered_has_an_unknown_outcome`).
     #[test]
     #[ignore = "needs a WebView2 runtime, a window and a message pump: run it with --ignored"]
     fn a_redirected_download_a_lost_connection_took_stays_where_the_client_put_it() {
@@ -7272,6 +7272,10 @@ mod webview2_runtime_probe {
         }
         let root = Scratch::make("blank-redirect-root");
         let clients = Scratch::make("blank-redirect-clients-folder");
+        // **A file of the agent's own, there before the download** (Codex's second review, the
+        // nit): whichever way the download ends, Folio touches nothing in the agent's folder.
+        let sentinel = clients.0.join("the-agents-own.txt");
+        std::fs::write(&sentinel, b"the agent's own file").expect("the agent's own file");
         let account_downloads = account_downloads_folder();
         let before = names_in(&account_downloads);
         let mut open = open_a_blank_pane(&root.0, "redirected", true);
@@ -7336,6 +7340,11 @@ mod webview2_runtime_probe {
         eprintln!(
             "the agent's folder after the close: {:?}",
             names_in(&clients.0)
+        );
+        assert_eq!(
+            std::fs::read(&sentinel).ok().as_deref(),
+            Some(&b"the agent's own file"[..]),
+            "the agent's own file is untouched, whichever way the download ended"
         );
         if let Some(landed) = landed {
             eprintln!(

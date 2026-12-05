@@ -533,7 +533,8 @@ its guarantees for what it hosts, and names the rest as the agent's:
   ticket 20's guest run and Codex's review). Every download Folio is told of
   is cancelled and no downloads bubble opens; a file a client's own download
   behaviour lets land first is deleted when Folio is told of it; a download
-  whose outcome Folio's lost connection took is the client's. How, and the
+  whose answer Folio's lost connection took has an outcome unknown to Folio.
+  How, and the
   one contract this comes to, is *Downloads under a CDP client* below. The
   per-pane download folder is not offered in 0.5.0 (rule B, open).
 - **The wording.** Settings ▸ Agents (V9b) and the `browser_open` reply say
@@ -659,17 +660,19 @@ web environments; 20, the agent's Blank endpoint; 25, Folio's browser tools.
   data folder, deleted with it. It waits until a filtering proxy in front of
   the endpoint or an engine change lets Folio keep that folder authoritative;
   on S-8's facts a client's own setting always wins over it.
-- **One contract** (the coordinator's ruling of 2026-12-05 on Codex's review of
-  ticket 20, P1; it supersedes every absolute wording above and below). Rule A
-  cancels every download Folio's own connection is told of. A file that lands
-  first is deleted, and reported, when Folio is told where it landed. With the
-  browser's default behaviour that place is inside the Blank's own folder,
-  which goes with the folder whatever Folio heard. A download whose outcome
-  Folio's lost connection took is reported as the client's
-  (`BlankDownload::ClientsOwn`): a file the client redirected with `allow` or
-  `allowAndName` stays where the client put it, because Folio never learns of
-  it, and Folio deletes nothing outside the Blank's folder for it; the browser
-  is closed and the Blank's folder removed as for any loss. The reply says
+- **One contract** (the coordinator's rulings of 2026-12-05 on Codex's two
+  reviews of ticket 20; it supersedes every absolute wording above and below).
+  Rule A cancels every download Folio's own connection is told of. A file that
+  lands first is deleted, and reported, when Folio is told where it landed.
+  With the browser's default behaviour that place is inside the Blank's own
+  folder, which goes with the folder whatever Folio heard. A download whose
+  cancel Folio's lost connection left unanswered is reported as one **whose
+  outcome is unknown to Folio** (`BlankDownload::OutcomeUnknown`): Folio names
+  no owner for it, because a client's `Browser.setDownloadBehavior` is not told
+  to Folio's session, and deletes no file for it. Under the default behaviour
+  such a file lands in the Blank's folder and is removed with it; a file the
+  client redirected with `allow` or `allowAndName` stays where the client put
+  it. The browser is closed and the Blank's folder removed as for any loss. The reply says
   exactly this: "Downloads in this pane are cancelled; a file that lands
   first is deleted. A download you redirect yourself through this endpoint is
   yours."
@@ -848,8 +851,8 @@ The door is C5's (the MCP note, §5). For the browser:
 - **Downloads in an agent's Blank pane are refused** (rule A, §3): the
   handler cancels and Folio's own CDP connection cancels every download it is
   told of; a file a client's `Browser.setDownloadBehavior` lets land first is
-  deleted, and a download whose outcome a lost connection took is the client's
-  (§3, *One contract*).
+  deleted, and a download whose answer a lost connection took has an outcome
+  unknown to Folio (§3, *One contract*).
   Whether a client can stop Folio's connection from receiving events was not
   tested; CDP gives one session no command over another's attachment (read,
   not measured). A lost connection closes the pane (§3).

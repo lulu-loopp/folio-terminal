@@ -255,14 +255,15 @@ pub enum BlankDownload {
         /// Every refusal, in the order they came.
         why: String,
     },
-    /// **Folio's own connection went before this download's outcome** (0.5.0
-    /// ticket 20, the coordinator's ruling of 2026-12-05 on Codex's review, P1):
-    /// its cancel was sent and never answered, so Folio does not know where the
-    /// file goes. It is the client's — the reply's "A download you redirect yourself
-    /// through this endpoint is yours." — and Folio deletes nothing for it: what
-    /// lands in the Blank's own folder goes with the folder, what lands where the
-    /// client sent it stays there.
-    ClientsOwn {
+    /// **Its outcome is unknown to Folio** (0.5.0 ticket 20, the coordinator's
+    /// rulings of 2026-12-05 on Codex's reviews): Folio's own connection went after
+    /// its cancel was sent and before any answer. Folio cannot tell whether a client
+    /// redirected it — another session's `Browser.setDownloadBehavior` is not told to
+    /// this one — so it names no owner and deletes nothing for it. Under the
+    /// browser's default behaviour the file lands in the Blank's own folder and goes
+    /// with the folder; one a client redirected stays where the client sent it (the
+    /// reply's "A download you redirect yourself through this endpoint is yours.").
+    OutcomeUnknown {
         /// The download's guid.
         guid: String,
     },
@@ -493,8 +494,8 @@ impl CdpSession {
     }
 
     /// **The downloads begun and not yet settled, given up** — the connection is
-    /// gone, so no answer will come for them: each is the client's
-    /// ([`BlankDownload::ClientsOwn`]), in the order of their guids.
+    /// gone, so no answer will come for them: the outcome of each is unknown to
+    /// Folio ([`BlankDownload::OutcomeUnknown`]), in the order of their guids.
     pub fn unsettled_downloads(&mut self) -> Vec<String> {
         self.awaited.clear();
         std::mem::take(&mut self.cancels).into_keys().collect()
