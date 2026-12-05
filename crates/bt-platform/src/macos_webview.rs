@@ -116,8 +116,8 @@ use objc2_web_kit::{
 };
 
 use super::{
-    CloseStep, INSTALL_SEQUENCE, InstallStep, PageVisual, RehostCompensation, RehostOutcome,
-    RehostSide, RehostStep, WEB_CLOSE_STEPS, WEB_SETTINGS, WebChord, WebColorScheme,
+    CloseStep, HeardWebEvent, INSTALL_SEQUENCE, InstallStep, PageVisual, RehostCompensation,
+    RehostOutcome, RehostSide, RehostStep, WEB_CLOSE_STEPS, WEB_SETTINGS, WebChord, WebColorScheme,
     WebDpiOwnership, WebEvent, WebGuards, WebInstallReport, WebMouseEvent, WebNavigationVerdict,
     WebRequestVerdict, WebSetting, http_status_of, install_rollback, new_window_answer,
 };
@@ -1319,6 +1319,11 @@ pub struct WebHost {
     /// (0.4.4 ticket 09) — the Windows arm's field, for its reason: a page rebuilt after a crash
     /// is told again in [`WebHost::configure`], before anything navigates.
     color_scheme: Cell<Option<WebColorScheme>>,
+    /// **Which page the events in the queue are from** (Codex review of T-05-BROWSER-PROFILES,
+    /// second pass, item 2) — the Windows arm's epoch: raised by every [`WebHost::close`], which
+    /// lets go of what the closed page said and nobody read, so what a drained batch holds is
+    /// judged against the page that is up when the reader comes to it.
+    epoch: Cell<u64>,
 }
 
 /// **Tell one page which colour scheme it prefers** — the view's own `appearance`
@@ -1380,6 +1385,7 @@ impl WebHost {
             pending_view: None,
             window: None,
             color_scheme: Cell::new(None),
+            epoch: Cell::new(0),
         }
     }
 
@@ -1404,10 +1410,28 @@ impl WebHost {
         self.color_scheme.get()
     }
 
-    /// Everything the engine has said since the last time it was asked.
+    /// **Everything the engine has said since the last time it was asked**, each event with the
+    /// epoch it was said under ([`HeardWebEvent`]): a page's word is its page's, the page's whose
+    /// events are in the queue now; an answer is judged by its generation.
     #[must_use]
-    pub fn drain(&self) -> Vec<WebEvent> {
-        self.shared.events.borrow_mut().drain(..).collect()
+    pub fn drain(&self) -> Vec<HeardWebEvent> {
+        let epoch = self.epoch.get();
+        self.shared
+            .events
+            .borrow_mut()
+            .drain(..)
+            .map(|event| HeardWebEvent {
+                epoch: (!event.is_an_answer()).then_some(epoch),
+                event,
+            })
+            .collect()
+    }
+
+    /// **The epoch this host's current page's events are said under**, raised by every
+    /// [`Self::close`].
+    #[must_use]
+    pub fn page_epoch(&self) -> u64 {
+        self.epoch.get()
     }
 
     /// The chords the window takes back from a focused page. Kept and not read —
@@ -2125,6 +2149,19 @@ impl WebHost {
         !self.shared.events.borrow().is_empty()
     }
 
+    /// **Close what generation `generation`'s controller request made**, if it is still the
+    /// pending view — never a later generation's (the Windows arm's rule, Codex review of
+    /// T-05-BROWSER-PROFILES, second pass, item 1).
+    pub fn close_orphan_controller(&mut self, generation: u64) {
+        if self
+            .pending_view
+            .as_ref()
+            .is_some_and(|(opened_for, _, _)| *opened_for == generation)
+        {
+            self.close_pending_controller();
+        }
+    }
+
     pub fn close_pending_controller(&mut self) {
         let Some((_, view, _)) = self.pending_view.take() else {
             return;
@@ -2152,6 +2189,12 @@ impl WebHost {
     /// It must not refuse: this runs on the way out of a seat and on the way out
     /// of the process.
     pub fn close(&mut self) {
+        // The page's word goes with it; the answers stay, for their generation to judge.
+        self.epoch.set(self.epoch.get() + 1);
+        self.shared
+            .events
+            .borrow_mut()
+            .retain(WebEvent::is_an_answer);
         for step in WEB_CLOSE_STEPS {
             match step {
                 // One object is all three on this platform: the view is the
@@ -2262,6 +2305,18 @@ pub fn may_remove_browser_profile(
     } else {
         Ok(())
     }
+}
+
+/// **Retire `profile`'s environment for the profile's removal.** No profile but Folio's own
+/// is opened on this platform, so there is nothing to retire: refused only for Folio's own.
+///
+/// # Errors
+///
+/// The refusal, with its reason.
+pub fn retire_browser_profile(
+    profile: &crate::BrowserProfile,
+) -> Result<(), crate::RemovalRefusal> {
+    may_remove_browser_profile(profile)
 }
 
 /// **Which environment the process has** (0.4.5 ticket 60). There is no process-wide environment

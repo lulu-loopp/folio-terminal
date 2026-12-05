@@ -424,10 +424,31 @@ impl<C> ControllerSlots<C> {
 
     /// **Nobody will come for the pending slot.** It becomes an orphan, and every orphan that has
     /// answered is let go of — what it delivered is handed to `close`, never dropped.
-    pub fn close_pending(&mut self, mut close: impl FnMut(C)) {
+    pub fn close_pending(&mut self, close: impl FnMut(C)) {
         if let Some(pending) = self.pending.take() {
             self.orphans.push(pending);
         }
+        self.close_answered_orphans(close);
+    }
+
+    /// **Generation `generation`'s call answered and nobody wants it** (Codex review of
+    /// T-05-BROWSER-PROFILES, second pass, item 1). Its slot becomes an orphan only if it is
+    /// still the pending one; a pending slot opened for another generation — the replacement a
+    /// move or a rebuild asked for since — stays where it is. Every orphan that has answered is
+    /// let go of, as [`Self::close_pending`] does.
+    pub fn close_orphan_of(&mut self, generation: u64, close: impl FnMut(C)) {
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|pending| pending.generation == generation)
+            && let Some(pending) = self.pending.take()
+        {
+            self.orphans.push(pending);
+        }
+        self.close_answered_orphans(close);
+    }
+
+    fn close_answered_orphans(&mut self, mut close: impl FnMut(C)) {
         self.orphans.retain(|orphan| {
             if !orphan.answered() {
                 return true;
@@ -796,6 +817,53 @@ mod spare_ownership_tests {
         slots.close_pending(close);
         assert!(!slots.has_orphans());
         assert_eq!(*closed.borrow(), vec![40]);
+    }
+
+    /// RED (Codex review of T-05-BROWSER-PROFILES, second pass, item 1) — **a late answer from
+    /// generation N closes N's controller and leaves generation N+1's pending slot standing**.
+    ///
+    /// A page moved to another profile (or rebuilt) while N's controller creation call was out:
+    /// the host closed (N's slot is an orphan) and asked again for N+1, whose call is out too.
+    /// N answers: the seat's `CloseOrphanController(N)` is applied. It used to be the unqualified
+    /// `close_pending`, which took N+1's slot — the replacement — for an orphan, so N+1's own
+    /// controller could never be installed and was closed when it came.
+    ///
+    /// MUTATION: make `close_orphan_of` orphan the pending slot whatever its generation (the old
+    /// `close_pending`) — N+1's controller is closed and `take(N+1)` is refused.
+    #[test]
+    fn a_late_answer_closes_its_own_controller_and_leaves_the_next_generations_slot() {
+        let closed: Rc<RefCell<Vec<u32>>> = Rc::default();
+        let close = |controller| closed.borrow_mut().push(controller);
+        let mut slots = ControllerSlots::<u32>::default();
+        let old = slots.open(7, close);
+        // The move: the host closes (N's slot becomes an orphan), then N+1 is asked for.
+        slots.close_pending(close);
+        let new = slots.open(8, close);
+        // N answers late, with a live controller nobody wants; the effect is applied.
+        old.deliver(Some(70));
+        slots.close_orphan_of(7, close);
+        assert_eq!(*closed.borrow(), vec![70], "N's controller is closed");
+        assert_eq!(
+            slots.pending_generation(),
+            Some(8),
+            "N+1's call is still the one the host is waiting for"
+        );
+        assert!(!slots.has_orphans());
+        // N+1 answers, and its controller is the one installed.
+        new.deliver(Some(80));
+        assert_eq!(slots.take(8, close), Ok(80));
+        assert_eq!(
+            *closed.borrow(),
+            vec![70],
+            "and nothing of N+1's was closed"
+        );
+        // A late answer for the generation that is still pending (the seat no longer wants it)
+        // is closed as before.
+        let unwanted = slots.open(9, close);
+        unwanted.deliver(Some(90));
+        slots.close_orphan_of(9, close);
+        assert_eq!(*closed.borrow(), vec![70, 90]);
+        assert_eq!(slots.pending_generation(), None);
     }
 
     /// **A slot opened for one generation is not adopted by another, and is closed when it

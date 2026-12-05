@@ -45,7 +45,10 @@
 //! are kept as they stand. So are the connectors' accounts (`connectors`, 0.5.0
 //! T-05-CONNECTOR-ACCOUNTS): each is one half of a pair whose other half, its app
 //! password, is in this machine's secret store, and an account brought without
-//! its password could not log in. A row this platform
+//! its password could not log in. So are the browser profiles (`browser`, 0.5.0
+//! T-05-BROWSER-PROFILES): each record names a folder of this machine's that holds its
+//! sign-ins, and a record brought without its folder would be a profile signed in to nothing
+//! under a name that says otherwise. A row this platform
 //! does not have — `Acrylic` on a Mac, `Option key sends Alt` on Windows — is
 //! stored as it came, so the file still says it for the machine it belongs to,
 //! and named, because nothing on this screen will show it.
@@ -325,6 +328,8 @@ pub(crate) fn plan_settings(
         // The accounts are this machine's, beside their passwords in its secret store — see the
         // module header.
         connectors: _,
+        // The browser profiles are this machine's folders — see the module header.
+        browser: _,
         launch_opens,
         option_sends_alt,
         multiline_paste_ask,
@@ -967,6 +972,34 @@ mod tests {
             },
             state: bt_persist::MailAccountStateV1::Kept,
         });
+        let plan = plan_settings(&current, &imported, bt_platform::HostPlatform::Windows);
+        assert!(
+            plan.apply.is_empty() && plan.elsewhere.is_empty(),
+            "nothing to put in force: {:?} {:?}",
+            plan.apply,
+            plan.elsewhere
+        );
+    }
+
+    /// **An import moves no browser profile** (0.5.0 T-05-BROWSER-PROFILES): a record names a
+    /// folder of this machine's, and its sign-ins are in that folder, not in the record.
+    #[test]
+    fn an_import_moves_no_browser_profile() {
+        let current = SettingsV1::default();
+        let mut imported = SettingsV1::default();
+        imported.browser.minted = 1;
+        imported
+            .browser
+            .profiles
+            .push(bt_persist::BrowserProfileV1 {
+                id: "p1".to_owned(),
+                name: "school Canvas".to_owned(),
+                made: 1,
+                used: 0,
+                ask_before_acting: true,
+                social: false,
+                state: bt_persist::BrowserProfileStateV1::Ready,
+            });
         let plan = plan_settings(&current, &imported, bt_platform::HostPlatform::Windows);
         assert!(
             plan.apply.is_empty() && plan.elsewhere.is_empty(),

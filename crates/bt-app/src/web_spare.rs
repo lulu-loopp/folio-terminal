@@ -715,7 +715,7 @@ mod spare_lifecycle_tests {
                     None
                 }
                 WebEffect::Reload => None,
-                WebEffect::CloseOrphanController => {
+                WebEffect::CloseOrphanController(_) => {
                     self.engine
                         .borrow_mut()
                         .asked
@@ -774,7 +774,7 @@ mod spare_lifecycle_tests {
                 Said::Environment => self.machine.on_environment(generation, true),
                 Said::Controller(asked_for) => {
                     let effect = self.machine.on_controller(asked_for, true);
-                    if effect == WebEffect::CloseOrphanController {
+                    if effect == WebEffect::CloseOrphanController(asked_for) {
                         // The orphan rule: what a late call delivers is closed.
                         self.engine
                             .borrow_mut()

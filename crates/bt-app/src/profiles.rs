@@ -79,7 +79,7 @@ const MENU_EDGE_MARGIN_LOGICAL_PX: f32 = 8.0;
 // ── `.profile-item` ────────────────────────────────────────────────────────
 /// `padding: 7px 10px` around a 13px line box, which measures 15.5px in the
 /// mock-up's own renderer: 7 + 15.5 + 7.
-const ITEM_HEIGHT_LOGICAL_PX: f32 = 29.5;
+pub(crate) const ITEM_HEIGHT_LOGICAL_PX: f32 = 29.5;
 const ITEM_RADIUS_LOGICAL_PX: f32 = 5.0;
 const ITEM_PADDING_X_LOGICAL_PX: f32 = 10.0;
 /// UI-SPEC.md G2: the icon-to-label gap is 8 everywhere.
@@ -14806,6 +14806,53 @@ pub struct PreviewMenu {
     /// and a click chose a file for a pane the gesture had never been about.
     open: Option<LeafId>,
     hover: Option<PreviewMenuHit>,
+    /// **The browser profile list is out beside it** (0.5.0 T-05-BROWSER-PROFILES): `Open in
+    /// profile ▸` was pressed. Shut with the menu.
+    profiles_open: bool,
+    /// **The first of the list's items shown** (Codex review of the branch, P2): the list shows
+    /// [`PROFILE_LIST_SHOWN`] items at most and the rest scroll inside it — the dropdown rule of
+    /// `docs/DESIGN.md` §7.1.6c-5, 裁决二. Set so the profile the page is on is in view when the
+    /// list comes out, and moved by the wheel and by the keyboard's item.
+    profiles_first: usize,
+    /// **The item the keyboard is on**, while the keyboard moves in the list: lit as the pointer
+    /// lights one, and `Enter` chooses it.
+    profiles_key: Option<usize>,
+}
+
+/// **How many of the browser profile list's items are shown at once** — the house's dropdown cap,
+/// the same eight a Settings picker shows (`docs/DESIGN.md` §7.1.6c-5, 裁决二).
+pub const PROFILE_LIST_SHOWN: usize = 8;
+
+/// **How many of the list's items a surface `surface_height` pixels tall shows at once**, at
+/// `scale` (Codex review of the branch, second pass, item 4): the house's cap of
+/// [`PROFILE_LIST_SHOWN`], or fewer where the window is shorter than eight items and the list's
+/// frame — the list stays inside the window, and the rest scroll in it. Never fewer than one.
+/// The one count the layout draws and the keyboard, the wheel and the list's opening keep the
+/// current item in view by.
+#[must_use]
+pub fn profile_list_rows_that_fit(surface_height: f32, scale: f32) -> usize {
+    let px = |value: f32| value * scale;
+    let border = (FLOAT_WINDOW_BORDER_LOGICAL_PX * scale).max(1.0);
+    let padding = px(MENU_PADDING_LOGICAL_PX);
+    let item_height = px(ITEM_HEIGHT_LOGICAL_PX).round().max(1.0);
+    let room = surface_height - 2.0 * px(MENU_EDGE_MARGIN_LOGICAL_PX) - 2.0 * (border + padding);
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let fit = (room / item_height).floor().max(1.0) as usize;
+    fit.min(PROFILE_LIST_SHOWN)
+}
+
+/// **The first item to show so that `index` is in view**, moving no further than it must from
+/// `first` (`block: "nearest"`: an item already in view moves nothing), of `count` items,
+/// `shown` at a time.
+fn first_showing(first: usize, index: usize, count: usize, shown: usize) -> usize {
+    let first = if index < first {
+        index
+    } else if index >= first + shown {
+        index + 1 - shown
+    } else {
+        first
+    };
+    first.min(count.saturating_sub(shown))
 }
 
 /// What a point in the switcher is over: a row, or the pin at the end of one.
@@ -14820,16 +14867,74 @@ pub enum PreviewMenuHit {
     Row(usize),
     /// The pin: keep this file, or stop keeping it, and leave the menu open.
     Pin(usize),
+    /// `Open in profile ▸` (0.5.0 T-05-BROWSER-PROFILES): put the browser profile list out
+    /// beside the menu, or take it in.
+    Profiles,
+    /// One item of that list, by its place: move the page to that profile, or name a new one.
+    Profile(usize),
 }
 
 impl PreviewMenuHit {
-    /// Which row this is about, whichever half of it was hit.
+    /// Which buffer row this is about, whichever half of it was hit — `None` for the browser
+    /// profile section's two.
     #[must_use]
-    pub fn row(self) -> usize {
+    pub fn row(self) -> Option<usize> {
         match self {
-            Self::Row(index) | Self::Pin(index) => index,
+            Self::Row(index) | Self::Pin(index) => Some(index),
+            Self::Profiles | Self::Profile(_) => None,
         }
     }
+}
+
+/// **The ⌄ menu's browser profile section** (0.5.0 T-05-BROWSER-PROFILES): under a page's buffer
+/// rows, `Open in profile ▸` with the profile the page is on as its hint; pressed, the list of
+/// profiles beside the menu — Folio's own, Blank, each named one, `New profile…` — the one the
+/// page is on marked with the radio's dot.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PreviewProfileSection {
+    /// The profile the page is on, as the list names it.
+    pub current: String,
+    /// The list's items, top to bottom.
+    pub choices: Vec<PreviewProfileChoice>,
+    /// Whether the list is out.
+    pub open: bool,
+    /// The first item shown, when there are more than [`PROFILE_LIST_SHOWN`].
+    pub first: usize,
+    /// The item the keyboard is on, lit as a hovered one.
+    pub key: Option<usize>,
+}
+
+/// One item of the browser profile list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PreviewProfileChoice {
+    /// What it is called: `Folio`, `Blank`, a profile's own name, `New profile…`.
+    pub name: String,
+    /// The page is on it.
+    pub current: bool,
+}
+
+/// **The browser profile section, placed**: the rule above it, its row and the hint's width,
+/// and — while it is out — the list's frame and items.
+#[derive(Clone, Debug, PartialEq)]
+struct PreviewProfileLayout {
+    rule: [f32; 4],
+    row: [f32; 4],
+    current: String,
+    current_width: f32,
+    list: Option<PreviewProfileListLayout>,
+}
+
+/// The browser profile list beside the menu: its frame, the boxes of the items shown — the
+/// first of them `first` — every item's words, the keyboard's item, and the bar down its inner
+/// edge while items are hidden.
+#[derive(Clone, Debug, PartialEq)]
+struct PreviewProfileListLayout {
+    frame: [f32; 4],
+    first: usize,
+    items: Vec<[f32; 4]>,
+    choices: Vec<PreviewProfileChoice>,
+    key: Option<usize>,
+    bar: Option<crate::preview::ScrollBar>,
 }
 
 impl PreviewMenu {
@@ -14842,13 +14947,98 @@ impl PreviewMenu {
     pub fn toggle(&mut self, leaf: LeafId) {
         self.open = (self.open != Some(leaf)).then_some(leaf);
         self.hover = None;
+        self.take_in_profiles();
     }
 
     pub fn close(&mut self) -> bool {
         let was_open = self.open.is_some();
         self.open = None;
         self.hover = None;
+        self.take_in_profiles();
         was_open
+    }
+
+    /// **`Open in profile ▸`**: the browser profile list out beside the menu, the item at
+    /// `current` (the profile the page is on) in view of its `count`, `shown` at a time
+    /// ([`profile_list_rows_that_fit`]); or taken in.
+    pub fn toggle_profiles(&mut self, current: usize, count: usize, shown: usize) {
+        if self.profiles_open {
+            self.take_in_profiles();
+        } else if self.open.is_some() {
+            self.profiles_open = true;
+            self.profiles_first = first_showing(0, current, count, shown);
+        }
+    }
+
+    /// **The list put out from the keyboard**, the keyboard's item on `current`, in view.
+    pub fn put_out_profiles_by_key(&mut self, current: usize, count: usize, shown: usize) {
+        if self.open.is_none() {
+            return;
+        }
+        self.profiles_open = true;
+        self.profiles_key = Some(current.min(count.saturating_sub(1)));
+        self.profiles_first = first_showing(0, current, count, shown);
+    }
+
+    /// **The list taken in**, the menu left up. Answers whether it was out.
+    pub fn take_in_profiles(&mut self) -> bool {
+        let was_out = self.profiles_open;
+        self.profiles_open = false;
+        self.profiles_first = 0;
+        self.profiles_key = None;
+        was_out
+    }
+
+    /// **The keyboard's item moved one down (or up) the list of `count`**, the list following it
+    /// no further than it must. Answers whether anything moved.
+    /// The keyboard's first move starts from `current`, the profile the page is on.
+    pub fn move_profile_key(
+        &mut self,
+        down: bool,
+        current: usize,
+        count: usize,
+        shown: usize,
+    ) -> bool {
+        if !self.profiles_open || count == 0 {
+            return false;
+        }
+        let from = self.profiles_key;
+        let to = match from {
+            None => current.min(count - 1),
+            Some(at) if down => (at + 1).min(count - 1),
+            Some(at) => at.saturating_sub(1),
+        };
+        self.profiles_key = Some(to);
+        self.profiles_first = first_showing(self.profiles_first, to, count, shown);
+        from != Some(to)
+    }
+
+    /// **The list scrolled by `rows`** (positive: down) of `count` items, `shown` at a time, held
+    /// inside its ends. Answers whether it moved.
+    pub fn scroll_profiles(&mut self, rows: isize, count: usize, shown: usize) -> bool {
+        let last = count.saturating_sub(shown);
+        let first = self.profiles_first.saturating_add_signed(rows).min(last);
+        let moved = first != self.profiles_first;
+        self.profiles_first = first;
+        moved
+    }
+
+    /// Whether the browser profile list is out.
+    #[must_use]
+    pub fn profiles_open(self) -> bool {
+        self.profiles_open
+    }
+
+    /// The first of the list's items shown.
+    #[must_use]
+    pub fn profiles_first(self) -> usize {
+        self.profiles_first
+    }
+
+    /// The item the keyboard is on, if the keyboard has moved in the list.
+    #[must_use]
+    pub fn profiles_key(self) -> Option<usize> {
+        self.profiles_key
     }
 
     pub fn set_hover(&mut self, hover: Option<PreviewMenuHit>) -> bool {
@@ -14879,6 +15069,9 @@ pub struct PreviewMenuLayout {
     items: Vec<[f32; 4]>,
     /// Which way it grew — [`ProfileMenuLayout::travel`]'s field.
     travel: Travel,
+    /// The browser profile section, on a page's menu where this machine opens profiles (0.5.0
+    /// T-05-BROWSER-PROFILES).
+    profiles: Option<PreviewProfileLayout>,
 }
 
 impl PreviewMenuLayout {
@@ -14886,6 +15079,36 @@ impl PreviewMenuLayout {
     #[must_use]
     pub fn travel(&self) -> Travel {
         self.travel
+    }
+
+    /// **The browser profile list's frame, the first item shown and whether a bar is drawn**,
+    /// while the list is out — for a test.
+    #[cfg(test)]
+    pub(crate) fn profile_list_view(&self) -> Option<([f32; 4], usize, bool)> {
+        let list = self.profiles.as_ref()?.list.as_ref()?;
+        Some((list.frame, list.first, list.bar.is_some()))
+    }
+
+    /// **The browser profile list's frame** while it is out: a notch over it is the list's.
+    #[must_use]
+    pub fn profile_list_frame(&self) -> Option<[f32; 4]> {
+        Some(self.profiles.as_ref()?.list.as_ref()?.frame)
+    }
+
+    /// **The browser profile section's boxes**, for a test that points at them: `Open in profile
+    /// ▸`'s row, and the boxes of the list's items shown while it is out.
+    #[cfg(test)]
+    pub(crate) fn profile_boxes(&self) -> Option<([f32; 4], Vec<[f32; 4]>)> {
+        self.profiles.as_ref().map(|section| {
+            (
+                section.row,
+                section
+                    .list
+                    .as_ref()
+                    .map(|list| list.items.clone())
+                    .unwrap_or_default(),
+            )
+        })
     }
 }
 
@@ -14900,6 +15123,7 @@ pub fn preview_menu_layout(
     surface: (f32, f32),
     scale: f32,
     items: &[PreviewMenuItem],
+    profiles: Option<&PreviewProfileSection>,
     measure: &mut dyn FnMut(&str, f32) -> f32,
 ) -> PreviewMenuLayout {
     let px = |value: f32| value * scale;
@@ -14931,6 +15155,22 @@ pub fn preview_menu_layout(
                 + pin
         })
         .fold(0.0_f32, f32::max);
+    // The browser profile row: its words, and the profile the page is on as its hint.
+    let current_width = profiles.map_or(0.0, |section| {
+        measure(&section.current, px(HINT_FONT_LOGICAL_PX))
+    });
+    let content = profiles.map_or(content, |_| {
+        content.max(
+            px(ITEM_ICON_COLUMN_LOGICAL_PX)
+                + px(ITEM_GAP_LOGICAL_PX)
+                + measure(
+                    crate::i18n::Text::BrowserOpenInProfile.text(),
+                    px(ITEM_FONT_LOGICAL_PX),
+                )
+                + px(ITEM_GAP_LOGICAL_PX)
+                + current_width,
+        )
+    });
     // A file name is arbitrary and chosen by nobody here, so the widest one does
     // not get to stretch the popup across the window — the clamp the root menu
     // puts on its directory names, for the identical reason.
@@ -14957,7 +15197,10 @@ pub fn preview_menu_layout(
     } else {
         section_block + if ruled { separator_block } else { 0.0 }
     };
-    let height = (2.0 * (border + padding) + kept_block + item_height * items.len() as f32).round();
+    let profile_block = profiles.map_or(0.0, |_| separator_block + item_height);
+    let height =
+        (2.0 * (border + padding) + kept_block + item_height * items.len() as f32 + profile_block)
+            .round();
 
     let (surface_width, surface_height) = surface;
     let edge = px(MENU_EDGE_MARGIN_LOGICAL_PX);
@@ -15003,6 +15246,26 @@ pub fn preview_menu_layout(
         rects.push([content_left, cursor, content_right, cursor + item_height]);
         cursor += item_height;
     }
+    let profiles = profiles.map(|section| {
+        let rule = [
+            content_left,
+            cursor + separator_margin,
+            content_right,
+            cursor + separator_margin + separator_thickness,
+        ];
+        cursor += separator_block;
+        let row = [content_left, cursor, content_right, cursor + item_height];
+        let list = section
+            .open
+            .then(|| preview_profile_list_layout(frame, row, surface, scale, section, measure));
+        PreviewProfileLayout {
+            rule,
+            row,
+            current: section.current.clone(),
+            current_width,
+            list,
+        }
+    });
     PreviewMenuLayout {
         scale,
         frame,
@@ -15010,6 +15273,100 @@ pub fn preview_menu_layout(
         pinned_separator,
         items: rects,
         travel: Travel::away_from(anchor, frame),
+        profiles,
+    }
+}
+
+/// **The browser profile list, beside the menu** (0.5.0 T-05-BROWSER-PROFILES): its first item
+/// level with the row that put it out, on the menu's right where the window has room and on its
+/// left where it has not, and clamped inside the window as the menu is. **At most
+/// [`PROFILE_LIST_SHOWN`] items are shown** (Codex review of the branch, P2; the dropdown rule),
+/// **and no more than the window's height holds** ([`profile_list_rows_that_fit`]; second pass,
+/// item 4): the rest scroll inside it from `section.first`, with the house's bar down its inner
+/// edge. Its width is held inside the window's too.
+fn preview_profile_list_layout(
+    menu: [f32; 4],
+    row: [f32; 4],
+    surface: (f32, f32),
+    scale: f32,
+    section: &PreviewProfileSection,
+    measure: &mut dyn FnMut(&str, f32) -> f32,
+) -> PreviewProfileListLayout {
+    let choices = &section.choices;
+    let (surface_width, surface_height) = surface;
+    let shown = choices
+        .len()
+        .min(profile_list_rows_that_fit(surface_height, scale));
+    let first = section.first.min(choices.len() - shown);
+    let px = |value: f32| value * scale;
+    let border = (FLOAT_WINDOW_BORDER_LOGICAL_PX * scale).max(1.0);
+    let padding = px(MENU_PADDING_LOGICAL_PX);
+    let item_height = px(ITEM_HEIGHT_LOGICAL_PX).round();
+    let chrome = 2.0 * (border + padding) + 2.0 * px(ITEM_PADDING_X_LOGICAL_PX);
+    let content = choices
+        .iter()
+        .map(|choice| {
+            px(ITEM_ICON_COLUMN_LOGICAL_PX)
+                + px(ITEM_GAP_LOGICAL_PX)
+                + measure(&choice.name, px(ITEM_FONT_LOGICAL_PX))
+        })
+        .fold(0.0_f32, f32::max);
+    let edge = px(MENU_EDGE_MARGIN_LOGICAL_PX);
+    // A profile's name is the person's, of any length, so the list is held to the switcher's own
+    // widest — and to the window's, a margin each side.
+    let width = (chrome + content)
+        .clamp(
+            px(FILE_MENU_MIN_WIDTH_LOGICAL_PX),
+            px(FILE_MENU_MIN_WIDTH_LOGICAL_PX + RECENT_ITEM_MAX_WIDTH_LOGICAL_PX),
+        )
+        .min(surface_width - 2.0 * edge)
+        .round();
+    #[allow(clippy::cast_precision_loss)]
+    let height = (2.0 * (border + padding) + item_height * shown as f32).round();
+    let gap = px(MENU_OFFSET_LOGICAL_PX);
+    let left = if menu[2] + gap + width <= surface_width - edge {
+        menu[2] + gap
+    } else {
+        menu[0] - gap - width
+    }
+    .max(edge)
+    .round();
+    let top = (row[1] - border - padding)
+        .min(surface_height - height - edge)
+        .max(edge)
+        .round();
+    let frame = [left, top, left + width, top + height];
+    let content_left = frame[0] + border + padding;
+    let content_right = frame[2] - border - padding;
+    let top_row = frame[1] + border + padding;
+    #[allow(clippy::cast_precision_loss)]
+    let items = (0..shown)
+        .map(|offset| {
+            let row_top = top_row + offset as f32 * item_height;
+            [content_left, row_top, content_right, row_top + item_height]
+        })
+        .collect();
+    // On the list's inner edge, as a Settings picker's bar is (`settings::push_menu_bar`).
+    #[allow(clippy::cast_precision_loss)]
+    let bar = crate::preview::scroll_bar(
+        [
+            content_left,
+            top_row,
+            frame[2] - border,
+            top_row + item_height * shown as f32,
+        ],
+        crate::preview::ScrollAxis::Vertical,
+        item_height * first as f32,
+        item_height * choices.len() as f32,
+        scale,
+    );
+    PreviewProfileListLayout {
+        frame,
+        first,
+        items,
+        choices: choices.to_vec(),
+        key: section.key,
+        bar,
     }
 }
 
@@ -15023,6 +15380,20 @@ pub fn preview_menu_hit(
     y: f64,
 ) -> Option<Option<PreviewMenuHit>> {
     let (x, y) = (x as f32, y as f32);
+    // The browser profile list first: it stands beside the menu and may cover a neighbour.
+    if let Some(section) = &layout.profiles {
+        if let Some(list) = &section.list {
+            if let Some(offset) = list.items.iter().position(|item| contains(*item, x, y)) {
+                return Some(Some(PreviewMenuHit::Profile(list.first + offset)));
+            }
+            if contains(list.frame, x, y) {
+                return Some(None);
+            }
+        }
+        if contains(section.row, x, y) {
+            return Some(Some(PreviewMenuHit::Profiles));
+        }
+    }
     for (index, item) in layout.items.iter().enumerate() {
         if contains(*item, x, y) {
             // The pin is inside the row and is asked about first — and only on
@@ -15118,7 +15489,7 @@ pub fn preview_menu_build(
                 // the pointer draws, which is what the mock-up asks for: the row
                 // you are on and the row you are pointing at look alike, and when
                 // they are the same row there is nothing to reconcile.
-                hovered: hover.map(PreviewMenuHit::row) == Some(index) || item.current,
+                hovered: hover.and_then(PreviewMenuHit::row) == Some(index) || item.current,
                 available: true,
                 // Only a row that names a file on a disk. A diff and a commit's
                 // reading of a file are documents this window computed, and
@@ -15129,7 +15500,7 @@ pub fn preview_menu_build(
                     // The *pointer's* row and not `.cur`: the current buffer is
                     // shaded like a hovered row, but nobody is offering to pin
                     // it merely because it is on screen.
-                    revealed: hover.map(PreviewMenuHit::row) == Some(index),
+                    revealed: hover.and_then(PreviewMenuHit::row) == Some(index),
                 }),
             },
             scale,
@@ -15138,6 +15509,72 @@ pub fn preview_menu_build(
             &mut labels,
             &mut sprites,
         );
+    }
+    if let Some(section) = &layout.profiles {
+        quads.push(OverlayQuad {
+            rect: section.rule,
+            color: palette.menu_border,
+            alpha: separator_alpha(palette.menu_border),
+        });
+        push_row(
+            &Row {
+                rect: section.row,
+                mark: None,
+                name: crate::i18n::Text::BrowserOpenInProfile.text(),
+                hint: Some((section.current.clone(), section.current_width)),
+                accel: None,
+                dirty: false,
+                hovered: hover == Some(PreviewMenuHit::Profiles) || section.list.is_some(),
+                available: true,
+                pin: None,
+            },
+            scale,
+            palette,
+            &mut quads,
+            &mut labels,
+            &mut sprites,
+        );
+        if let Some(list) = &section.list {
+            push_float_window(
+                &mut quads,
+                list.frame,
+                px(MENU_RADIUS_LOGICAL_PX),
+                border,
+                px(FLOAT_WINDOW_SHADOW_LOGICAL_PX),
+                palette.menu_surface,
+                palette.menu_shadow,
+                alpha(palette.menu_popup_shadow_inner_alpha),
+                alpha(palette.menu_popup_shadow_outer_alpha),
+                palette.menu_border,
+                alpha(palette.menu_border_alpha),
+            );
+            for (offset, rect) in list.items.iter().enumerate() {
+                let index = list.first + offset;
+                let choice = &list.choices[index];
+                push_row(
+                    &Row {
+                        rect: *rect,
+                        mark: rate_list_mark(choice.current),
+                        name: &choice.name,
+                        hint: None,
+                        accel: None,
+                        dirty: false,
+                        hovered: hover == Some(PreviewMenuHit::Profile(index))
+                            || list.key == Some(index),
+                        available: true,
+                        pin: None,
+                    },
+                    scale,
+                    palette,
+                    &mut quads,
+                    &mut labels,
+                    &mut sprites,
+                );
+            }
+            if let Some(bar) = list.bar {
+                crate::settings::push_menu_bar(&mut quads, bar, palette);
+            }
+        }
     }
     vec![OverlayLayer {
         quads,
@@ -15365,6 +15802,7 @@ mod tests {
             (960.0, 600.0),
             1.0,
             &items,
+            None,
             &mut fake_measure,
         );
         let layer = one_layer(preview_menu_build(
@@ -15416,6 +15854,7 @@ mod tests {
             (960.0, 600.0),
             1.0,
             &clean,
+            None,
             &mut fake_measure,
         );
         assert_eq!(clean_layout.frame, layout.frame);
@@ -15510,6 +15949,7 @@ mod tests {
             (960.0, 600.0),
             1.0,
             &items,
+            None,
             &mut fake_measure,
         );
         let heading = layout.pinned_label.expect("the kept rows have a heading");
@@ -15618,6 +16058,7 @@ mod tests {
             (960.0, 600.0),
             1.0,
             &all_kept,
+            None,
             &mut fake_measure,
         );
         assert!(all_kept_layout.pinned_label.is_some());

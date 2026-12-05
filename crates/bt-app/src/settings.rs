@@ -43,6 +43,7 @@ use bt_render::{
     rounded_overlay_fill, rounded_overlay_shadow,
 };
 
+use crate::browser_profiles::AddProfileRefusal;
 use crate::connector_accounts::{AddRefusal, CalendarDraftRefusal, DraftRefusal, MailField};
 use crate::explorer_menu::ExplorerPlace;
 use crate::first_run::Capability;
@@ -988,6 +989,15 @@ const NEW_PROFILE_WIDTH_LOGICAL_PX: f32 = 116.0;
 /// `Add`, the mail form's foot verb (0.5.0 T-05-CONNECTOR-ACCOUNTS): a short word, on the
 /// profile list's foot's width so the two second views' feet stand alike.
 const MAIL_ADD_WIDTH_LOGICAL_PX: f32 = 116.0;
+
+/// **A browser profile's switch** (0.5.0 T-05-BROWSER-PROFILES): its track, a pill at the size
+/// of a line of a row's sentence, and the knob inside it, one inset from its ends.
+const BROWSER_SWITCH_WIDTH_LOGICAL_PX: f32 = 24.0;
+const BROWSER_SWITCH_HEIGHT_LOGICAL_PX: f32 = 14.0;
+const BROWSER_SWITCH_INSET_LOGICAL_PX: f32 = 2.0;
+/// The air between a switch and its word, and between one switch's word and the next switch.
+const BROWSER_SWITCH_LABEL_GAP_LOGICAL_PX: f32 = 6.0;
+const BROWSER_SWITCH_PAIR_GAP_LOGICAL_PX: f32 = 18.0;
 // What takes one of the reader's own environment rows out is
 // `icons::ActionIcon::RemoveEnvironmentRow` — the bin, because a row that goes
 // away is destroyed and not closed. It was `✕` U+2715 in the dialog's own type
@@ -4030,6 +4040,12 @@ pub enum SettingsRow {
     MailOutgoing,
     MailOutgoingTls,
     MailPassword,
+    /// **Settings ▸ Connectors ▸ Browser profiles** (0.5.0 T-05-BROWSER-PROFILES): the row the
+    /// named browser profiles stand under, each with its two switches and its two verbs; its door
+    /// the form that names a new one.
+    BrowserProfiles,
+    /// The name form's one row, the Connectors page's second view on the add form's terms.
+    BrowserProfileName,
     /// **Settings ▸ Connectors ▸ Calendars** (0.5.0 T-05-ICS-READER): the row the calendars stand
     /// under, its door the form that adds one.
     Calendars,
@@ -4062,6 +4078,8 @@ impl SettingsRow {
             | Self::MailOutgoing
             | Self::MailOutgoingTls
             | Self::MailPassword
+            | Self::BrowserProfiles
+            | Self::BrowserProfileName
             | Self::Calendars
             | Self::CalendarName
             | Self::CalendarAddress => SettingsCategory::Connectors,
@@ -4263,6 +4281,7 @@ impl SettingsRow {
             Self::Acrylic => Some(Capability::WindowBackdrop),
             Self::OptionSendsAlt => Some(Capability::OptionKey),
             Self::ResumeAgents => Some(Capability::AgentResume),
+            Self::BrowserProfiles | Self::BrowserProfileName => Some(Capability::BrowserProfiles),
             _ => None,
         }
     }
@@ -4279,6 +4298,8 @@ impl SettingsRow {
             Self::MailOutgoing => Text::RowMailOutgoing.text(),
             Self::MailOutgoingTls => Text::RowMailOutgoingTls.text(),
             Self::MailPassword => Text::RowMailPassword.text(),
+            Self::BrowserProfiles => Text::RowBrowserProfiles.text(),
+            Self::BrowserProfileName => Text::RowBrowserProfileName.text(),
             Self::Calendars => Text::RowCalendars.text(),
             Self::CalendarName => Text::RowMailName.text(),
             Self::CalendarAddress => Text::RowCalendarAddress.text(),
@@ -4417,6 +4438,12 @@ impl SettingsRow {
             // name's idiom: the reader is standing in the refusal, it is not an error they
             // submitted.
             Self::MailAccounts => Text::DescMailAccounts.text(),
+            Self::BrowserProfiles => Text::DescBrowserProfiles.text(),
+            Self::BrowserProfileName => values
+                .browser
+                .form
+                .and_then(|form| form.refusal)
+                .map_or(Text::DescBrowserProfileName.text(), AddProfileRefusal::text),
             Self::MailName => Text::DescMailName.text(),
             Self::MailAddress => values
                 .connectors
@@ -4748,13 +4775,14 @@ impl SettingsRow {
     pub fn control(self) -> SettingsControl {
         match self {
             // A door, on the configuration doors' terms: a button with its verb.
-            Self::MailAccounts | Self::Calendars => SettingsControl::Link,
+            Self::MailAccounts | Self::BrowserProfiles | Self::Calendars => SettingsControl::Link,
             Self::MailName
             | Self::MailAddress
             | Self::MailLogin
             | Self::MailIncoming
             | Self::MailOutgoing
             | Self::MailPassword
+            | Self::BrowserProfileName
             | Self::CalendarName
             | Self::CalendarAddress => SettingsControl::Field,
             Self::MailIncomingTls | Self::MailOutgoingTls => SettingsControl::Combo,
@@ -4862,6 +4890,8 @@ impl SettingsRow {
             | Self::MailOutgoing
             | Self::MailOutgoingTls
             | Self::MailPassword
+            | Self::BrowserProfiles
+            | Self::BrowserProfileName
             | Self::Calendars
             | Self::CalendarName
             | Self::CalendarAddress => false,
@@ -5086,6 +5116,8 @@ impl SettingsRow {
             | Self::MailIncoming
             | Self::MailOutgoing
             | Self::MailPassword
+            | Self::BrowserProfiles
+            | Self::BrowserProfileName
             | Self::Calendars
             | Self::CalendarName
             | Self::CalendarAddress => 0,
@@ -5207,6 +5239,8 @@ impl SettingsRow {
             | Self::MailIncoming
             | Self::MailOutgoing
             | Self::MailPassword
+            | Self::BrowserProfiles
+            | Self::BrowserProfileName
             | Self::Calendars
             | Self::CalendarName
             | Self::CalendarAddress => None,
@@ -5637,6 +5671,8 @@ impl SettingsRow {
             | Self::MailIncoming
             | Self::MailOutgoing
             | Self::MailPassword
+            | Self::BrowserProfiles
+            | Self::BrowserProfileName
             | Self::Calendars
             | Self::CalendarName
             | Self::CalendarAddress => None,
@@ -5868,6 +5904,7 @@ impl SettingsRow {
     pub fn stated_value(self) -> Option<&'static str> {
         match self {
             Self::MailAccounts => Some(Text::MailAddAccount.text()),
+            Self::BrowserProfiles => Some(Text::BrowserProfileNew.text()),
             Self::Calendars => Some(Text::CalendarAddCalendar.text()),
             Self::AboutPlatform => Some(about_platform_line()),
             Self::AboutIssues | Self::AboutLicences => Some(Text::AboutOpen.text()),
@@ -5917,6 +5954,7 @@ impl SettingsRow {
             // And the door that opens the add form in place (0.5.0 T-05-CONNECTOR-ACCOUNTS): its
             // verb ends in `…` and nothing leaves the window.
             Self::MailAccounts
+                | Self::BrowserProfiles
                 | Self::Calendars
                 | Self::ExportSettings
                 | Self::ImportSettings
@@ -6504,8 +6542,11 @@ fn every_row_of_the_dialog(tab_layout: TabLayoutMode) -> Vec<SettingsRow> {
     rows.push(SettingsRow::ResumeAgents);
     // ── Connectors (0.5.0 T-05-CONNECTOR-ACCOUNTS) ──
     //
-    // Two rows, the mail accounts and the calendars (T-05-ICS-READER): each list stands under
-    // its own row, and each row's door opens the form that adds one.
+    // Three rows, each with its list under it and its door to the form that adds one (or, for
+    // a browser profile, names one): the named browser profiles (0.5.0
+    // T-05-BROWSER-PROFILES), which the agents' browser tools reach as they reach the accounts;
+    // the mail accounts; and the calendars (T-05-ICS-READER).
+    rows.push(SettingsRow::BrowserProfiles);
     rows.push(SettingsRow::MailAccounts);
     rows.push(SettingsRow::Calendars);
     // ── About (GitHub issue #3) ──
@@ -6911,6 +6952,101 @@ impl MailAccountForm {
     }
 }
 
+/// **What the Browser profiles block shows this frame** (0.5.0 T-05-BROWSER-PROFILES): a line per
+/// named profile, in the order `settings.json` keeps them, and the name form's facts while it is
+/// the view that is up.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BrowserProfilesBlock {
+    /// One line per named profile.
+    pub lines: Vec<BrowserProfileLine>,
+    /// The name form's facts, while the form is up.
+    pub form: Option<BrowserFormFacts>,
+}
+
+/// **One named profile's line**: its name; under it its two switches; and the sentence that says
+/// where its deletion stands, or why its last press was refused until the next press on the block.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BrowserProfileLine {
+    /// The name the person gave it.
+    pub name: String,
+    /// *Ask before acting*.
+    pub ask_before_acting: bool,
+    /// *Social sites*.
+    pub social: bool,
+    /// What the line says under its switches (`browser_profiles::ProfileNote`), if anything.
+    pub says: Option<&'static str>,
+}
+
+/// **The name form's facts**: whether it renames a profile or names a new one, and why its last
+/// press of the foot verb was refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BrowserFormFacts {
+    /// A rename: the foot verb is `Rename`, not `Add`.
+    pub renaming: bool,
+    /// The last press's refusal.
+    pub refusal: Option<AddProfileRefusal>,
+}
+
+/// **The name form's state** (0.5.0 T-05-BROWSER-PROFILES): the one field, the profile it renames
+/// (none for a new one), and its last refusal.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BrowserProfileForm {
+    name: TextField,
+    /// The profile being renamed, by its id; `None` names a new one.
+    pub renaming: Option<String>,
+    /// Why the last press of the foot verb was refused.
+    pub refusal: Option<AddProfileRefusal>,
+    /// **The page whose ⌄ asked for the new profile** (`New profile…` in its list): the page moves
+    /// to the profile once it is added. `None` from the row's own door.
+    for_page: Option<crate::LeafId>,
+}
+
+impl BrowserProfileForm {
+    /// The form for a new profile, empty — for the page `for_page` asked from, if one did.
+    #[must_use]
+    pub(crate) fn new_profile(for_page: Option<crate::LeafId>) -> Self {
+        Self {
+            name: TextField::default(),
+            renaming: None,
+            refusal: None,
+            for_page,
+        }
+    }
+
+    /// The page that moves to the new profile once it is added.
+    #[must_use]
+    pub(crate) fn for_page(&self) -> Option<crate::LeafId> {
+        self.for_page
+    }
+
+    /// The form for renaming `id`, holding its name, selected — a rename's own door
+    /// (`TextField::holding_selected`).
+    #[must_use]
+    pub fn rename(id: String, name: &str) -> Self {
+        Self {
+            name: TextField::holding_selected(name, name.len()),
+            renaming: Some(id),
+            refusal: None,
+            for_page: None,
+        }
+    }
+
+    /// What the field holds.
+    #[must_use]
+    pub fn typed(&self) -> &str {
+        self.name.text()
+    }
+
+    /// The facts the page's rows read.
+    #[must_use]
+    pub fn facts(&self) -> BrowserFormFacts {
+        BrowserFormFacts {
+            renaming: self.renaming.is_some(),
+            refusal: self.refusal,
+        }
+    }
+}
+
 /// **The calendar form's state** (0.5.0 T-05-ICS-READER): the name, and the private address in a
 /// masked field of [`CALENDAR_ADDRESS_ROOM`](crate::calendar_connector::CALENDAR_ADDRESS_ROOM)
 /// bytes — drawn as bullets, withheld from `Debug`, overwritten when it is taken or dropped, as
@@ -7038,6 +7174,9 @@ impl SettingsContent<'_> {
         if category == SettingsCategory::Connectors && self.values.connectors.form.is_some() {
             return MAIL_FORM_ROWS.to_vec();
         }
+        if category == SettingsCategory::Connectors && self.values.browser.form.is_some() {
+            return vec![SettingsRow::BrowserProfileName];
+        }
         if category == SettingsCategory::Connectors
             && self.values.connectors.calendar_form.is_some()
         {
@@ -7080,7 +7219,9 @@ impl SettingsContent<'_> {
     pub fn sub_view(&self, category: SettingsCategory) -> bool {
         match category {
             SettingsCategory::Profiles => self.editor.is_some(),
-            SettingsCategory::Connectors => self.values.connectors.form_is_up(),
+            SettingsCategory::Connectors => {
+                self.values.connectors.form_is_up() || self.values.browser.form.is_some()
+            }
             _ => false,
         }
     }
@@ -7092,13 +7233,19 @@ impl SettingsContent<'_> {
     /// opening the disclosure moves no button above it.
     #[must_use]
     pub fn category_rows(&self, category: SettingsCategory) -> Vec<SettingsRow> {
-        // An add form replaces the lists' rows as well as their lines: the door that opened the
-        // form is not on the form, and neither is the other list's.
+        // A form replaces the lists' rows as well as their lines: the doors that opened the
+        // forms are not on a form, and neither are the other lists'.
         let form = category == SettingsCategory::Connectors && self.sub_view(category);
         self.editor_rows(category)
             .into_iter()
             .chain(self.rows.iter().copied().filter(|row| {
-                !(form && matches!(row, SettingsRow::MailAccounts | SettingsRow::Calendars))
+                !(form
+                    && matches!(
+                        row,
+                        SettingsRow::MailAccounts
+                            | SettingsRow::Calendars
+                            | SettingsRow::BrowserProfiles
+                    ))
             }))
             .filter(|row| row.category() == category)
             .collect()
@@ -7558,6 +7705,9 @@ pub struct SettingsValues {
     /// **The Connectors page** (0.5.0 T-05-CONNECTOR-ACCOUNTS): the accounts' lines and, while it
     /// is up, the add form's facts.
     pub connectors: ConnectorsPage,
+    /// **The Browser profiles block** (0.5.0 T-05-BROWSER-PROFILES): the named profiles' lines
+    /// and, while it is up, the name form's facts.
+    pub browser: BrowserProfilesBlock,
 }
 
 #[cfg(test)]
@@ -7665,6 +7815,8 @@ impl SettingsValues {
             editor: None,
             // No account, and the list up.
             connectors: ConnectorsPage::default(),
+            // No named browser profile, and the list up.
+            browser: BrowserProfilesBlock::default(),
         }
     }
 }
@@ -7884,8 +8036,12 @@ pub struct SettingsPanel {
     /// into and Esc steps out of.
     mail_form: Option<MailAccountForm>,
     /// **The Connectors page's calendar form**, on [`Self::mail_form`]'s terms (0.5.0
-    /// T-05-ICS-READER). At most one of the two is up: each opens with the other closed.
+    /// T-05-ICS-READER). At most one of the three forms is up: each opens with the others
+    /// closed.
     calendar_form: Option<CalendarAccountForm>,
+    /// **The Connectors page's browser profile name form**, while it is the view that is up
+    /// (0.5.0 T-05-BROWSER-PROFILES): [`Self::mail_form`]'s kind of state.
+    browser_form: Option<BrowserProfileForm>,
     /// **How far the focused field's text is pushed left inside its box**, and which field that
     /// is (0.4.9 plan row 180, ruling 2): kept from frame to frame and moved only as far as the
     /// caret needs ([`settle_field_scroll`]), so a press that puts the caret on a letter in a
@@ -8071,6 +8227,11 @@ impl SettingsPanel {
         {
             return Some(field);
         }
+        if target == SettingsTarget::Field(SettingsRow::BrowserProfileName)
+            && let Some(form) = self.browser_form.as_ref()
+        {
+            return Some(&form.name);
+        }
         if let Some(field) = self
             .calendar_form
             .as_ref()
@@ -8109,6 +8270,11 @@ impl SettingsPanel {
             .is_some_and(|form| form.field_of(target).is_some())
         {
             return self.mail_form.as_mut()?.field_mut(target);
+        }
+        if target == SettingsTarget::Field(SettingsRow::BrowserProfileName)
+            && self.browser_form.is_some()
+        {
+            return self.browser_form.as_mut().map(|form| &mut form.name);
         }
         if self
             .calendar_form
@@ -8164,6 +8330,9 @@ impl SettingsPanel {
             for field in form.fields_mut() {
                 field.set_preedit("");
             }
+        }
+        if let Some(form) = self.browser_form.as_mut() {
+            form.name.set_preedit("");
         }
         if let Some(form) = self.calendar_form.as_mut() {
             for field in form.fields_mut() {
@@ -8319,6 +8488,7 @@ impl SettingsPanel {
         self.editor = None;
         self.row_menu = None;
         self.mail_form = None;
+        self.browser_form = None;
         self.calendar_form = None;
         self.focus = Some(SettingsTarget::Nav(category));
         true
@@ -8354,6 +8524,7 @@ impl SettingsPanel {
         self.focus_visible = false;
         self.editor = None;
         self.mail_form = None;
+        self.browser_form = None;
         self.calendar_form = None;
         self.row_menu = None;
         self.category = content.first_category();
@@ -8421,6 +8592,12 @@ impl SettingsPanel {
             self.focus = Some(SettingsTarget::Link(SettingsRow::MailAccounts));
             return true;
         }
+        // And the browser profile's name form, on the same terms (0.5.0 T-05-BROWSER-PROFILES).
+        if self.browser_form.take().is_some() {
+            self.hover = None;
+            self.focus = Some(SettingsTarget::Link(SettingsRow::BrowserProfiles));
+            return true;
+        }
         if self.calendar_form.take().is_some() {
             self.hover = None;
             self.focus = Some(SettingsTarget::Link(SettingsRow::Calendars));
@@ -8451,6 +8628,7 @@ impl SettingsPanel {
         self.focus_visible = false;
         self.editor = None;
         self.mail_form = None;
+        self.browser_form = None;
         self.calendar_form = None;
         self.row_menu = None;
     }
@@ -8558,6 +8736,7 @@ impl SettingsPanel {
         self.menu_scroll = 0.0;
         self.focus = Some(SettingsTarget::Field(SettingsRow::MailName));
         self.calendar_form = None;
+        self.browser_form = None;
         self.mail_form = Some(MailAccountForm::default());
     }
 
@@ -8580,6 +8759,7 @@ impl SettingsPanel {
         self.menu_scroll = 0.0;
         self.focus = Some(SettingsTarget::Field(SettingsRow::CalendarName));
         self.mail_form = None;
+        self.browser_form = None;
         self.calendar_form = Some(CalendarAccountForm::default());
     }
 
@@ -8631,6 +8811,40 @@ impl SettingsPanel {
         self.menu_scroll = 0.0;
         if self.mail_form.take().is_some() {
             self.focus = Some(SettingsTarget::Link(SettingsRow::MailAccounts));
+        }
+    }
+
+    /// **The browser profile name form**, while it is up (0.5.0 T-05-BROWSER-PROFILES).
+    #[must_use]
+    pub fn browser_form(&self) -> Option<&BrowserProfileForm> {
+        self.browser_form.as_ref()
+    }
+
+    /// The same form, to refuse.
+    #[must_use]
+    pub fn browser_form_mut(&mut self) -> Option<&mut BrowserProfileForm> {
+        self.browser_form.as_mut()
+    }
+
+    /// **Open the name form** — `New profile…` empty, `Rename…` holding the name — the keyboard on
+    /// its field.
+    pub fn open_browser_form(&mut self, form: BrowserProfileForm) {
+        self.row_menu = None;
+        self.menu = None;
+        self.menu_scroll = 0.0;
+        self.focus = Some(SettingsTarget::Field(SettingsRow::BrowserProfileName));
+        self.mail_form = None;
+        self.calendar_form = None;
+        self.browser_form = Some(form);
+    }
+
+    /// **Leave the name form for the list**, the keyboard back on the row's door — `‹ Connectors`,
+    /// and what a profile that was added or renamed ends in.
+    pub fn close_browser_form(&mut self) {
+        self.menu = None;
+        self.menu_scroll = 0.0;
+        if self.browser_form.take().is_some() {
+            self.focus = Some(SettingsTarget::Link(SettingsRow::BrowserProfiles));
         }
     }
 
@@ -8787,6 +9001,12 @@ impl SettingsPanel {
             | SettingsTarget::MailAdd
             | SettingsTarget::MailTest(_)
             | SettingsTarget::MailRemove(_)
+            | SettingsTarget::BrowserBack
+            | SettingsTarget::BrowserSave
+            | SettingsTarget::BrowserRename(_)
+            | SettingsTarget::BrowserDelete(_)
+            | SettingsTarget::BrowserAsk(_)
+            | SettingsTarget::BrowserSocial(_)
             | SettingsTarget::CalendarBack
             | SettingsTarget::CalendarAdd
             | SettingsTarget::CalendarTest(_)
@@ -9439,6 +9659,12 @@ impl SettingsPanel {
                 | SettingsTarget::MailAdd
                 | SettingsTarget::MailTest(_)
                 | SettingsTarget::MailRemove(_)
+                | SettingsTarget::BrowserBack
+                | SettingsTarget::BrowserSave
+                | SettingsTarget::BrowserRename(_)
+                | SettingsTarget::BrowserDelete(_)
+                | SettingsTarget::BrowserAsk(_)
+                | SettingsTarget::BrowserSocial(_)
                 | SettingsTarget::CalendarBack
                 | SettingsTarget::CalendarAdd
                 | SettingsTarget::CalendarTest(_)
@@ -9582,6 +9808,12 @@ impl SettingsPanel {
             | SettingsTarget::MailAdd
             | SettingsTarget::MailTest(_)
             | SettingsTarget::MailRemove(_)
+            | SettingsTarget::BrowserBack
+            | SettingsTarget::BrowserSave
+            | SettingsTarget::BrowserRename(_)
+            | SettingsTarget::BrowserDelete(_)
+            | SettingsTarget::BrowserAsk(_)
+            | SettingsTarget::BrowserSocial(_)
             | SettingsTarget::CalendarBack
             | SettingsTarget::CalendarAdd
             | SettingsTarget::CalendarTest(_)
@@ -10156,6 +10388,23 @@ pub fn page_order(
                 }
                 stops
             }
+            // **The browser profiles' stops after the row they stand under** (0.5.0
+            // T-05-BROWSER-PROFILES), in the order the eye reads each line: its two switches, then
+            // `Rename…`, then `Delete`.
+            PageItem::Row(SettingsRow::BrowserProfiles) => {
+                std::iter::once(SettingsRow::BrowserProfiles.control_target())
+                    .chain(
+                        (0..browser_lines_showing(content, category).len()).flat_map(|index| {
+                            [
+                                SettingsTarget::BrowserAsk(index),
+                                SettingsTarget::BrowserSocial(index),
+                                SettingsTarget::BrowserRename(index),
+                                SettingsTarget::BrowserDelete(index),
+                            ]
+                        }),
+                    )
+                    .collect()
+            }
             PageItem::Row(row) => vec![row.control_target()],
             // **The disclosure is a focus stop** (user ruling 2026-08-17): Enter
             // and Space turn it, which is the whole of "keyboard focusable".
@@ -10185,10 +10434,12 @@ pub fn page_order(
 }
 
 /// **The way back on a page's crumb**: `‹ Profiles` closes the editor, `‹ Connectors` the add
-/// form that is up.
+/// form that is up: an add form, or the browser profile name form.
 fn crumb_target(values: &SettingsValues, category: SettingsCategory) -> SettingsTarget {
     if category != SettingsCategory::Connectors {
         SettingsTarget::EditorBack
+    } else if values.browser.form.is_some() {
+        SettingsTarget::BrowserBack
     } else if values.connectors.calendar_form.is_some() {
         SettingsTarget::CalendarBack
     } else {
@@ -10196,11 +10447,13 @@ fn crumb_target(values: &SettingsValues, category: SettingsCategory) -> Settings
     }
 }
 
-/// **The verb at the foot of a page's second view**: an add form's `Add`, or the editor's
-/// delete or restore.
+/// **The verb at the foot of a page's second view**: an add form's `Add`, the browser profile
+/// name form's `Add` or `Rename`, or the editor's delete or restore.
 fn foot_target(values: &SettingsValues, category: SettingsCategory) -> SettingsTarget {
     if category == SettingsCategory::Connectors {
-        if values.connectors.calendar_form.is_some() {
+        if values.browser.form.is_some() {
+            SettingsTarget::BrowserSave
+        } else if values.connectors.calendar_form.is_some() {
             SettingsTarget::CalendarAdd
         } else {
             SettingsTarget::MailAdd
@@ -10261,6 +10514,23 @@ impl ConnectorList {
             Self::Mail => SettingsTarget::MailRemove(index),
             Self::Calendars => SettingsTarget::CalendarRemove(index),
         }
+    }
+}
+
+/// **The named browser profiles' lines a page shows** (0.5.0 T-05-BROWSER-PROFILES): the
+/// Connectors list's, while its Browser profiles row stands — never on a form, nor where this
+/// machine opens no profile but Folio's own (the row is not there).
+fn browser_lines_showing<'a>(
+    content: SettingsContent<'a>,
+    category: SettingsCategory,
+) -> &'a [BrowserProfileLine] {
+    if content
+        .page_rows(category)
+        .contains(&SettingsRow::BrowserProfiles)
+    {
+        &content.values.browser.lines
+    } else {
+        &[]
     }
 }
 
@@ -10528,6 +10798,19 @@ pub enum SettingsTarget {
     MailTest(usize),
     /// One account's `Remove`, by its place in the list.
     MailRemove(usize),
+    /// `‹ Connectors` on the browser profile name form's crumb: back to the list, the form
+    /// dropped (0.5.0 T-05-BROWSER-PROFILES).
+    BrowserBack,
+    /// The name form's foot verb: `Add` a new profile, or `Rename` the one it holds.
+    BrowserSave,
+    /// One named profile's `Rename…`, by its place in the list.
+    BrowserRename(usize),
+    /// One named profile's `Delete`, by its place in the list.
+    BrowserDelete(usize),
+    /// One named profile's *Ask before acting* switch.
+    BrowserAsk(usize),
+    /// One named profile's *Social sites* switch.
+    BrowserSocial(usize),
     /// `‹ Connectors` on the calendar form's crumb (0.5.0 T-05-ICS-READER).
     CalendarBack,
     /// The calendar form's foot verb: keep the address, then write the calendar.
@@ -10623,6 +10906,12 @@ pub fn target_popup(target: SettingsTarget) -> Option<DialogPopup> {
         | SettingsTarget::MailAdd
         | SettingsTarget::MailTest(_)
         | SettingsTarget::MailRemove(_)
+        | SettingsTarget::BrowserBack
+        | SettingsTarget::BrowserSave
+        | SettingsTarget::BrowserRename(_)
+        | SettingsTarget::BrowserDelete(_)
+        | SettingsTarget::BrowserAsk(_)
+        | SettingsTarget::BrowserSocial(_)
         | SettingsTarget::CalendarBack
         | SettingsTarget::CalendarAdd
         | SettingsTarget::CalendarTest(_)
@@ -10715,6 +11004,12 @@ pub fn target_is_ground(target: SettingsTarget) -> bool {
         | SettingsTarget::MailAdd
         | SettingsTarget::MailTest(_)
         | SettingsTarget::MailRemove(_)
+        | SettingsTarget::BrowserBack
+        | SettingsTarget::BrowserSave
+        | SettingsTarget::BrowserRename(_)
+        | SettingsTarget::BrowserDelete(_)
+        | SettingsTarget::BrowserAsk(_)
+        | SettingsTarget::BrowserSocial(_)
         | SettingsTarget::CalendarBack
         | SettingsTarget::CalendarAdd
         | SettingsTarget::CalendarTest(_)
@@ -11142,6 +11437,9 @@ pub struct SettingsLayout {
     agent_note: Option<[f32; 4]>,
     /// **The Connectors list's account lines** (0.5.0 T-05-CONNECTOR-ACCOUNTS), top to bottom.
     pub(crate) mail_lines: Vec<MailLineLayout>,
+    /// **The Connectors list's named browser profile lines** (0.5.0 T-05-BROWSER-PROFILES), top to
+    /// bottom.
+    pub(crate) browser_lines: Vec<BrowserLineLayout>,
     /// The open row menu, or `None`. At most one, for the reason at most one
     /// picker is open: this dialog unwinds one layer per `Esc`.
     row_menu: Option<RowMenuLayout>,
@@ -11520,8 +11818,19 @@ impl SettingsLayout {
             | SettingsTarget::EnvAdd => self.row(SettingsRow::ProfileEnv).map(|placed| placed.band),
             SettingsTarget::EditorBack
             | SettingsTarget::MailBack
-            | SettingsTarget::CalendarBack => self.crumb.map(|crumb| crumb.band),
-            SettingsTarget::MailAdd | SettingsTarget::CalendarAdd => self.editor_foot,
+            | SettingsTarget::CalendarBack
+            | SettingsTarget::BrowserBack => self.crumb.map(|crumb| crumb.band),
+            SettingsTarget::MailAdd | SettingsTarget::CalendarAdd | SettingsTarget::BrowserSave => {
+                self.editor_foot
+            }
+            SettingsTarget::BrowserRename(index)
+            | SettingsTarget::BrowserDelete(index)
+            | SettingsTarget::BrowserAsk(index)
+            | SettingsTarget::BrowserSocial(index) => self
+                .browser_lines
+                .iter()
+                .find(|line| line.index == index)
+                .map(|line| line.band),
             SettingsTarget::MailTest(index) | SettingsTarget::MailRemove(index) => self
                 .account_line(ConnectorList::Mail, index)
                 .map(|line| line.band),
@@ -13063,6 +13372,7 @@ pub fn layout_for_menus(
     let mut placed_env_add: Option<[f32; 4]> = None;
     let mut editor_foot: Option<[f32; 4]> = None;
     let mut reset_advanced: Option<[f32; 4]> = None;
+    let mut placed_browser: Vec<BrowserLineLayout> = Vec::new();
     let mut placed_mail: Vec<MailLineLayout> = Vec::new();
     for (ordinal, item) in items.iter().enumerate() {
         match *item {
@@ -13273,6 +13583,24 @@ pub fn layout_for_menus(
                     desc_lines: lines,
                     combo,
                 });
+                // **The named browser profiles, under the row they stand under** (0.5.0
+                // T-05-BROWSER-PROFILES).
+                if row == SettingsRow::BrowserProfiles {
+                    for (index, line) in browser_lines_showing(content_of, category)
+                        .iter()
+                        .enumerate()
+                    {
+                        let height = metrics.browser_line_height(line);
+                        placed_browser.push(browser_line_layout(
+                            index,
+                            [row_left, cursor, row_right, cursor + height],
+                            scale,
+                            border,
+                            measure,
+                        ));
+                        cursor += height;
+                    }
+                }
             }
             // **THE TWO EDGES ANSWER TO TWO COLUMNS** (user ruling 2026-08-19).
             //
@@ -13951,6 +14279,7 @@ pub fn layout_for_menus(
         new_profile,
         agent_note,
         mail_lines: placed_mail,
+        browser_lines: placed_browser,
         row_menu,
         crumb: placed_crumb,
         browse: placed_browse,
@@ -14116,6 +14445,94 @@ fn page_items(content: SettingsContent<'_>, category: SettingsCategory) -> Vec<P
     items
 }
 
+/// **One named browser profile's line, placed** (0.5.0 T-05-BROWSER-PROFILES): the name, under it
+/// the two switches with their words, under them the refused delete's sentence when there is one;
+/// `Rename…` and `Delete` against the right edge, centred on the first two lines.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct BrowserLineLayout {
+    /// The profile's place in the list.
+    pub index: usize,
+    /// The whole line.
+    pub band: [f32; 4],
+    /// The name.
+    pub title: [f32; 4],
+    /// *Ask before acting*: the switch and its word, one target.
+    pub ask: [f32; 4],
+    /// *Social sites*, the same.
+    pub social: [f32; 4],
+    /// The refused delete's sentence, under the switches.
+    pub note: [f32; 4],
+    /// `Rename…`.
+    pub rename: [f32; 4],
+    /// `Delete`.
+    pub delete: [f32; 4],
+}
+
+/// **Where a named browser profile's line puts its parts**, inside `band`.
+fn browser_line_layout(
+    index: usize,
+    band: [f32; 4],
+    scale: f32,
+    border: f32,
+    measure: &mut dyn FnMut(&str, f32) -> f32,
+) -> BrowserLineLayout {
+    let px = |value: f32| value * scale;
+    let [row_left, line_top, row_right, _] = band;
+    let top = line_top + px(ROW_PADDING_Y_LOGICAL_PX);
+    let title_bottom = top + px(ROW_TITLE_LINE_LOGICAL_PX);
+    let second_top = title_bottom + px(ROW_DESC_MARGIN_TOP_LOGICAL_PX);
+    let second_bottom = second_top + px(ROW_DESC_LINE_LOGICAL_PX);
+    // The verbs, centred on the two lines a line always has, so a refused delete's sentence
+    // under them moves no verb.
+    let middle = (line_top + second_bottom + px(ROW_PADDING_Y_LOGICAL_PX)) / 2.0;
+    let verb = |label: &str, right: f32, measure: &mut dyn FnMut(&str, f32) -> f32| {
+        let width = (2.0 * border
+            + 2.0 * px(BUTTON_PADDING_X_LOGICAL_PX)
+            + measure(label, px(BUTTON_FONT_LOGICAL_PX)))
+        .ceil();
+        [
+            right - width,
+            middle - px(BUTTON_HEIGHT_LOGICAL_PX) / 2.0,
+            right,
+            middle + px(BUTTON_HEIGHT_LOGICAL_PX) / 2.0,
+        ]
+    };
+    let delete = verb(Text::BrowserProfileDelete.text(), row_right, measure);
+    let rename = verb(
+        Text::BrowserProfileRename.text(),
+        delete[0] - px(SHORTCUT_CONTROL_GAP_LOGICAL_PX),
+        measure,
+    );
+    let text_right = rename[0] - px(ROW_GAP_LOGICAL_PX);
+    let switch = |left: f32, label: &str, measure: &mut dyn FnMut(&str, f32) -> f32| {
+        let right = left
+            + px(BROWSER_SWITCH_WIDTH_LOGICAL_PX + BROWSER_SWITCH_LABEL_GAP_LOGICAL_PX)
+            + measure(label, px(ROW_DESC_FONT_LOGICAL_PX)).ceil();
+        [left, second_top, right.min(text_right), second_bottom]
+    };
+    let ask = switch(row_left, Text::BrowserProfileAsk.text(), measure);
+    let social = switch(
+        ask[2] + px(BROWSER_SWITCH_PAIR_GAP_LOGICAL_PX),
+        Text::BrowserProfileSocial.text(),
+        measure,
+    );
+    BrowserLineLayout {
+        index,
+        band,
+        title: [row_left, top, text_right, title_bottom],
+        ask,
+        social,
+        note: [
+            row_left,
+            second_bottom,
+            text_right,
+            second_bottom + px(ROW_DESC_LINE_LOGICAL_PX),
+        ],
+        rename,
+        delete,
+    }
+}
+
 /// **One account line of the Connectors list, placed** (0.5.0 T-05-CONNECTOR-ACCOUNTS).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct MailLineLayout {
@@ -14165,6 +14582,17 @@ struct StackMetrics {
 }
 
 impl StackMetrics {
+    /// **A named browser profile's line** (0.5.0 T-05-BROWSER-PROFILES): a row's title over its
+    /// switches, and one line of sentence more while a refused delete says why.
+    fn browser_line_height(&self, line: &BrowserProfileLine) -> f32 {
+        self.row_height
+            + if line.says.is_some() {
+                ROW_DESC_LINE_LOGICAL_PX * self.scale
+            } else {
+                0.0
+            }
+    }
+
     fn new(scale: f32) -> Self {
         let px = |value: f32| value * scale;
         // `.row .text` is the title's line box, the gap under it and one `.desc`
@@ -14470,6 +14898,13 @@ impl StackMetrics {
                 stack += agent_note_band(span, self.scale, measure);
             }
         }
+        // The browser profiles' lines, under their row: a title and the switches each, and a
+        // line more where a refused delete says why. (The accounts' and calendars' lines are
+        // items of the page's own, counted with them.)
+        stack += browser_lines_showing(content, category)
+            .iter()
+            .map(|line| self.browser_line_height(line))
+            .sum::<f32>();
         px(CONTENT_PADDING_TOP_LOGICAL_PX) + stack + px(CONTENT_PADDING_BOTTOM_LOGICAL_PX)
     }
 }
@@ -14521,6 +14956,8 @@ fn everyday_cap(
     // view, as the editor is.
     let values = &SettingsValues {
         connectors: ConnectorsPage::default(),
+        // And the browser profiles, for the same reason (0.5.0 T-05-BROWSER-PROFILES).
+        browser: BrowserProfilesBlock::default(),
         ..values.clone()
     };
     let everyday = SettingsContent {
@@ -15194,6 +15631,12 @@ fn content_presses(
     }
     if let Some(crumb) = layout.crumb {
         presses.push((crumb.back, crumb_target(values, layout.category)));
+    }
+    for line in &layout.browser_lines {
+        presses.push((line.ask, SettingsTarget::BrowserAsk(line.index)));
+        presses.push((line.social, SettingsTarget::BrowserSocial(line.index)));
+        presses.push((line.rename, SettingsTarget::BrowserRename(line.index)));
+        presses.push((line.delete, SettingsTarget::BrowserDelete(line.index)));
     }
     for line in &layout.mail_lines {
         for (verb, target) in [
@@ -16381,7 +16824,7 @@ pub fn build(
 /// control on a smaller surface. At rest only: a popup is up for a second or two
 /// and a hover state inside one would be a third thing lighting under a pointer
 /// that is already lighting an item.
-fn push_menu_bar(
+pub(crate) fn push_menu_bar(
     quads: &mut Vec<OverlayQuad>,
     bar: crate::preview::ScrollBar,
     palette: bt_render::ChromePalette,
@@ -17054,13 +17497,37 @@ fn push_connector_page(
             }
         }
     }
-    let (crumb, add) = if values.connectors.form.is_some() {
-        (Text::MailAddAccount.text(), SettingsTarget::MailAdd)
+    push_browser_lines(
+        stack, layout, values, hover, focus, scale, border, palette, measure,
+    );
+    // The second view's crumb and foot: an add form's, or the browser profile name form's
+    // (0.5.0 T-05-BROWSER-PROFILES).
+    let (crumb, verb, target) = if values.connectors.form.is_some() {
+        (
+            Text::MailAddAccount.text(),
+            Text::MailAddVerb.text(),
+            SettingsTarget::MailAdd,
+        )
     } else if values.connectors.calendar_form.is_some() {
         (
             Text::CalendarAddCalendar.text(),
+            Text::MailAddVerb.text(),
             SettingsTarget::CalendarAdd,
         )
+    } else if let Some(form) = values.browser.form {
+        if form.renaming {
+            (
+                Text::BrowserProfileRename.text(),
+                Text::BrowserProfileRenameVerb.text(),
+                SettingsTarget::BrowserSave,
+            )
+        } else {
+            (
+                Text::BrowserProfileNew.text(),
+                Text::BrowserProfileAddVerb.text(),
+                SettingsTarget::BrowserSave,
+            )
+        }
     } else {
         return;
     };
@@ -17080,15 +17547,167 @@ fn push_connector_page(
             &mut stack.quads,
             &mut stack.labels,
             foot,
-            Text::MailAddVerb.text(),
-            hover == Some(add),
+            verb,
+            hover == Some(target),
             scale,
             border,
             palette,
             measure,
         );
-        if focus == Some(add) {
+        if focus == Some(target) {
             stack.quads.extend(focus_ring(foot, scale, palette.accent));
+        }
+    }
+}
+
+/// **The named browser profiles' lines** (0.5.0 T-05-BROWSER-PROFILES): the name; under it each
+/// switch — a track in the accent while on, in the border's colour while off, its knob at the
+/// end it stands for — with its word; under them a refused delete's sentence; and the two verbs.
+#[allow(clippy::too_many_arguments)]
+fn push_browser_lines(
+    stack: &mut OverlayLayer,
+    layout: &SettingsLayout,
+    values: &SettingsValues,
+    hover: Option<SettingsTarget>,
+    focus: Option<SettingsTarget>,
+    scale: f32,
+    border: f32,
+    palette: bt_render::ChromePalette,
+    measure: &mut dyn FnMut(&str, f32) -> f32,
+) {
+    let px = |value: f32| value * scale;
+    let label = |rect: [f32; 4],
+                 text: &str,
+                 size: f32,
+                 color,
+                 measure: &mut dyn FnMut(&str, f32) -> f32| {
+        ChromeLabel {
+            mono: false,
+            text: ellipsized(text, rect[2] - rect[0], size, measure),
+            rect,
+            font_size_px: size,
+            color,
+            align_right: false,
+            align_center: false,
+            letter_spacing_em: 0.0,
+            weight: ChromeLabelWeight::Regular,
+            tabular_numerals: false,
+            clip: None,
+        }
+    };
+    for placed in &layout.browser_lines {
+        let Some(line) = values.browser.lines.get(placed.index) else {
+            continue;
+        };
+        stack.labels.push(label(
+            placed.title,
+            &line.name,
+            px(ROW_TITLE_FONT_LOGICAL_PX),
+            palette.dialog_title_text,
+            measure,
+        ));
+        for (rect, on, word, target) in [
+            (
+                placed.ask,
+                line.ask_before_acting,
+                Text::BrowserProfileAsk.text(),
+                SettingsTarget::BrowserAsk(placed.index),
+            ),
+            (
+                placed.social,
+                line.social,
+                Text::BrowserProfileSocial.text(),
+                SettingsTarget::BrowserSocial(placed.index),
+            ),
+        ] {
+            let middle = (rect[1] + rect[3]) / 2.0;
+            let track = [
+                rect[0],
+                middle - px(BROWSER_SWITCH_HEIGHT_LOGICAL_PX) / 2.0,
+                rect[0] + px(BROWSER_SWITCH_WIDTH_LOGICAL_PX),
+                middle + px(BROWSER_SWITCH_HEIGHT_LOGICAL_PX) / 2.0,
+            ];
+            let round = px(BROWSER_SWITCH_HEIGHT_LOGICAL_PX) / 2.0;
+            let (fill, alpha) = if on {
+                (palette.accent, 1.0)
+            } else {
+                (
+                    palette.menu_border,
+                    f32::from(palette.menu_border_alpha) / 255.0,
+                )
+            };
+            stack
+                .quads
+                .extend(rounded_overlay_fill(track, round, fill, alpha));
+            let inset = px(BROWSER_SWITCH_INSET_LOGICAL_PX);
+            let knob = track[3] - track[1] - 2.0 * inset;
+            let knob_left = if on {
+                track[2] - inset - knob
+            } else {
+                track[0] + inset
+            };
+            stack.quads.extend(rounded_overlay_fill(
+                [
+                    knob_left,
+                    track[1] + inset,
+                    knob_left + knob,
+                    track[3] - inset,
+                ],
+                knob / 2.0,
+                if hover == Some(target) {
+                    palette.dialog_hover
+                } else {
+                    palette.dialog_surface
+                },
+                1.0,
+            ));
+            let word_left = track[2] + px(BROWSER_SWITCH_LABEL_GAP_LOGICAL_PX);
+            stack.labels.push(label(
+                [word_left, rect[1], rect[2], rect[3]],
+                word,
+                px(ROW_DESC_FONT_LOGICAL_PX),
+                palette.dialog_muted_text,
+                measure,
+            ));
+            if focus == Some(target) {
+                stack.quads.extend(focus_ring(rect, scale, palette.accent));
+            }
+        }
+        if let Some(note) = line.says {
+            stack.labels.push(label(
+                placed.note,
+                note,
+                px(ROW_DESC_FONT_LOGICAL_PX),
+                palette.dialog_muted_text,
+                measure,
+            ));
+        }
+        for (verb, text, target) in [
+            (
+                placed.rename,
+                Text::BrowserProfileRename.text(),
+                SettingsTarget::BrowserRename(placed.index),
+            ),
+            (
+                placed.delete,
+                Text::BrowserProfileDelete.text(),
+                SettingsTarget::BrowserDelete(placed.index),
+            ),
+        ] {
+            push_button(
+                &mut stack.quads,
+                &mut stack.labels,
+                verb,
+                text,
+                hover == Some(target),
+                scale,
+                border,
+                palette,
+                measure,
+            );
+            if focus == Some(target) {
+                stack.quads.extend(focus_ring(verb, scale, palette.accent));
+            }
         }
     }
 }
@@ -24841,6 +25460,12 @@ mod tests {
             | SettingsTarget::MailAdd
             | SettingsTarget::MailTest(_)
             | SettingsTarget::MailRemove(_)
+            | SettingsTarget::BrowserBack
+            | SettingsTarget::BrowserSave
+            | SettingsTarget::BrowserRename(_)
+            | SettingsTarget::BrowserDelete(_)
+            | SettingsTarget::BrowserAsk(_)
+            | SettingsTarget::BrowserSocial(_)
             | SettingsTarget::CalendarBack
             | SettingsTarget::CalendarAdd
             | SettingsTarget::CalendarTest(_)
@@ -30398,10 +31023,13 @@ mod tests {
 
         // `StartAtSignIn` is on it until its macOS half (0.4.10 plan row 22b): the Mac's login
         // item is not built, and a row whose switch reached nothing would be a lie on the page.
-        const NOT_ON_A_MAC: [SettingsRow; 3] = [
+        // `BrowserProfiles` until ticket 14 (0.5.0 T-05-BROWSER-PROFILES): a Mac's page has no
+        // engine environment to open a profile in yet.
+        const NOT_ON_A_MAC: [SettingsRow; 4] = [
             SettingsRow::ContextMenu,
             SettingsRow::Acrylic,
             SettingsRow::StartAtSignIn,
+            SettingsRow::BrowserProfiles,
         ];
         for layout in [TabLayoutMode::Horizontal, TabLayoutMode::Vertical] {
             let mac = visible_rows_for(MacOs, layout);
@@ -30450,7 +31078,7 @@ mod tests {
             sorted_expected.sort_by_key(|row| format!("{row:?}"));
             assert_eq!(
                 sorted_mac, sorted_expected,
-                "{layout:?}: the two pages differ by more than the three rows \
+                "{layout:?}: the two pages differ by more than the rows \
                  that declare a facility"
             );
         }
@@ -31151,7 +31779,9 @@ mod tests {
                 SettingsRow::CopilotHooks,
                 SettingsRow::TurnEndNotifications,
                 SettingsRow::ResumeAgents,
-                // ── Connectors (0.5.0 T-05-CONNECTOR-ACCOUNTS, T-05-ICS-READER) ──
+                // ── Connectors (0.5.0 T-05-CONNECTOR-ACCOUNTS, T-05-BROWSER-PROFILES,
+                // T-05-ICS-READER) ──
+                SettingsRow::BrowserProfiles,
                 SettingsRow::MailAccounts,
                 SettingsRow::Calendars,
                 // ── About (GitHub issue #3) ──
@@ -31235,6 +31865,7 @@ mod tests {
                 SettingsRow::CopilotHooks,
                 SettingsRow::TurnEndNotifications,
                 SettingsRow::ResumeAgents,
+                SettingsRow::BrowserProfiles,
                 SettingsRow::MailAccounts,
                 SettingsRow::Calendars,
                 SettingsRow::AboutVersion,
@@ -37370,16 +38001,23 @@ mod tests {
             SettingsCategory::Connectors,
             &[],
         );
+        // The browser profiles' door stands above the accounts where a profile opens (0.5.0
+        // T-05-BROWSER-PROFILES), with no profile line under it here.
+        let browser_door = crate::browser_profiles::profiles_open_here()
+            .then_some(SettingsTarget::Link(SettingsRow::BrowserProfiles));
         assert_eq!(
             order,
-            vec![
-                SettingsTarget::Link(SettingsRow::MailAccounts),
-                SettingsTarget::MailTest(0),
-                SettingsTarget::MailRemove(0),
-                SettingsTarget::Link(SettingsRow::Calendars),
-                SettingsTarget::CalendarTest(0),
-                SettingsTarget::CalendarRemove(0),
-            ]
+            browser_door
+                .into_iter()
+                .chain([
+                    SettingsTarget::Link(SettingsRow::MailAccounts),
+                    SettingsTarget::MailTest(0),
+                    SettingsTarget::MailRemove(0),
+                    SettingsTarget::Link(SettingsRow::Calendars),
+                    SettingsTarget::CalendarTest(0),
+                    SettingsTarget::CalendarRemove(0),
+                ])
+                .collect::<Vec<_>>()
         );
         let calendars = layout
             .row(SettingsRow::Calendars)
@@ -37451,6 +38089,150 @@ mod tests {
             Some(1),
             "the picker ticks STARTTLS"
         );
+    }
+
+    /// The three forms of the Connectors page, for
+    /// [`one_connectors_form_at_a_time_and_the_one_left_is_dropped`].
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum OneConnectorsForm {
+        Mail,
+        Calendar,
+        Browser,
+    }
+
+    impl OneConnectorsForm {
+        /// The field a form opens with the keyboard on.
+        fn first_field(self) -> SettingsTarget {
+            SettingsTarget::Field(match self {
+                Self::Mail => SettingsRow::MailName,
+                Self::Calendar => SettingsRow::CalendarName,
+                Self::Browser => SettingsRow::BrowserProfileName,
+            })
+        }
+
+        /// Open the form as its door does.
+        fn open(self, panel: &mut SettingsPanel) {
+            match self {
+                Self::Mail => panel.open_mail_form(),
+                Self::Calendar => panel.open_calendar_form(),
+                Self::Browser => panel.open_browser_form(BrowserProfileForm::new_profile(None)),
+            }
+        }
+
+        /// Whether the form is up.
+        fn is_up(self, panel: &SettingsPanel) -> bool {
+            match self {
+                Self::Mail => panel.mail_form().is_some(),
+                Self::Calendar => panel.calendar_form().is_some(),
+                Self::Browser => panel.browser_form().is_some(),
+            }
+        }
+
+        /// Whether the form that is up refuses its last press.
+        fn refuses(self, panel: &SettingsPanel) -> bool {
+            match self {
+                Self::Mail => panel.mail_form().is_some_and(|form| form.refusal.is_some()),
+                Self::Calendar => panel
+                    .calendar_form()
+                    .is_some_and(|form| form.refusal.is_some()),
+                Self::Browser => panel
+                    .browser_form()
+                    .is_some_and(|form| form.refusal.is_some()),
+            }
+        }
+
+        /// A draft left in the form that is up: its first field typed into, its last press
+        /// refused.
+        fn leave_a_draft(self, panel: &mut SettingsPanel) {
+            assert!(
+                panel
+                    .text_field_mut(self.first_field())
+                    .expect("the form's first field")
+                    .insert("draft"),
+                "{self:?} takes the typing"
+            );
+            match self {
+                Self::Mail => {
+                    panel.mail_form_mut().expect("up").refusal =
+                        Some(DraftRefusal::Missing(MailField::Address));
+                }
+                Self::Calendar => {
+                    panel.calendar_form_mut().expect("up").refusal =
+                        Some(CalendarDraftRefusal::Missing);
+                }
+                Self::Browser => {
+                    panel.browser_form_mut().expect("up").refusal = Some(AddProfileRefusal::Name(
+                        crate::browser_profiles::ProfileNameRefusal::Taken,
+                    ));
+                }
+            }
+            assert!(self.refuses(panel), "{self:?} holds its refusal");
+        }
+    }
+
+    /// PIN (Codex review r3 of T-05-BROWSER-PROFILES, nit) — **one Connectors form at a time, and
+    /// the one left is dropped**: from each of the browser profile, mail and calendar forms to each
+    /// other one (the six directed moves), opening the second closes the first; the second opens
+    /// empty, unrefused, with the keyboard on its first field; and the first, opened again, holds
+    /// nothing of what was typed in it and no refusal — the draft and the refusal were discarded,
+    /// not kept for its return.
+    ///
+    /// MUTATION: drop `self.browser_form = None;` from `open_mail_form` — browser profile → mail
+    /// leaves two forms up.
+    /// MUTATION: drop `self.calendar_form = None;` from `open_browser_form` — calendar → browser
+    /// profile leaves two forms up.
+    #[test]
+    fn one_connectors_form_at_a_time_and_the_one_left_is_dropped() {
+        use OneConnectorsForm::{Browser, Calendar, Mail};
+        let all = [Browser, Mail, Calendar];
+        let mut moves = 0;
+        for from in all {
+            for to in all.into_iter().filter(|to| *to != from) {
+                let mut panel = SettingsPanel::default();
+                from.open(&mut panel);
+                from.leave_a_draft(&mut panel);
+
+                to.open(&mut panel);
+                for form in all {
+                    assert_eq!(
+                        form.is_up(&panel),
+                        form == to,
+                        "{from:?} -> {to:?}: only {to:?} is up, {form:?} is not"
+                    );
+                }
+                assert_eq!(
+                    panel.focus(),
+                    Some(to.first_field()),
+                    "{from:?} -> {to:?}: the keyboard is on {to:?}'s first field"
+                );
+                assert_eq!(
+                    panel.text_field(to.first_field()).map(TextField::text),
+                    Some(""),
+                    "{from:?} -> {to:?}: {to:?} opens empty"
+                );
+                assert!(
+                    !to.refuses(&panel),
+                    "{from:?} -> {to:?}: {to:?} opens unrefused"
+                );
+
+                from.open(&mut panel);
+                assert_eq!(
+                    panel.text_field(from.first_field()).map(TextField::text),
+                    Some(""),
+                    "{from:?} -> {to:?} -> {from:?}: what was typed in {from:?} went with it"
+                );
+                assert!(
+                    !from.refuses(&panel),
+                    "{from:?} -> {to:?} -> {from:?}: {from:?}'s refusal went with it"
+                );
+                assert!(
+                    !to.is_up(&panel),
+                    "{from:?} -> {to:?} -> {from:?}: {to:?} closed"
+                );
+                moves += 1;
+            }
+        }
+        assert_eq!(moves, 6, "the six directed moves");
     }
 
     /// PIN (0.5.0 T-05-ICS-READER) — **the calendar form replaces the list**: its two rows are the

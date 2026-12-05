@@ -62,7 +62,7 @@ use crate::{
     push_markdown_table, reference_activation, scrollback_quota, seats, settings, tab_owes_frame,
     table_block, text_field, toast, tooltip, video_seat, webhost, webnav,
 };
-use crate::{LeafView, TextScale};
+use crate::{LeafView, TextScale, browser_profiles};
 use anyhow::Context;
 use anyhow::Result;
 use bt_layout::{SeatId, SeatLayout};
@@ -12059,6 +12059,7 @@ impl<B: Backend> Runtime<'_, B> {
         let (anchor, items) = self.preview_menu_stand(seat)?;
         let scale = self.window.renderer.scale_factor() as f32;
         let (width, height) = self.window.renderer.presentation_geometry().swapchain_size;
+        let section = self.preview_profile_section(seat);
         let (gpu, renderer) = (&mut self.app.gpu, &mut self.window.renderer);
         let mut measure = |text: &str, size: f32| renderer.measure_chrome_text(gpu, text, size);
         Some(profiles::preview_menu_layout(
@@ -12066,8 +12067,187 @@ impl<B: Backend> Runtime<'_, B> {
             (width as f32, height as f32),
             scale,
             &items,
+            section.as_ref(),
             &mut measure,
         ))
+    }
+
+    /// **The ⌄'s browser profile section on this pane** (0.5.0 T-05-BROWSER-PROFILES): on a pane
+    /// showing a page, where this machine opens profiles; `None` everywhere else.
+    fn preview_profile_section(&self, seat: SeatId) -> Option<profiles::PreviewProfileSection> {
+        if !browser_profiles::profiles_open_here() {
+            return None;
+        }
+        let current = self.window.web.get(&self.leaf_here(seat))?.pane_profile();
+        let mut hint = String::new();
+        let choices = browser_profiles::profile_list(
+            &self.app.settings_store.loaded().browser,
+            self.app.settings_store.writes_the_file(),
+        )
+        .into_iter()
+        .map(|(item, name)| {
+            let on_it = item == browser_profiles::ProfileListItem::Open(current.clone());
+            if on_it {
+                hint.clone_from(&name);
+            }
+            profiles::PreviewProfileChoice {
+                name,
+                current: on_it,
+            }
+        })
+        .collect();
+        let menu = self.window.preview_menu;
+        Some(profiles::PreviewProfileSection {
+            current: hint,
+            choices,
+            open: menu.profiles_open(),
+            first: menu.profiles_first(),
+            key: menu.profiles_key(),
+        })
+    }
+
+    /// **Where the page the ⌄ menu hangs under stands in its profile list**: the index of the
+    /// profile it is on, and how many items the list has — `None` where the menu offers no list.
+    fn preview_profile_spot(&self) -> Option<(usize, usize, usize)> {
+        if !browser_profiles::profiles_open_here() {
+            return None;
+        }
+        let current = self
+            .window
+            .web
+            .get(&self.window.preview_menu.leaf()?)?
+            .pane_profile();
+        let list = browser_profiles::profile_list(
+            &self.app.settings_store.loaded().browser,
+            self.app.settings_store.writes_the_file(),
+        );
+        let at = list
+            .iter()
+            .position(|(item, _)| *item == browser_profiles::ProfileListItem::Open(current.clone()))
+            .unwrap_or(0);
+        Some((at, list.len(), self.preview_profile_rows()))
+    }
+
+    /// **How many of the list's items this window shows at once** — the layout's own count
+    /// ([`profiles::profile_list_rows_that_fit`]), so the item kept in view is one it draws.
+    fn preview_profile_rows(&self) -> usize {
+        let (_, height) = self.window.renderer.presentation_geometry().swapchain_size;
+        #[allow(clippy::cast_precision_loss)]
+        profiles::profile_list_rows_that_fit(
+            height as f32,
+            self.window.renderer.scale_factor() as f32,
+        )
+    }
+
+    /// **`Open in profile ▸`**: the list out beside the menu with the profile the page is on in
+    /// view, or taken in.
+    pub(in crate::runtime) fn toggle_preview_profiles(&mut self) -> Result<()> {
+        let Some((current, count, shown)) = self.preview_profile_spot() else {
+            return Ok(());
+        };
+        self.window
+            .preview_menu
+            .toggle_profiles(current, count, shown);
+        if self.refresh_chrome() {
+            self.present_chrome_change()?;
+        }
+        Ok(())
+    }
+
+    /// **A key while a page's ⌄ menu is up** (Codex review of the branch, P2): the profile list is
+    /// the keyboard's as much as the pointer's. `→` puts the list out with the keyboard on the
+    /// profile the page is on; with it out `↓` and `↑` move the keyboard's item, the list following
+    /// it no further than it must, `Enter` chooses it as a press would, and `←` or `Esc` take the
+    /// list in and leave the menu up — one layer per press. Answers whether the key was the
+    /// menu's; every other key is left to the rungs below, as it always was.
+    pub(in crate::runtime) fn preview_profiles_key(
+        &mut self,
+        key: &winit::keyboard::Key,
+    ) -> Result<bool> {
+        use winit::keyboard::{Key, NamedKey};
+        let Some(leaf) = self.window.preview_menu.leaf() else {
+            return Ok(false);
+        };
+        let Some((current, count, shown)) = self.preview_profile_spot() else {
+            return Ok(false);
+        };
+        let menu = &mut self.window.preview_menu;
+        let out = menu.profiles_open();
+        match key {
+            Key::Named(NamedKey::ArrowRight) if !out => {
+                menu.put_out_profiles_by_key(current, count, shown);
+            }
+            Key::Named(NamedKey::ArrowDown) if out => {
+                menu.move_profile_key(true, current, count, shown);
+            }
+            Key::Named(NamedKey::ArrowUp) if out => {
+                menu.move_profile_key(false, current, count, shown);
+            }
+            Key::Named(NamedKey::Enter) if out => {
+                let index = menu.profiles_key().unwrap_or(current);
+                self.choose_preview_profile(leaf.seat, index)?;
+                return Ok(true);
+            }
+            Key::Named(NamedKey::ArrowLeft | NamedKey::Escape) if out => {
+                menu.take_in_profiles();
+            }
+            _ => return Ok(false),
+        }
+        if self.refresh_chrome() {
+            self.present_chrome_change()?;
+        }
+        Ok(true)
+    }
+
+    /// **A notch over the profile list scrolls it** (the dropdown rule: a notch over a picker is
+    /// the picker's), by whole items. Answers whether the notch was the list's.
+    pub(in crate::runtime) fn scroll_preview_profiles(&mut self, travel: f32) -> Result<bool> {
+        let Some((_, count, shown)) = self.preview_profile_spot() else {
+            return Ok(false);
+        };
+        let scale = self.window.renderer.scale_factor() as f32;
+        let item = (profiles::ITEM_HEIGHT_LOGICAL_PX * scale).round().max(1.0);
+        // Positive travel is back up the list (`vertical_wheel_travel`).
+        #[allow(clippy::cast_possible_truncation)]
+        let rows = -(travel / item).round() as isize;
+        if self.window.preview_menu.scroll_profiles(rows, count, shown) && self.refresh_chrome() {
+            self.present_chrome_change()?;
+        }
+        Ok(true)
+    }
+
+    /// **An item of the list, chosen**: the page moves to that profile — nothing when it is on it
+    /// already — or `New profile…` opens the Settings form for it. The menu shuts either way.
+    pub(in crate::runtime) fn choose_preview_profile(
+        &mut self,
+        seat: SeatId,
+        index: usize,
+    ) -> Result<()> {
+        let leaf = self.leaf_here(seat);
+        let current = self
+            .window
+            .web
+            .get(&leaf)
+            .map(webhost::WebSeat::pane_profile);
+        let chosen = browser_profiles::profile_list(
+            &self.app.settings_store.loaded().browser,
+            self.app.settings_store.writes_the_file(),
+        )
+        .into_iter()
+        .nth(index)
+        .map(|(item, _)| item);
+        self.close_preview_menu()?;
+        match (chosen, current) {
+            (Some(browser_profiles::ProfileListItem::Open(profile)), Some(current))
+                if profile != current =>
+            {
+                self.move_web_page_to_profile(leaf, &profile)
+            }
+            (Some(browser_profiles::ProfileListItem::New), Some(_)) => {
+                self.open_browser_profile_form_for(leaf)
+            }
+            _ => Ok(()),
+        }
     }
 
     /// The name button: open the switcher here, or shut it if it is already here
