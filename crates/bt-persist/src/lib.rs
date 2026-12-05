@@ -125,7 +125,7 @@ pub use settings::{
     MailAccountV1, MailSecurityV1, MailServerV1, MinimumContrastV1, QuakeRestoreV1,
     SETTINGS_SCHEMA_VERSION, SearchEngineV1, SettingsV1, SplitDirectionV1, ThemeModeV1,
     WebColorSchemeV1, WebPagesUsedV1, browser_profile_number, calendar_account_number,
-    is_browser_profile_name, is_mail_address, is_mail_host, mail_account_number,
+    is_browser_profile_name, is_browser_store, is_mail_address, is_mail_host, mail_account_number,
 };
 pub use update::{UPDATE_CHECK_SCHEMA_VERSION, UpdateCheckV1};
 pub use write_tracker::{WriteAlertAction, WriteFailureTracker};

@@ -37,7 +37,7 @@ fn one_pane_on(map: &mut EnvironmentMap<u32>, request: &EnvironmentRequest) -> u
 fn browser_with(names: &[&str]) -> BrowserV1 {
     let mut browser = BrowserV1::default();
     for name in names {
-        add_profile(&mut browser, name, 1_764_800_000).expect("a fresh name is taken");
+        add_profile(&mut browser, name, 1_764_800_000, None).expect("a fresh name is taken");
     }
     browser
 }
@@ -69,12 +69,23 @@ fn a_named_profiles_folder_is_always_inside_the_data_folder() {
     ] {
         assert_eq!(named_folder(&root, id), None, "{id:?} named a folder");
         assert!(
-            environment_request(&PaneProfile::Named(id.to_owned()), &web_folder()).is_err(),
+            environment_request(
+                &PaneProfile::Named(id.to_owned()),
+                &web_folder(),
+                ProfileKeeping::Folders,
+                None
+            )
+            .is_err(),
             "{id:?} was asked for"
         );
     }
-    let request = environment_request(&PaneProfile::Named("p3".into()), &web_folder())
-        .expect("a well-formed id is asked for");
+    let request = environment_request(
+        &PaneProfile::Named("p3".into()),
+        &web_folder(),
+        ProfileKeeping::Folders,
+        None,
+    )
+    .expect("a well-formed id is asked for");
     let data = FolderKey::of(&data_folder()).expect("absolute");
     let folder = FolderKey::of(request.folder()).expect("absolute");
     assert!(folder.overlaps(&data), "inside the data folder");
@@ -87,9 +98,27 @@ fn a_named_profiles_folder_is_always_inside_the_data_folder() {
 /// root are three siblings, so the map's `FolderInUse` never refuses one kind for another.
 #[test]
 fn folios_own_a_blank_and_a_named_profile_are_three_folders_apart() {
-    let own = environment_request(&PaneProfile::Own, &web_folder()).expect("own");
-    let blank = environment_request(&PaneProfile::Blank, &web_folder()).expect("blank");
-    let named = environment_request(&PaneProfile::Named("p1".into()), &web_folder()).expect("p1");
+    let own = environment_request(
+        &PaneProfile::Own,
+        &web_folder(),
+        ProfileKeeping::Folders,
+        None,
+    )
+    .expect("own");
+    let blank = environment_request(
+        &PaneProfile::Blank,
+        &web_folder(),
+        ProfileKeeping::Folders,
+        None,
+    )
+    .expect("blank");
+    let named = environment_request(
+        &PaneProfile::Named("p1".into()),
+        &web_folder(),
+        ProfileKeeping::Folders,
+        None,
+    )
+    .expect("p1");
     assert_eq!(own, EnvironmentRequest::own(web_folder()));
     let keys: Vec<FolderKey> = [&own, &blank, &named]
         .iter()
@@ -121,7 +150,13 @@ fn folios_own_a_blank_and_a_named_profile_are_three_folders_apart() {
 /// Run on macOS too: `cargo test -p bt-app --bin folio -- browser_profiles::tests::a_blank_panes_environment_goes_with_its_pane`.
 #[test]
 fn a_blank_panes_environment_goes_with_its_pane() {
-    let request = environment_request(&PaneProfile::Blank, &web_folder()).expect("blank");
+    let request = environment_request(
+        &PaneProfile::Blank,
+        &web_folder(),
+        ProfileKeeping::Folders,
+        None,
+    )
+    .expect("blank");
     let BrowserProfile::Blank(id) = request.profile().clone() else {
         panic!("a Blank is asked for as {}", request.profile());
     };
@@ -148,13 +183,31 @@ fn a_blank_panes_environment_goes_with_its_pane() {
 /// Blank asks for an id of its own, and a second pane on a named profile joins its environment.
 #[test]
 fn two_blanks_are_two_profiles_and_two_panes_on_one_named_profile_share_it() {
-    let first = environment_request(&PaneProfile::Blank, &web_folder()).expect("blank");
-    let second = environment_request(&PaneProfile::Blank, &web_folder()).expect("blank");
+    let first = environment_request(
+        &PaneProfile::Blank,
+        &web_folder(),
+        ProfileKeeping::Folders,
+        None,
+    )
+    .expect("blank");
+    let second = environment_request(
+        &PaneProfile::Blank,
+        &web_folder(),
+        ProfileKeeping::Folders,
+        None,
+    )
+    .expect("blank");
     assert_ne!(first.profile(), second.profile(), "one Blank per pane");
     assert_ne!(first.folder(), second.folder());
 
     let mut map = EnvironmentMap::<u32>::new(BLANK_ENVIRONMENT_CAP);
-    let named = environment_request(&PaneProfile::Named("p2".into()), &web_folder()).expect("p2");
+    let named = environment_request(
+        &PaneProfile::Named("p2".into()),
+        &web_folder(),
+        ProfileKeeping::Folders,
+        None,
+    )
+    .expect("p2");
     let entry = one_pane_on(&mut map, &named);
     assert!(
         matches!(map.ask(&named, quiet()), Ok(MapAsk::Answer(_))),
@@ -187,27 +240,30 @@ fn blank_ids_are_plain_names_and_never_repeat() {
 fn names_are_trimmed_unique_and_ids_never_reused() {
     let mut browser = BrowserV1::default();
     assert_eq!(
-        add_profile(&mut browser, "  school Canvas  ", 1),
+        add_profile(&mut browser, "  school Canvas  ", 1, None),
         Ok("p1".to_owned())
     );
     assert_eq!(browser.profiles[0].name, "school Canvas");
     assert_eq!(
-        add_profile(&mut browser, "SCHOOL canvas", 2),
+        add_profile(&mut browser, "SCHOOL canvas", 2, None),
         Err(AddProfileRefusal::Name(ProfileNameRefusal::Taken))
     );
     assert_eq!(
-        add_profile(&mut browser, "   ", 2),
+        add_profile(&mut browser, "   ", 2, None),
         Err(AddProfileRefusal::Name(ProfileNameRefusal::Missing))
     );
     assert_eq!(
-        add_profile(&mut browser, "a\nb", 2),
+        add_profile(&mut browser, "a\nb", 2, None),
         Err(AddProfileRefusal::Name(ProfileNameRefusal::Malformed))
     );
     assert_eq!(
-        add_profile(&mut browser, &"x".repeat(65), 2),
+        add_profile(&mut browser, &"x".repeat(65), 2, None),
         Err(AddProfileRefusal::Name(ProfileNameRefusal::Malformed))
     );
-    assert_eq!(add_profile(&mut browser, "work", 3), Ok("p2".to_owned()));
+    assert_eq!(
+        add_profile(&mut browser, "work", 3, None),
+        Ok("p2".to_owned())
+    );
     assert_eq!(rename_profile(&mut browser, "p1", "School CANVAS"), Ok(()));
     assert_eq!(browser.profiles[0].name, "School CANVAS");
     assert_eq!(
@@ -216,7 +272,7 @@ fn names_are_trimmed_unique_and_ids_never_reused() {
     );
     browser.profiles.retain(|record| record.id != "p2");
     assert_eq!(
-        add_profile(&mut browser, "work", 4),
+        add_profile(&mut browser, "work", 4, None),
         Ok("p3".to_owned()),
         "a deleted profile's number is never handed out again"
     );
@@ -225,7 +281,7 @@ fn names_are_trimmed_unique_and_ids_never_reused() {
         minted: u64::MAX,
     };
     assert_eq!(
-        add_profile(full, "late", 5),
+        add_profile(full, "late", 5, None),
         Err(AddProfileRefusal::NoNumber)
     );
 }
@@ -287,6 +343,7 @@ fn rig(tag: &str) -> Rig {
     let woken = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let folders = ProfileFolders::new(
         Some(root.join("Folio").join("WebView2")),
+        ProfileKeeping::Folders,
         Box::new(removals.clone()),
         {
             let woken = Arc::clone(&woken);
@@ -383,7 +440,8 @@ fn an_adds_number_is_in_the_file_before_anything_opens_on_it() {
             "school Canvas",
             1,
             (window(), Some(page())),
-            true
+            true,
+            ProfileKeeping::Folders,
         ),
         Ok(true)
     );
@@ -399,7 +457,14 @@ fn an_adds_number_is_in_the_file_before_anything_opens_on_it() {
         "Folio, Blank, New profile… — not the reservation"
     );
     assert_eq!(
-        rows.begin_add(&mut browser, "work", 1, (window(), None), true),
+        rows.begin_add(
+            &mut browser,
+            "work",
+            1,
+            (window(), None),
+            true,
+            ProfileKeeping::Folders
+        ),
         Ok(false),
         "one add at a time"
     );
@@ -447,6 +512,7 @@ fn a_refused_write_takes_the_reservation_back_out() {
         1,
         (window(), Some(page())),
         true,
+        ProfileKeeping::Folders,
     )
     .expect("a fresh name");
     let moved = rig.turn(&mut browser, &BrowserV1::default(), true, &mut rows, &FREE);
@@ -463,7 +529,7 @@ fn a_refused_write_takes_the_reservation_back_out() {
         crate::i18n::Text::BrowserProfileAddNotWritten.text()
     );
     assert_eq!(
-        add_profile(&mut browser, "school Canvas", 2),
+        add_profile(&mut browser, "school Canvas", 2, None),
         Ok("p2".to_owned()),
         "its number is not handed out again"
     );
@@ -485,7 +551,7 @@ fn a_refused_write_takes_the_reservation_back_out() {
 fn a_start_that_finds_a_reservation_the_file_holds_makes_it_ready() {
     let rig = rig("bt-app-profile-restart-add");
     let mut browser = BrowserV1::default();
-    add_profile(&mut browser, "school Canvas", 1).expect("a fresh name");
+    add_profile(&mut browser, "school Canvas", 1, None).expect("a fresh name");
     let on_disk = browser.clone();
     let mut rows = ProfileRows::default();
     let moved = rig.turn(&mut browser, &on_disk, false, &mut rows, &FREE);
@@ -513,7 +579,14 @@ fn a_folio_that_does_not_write_adds_deletes_and_opens_no_named_profile() {
     let mut rows = ProfileRows::default();
     let mut scratch = browser.clone();
     assert_eq!(
-        rows.begin_add(&mut scratch, "work", 1, (window(), None), false),
+        rows.begin_add(
+            &mut scratch,
+            "work",
+            1,
+            (window(), None),
+            false,
+            ProfileKeeping::Folders
+        ),
         Err(AddProfileRefusal::NotThisFolio)
     );
     assert!(!rows.add_is_out());
@@ -733,7 +806,12 @@ fn a_profile_open_anywhere_or_running_is_not_deleted() {
 #[test]
 fn a_deletion_found_where_no_folder_is_named_keeps_its_record() {
     let removals = HeldRemovals::default();
-    let unnamed = ProfileFolders::new(None, Box::new(removals.clone()), || {});
+    let unnamed = ProfileFolders::new(
+        None,
+        ProfileKeeping::Folders,
+        Box::new(removals.clone()),
+        || {},
+    );
     let mut browser = browser_with(&["school Canvas"]);
     browser.profiles[0].state = BrowserProfileStateV1::Removing;
     let on_disk = browser.clone();

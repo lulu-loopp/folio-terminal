@@ -36572,6 +36572,7 @@ impl Runtime<'_, Native> {
             // loop. The product's alone — a window built for a test is handed a scratch folder.
             profile_folders: browser_profiles::ProfileFolders::new(
                 webhost::user_data_folder(),
+                browser_profiles::ProfileKeeping::kept_here(),
                 Box::new(browser_profiles::FolderWorker),
                 {
                     let proxy = proxy.clone();
@@ -53581,6 +53582,10 @@ impl ApplicationHandler<AppEvent> for FolioApp {
         ) {
             Ok((app, window)) => {
                 let id = window.window.id();
+                // **The stores a Blank of a Folio that died left behind** (0.5.0
+                // T-05-BROWSER-PROFILES-MACOS): swept on this thread — WebKit's — through the
+                // records, the profiles' own stores named by the settings just read.
+                webhost::sweep_browser_stores_at_start(&app.settings_store.loaded().browser);
                 self.app = Some(app);
                 self.windows.insert(id, window);
                 // **And the Connectors page's accounts settled once** (0.5.0

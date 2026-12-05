@@ -6270,9 +6270,32 @@ fn about_platform_line() -> &'static str {
 #[must_use]
 pub fn visible_rows(tab_layout: TabLayoutMode) -> Vec<SettingsRow> {
     uninstall_rows_for(
-        visible_rows_for(bt_platform::host_platform(), tab_layout),
+        profile_rows_for(
+            visible_rows_for(bt_platform::host_platform(), tab_layout),
+            bt_platform::browser_profile_stores_available(),
+        ),
         crate::uninstall::managed_uninstall().map(|(manager, _)| manager),
     )
+}
+
+/// **The browser profiles' rows, only where the engine keeps profiles** (0.5.0
+/// T-05-BROWSER-PROFILES-MACOS, ruling Q3): a Mac before macOS 14 has no store
+/// for one, so its page shows what it showed before 0.5.0 rather than a block whose
+/// profiles could not open. A machine fact asked at run time, unlike the platform's
+/// ([`visible_rows_for`]), and so a filter of its own, tested with either answer.
+#[must_use]
+pub fn profile_rows_for(rows: Vec<SettingsRow>, stores: bool) -> Vec<SettingsRow> {
+    if stores {
+        return rows;
+    }
+    rows.into_iter()
+        .filter(|row| {
+            !matches!(
+                row,
+                SettingsRow::BrowserProfiles | SettingsRow::BrowserProfileName
+            )
+        })
+        .collect()
 }
 
 /// The same list, asked of a named platform.
@@ -31023,13 +31046,13 @@ mod tests {
 
         // `StartAtSignIn` is on it until its macOS half (0.4.10 plan row 22b): the Mac's login
         // item is not built, and a row whose switch reached nothing would be a lie on the page.
-        // `BrowserProfiles` until ticket 14 (0.5.0 T-05-BROWSER-PROFILES): a Mac's page has no
-        // engine environment to open a profile in yet.
-        const NOT_ON_A_MAC: [SettingsRow; 4] = [
+        // `BrowserProfiles` was on it from ticket 10 until ticket 14 (0.5.0
+        // T-05-BROWSER-PROFILES-MACOS): a Mac keeps a profile in a WebKit store of its own, and
+        // one before macOS 14, which has none, is filtered at run time (`profile_rows_for`).
+        const NOT_ON_A_MAC: [SettingsRow; 3] = [
             SettingsRow::ContextMenu,
             SettingsRow::Acrylic,
             SettingsRow::StartAtSignIn,
-            SettingsRow::BrowserProfiles,
         ];
         for layout in [TabLayoutMode::Horizontal, TabLayoutMode::Vertical] {
             let mac = visible_rows_for(MacOs, layout);
@@ -31039,7 +31062,11 @@ mod tests {
             // 87d until part 87c (0.4.10 plan row 87; T17, rewritten 2026-11-20; PLANT 87c-P59:
             // answer Windows only for `KeepRunningWhenClosed` in `Capability::on`): a Mac's last
             // close puts its window away too, and the Dock brings it back.
-            for row in [SettingsRow::ResumeAgents, SettingsRow::CloseKeepsRunning] {
+            for row in [
+                SettingsRow::ResumeAgents,
+                SettingsRow::CloseKeepsRunning,
+                SettingsRow::BrowserProfiles,
+            ] {
                 assert!(
                     mac.contains(&row) && windows.contains(&row),
                     "{layout:?}: both platforms have {row:?}, and both pages hold the switch"
@@ -31082,6 +31109,57 @@ mod tests {
                  that declare a facility"
             );
         }
+    }
+
+    /// RED (0.5.0 T-05-BROWSER-PROFILES-MACOS, ruling Q3) — **a Mac before macOS 14 is offered no
+    /// browser profile**: its engine has no store to keep one in, so the page holds neither the
+    /// block nor its name row, and a page's ⌄ menu offers none
+    /// (`browser_profiles::profiles_open_on`); with the stores, both platforms' pages hold them,
+    /// and the rest of the page is the same either way.
+    ///
+    /// MUTATION: `profile_rows_for` answers its rows whatever `stores` says — the first assertion
+    /// names the block on a Mac without stores.
+    #[test]
+    fn a_mac_without_stores_is_offered_no_browser_profile() {
+        use bt_platform::HostPlatform::{MacOs, OtherUnix, Windows};
+
+        for layout in [TabLayoutMode::Horizontal, TabLayoutMode::Vertical] {
+            let mac = visible_rows_for(MacOs, layout);
+            let without = profile_rows_for(mac.clone(), false);
+            for row in [
+                SettingsRow::BrowserProfiles,
+                SettingsRow::BrowserProfileName,
+            ] {
+                assert!(
+                    !without.contains(&row),
+                    "{layout:?}: a Mac without stores is offered {row:?}"
+                );
+            }
+            assert_eq!(
+                without,
+                mac.iter()
+                    .copied()
+                    .filter(|row| !matches!(
+                        row,
+                        SettingsRow::BrowserProfiles | SettingsRow::BrowserProfileName
+                    ))
+                    .collect::<Vec<_>>(),
+                "{layout:?}: only the profiles' rows leave"
+            );
+            assert_eq!(
+                profile_rows_for(mac.clone(), true),
+                mac,
+                "{layout:?}: with stores, all stay"
+            );
+            assert!(
+                mac.contains(&SettingsRow::BrowserProfiles),
+                "{layout:?}: a Mac with stores holds the block"
+            );
+        }
+        assert!(crate::browser_profiles::profiles_open_on(MacOs, true));
+        assert!(!crate::browser_profiles::profiles_open_on(MacOs, false));
+        assert!(crate::browser_profiles::profiles_open_on(Windows, true));
+        assert!(!crate::browser_profiles::profiles_open_on(OtherUnix, true));
     }
 
     /// RED — **the page closes up over the row it is not offered** (owner ruling

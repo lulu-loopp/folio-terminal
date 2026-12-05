@@ -83,9 +83,61 @@ pub(crate) fn named_folder(root: &Path, id: &str) -> Option<PathBuf> {
 }
 
 /// **Whether this machine opens a page on any profile but Folio's own**
-/// (`first_run::Capability::BrowserProfiles`, the one rule the Settings row is filtered by too).
+/// (`first_run::Capability::BrowserProfiles`, the one rule the Settings row is filtered by too),
+/// and whether its engine has what a profile is kept in
+/// (`bt_platform::browser_profile_stores_available`: a Mac before macOS 14 has not).
 pub(crate) fn profiles_open_here() -> bool {
-    crate::first_run::Capability::BrowserProfiles.on(bt_platform::host_platform())
+    profiles_open_on(
+        bt_platform::host_platform(),
+        bt_platform::browser_profile_stores_available(),
+    )
+}
+
+/// **The same, asked of a named platform and engine** — so a test on any machine reads what a
+/// Mac before macOS 14 offers (0.5.0 T-05-BROWSER-PROFILES-MACOS, ruling Q3): the platform must
+/// keep profiles, and its engine must have the stores.
+pub(crate) const fn profiles_open_on(platform: bt_platform::HostPlatform, stores: bool) -> bool {
+    crate::first_run::Capability::BrowserProfiles.on(platform) && stores
+}
+
+/// **What a profile other than Folio's own is kept in on this machine** (0.5.0
+/// T-05-BROWSER-PROFILES-MACOS): a folder of its own on Windows (ticket 10), a WebKit data store
+/// named by a UUID on macOS. A value and not a `cfg`, so a test on any machine can ask the other
+/// platform's road; `mint` is what hands a new store its identifier
+/// (`bt_platform::mint_browser_store` in the product).
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum ProfileKeeping {
+    /// A folder per profile, named after its id, under the named root; a Blank's under the Blank
+    /// root.
+    Folders,
+    /// A store per profile, its identifier in the profile's record; a Blank's minted per pane,
+    /// with its cleanup record under the Blank root.
+    Stores {
+        /// A new store identifier, `None` where the engine makes none.
+        mint: fn() -> Option<String>,
+    },
+}
+
+impl ProfileKeeping {
+    /// **This machine's**: stores on macOS, folders everywhere else.
+    pub(crate) fn kept_here() -> Self {
+        match bt_platform::host_platform() {
+            bt_platform::HostPlatform::MacOs => Self::Stores {
+                mint: bt_platform::mint_browser_store,
+            },
+            bt_platform::HostPlatform::Windows | bt_platform::HostPlatform::OtherUnix => {
+                Self::Folders
+            }
+        }
+    }
+
+    /// **A new store identifier for a profile being added** — none where profiles are folders.
+    pub(crate) fn mint_store(self) -> Option<String> {
+        match self {
+            Self::Folders => None,
+            Self::Stores { mint } => mint(),
+        }
+    }
 }
 
 /// The process-wide count a Blank id carries, so two Blanks of one run never share one.
@@ -104,32 +156,61 @@ pub(crate) fn mint_blank_id() -> String {
 }
 
 /// **The environment a pane on `profile` asks for**, beside Folio's own web folder
-/// `web_folder`.
+/// `web_folder`, kept as `keeping` says; `store` is a named profile's record's store
+/// (`BrowserProfileV1::store`), read where profiles are stores.
 ///
 /// - Folio's own: that folder, as every page before 0.5.0.
 /// - Blank: a fresh id under the Blank root, with its cleanup record and **no endpoint** — a
-///   person's pane, not an agent's (Q34).
-/// - Named: its folder under the named root, by its id.
+///   person's pane, not an agent's (Q34). Where profiles are stores, a fresh store too.
+/// - Named: its folder under the named root, by its id; where profiles are stores, its record's
+///   store, Folio's own web folder keeping its rule lists.
 ///
 /// # Errors
 ///
-/// A folder this machine cannot name, or a named id that is not `p<number>`.
+/// A folder this machine cannot name, a named id that is not `p<number>`, a store the engine
+/// could not mint, or a named profile whose record names no store.
 pub(crate) fn environment_request(
     profile: &PaneProfile,
     web_folder: &Path,
+    keeping: ProfileKeeping,
+    store: Option<&str>,
 ) -> Result<EnvironmentRequest, String> {
-    match profile {
-        PaneProfile::Own => Ok(EnvironmentRequest::own(web_folder.to_path_buf())),
-        PaneProfile::Blank => {
+    match (profile, keeping) {
+        (PaneProfile::Own, _) => Ok(EnvironmentRequest::own(web_folder.to_path_buf())),
+        (PaneProfile::Blank, keeping) => {
             let root = crate::webhost::blank_profiles_root_beside(web_folder)
                 .ok_or_else(|| String::from("the web folder has no folder above it"))?;
-            EnvironmentRequest::blank(&root, &mint_blank_id(), false)
+            match keeping {
+                ProfileKeeping::Folders => {
+                    EnvironmentRequest::blank(&root, &mint_blank_id(), false)
+                }
+                ProfileKeeping::Stores { mint } => {
+                    let store =
+                        mint().ok_or_else(|| String::from("no store was minted for a Blank"))?;
+                    EnvironmentRequest::blank_store(
+                        &root,
+                        &mint_blank_id(),
+                        store,
+                        web_folder.to_path_buf(),
+                    )
+                }
+            }
         }
-        PaneProfile::Named(id) => {
+        (PaneProfile::Named(id), ProfileKeeping::Folders) => {
             let folder = named_profiles_root_beside(web_folder)
                 .and_then(|root| named_folder(&root, id))
                 .ok_or_else(|| format!("{id:?} names no browser profile's folder"))?;
             Ok(EnvironmentRequest::named(id.clone(), folder))
+        }
+        (PaneProfile::Named(id), ProfileKeeping::Stores { .. }) => {
+            let store = store
+                .filter(|store| bt_persist::is_browser_store(store))
+                .ok_or_else(|| format!("{id:?} names no browser profile's store"))?;
+            Ok(EnvironmentRequest::named_store(
+                id.clone(),
+                store.to_owned(),
+                web_folder.to_path_buf(),
+            ))
         }
     }
 }
@@ -261,7 +342,8 @@ impl AddProfileRefusal {
 /// **Add a named profile** called `typed`, made at `now` (seconds since 1970), and answer its id.
 /// The record is `Reserving`: its number is taken, and nothing opens on it until the file holds it
 /// ([`advance_browser_profiles`]). Its folder is not made here: the engine makes it when a pane
-/// first opens on the profile.
+/// first opens on the profile. Where profiles are stores, its store's identifier is minted here
+/// (`store`) and kept in the record, never handed out again.
 ///
 /// # Errors
 ///
@@ -270,6 +352,7 @@ pub(crate) fn add_profile(
     browser: &mut BrowserV1,
     typed: &str,
     now: u64,
+    store: Option<String>,
 ) -> Result<String, AddProfileRefusal> {
     let name = accepted_name(browser, typed, None).map_err(AddProfileRefusal::Name)?;
     let number = browser.next_number().ok_or(AddProfileRefusal::NoNumber)?;
@@ -283,6 +366,7 @@ pub(crate) fn add_profile(
         ask_before_acting: false,
         social: false,
         state: BrowserProfileStateV1::Reserving,
+        store,
     });
     Ok(id)
 }
@@ -482,8 +566,9 @@ impl ProfileRows {
     }
 
     /// **`Add` on the name form**: a record for `typed`, made at `now`, stored `Reserving` in
-    /// `browser`, for `window`'s form and the page `for_page` that asked. Answers whether a record
-    /// was added, for the caller to store; nothing while another add is out.
+    /// `browser`, for `window`'s form and the page `for_page` that asked — with a store minted
+    /// where `keeping` keeps profiles in stores. Answers whether a record was added, for the
+    /// caller to store; nothing while another add is out.
     ///
     /// # Errors
     ///
@@ -495,11 +580,12 @@ impl ProfileRows {
         now: u64,
         asker: (winit::window::WindowId, Option<crate::LeafId>),
         writes: bool,
+        keeping: ProfileKeeping,
     ) -> Result<bool, AddProfileRefusal> {
         if self.add.is_some() {
             return Ok(false);
         }
-        let id = add_profile(browser, typed, now)?;
+        let id = add_profile(browser, typed, now, keeping.mint_store())?;
         if !writes {
             return Err(AddProfileRefusal::NotThisFolio);
         }
@@ -536,6 +622,20 @@ impl ProfileRows {
     }
 }
 
+/// **What a deleted profile leaves to remove** (0.5.0 T-05-BROWSER-PROFILES-MACOS): its folder
+/// (Windows), its store (macOS), or nothing — a store-kept profile whose record names no store
+/// never had one made.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ProfileRemains {
+    /// The folder, removed on a worker ([`remove_profile_folder`]).
+    Folder(PathBuf),
+    /// The store, by its identifier, removed by the engine once no page of this process holds it
+    /// (`bt_platform::remove_browser_store`).
+    Store(String),
+    /// Nothing was ever made: the record goes at once.
+    Nothing,
+}
+
 /// **A folder removal's answer**: the profile's id, and whether its folder is gone.
 pub(crate) struct FolderAnswer {
     id: String,
@@ -547,16 +647,16 @@ pub(crate) struct FolderAnswer {
 /// panicked), with a failure, so no removal is left out for good.
 pub(crate) struct FolderAnswerer {
     id: String,
-    folder: PathBuf,
+    remains: ProfileRemains,
     answers: std::sync::mpsc::Sender<FolderAnswer>,
     wake: Arc<dyn Fn() + Send + Sync>,
     answered: bool,
 }
 
 impl FolderAnswerer {
-    /// The folder to remove.
-    pub(crate) fn folder(&self) -> &Path {
-        &self.folder
+    /// What to remove.
+    pub(crate) fn remains(&self) -> &ProfileRemains {
+        &self.remains
     }
 
     /// **The removal ended**, with its outcome: queued for the window, and the window woken.
@@ -592,12 +692,33 @@ pub(crate) trait FolderRemover {
     fn begin(&self, answerer: FolderAnswerer);
 }
 
-/// **The product's remover**: a worker of its own per folder ([`remove_profile_folder`]).
+/// **The product's remover**: a worker of its own per folder ([`remove_profile_folder`]); a
+/// store asked of the engine, on the window thread this is begun on
+/// (`bt_platform::remove_browser_store`), its answer handed to the answerer; nothing at all
+/// answered at once.
 pub(crate) struct FolderWorker;
 
 impl FolderRemover for FolderWorker {
     fn begin(&self, answerer: FolderAnswerer) {
-        remove_profile_folder(answerer);
+        match answerer.remains.clone() {
+            ProfileRemains::Folder(_) => remove_profile_folder(answerer),
+            ProfileRemains::Store(store) => {
+                let profile = BrowserProfile::Named(answerer.id.clone());
+                bt_platform::remove_browser_store(
+                    &profile,
+                    &store,
+                    Box::new(move |outcome| {
+                        if let Err(error) = &outcome {
+                            crate::diagnostics::note(&format!(
+                                "web: a deleted browser profile's store was left: {error}"
+                            ));
+                        }
+                        answerer.answer(outcome);
+                    }),
+                );
+            }
+            ProfileRemains::Nothing => answerer.answer(Ok(())),
+        }
     }
 }
 
@@ -610,7 +731,10 @@ pub(crate) fn remove_profile_folder(answerer: FolderAnswerer) {
         "folio-profile-folder",
         bt_platform::ThreadPriority::BelowNormal,
         move |worker| {
-            let outcome = remove_folder(worker, answerer.folder());
+            let outcome = match answerer.remains() {
+                ProfileRemains::Folder(folder) => remove_folder(worker, folder),
+                ProfileRemains::Store(_) | ProfileRemains::Nothing => Ok(()),
+            };
             if let Err(error) = &outcome {
                 crate::diagnostics::note(&format!(
                     "web: a deleted browser profile's folder was left: {error}"
@@ -645,6 +769,7 @@ fn remove_folder(
 /// folder and a remover the test answers, and never names this machine's own.
 pub(crate) struct ProfileFolders {
     web_folder: Option<PathBuf>,
+    keeping: ProfileKeeping,
     remover: Box<dyn FolderRemover>,
     answers: std::sync::mpsc::Sender<FolderAnswer>,
     answered: std::sync::mpsc::Receiver<FolderAnswer>,
@@ -652,16 +777,19 @@ pub(crate) struct ProfileFolders {
 }
 
 impl ProfileFolders {
-    /// A door over `web_folder` — `None` where this machine names none — removing with `remover`
-    /// and waking the loop with `wake` when there is an answer or a turn is asked for.
+    /// A door over `web_folder` — `None` where this machine names none — keeping profiles as
+    /// `keeping` says, removing with `remover` and waking the loop with `wake` when there is an
+    /// answer or a turn is asked for.
     pub(crate) fn new(
         web_folder: Option<PathBuf>,
+        keeping: ProfileKeeping,
         remover: Box<dyn FolderRemover>,
         wake: impl Fn() + Send + Sync + 'static,
     ) -> Self {
         let (answers, answered) = std::sync::mpsc::channel();
         Self {
             web_folder,
+            keeping,
             remover,
             answers,
             answered,
@@ -674,6 +802,11 @@ impl ProfileFolders {
         self.web_folder.as_deref()
     }
 
+    /// What profiles are kept in here.
+    pub(crate) const fn profile_keeping(&self) -> ProfileKeeping {
+        self.keeping
+    }
+
     /// **The folder of the named profile `id`**: under the named root beside the web folder —
     /// `None` where there is no web folder, or `id` is not `p<number>`.
     pub(crate) fn named_folder(&self, id: &str) -> Option<PathBuf> {
@@ -683,15 +816,30 @@ impl ProfileFolders {
             .and_then(|root| named_folder(&root, id))
     }
 
+    /// **What the named profile `record` leaves to remove**: its folder where profiles are
+    /// folders (`None` where this launch names none), its record's store where they are stores,
+    /// or nothing when the record names no store.
+    fn remains_of(&self, record: &BrowserProfileV1) -> Option<ProfileRemains> {
+        match self.keeping {
+            ProfileKeeping::Folders => self.named_folder(&record.id).map(ProfileRemains::Folder),
+            ProfileKeeping::Stores { .. } => Some(
+                record
+                    .store
+                    .clone()
+                    .map_or(ProfileRemains::Nothing, ProfileRemains::Store),
+            ),
+        }
+    }
+
     /// **Wake the loop for a turn of the profiles'**, with no answer queued: a `Delete` pressed.
     pub(crate) fn ask_for_a_turn(&self) {
         (self.wake)();
     }
 
-    fn begin_removal(&self, id: &str, folder: PathBuf) {
+    fn begin_removal(&self, id: &str, remains: ProfileRemains) {
         self.remover.begin(FolderAnswerer {
             id: id.to_owned(),
-            folder,
+            remains,
             answers: self.answers.clone(),
             wake: Arc::clone(&self.wake),
             answered: false,
@@ -831,11 +979,11 @@ pub(crate) fn advance_browser_profiles(
                     rows.notes.insert(record.id.clone(), ProfileNote::InUse);
                     continue;
                 }
-                match folders.named_folder(&record.id) {
-                    Some(folder) => {
+                match folders.remains_of(record) {
+                    Some(remains) => {
                         rows.out.insert(record.id.clone());
                         rows.notes.insert(record.id.clone(), ProfileNote::Deleting);
-                        folders.begin_removal(&record.id, folder);
+                        folders.begin_removal(&record.id, remains);
                     }
                     // **This launch names no folder, which is not to say none was made**
                     // (second pass, item 3): the local application-data folder can be missing
@@ -933,11 +1081,22 @@ impl FolderRemover for HeldRemovals {
 impl HeldRemovals {
     /// The folders asked for and not yet answered, in the order asked.
     pub(crate) fn folders(&self) -> Vec<PathBuf> {
+        self.held_remains()
+            .into_iter()
+            .filter_map(|remains| match remains {
+                ProfileRemains::Folder(folder) => Some(folder),
+                ProfileRemains::Store(_) | ProfileRemains::Nothing => None,
+            })
+            .collect()
+    }
+
+    /// Everything asked for and not yet answered, in the order asked.
+    pub(crate) fn held_remains(&self) -> Vec<ProfileRemains> {
         self.0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .iter()
-            .map(|answerer| answerer.folder().to_path_buf())
+            .map(|answerer| answerer.remains().clone())
             .collect()
     }
 
@@ -962,12 +1121,13 @@ impl HeldRemovals {
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
         );
         for answerer in held {
-            let outcome = match refused {
-                Some(why) => Err(why.to_owned()),
-                None => match std::fs::remove_dir_all(answerer.folder()) {
+            let outcome = match (refused, answerer.remains()) {
+                (Some(why), _) => Err(why.to_owned()),
+                (None, ProfileRemains::Folder(folder)) => match std::fs::remove_dir_all(folder) {
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
                     other => other.map_err(|error| error.to_string()),
                 },
+                (None, ProfileRemains::Store(_) | ProfileRemains::Nothing) => Ok(()),
             };
             answerer.answer(outcome);
         }

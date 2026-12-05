@@ -87,7 +87,7 @@ const BOUNDS: WebBounds = WebBounds {
 fn ready_profiles(runtime: &mut Runtime<'_, Headless>, names: &[&str]) {
     runtime.store_browser_profiles(|browser| {
         for name in names {
-            browser_profiles::add_profile(browser, name, 1).expect("a new name is added");
+            browser_profiles::add_profile(browser, name, 1, None).expect("a new name is added");
         }
         for record in &mut browser.profiles {
             record.state = BrowserProfileStateV1::Ready;
@@ -222,8 +222,8 @@ fn named_request(root: &Path, id: &str) -> bt_platform::EnvironmentRequest {
     bt_platform::EnvironmentRequest::named(id.to_owned(), named_folder_under(root, id))
 }
 
-/// **Where no profile opens, a page's menu offers none** (0.5.0 T-05-BROWSER-PROFILES; macOS
-/// until ticket 14): no section is laid out and no row is drawn.
+/// **Where no profile opens, a page's menu offers none** (0.5.0 T-05-BROWSER-PROFILES; a Mac
+/// before macOS 14): no section is laid out and no row is drawn.
 fn the_menu_offers_no_profile() {
     let (mut folio, _) = a_page_with_its_menu_up("browser-profiles-menu");
     let layout = folio
@@ -252,7 +252,7 @@ fn the_menu_offers_no_profile() {
 ///
 /// MUTATION: `preview_profile_section` answers `None` — no row is drawn and nothing is hit.
 ///
-/// Where this machine opens no profile but Folio's own (macOS until ticket 14), the menu has no
+/// Where this machine opens no profile but Folio's own (a Mac before macOS 14), the menu has no
 /// such row and nothing is drawn for it.
 ///
 /// Run on macOS too: `cargo test -p bt-app --bin folio -- browser_profile_tests::a_pages_menu_offers_its_browser_profiles_through_the_frame`.
@@ -382,8 +382,8 @@ fn the_menu_offers_the_profiles() {
     );
 }
 
-/// **Where no profile opens, Settings has no block** (0.5.0 T-05-BROWSER-PROFILES; macOS until
-/// ticket 14).
+/// **Where no profile opens, Settings has no block** (0.5.0 T-05-BROWSER-PROFILES; a Mac
+/// before macOS 14).
 fn settings_has_no_profile_block() {
     assert!(!browser_profiles::profiles_open_here());
     assert!(
@@ -411,7 +411,7 @@ fn settings_has_no_profile_block() {
 /// number. MUTATION: take the record at the mark (plant P6) — the record is gone while its folder
 /// is still being removed.
 ///
-/// Where no profile opens (macOS until ticket 14), the page has no such block.
+/// Where no profile opens (a Mac before macOS 14), the page has no such block.
 ///
 /// Run on macOS too: `cargo test -p bt-app --bin folio -- browser_profile_tests::the_settings_block_names_switches_and_deletes_a_profile_through_the_frame`.
 #[test]
@@ -851,6 +851,12 @@ fn a_folio_beside_the_writer_offers_adds_and_deletes_no_named_profile_where_prof
         folio.app.session_store.lane().clone(),
     );
     assert!(!folio.app.settings_store.writes_the_file());
+    // **The other Folio's file has its first-run card answered** (T-05-BROWSER-PROFILES-MACOS):
+    // a fresh file puts the card up wherever this machine offers it rows — a Mac with an agent on
+    // its `PATH` does — and the card holds the keyboard over the name form typed into below.
+    let mut answered = folio.app.settings_store.loaded().clone();
+    answered.first_run_card = bt_persist::FirstRunCardV1::Shown;
+    folio.app.settings_store.store(answered);
     ready_profiles(&mut folio.runtime(), &["school Canvas"]);
 
     folio

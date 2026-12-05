@@ -83,6 +83,7 @@ pub const SETTINGS_MIGRATIONS: &[(u32, MigrationStep)] = &[
     (42, migrate_settings_v42_to_v43),
     (43, migrate_settings_v43_to_v44),
     (44, migrate_settings_v44_to_v45),
+    (45, migrate_settings_v45_to_v46),
 ];
 
 fn migrate_settings_v1_to_v2(mut value: Value) -> Value {
@@ -997,6 +998,17 @@ fn migrate_settings_v44_to_v45(mut value: Value) -> Value {
             "browser".to_owned(),
             serde_json::json!({ "profiles": [], "minted": 0 }),
         );
+    }
+    value
+}
+
+/// v46 adds a named browser profile's optional `store` (0.5.0 T-05-BROWSER-PROFILES-MACOS): the
+/// identifier of its WebKit store on macOS. No record a v45 document holds has one — no v45 build
+/// opened a named profile on macOS — so the step writes the version and nothing else: a record
+/// without the key is a record without a store.
+fn migrate_settings_v45_to_v46(mut value: Value) -> Value {
+    if let Some(object) = value.as_object_mut() {
+        object.insert("schema_version".to_owned(), Value::from(46));
     }
     value
 }
@@ -3675,6 +3687,57 @@ mod tests {
         let absent: crate::SettingsV1 =
             serde_json::from_value(whole).expect("this key has a default");
         assert!(absent.browser.profiles.is_empty());
+    }
+
+    /// RED (0.5.0 T-05-BROWSER-PROFILES-MACOS) — **the v45 -> v46 step writes the version and
+    /// nothing else**: every record a v45 document holds keeps every key it had and gains no
+    /// `store` (no v45 build opened a named profile on macOS), every sibling is left as found, and
+    /// the carried document reads with each profile's store `None`.
+    ///
+    /// MUTATION: write `"store": null` into each record — the key appears where v46's own shape
+    /// writes none.
+    #[test]
+    fn migrate_settings_v45_to_v46_writes_the_version_and_leaves_every_record_alone() {
+        let profile = json!({
+            "id": "p2",
+            "name": "school Canvas",
+            "made": 1_764_800_000_u64,
+            "used": 0,
+            "ask_before_acting": true,
+            "social": false,
+            "state": "Ready"
+        });
+        let before = json!({
+            "schema_version": 45,
+            "theme_mode": "Dark",
+            "browser": { "profiles": [profile.clone()], "minted": 2 },
+            "connectors": { "mail": [], "calendar": [], "minted": 0 }
+        });
+        let migrated = migrate_value(before.clone(), 45, 46, SETTINGS_MIGRATIONS).unwrap();
+        assert_eq!(migrated["schema_version"], json!(46));
+        assert_eq!(
+            migrated["browser"]["profiles"][0], profile,
+            "the record is untouched"
+        );
+        let (before, after) = (
+            before.as_object().expect("an object"),
+            migrated.as_object().expect("an object"),
+        );
+        assert_eq!(after.len(), before.len(), "no key is added");
+        for (key, value) in before {
+            if key != "schema_version" {
+                assert_eq!(&after[key], value, "`{key}` was rewritten by the step");
+            }
+        }
+        let mut whole = serde_json::to_value(crate::SettingsV1::default())
+            .expect("a settings document serialises");
+        whole["schema_version"] = json!(45);
+        whole["browser"] = json!({ "profiles": [profile], "minted": 2 });
+        let carried = migrate_value(whole, 45, 46, SETTINGS_MIGRATIONS).unwrap();
+        let read: crate::SettingsV1 =
+            serde_json::from_value(carried).expect("the migrated document reads");
+        assert_eq!(read.browser.profiles.len(), 1);
+        assert_eq!(read.browser.profiles[0].store, None);
     }
 
     /// RED (0.5.0 T-05-ICS-READER) — **the v43 -> v44 step writes `connectors.calendar` empty

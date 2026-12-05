@@ -1133,6 +1133,7 @@ impl<B: Backend> Runtime<'_, B> {
                     browser_profiles::now_seconds(),
                     asker,
                     writes,
+                    self.app.profile_folders.profile_keeping(),
                 )
             }
         };

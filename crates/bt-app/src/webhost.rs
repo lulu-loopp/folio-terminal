@@ -789,14 +789,15 @@ pub(crate) fn blank_profiles_root_beside(web_folder: &Path) -> Option<PathBuf> {
         .map(|folio| folio.join("BrowserProfiles").join("Blank"))
 }
 
-/// The same, on this machine: on Windows, the only machine that opens a Blank
-/// profile yet (macOS: ticket 14).
+/// The same, on this machine: on Windows a Blank's folder and record are kept
+/// there, on macOS (0.5.0 T-05-BROWSER-PROFILES-MACOS) a Blank's store's record
+/// — the store itself is WebKit's.
 pub(crate) fn blank_profiles_root() -> Option<PathBuf> {
     match bt_platform::host_platform() {
-        bt_platform::HostPlatform::Windows => {
+        bt_platform::HostPlatform::Windows | bt_platform::HostPlatform::MacOs => {
             user_data_folder().and_then(|folder| blank_profiles_root_beside(&folder))
         }
-        bt_platform::HostPlatform::MacOs | bt_platform::HostPlatform::OtherUnix => None,
+        bt_platform::HostPlatform::OtherUnix => None,
     }
 }
 
@@ -824,6 +825,11 @@ pub(crate) fn blank_sweep_lines(report: &bt_platform::SweepReport) -> Vec<String
 /// an identity check, a folder deleted only when its record names it, the record
 /// removed last; a record of a Folio still running is left alone.
 pub(crate) fn sweep_blank_browsers_at_start() {
+    // A Mac's Blanks are stores, swept on the window thread once the records are
+    // read ([`sweep_browser_stores_at_start`]).
+    if bt_platform::host_platform() != bt_platform::HostPlatform::Windows {
+        return;
+    }
     let Some(root) = blank_profiles_root() else {
         return;
     };
@@ -841,6 +847,30 @@ pub(crate) fn sweep_blank_browsers_at_start() {
             "web: the sweep of Blank browsers left behind could not start: {error}"
         ));
     }
+}
+
+/// **Sweep, once at start and on the window thread, the stores Blank panes of a
+/// Folio that died left behind** (0.5.0 T-05-BROWSER-PROFILES-MACOS; ruling Q1):
+/// through this data folder's Blank records only, a store removed when its
+/// record's Folio is gone and the record after it. `browser` is the profiles'
+/// records, whose stores are named: an identifier neither they nor a Blank record
+/// name is counted and left — every data folder on this Mac shares Folio's one
+/// store area, and a store no record here names may be another Folio's. Nothing
+/// where profiles are not stores (`bt_platform::sweep_browser_stores`).
+pub(crate) fn sweep_browser_stores_at_start(browser: &bt_persist::BrowserV1) {
+    let Some(root) = blank_profiles_root() else {
+        return;
+    };
+    let named = browser
+        .profiles
+        .iter()
+        .filter_map(|record| record.store.clone())
+        .collect();
+    bt_platform::sweep_browser_stores(
+        &root,
+        named,
+        Box::new(|line| crate::diagnostics::note(&line)),
+    );
 }
 
 // ── The keyboard contract ──────────────────────────────────────────────────

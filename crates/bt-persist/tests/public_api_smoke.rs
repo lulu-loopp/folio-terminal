@@ -117,6 +117,7 @@ fn settings_write_then_read_round_trips_a_non_default_value() {
                 ask_before_acting: true,
                 social: true,
                 state: bt_persist::BrowserProfileStateV1::Removing,
+                store: Some("6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b".into()),
             }],
             minted: 1,
         },

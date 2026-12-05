@@ -1134,7 +1134,26 @@ impl<B: Backend> Runtime<'_, B> {
         let Some(web_folder) = self.app.profile_folders.web_folder().map(Path::to_path_buf) else {
             return Ok(());
         };
-        let request = match browser_profiles::environment_request(profile, &web_folder) {
+        // A named profile's store is its record's (0.5.0 T-05-BROWSER-PROFILES-MACOS): read where
+        // profiles are stores, and handed over whatever this machine keeps them in.
+        let store = match profile {
+            browser_profiles::PaneProfile::Named(id) => self
+                .app
+                .settings_store
+                .loaded()
+                .browser
+                .profiles
+                .iter()
+                .find(|record| record.id == *id)
+                .and_then(|record| record.store.clone()),
+            browser_profiles::PaneProfile::Own | browser_profiles::PaneProfile::Blank => None,
+        };
+        let request = match browser_profiles::environment_request(
+            profile,
+            &web_folder,
+            self.app.profile_folders.profile_keeping(),
+            store.as_deref(),
+        ) {
             Ok(request) => request,
             Err(error) => {
                 crate::diagnostics::stderr_line(format!("BT_WEB {error}"));
