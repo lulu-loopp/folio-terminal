@@ -551,10 +551,10 @@ those manifests actually practise, restated here from what they say:
 
 **The layering rule, restated from what enforces it:**
 
-- **`scripts/check-portable-core.ps1`** — nineteen named crates (`bt-source`,
+- **`scripts/check-portable-core.ps1`** — twenty named crates (`bt-source`,
   `bt-testpath`, `bt-effects`, `bt-compose`, `bt-unicode`, `bt-doc`, `bt-detect`, `bt-layout`,
-  `bt-persist`, `bt-winres`, `bt-math`, `bt-transcript`, `bt-viewport`, `bt-render`, `bt-term`,
-  `bt-pty`, `bt-corpus`, `bt-workbench`, `bt-mcp`) name no Win32 outside a `#[cfg(windows)]` gate. Platform-specific code lives
+  `bt-persist`, `bt-winres`, `bt-math`, `bt-transcript`, `bt-viewport`, `bt-render`,
+  `bt-render-probe`, `bt-term`, `bt-pty`, `bt-corpus`, `bt-workbench`, `bt-mcp`) name no Win32 outside a `#[cfg(windows)]` gate. Platform-specific code lives
   behind `bt-platform`'s interface. This is the cheap local substitute for a
   non-Windows compile; CI proves the same property by compiling on macOS and
   Linux. `bt_app::platform_gate_tests` alone owns the separate rule that only
