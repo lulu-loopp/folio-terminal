@@ -58,7 +58,7 @@ use bt_mcp::{
     McpSpawn, ToolsAsk,
 };
 use bt_platform::admission::WorkerCtx;
-use bt_platform::tool_frame::{ToolFrame, ToolFrameKind, ToolHeard, ToolLinkFault};
+use bt_platform::tool_frame::{ToolFrame, ToolFrameKind, ToolHeard, ToolLinkFault, ToolSendFault};
 use bt_platform::tool_pipe::ToolLink;
 use serde_json::{Map, Value};
 
@@ -173,6 +173,20 @@ impl ToolsFault {
                     .to_owned(),
             ),
             ToolLinkFault::NoAnswer => Self::NoAnswer,
+        }
+    }
+
+    /// What a link that broke under a write means to every request waiting on it: a peer that did
+    /// not take the frame in time did not answer; any other failure is the link's end, and each
+    /// request's outcome is unknown.
+    fn of_broken_send(error: &io::Error) -> Self {
+        if matches!(
+            error.kind(),
+            io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+        ) {
+            Self::NoAnswer
+        } else {
+            Self::FolioGone
         }
     }
 }
@@ -443,8 +457,35 @@ fn read_link(
     }
 }
 
+/// **Retire a link a write broke** ([`ToolSendFault::Broken`]): part of a frame may be on it, so
+/// nothing more is written there. Every request waiting on it is answered with `fault` — taken
+/// before the link is closed, so its reader, hearing the end, finds none left to answer — and the
+/// next request connects again.
+fn retire(worker: &WorkerCtx, standing: &Live, fault: &ToolsFault) {
+    standing
+        .ended
+        .store(true, std::sync::atomic::Ordering::Release);
+    let orphans: Vec<McpReply> = {
+        let mut waiting = standing
+            .waiting
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        waiting.request_of.clear();
+        waiting.by_request.drain().map(|(_, reply)| reply).collect()
+    };
+    standing.link.close(worker);
+    for reply in orphans {
+        reply.answer(Err(fault.error()));
+    }
+}
+
 /// **The link's worker**: connects when a request finds no link standing, sends each request under
 /// a fresh request id, forwards cancellations, and closes the link when the session ends.
+///
+/// A request the client cancelled while it waited here is let go of unsent ([`McpReply::is_wanted`]),
+/// before a connect and again after one. A write that breaks the link — the request's or a
+/// cancellation's — retires it ([`retire`]); only a frame refused as too long, before a byte of it
+/// was written, leaves it standing.
 fn work(
     worker: &WorkerCtx,
     orders: &mpsc::Receiver<Order>,
@@ -461,6 +502,9 @@ fn work(
                 *notifier.lock().unwrap_or_else(PoisonError::into_inner) = Some(told);
             }
             Order::Ask(key, ask, reply) => {
+                if !reply.is_wanted() {
+                    continue;
+                }
                 if live
                     .as_ref()
                     .is_some_and(|live| live.ended.load(std::sync::atomic::Ordering::Acquire))
@@ -477,6 +521,10 @@ fn work(
                         }
                     },
                 };
+                if !reply.is_wanted() {
+                    live = Some(standing);
+                    continue;
+                }
                 last_request += 1;
                 let request = last_request;
                 let (kind, body) = frame_of(ask);
@@ -488,27 +536,29 @@ fn work(
                     waiting.request_of.insert(key, request);
                     waiting.by_request.insert(request, reply);
                 }
-                if let Err(error) = standing
+                match standing
                     .link
                     .send(worker, &ToolFrame::new(kind, request, body))
                 {
-                    let reply = standing
-                        .waiting
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .take(request);
-                    if let Some(reply) = reply {
-                        reply.answer(Err(if error.kind() == io::ErrorKind::InvalidInput {
-                            ToolsFault::FrameTooLong.error()
-                        } else {
-                            ToolsFault::FolioGone.error()
-                        }));
+                    Ok(()) => live = Some(standing),
+                    Err(ToolSendFault::TooLong) => {
+                        let reply = standing
+                            .waiting
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .take(request);
+                        if let Some(reply) = reply {
+                            reply.answer(Err(ToolsFault::FrameTooLong.error()));
+                        }
+                        live = Some(standing);
+                    }
+                    Err(ToolSendFault::Broken(error)) => {
+                        retire(worker, &standing, &ToolsFault::of_broken_send(&error));
                     }
                 }
-                live = Some(standing);
             }
             Order::Cancel(key) => {
-                if let Some(standing) = &live {
+                if let Some(standing) = live.take() {
                     let request = {
                         let mut waiting = standing
                             .waiting
@@ -521,11 +571,17 @@ fn work(
                         }
                         request
                     };
-                    if let Some(request) = request {
-                        let _ = standing.link.send(
+                    let sent = request.map_or(Ok(()), |request| {
+                        standing.link.send(
                             worker,
                             &ToolFrame::new(ToolFrameKind::Cancel, request, Vec::new()),
-                        );
+                        )
+                    });
+                    match sent {
+                        Err(ToolSendFault::Broken(error)) => {
+                            retire(worker, &standing, &ToolsFault::of_broken_send(&error));
+                        }
+                        Ok(()) | Err(ToolSendFault::TooLong) => live = Some(standing),
                     }
                 }
             }
@@ -630,16 +686,48 @@ pub(crate) fn serve_tools(
     }
 }
 
+/// **The one line a malformed `folio mcp` command line is refused with** — constant: it never says
+/// back what it was given, which a wrapper may have filled with the credential or the endpoint.
+const NO_ARGUMENTS_LINE: &str = "folio mcp takes no arguments\n";
+
+/// **Refuse a malformed command line**: its line said through `say`, and exit 2; `None` for a well
+/// formed one.
+fn refusal(call: Result<(), crate::cli::McpFault>, say: impl FnOnce(&[u8])) -> Option<i32> {
+    match call {
+        Ok(()) => None,
+        Err(crate::cli::McpFault::ExtraArgument) => {
+            say(NO_ARGUMENTS_LINE.as_bytes());
+            Some(2)
+        }
+    }
+}
+
+/// **Rust's own exit code for a panic**: every `folio mcp` thread's panic ends the process with it.
+const PANIC_EXIT_CODE: i32 = 101;
+
+/// **A panic on any of the session's threads ends the process** — after the default hook's
+/// message, on standard error — so the agent's client sees its server end and can start it again.
+/// Unwound alone, a thread would leave a session without its reader (every request on its link
+/// unanswered), its link worker or its writer, whose completion channel does not tell a panic from
+/// its end. The run installs it; the session's tests keep the harness's hook.
+fn end_the_process_on_a_panic() {
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        previous(info);
+        std::process::exit(PANIC_EXIT_CODE);
+    }));
+}
+
 /// **`folio mcp`'s whole run**: refuse a malformed line on standard error, or serve standard input
 /// and output until standard input ends. 0 when the session ended, 1 when it could not run, 2 for
-/// a malformed command line.
+/// a malformed command line, 101 for a panic on any of its threads.
 pub(crate) fn run_verb(call: Result<(), crate::cli::McpFault>) -> i32 {
-    if let Err(crate::cli::McpFault::ExtraArgument(extra)) = call {
-        bt_platform::write_std_error(
-            format!("folio mcp: takes no arguments, and was given {extra}\n").as_bytes(),
-        );
-        return 2;
+    if let Some(code) = refusal(call, |line| {
+        bt_platform::write_std_error(line);
+    }) {
+        return code;
     }
+    end_the_process_on_a_panic();
     let (cap, pipe) = crate::tool_credential::tool_variables_of_this_process();
     let environment = environment_of(cap, pipe);
     let served = bt_platform::admission::enter_standalone_main("folio-mcp", |worker| {

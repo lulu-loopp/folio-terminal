@@ -460,6 +460,57 @@ fn a_request_past_the_in_flight_bound_is_refused_at_once() {
     harness.finish();
 }
 
+/// RED (T-05-MCP-SERVER fix round, review finding 3) — **a cancelled request keeps its room until
+/// the backend lets go of its reply**: a client that sends a request and its cancellation in turn
+/// meets the in-flight bound as one that only sends requests, so the backend never holds more than
+/// the bound's worth of work; each held reply says it is no longer wanted, and letting one go gives
+/// its room back.
+///
+/// MUTATION: count only the requests whose answer is wanted (give the room back at the
+/// cancellation) and the request past the bound is handed to the backend instead of refused.
+#[test]
+fn a_cancelled_request_keeps_its_room_until_the_backend_lets_go_of_it() {
+    let mut harness = Harness::start(None);
+    harness.initialize();
+    let mut held = Vec::new();
+    for id in 100..100 + MAX_IN_FLIGHT {
+        harness.send(&format!(
+            r#"{{"jsonrpc":"2.0","id":{id},"method":"tools/call","params":{{"name":"t"}}}}"#
+        ));
+        let (key, _, reply) = harness.ask();
+        assert!(reply.is_wanted(), "a request just handed over is wanted");
+        harness.send(&format!(
+            r#"{{"jsonrpc":"2.0","method":"notifications/cancelled","params":{{"requestId":{id}}}}}"#
+        ));
+        match harness.heard() {
+            Heard::Cancel(cancelled) => assert_eq!(cancelled, key),
+            _ => panic!("the backend was told of the cancellation"),
+        }
+        assert!(!reply.is_wanted(), "a cancelled request is not wanted");
+        held.push(reply);
+    }
+    harness.send(r#"{"jsonrpc":"2.0","id":"over","method":"tools/call","params":{"name":"t"}}"#);
+    harness.send(r#"{"jsonrpc":"2.0","id":"after","method":"ping"}"#);
+    let over = harness.next();
+    assert_eq!(
+        over["id"], "over",
+        "refused before the ping's answer: {over}"
+    );
+    assert_eq!(over["error"]["data"]["reason"], "too_many_in_flight");
+    assert_eq!(harness.next()["id"], "after");
+    drop(held.pop());
+    harness.send(r#"{"jsonrpc":"2.0","id":"room","method":"tools/list"}"#);
+    let (_, ask, reply) = harness.ask();
+    assert_eq!(ask, ToolsAsk::List, "a reply let go of gave its room back");
+    reply.answer(Ok(json!({"tools": []})));
+    assert_eq!(harness.next()["id"], "room");
+    drop(held);
+    assert!(
+        harness.finish().is_empty(),
+        "nothing was written for a cancelled request"
+    );
+}
+
 /// **A line past [`MAX_LINE_BYTES`] is thrown away to its break and refused**; the next line is read.
 #[test]
 fn an_oversized_line_is_refused_and_the_next_one_read() {

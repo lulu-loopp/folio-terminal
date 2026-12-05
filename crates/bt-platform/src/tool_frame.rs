@@ -183,6 +183,31 @@ pub enum ToolLinkFault {
     Failed(io::Error),
 }
 
+/// **Why a frame did not go out.**
+#[derive(Debug)]
+pub enum ToolSendFault {
+    /// Longer than [`MAX_TOOL_FRAME_BYTES`]: refused before a byte was written, so the link
+    /// stands and carries the next frame whole.
+    TooLong,
+    /// The transport failed while the frame went out: the peer did not take all of it in time,
+    /// the link was closed, or the transport's own error. Part of the frame may have been written,
+    /// and the peer would read the next frame's bytes as the rest of it, so **the link carries
+    /// nothing more**: its holder closes it.
+    Broken(io::Error),
+}
+
+impl From<ToolSendFault> for io::Error {
+    fn from(fault: ToolSendFault) -> Self {
+        match fault {
+            ToolSendFault::TooLong => io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "a frame longer than the tool endpoint's bound",
+            ),
+            ToolSendFault::Broken(error) => error,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

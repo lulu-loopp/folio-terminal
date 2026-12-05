@@ -28,19 +28,20 @@
 //!   thrown away, its head kept ([`ToolHeard::TooLong`]).
 
 use std::{
-    io::{self, Read, Write},
+    io::{self, Read},
     net::Shutdown,
-    os::unix::net::UnixStream,
+    os::unix::{io::AsRawFd, net::UnixStream},
     path::Path,
-    sync::{Mutex, PoisonError},
-    time::Duration,
+    sync::{Arc, Mutex, PoisonError},
+    time::{Duration, Instant},
 };
 
 use crate::admission::WorkerCtx;
+use crate::launch_clock::{LaunchClock, RealClock};
 
 use crate::tool_frame::{
     MAX_TOOL_FRAME_BYTES, MAX_TOOL_FRAME_HEAD_BYTES, ToolFrame, ToolFrameKind, ToolHeard,
-    ToolLinkFault, encode_tool_frame, heard_of,
+    ToolLinkFault, ToolSendFault, encode_tool_frame, heard_of,
 };
 
 /// **How long a client waits for its hello to be answered** — the Windows arm's number and reason.
@@ -48,6 +49,15 @@ pub const HELLO_WITHIN: Duration = Duration::from_secs(5);
 
 /// **How long one frame may take to be written** — the Windows arm's number and reason.
 pub const SEND_WITHIN: Duration = Duration::from_secs(10);
+
+/// The most bytes of a frame past the bound read at once on the way to its end.
+const DRAIN_PIECE_BYTES: usize = 64 * 1024;
+
+/// A send that never raises `SIGPIPE` where the flag exists; elsewhere the process ignores it.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+const SEND_FLAGS: libc::c_int = libc::MSG_DONTWAIT | libc::MSG_NOSIGNAL;
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+const SEND_FLAGS: libc::c_int = libc::MSG_DONTWAIT;
 
 /// **Whether a string is a path the tool endpoint is ever bound at**: absolute, ending in the
 /// tool socket's suffix, and short enough for `sun_path` — checked before anything is opened.
@@ -65,22 +75,45 @@ pub fn names_a_tool_pipe(name: &str) -> bool {
         && crate::instance::fits_a_socket_path(path)
 }
 
+/// The error a wait past its deadline answers.
+fn out_of_time() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::TimedOut,
+        "the tool endpoint's peer did not finish in time",
+    )
+}
+
 /// **One end of a tool connection** — the Windows arm's contract: any number of senders, one
 /// receiver at a time, [`close`](Self::close) from any thread.
+///
+/// **A bound is a deadline, not an inactivity wait.** A bounded operation — every send, and the
+/// hello's answer — reads one deadline on the link's clock when it begins and carries it through
+/// the length, the body and the drain of a frame past the bound: each wait is a `poll` of what is
+/// left of it, and each read or write after one takes only what is there (`MSG_DONTWAIT`). A peer
+/// that keeps making progress byte by byte meets the same deadline as one that says nothing. No
+/// socket option is set: Darwin refuses `SO_RCVTIMEO` (`EINVAL`) on a socket whose peer has
+/// closed, while a read there still returns every byte the peer wrote before it closed, and a
+/// `poll` answers that socket as readable. An unbounded receive is a plain blocking read, ended
+/// by the peer or by [`Self::close`].
 pub struct ToolLink {
     stream: UnixStream,
+    /// The clock every deadline is read and waited on: the real one in the product.
+    clock: Arc<dyn LaunchClock>,
+    /// How long one frame may take to be written: [`SEND_WITHIN`] unless a test says otherwise.
+    send_within: Duration,
     sending: Mutex<()>,
     receiving: Mutex<()>,
 }
 
 impl ToolLink {
-    fn over(stream: UnixStream) -> io::Result<Self> {
-        stream.set_write_timeout(Some(SEND_WITHIN))?;
-        Ok(Self {
+    fn over(stream: UnixStream, clock: Arc<dyn LaunchClock>) -> Self {
+        Self {
             stream,
+            clock,
+            send_within: SEND_WITHIN,
             sending: Mutex::new(()),
             receiving: Mutex::new(()),
-        })
+        }
     }
 
     /// **Connect to the endpoint at `endpoint`, prove it is a Folio of this user, then say
@@ -110,6 +143,17 @@ impl ToolLink {
         hello: &[u8],
         vet: impl FnOnce(&Self) -> io::Result<()>,
     ) -> Result<Self, ToolLinkFault> {
+        Self::connect_on(worker, endpoint, hello, vet, Arc::new(RealClock))
+    }
+
+    /// [`Self::connect_vetted`] with the link's deadlines read on `clock`.
+    pub(crate) fn connect_on(
+        worker: &WorkerCtx,
+        endpoint: &str,
+        hello: &[u8],
+        vet: impl FnOnce(&Self) -> io::Result<()>,
+        clock: Arc<dyn LaunchClock>,
+    ) -> Result<Self, ToolLinkFault> {
         if !names_a_tool_pipe(endpoint) {
             return Err(ToolLinkFault::NotAnEndpoint);
         }
@@ -136,15 +180,16 @@ impl ToolLink {
             }
             Err(error) => return Err(ToolLinkFault::Failed(error)),
         };
-        let link = Self::over(stream).map_err(ToolLinkFault::Failed)?;
+        let link = Self::over(stream, clock);
         // **Who answered, before a byte is written** — on Darwin the peer's pid is answered only
         // while the connection stands, which is now.
         if vet(&link).is_err() {
             return Err(ToolLinkFault::NotFolio);
         }
         link.send(worker, &ToolFrame::new(ToolFrameKind::Hello, 0, hello))
-            .map_err(ToolLinkFault::Failed)?;
-        match link.receive_within(worker, Some(HELLO_WITHIN)) {
+            .map_err(|fault| ToolLinkFault::Failed(fault.into()))?;
+        let deadline = link.clock.now() + HELLO_WITHIN;
+        match link.receive_by(worker, Some(deadline)) {
             Ok(ToolHeard::Frame(frame)) if frame.kind == ToolFrameKind::Welcome => Ok(link),
             Ok(ToolHeard::Frame(frame)) if frame.kind == ToolFrameKind::Refused => Err(
                 ToolLinkFault::Refused(String::from_utf8_lossy(&frame.body).into_owned()),
@@ -153,17 +198,30 @@ impl ToolLink {
         }
     }
 
-    /// **One frame out**, length first, within [`SEND_WITHIN`].
+    /// This link with each frame's write bounded by `within` instead of [`SEND_WITHIN`] — a test's
+    /// way to meet the bound without waiting out the product's.
+    #[cfg(any(test, feature = "trust-harness"))]
+    #[must_use]
+    pub fn sending_within(mut self, within: Duration) -> Self {
+        self.send_within = within;
+        self
+    }
+
+    /// **One frame out**, length first, the whole of it within [`SEND_WITHIN`] of its start.
     ///
     /// # Errors
     ///
-    /// A frame past [`MAX_TOOL_FRAME_BYTES`] (nothing written), a closed link, a peer that did not
-    /// take it in time, or the socket's own error.
-    pub fn send(&self, worker: &WorkerCtx, frame: &ToolFrame) -> io::Result<()> {
-        self.send_bytes(worker, &encode_tool_frame(frame)?)
+    /// [`ToolSendFault::TooLong`] for a frame past [`MAX_TOOL_FRAME_BYTES`], nothing written; and
+    /// [`ToolSendFault::Broken`] for a closed link, a peer that did not take the whole frame in
+    /// time, or the socket's own error — part of the frame may be written, and the link carries
+    /// nothing more.
+    pub fn send(&self, worker: &WorkerCtx, frame: &ToolFrame) -> Result<(), ToolSendFault> {
+        let bytes = encode_tool_frame(frame).map_err(|_| ToolSendFault::TooLong)?;
+        self.send_bytes(worker, &bytes)
+            .map_err(ToolSendFault::Broken)
     }
 
-    fn send_bytes(&self, _worker: &WorkerCtx, bytes: &[u8]) -> io::Result<()> {
+    fn send_bytes(&self, worker: &WorkerCtx, bytes: &[u8]) -> io::Result<()> {
         let Ok(length) = u32::try_from(bytes.len()) else {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -171,10 +229,9 @@ impl ToolLink {
             ));
         };
         let _turn = self.sending.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut stream = &self.stream;
-        stream.write_all(&length.to_be_bytes())?;
-        stream.write_all(bytes)?;
-        stream.flush()
+        let deadline = self.clock.now() + self.send_within;
+        self.write_all_by(worker, &length.to_be_bytes(), deadline)?;
+        self.write_all_by(worker, bytes, deadline)
     }
 
     /// **The next frame in**, waiting as long as it takes — or until [`Self::close`].
@@ -183,61 +240,165 @@ impl ToolLink {
     ///
     /// The connection's end, or the socket's own error; every error is the end.
     pub fn receive(&self, worker: &WorkerCtx) -> io::Result<ToolHeard> {
-        self.receive_within(worker, None)
+        self.receive_by(worker, None)
     }
 
-    fn receive_within(
-        &self,
-        _worker: &WorkerCtx,
-        within: Option<Duration>,
-    ) -> io::Result<ToolHeard> {
+    /// [`Self::receive`], the whole frame by `deadline` when one is given.
+    fn receive_by(&self, worker: &WorkerCtx, deadline: Option<Instant>) -> io::Result<ToolHeard> {
         let _turn = self
             .receiving
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        // Only a bounded wait touches the socket's read timeout. Darwin refuses the option
-        // (`EINVAL`) on a socket whose peer has closed, while a read there still returns every
-        // byte the peer wrote before it closed and then the end: so an unbounded read never sets
-        // it, a bound the kernel refuses is a peer that can no longer keep the read waiting, and a
-        // reset it refuses leaves the option on a link whose next read is its end.
-        let bounded = within.is_some() && self.stream.set_read_timeout(within).is_ok();
-        let heard = self.read_frame();
-        if bounded {
-            let _ = self.stream.set_read_timeout(None);
-        }
-        heard.map_err(|error| {
-            if error.kind() == io::ErrorKind::WouldBlock {
-                io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    "the tool endpoint's peer said nothing in time",
-                )
-            } else {
-                error
-            }
-        })
-    }
-
-    fn read_frame(&self) -> io::Result<ToolHeard> {
-        let mut stream = &self.stream;
         let mut length = [0u8; 4];
-        stream.read_exact(&mut length)?;
+        self.read_exact_by(worker, &mut length, deadline)?;
         let length = u32::from_be_bytes(length) as usize;
         if length <= MAX_TOOL_FRAME_BYTES {
             let mut bytes = vec![0u8; length];
-            stream.read_exact(&mut bytes)?;
+            self.read_exact_by(worker, &mut bytes, deadline)?;
             return Ok(heard_of(bytes, false));
         }
         let mut head = vec![0u8; MAX_TOOL_FRAME_HEAD_BYTES];
-        stream.read_exact(&mut head)?;
-        let rest = (length - MAX_TOOL_FRAME_HEAD_BYTES) as u64;
-        let thrown = io::copy(&mut stream.take(rest), &mut io::sink())?;
-        if thrown != rest {
-            return Err(io::Error::new(
-                io::ErrorKind::UnexpectedEof,
-                "the tool link ended inside a frame",
-            ));
+        self.read_exact_by(worker, &mut head, deadline)?;
+        let mut rest = length - MAX_TOOL_FRAME_HEAD_BYTES;
+        let mut piece = vec![0u8; DRAIN_PIECE_BYTES.min(rest)];
+        while rest > 0 {
+            let want = piece.len().min(rest);
+            match self.read_by(worker, &mut piece[..want], deadline)? {
+                0 => return Err(ended_inside_a_frame()),
+                read => rest -= read,
+            }
         }
         Ok(heard_of(head, true))
+    }
+
+    /// Fill `buffer`, by `deadline` when one is given.
+    fn read_exact_by(
+        &self,
+        worker: &WorkerCtx,
+        buffer: &mut [u8],
+        deadline: Option<Instant>,
+    ) -> io::Result<()> {
+        let mut filled = 0;
+        while filled < buffer.len() {
+            match self.read_by(worker, &mut buffer[filled..], deadline)? {
+                0 => return Err(ended_inside_a_frame()),
+                read => filled += read,
+            }
+        }
+        Ok(())
+    }
+
+    /// **Some bytes in**: a blocking read when no deadline is given; otherwise a wait for the
+    /// socket of what is left of `deadline`, then what is there. 0 is the end.
+    fn read_by(
+        &self,
+        worker: &WorkerCtx,
+        buffer: &mut [u8],
+        deadline: Option<Instant>,
+    ) -> io::Result<usize> {
+        loop {
+            let read = match deadline {
+                None => (&self.stream).read(buffer),
+                Some(deadline) => {
+                    self.ready_by(worker, libc::POLLIN, deadline)?;
+                    // SAFETY: the buffer is this call's for its whole length; the descriptor is
+                    // the link's, open while it lives.
+                    let read = unsafe {
+                        libc::recv(
+                            self.stream.as_raw_fd(),
+                            buffer.as_mut_ptr().cast(),
+                            buffer.len(),
+                            libc::MSG_DONTWAIT,
+                        )
+                    };
+                    usize::try_from(read).map_err(|_| io::Error::last_os_error())
+                }
+            };
+            match read {
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock
+                    ) => {}
+                other => return other,
+            }
+        }
+    }
+
+    /// **All of `bytes` out by `deadline`**: each wait for room of what is left of it, each write
+    /// of what the socket takes then.
+    fn write_all_by(&self, worker: &WorkerCtx, bytes: &[u8], deadline: Instant) -> io::Result<()> {
+        let mut left = bytes;
+        while !left.is_empty() {
+            self.ready_by(worker, libc::POLLOUT, deadline)?;
+            // SAFETY: the bytes are this call's for their whole length; the descriptor is the
+            // link's, open while it lives.
+            let sent = unsafe {
+                libc::send(
+                    self.stream.as_raw_fd(),
+                    left.as_ptr().cast(),
+                    left.len(),
+                    SEND_FLAGS,
+                )
+            };
+            match usize::try_from(sent) {
+                Ok(sent) => left = &left[sent..],
+                Err(_) => {
+                    let error = io::Error::last_os_error();
+                    if !matches!(
+                        error.kind(),
+                        io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock
+                    ) {
+                        return Err(error);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// **The one wait of a bounded read or write**: on the link's clock, for the socket to be
+    /// ready for `events`, up to what is left of `deadline`. A deadline already reached is
+    /// [`io::ErrorKind::TimedOut`] without a wait, whatever is there to read; readiness that is
+    /// the peer's end, or an error, is answered by the read or write that follows.
+    fn ready_by(
+        &self,
+        _worker: &WorkerCtx,
+        events: libc::c_short,
+        deadline: Instant,
+    ) -> io::Result<()> {
+        let descriptor = self.stream.as_raw_fd();
+        loop {
+            let left = deadline.saturating_duration_since(self.clock.now());
+            if left.is_zero() {
+                return Err(out_of_time());
+            }
+            let mut failed = None;
+            let ready = self.clock.wait(left, &mut |bound| {
+                let mut waiting = libc::pollfd {
+                    fd: descriptor,
+                    events,
+                    revents: 0,
+                };
+                let milliseconds = libc::c_int::try_from(bound.as_micros().div_ceil(1000))
+                    .unwrap_or(libc::c_int::MAX);
+                // SAFETY: one descriptor, the link's, open for the whole call.
+                let answered = unsafe { libc::poll(&raw mut waiting, 1, milliseconds) };
+                if answered < 0 {
+                    let error = io::Error::last_os_error();
+                    if error.kind() != io::ErrorKind::Interrupted {
+                        failed = Some(error);
+                    }
+                }
+                answered > 0
+            });
+            if let Some(error) = failed {
+                return Err(error);
+            }
+            if ready {
+                return Ok(());
+            }
+        }
     }
 
     /// **End the link from this end**: a receive waiting anywhere returns, every later send and
@@ -251,6 +412,14 @@ impl ToolLink {
     pub(crate) fn send_unframed(&self, worker: &WorkerCtx, bytes: &[u8]) -> io::Result<()> {
         self.send_bytes(worker, bytes)
     }
+}
+
+/// The error a link that ends inside a frame answers.
+fn ended_inside_a_frame() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::UnexpectedEof,
+        "the tool link ended inside a frame",
+    )
 }
 
 #[cfg(any(test, feature = "trust-harness"))]
@@ -468,9 +637,10 @@ mod server {
                     if !peer_is_this_user(&stream) {
                         continue;
                     }
-                    if let Ok(link) = ToolLink::over(stream) {
-                        on_link(link);
-                    }
+                    on_link(ToolLink::over(
+                        stream,
+                        std::sync::Arc::new(crate::launch_clock::RealClock),
+                    ));
                 }
                 Err(error)
                     if matches!(

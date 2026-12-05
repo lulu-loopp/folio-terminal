@@ -21,10 +21,14 @@ const RETIRE_BOUND: Duration = Duration::from_secs(10);
 const SECRET: &str = "cred-0123456789abcdef-never-said";
 
 /// **A world that counts its connects**. `absent` makes every connect find nothing listening;
-/// otherwise it is the product's connect.
+/// otherwise it is the product's connect — held, when `gate` is given, until the test lets the
+/// first one go (saying on the gate's first half that it is held), and with each frame's write
+/// bounded by `send_within` when one is given.
 struct Counted {
     connects: AtomicUsize,
     absent: bool,
+    gate: Mutex<Option<(std::sync::mpsc::Sender<()>, Receiver<()>)>>,
+    send_within: Option<Duration>,
 }
 
 impl Counted {
@@ -32,6 +36,28 @@ impl Counted {
         Arc::new(Self {
             connects: AtomicUsize::new(0),
             absent,
+            gate: Mutex::new(None),
+            send_within: None,
+        })
+    }
+
+    /// A world whose first connect says it is held on `entered`, then waits until `gate` says go.
+    fn held_until(entered: std::sync::mpsc::Sender<()>, gate: Receiver<()>) -> Arc<Self> {
+        Arc::new(Self {
+            connects: AtomicUsize::new(0),
+            absent: false,
+            gate: Mutex::new(Some((entered, gate))),
+            send_within: None,
+        })
+    }
+
+    /// A world whose links give each frame's write `within`.
+    fn sending_within(within: Duration) -> Arc<Self> {
+        Arc::new(Self {
+            connects: AtomicUsize::new(0),
+            absent: false,
+            gate: Mutex::new(None),
+            send_within: Some(within),
         })
     }
 
@@ -51,7 +77,20 @@ impl ToolsWorld for Counted {
         if self.absent {
             return Err(ToolLinkFault::Absent);
         }
-        ToolLink::connect(worker, endpoint, hello)
+        let gate = self
+            .gate
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some((entered, gate)) = gate {
+            entered.send(()).expect("the test hears the connect held");
+            gate.recv().expect("the test lets the connect go");
+        }
+        let link = ToolLink::connect(worker, endpoint, hello)?;
+        Ok(match self.send_within {
+            Some(within) => link.sending_within(within),
+            None => link,
+        })
     }
 }
 
@@ -145,6 +184,13 @@ impl Session {
 
     fn list(&mut self, id: u64) {
         self.send(&json!({"jsonrpc": "2.0", "id": id, "method": "tools/list"}));
+    }
+
+    fn cancel(&mut self, id: u64) {
+        self.send(&json!({
+            "jsonrpc": "2.0", "method": "notifications/cancelled",
+            "params": {"requestId": id}
+        }));
     }
 
     /// A `ping`, answered: proof the loop goes on, and that nothing was written before its answer.
@@ -346,11 +392,42 @@ fn the_verb_is_recognised_alone_and_takes_no_argument() {
     assert_eq!(line(&["mcp"]), Some(Ok(())));
     assert_eq!(
         line(&["mcp", "--x"]),
-        Some(Err(crate::cli::McpFault::ExtraArgument("--x".to_owned())))
+        Some(Err(crate::cli::McpFault::ExtraArgument))
     );
     assert_eq!(line(&[]), None);
     assert_eq!(line(&["--cwd", "mcp"]), None);
     assert_eq!(line(&["attention", "mcp"]), None);
+}
+
+/// RED (T-05-MCP-SERVER fix round, review finding 4) — **an argument is refused with one constant
+/// line that never says it**: whatever a wrapper put after the verb — here a credential and an
+/// endpoint, with a line break between them — the run's refusal is the one line and exit 2, the
+/// path `run_verb` takes before it serves.
+///
+/// MUTATION: say the argument back in the refusal and the credential reaches standard error.
+#[test]
+fn an_argument_is_refused_with_one_constant_line_that_never_says_it() {
+    let endpoint = "an-endpoint-marker";
+    let given = [
+        OsString::from("mcp"),
+        OsString::from(format!("{SECRET}\n{TOOL_PIPE_VARIABLE}={endpoint}")),
+    ];
+    let mut said = Vec::new();
+    let code = refusal(
+        crate::cli::mcp(given).expect("the verb is recognised"),
+        |line| said.extend_from_slice(line),
+    );
+    assert_eq!(code, Some(2));
+    let said = String::from_utf8(said).expect("the line is text");
+    assert_eq!(said, NO_ARGUMENTS_LINE);
+    assert_eq!(said.matches('\n').count(), 1, "one line: {said:?}");
+    assert!(said.ends_with('\n'), "{said:?}");
+    assert!(!said.contains(SECRET), "{said:?} carries the credential");
+    assert!(!said.contains(endpoint), "{said:?} carries the endpoint");
+    assert_eq!(
+        refusal(Ok(()), |_| panic!("a well-formed line is not refused")),
+        None
+    );
 }
 
 /// **A fake Folio on a real tool endpoint, in this process**: every link it is handed, each read
@@ -426,6 +503,19 @@ mod against_an_endpoint {
                 .send(ctx, &ToolFrame::new(answer, 0, word.as_bytes().to_vec()))
                 .expect("the hello is answered");
             held
+        }
+
+        /// The next connection, its hello welcomed, and **no reader**: what it hears is read
+        /// only when the test asks, so a frame bigger than the transport holds is never taken.
+        fn accept_unread(&self, ctx: &WorkerCtx) -> Arc<ToolLink> {
+            let link = self.links.recv().expect("a connection arrives");
+            match link.receive(ctx).expect("the hello arrives") {
+                ToolHeard::Frame(hello) => assert_eq!(hello.kind, ToolFrameKind::Hello),
+                other => panic!("a hello, not {other:?}"),
+            }
+            link.send(ctx, &ToolFrame::new(ToolFrameKind::Welcome, 0, Vec::new()))
+                .expect("the hello is answered");
+            link
         }
 
         fn retire(self, ctx: &WorkerCtx) {
@@ -607,6 +697,132 @@ mod against_an_endpoint {
             assert_eq!(answered["result"]["said"], "again");
             let lines = session.finish();
             assert_eq!(world.connects(), 2);
+            assert_nothing_secret(&lines, &name);
+            folio.retire(ctx);
+        });
+    }
+
+    /// The bound a test's link gives each frame's write: the product's is ten seconds.
+    const SHORT_SEND: Duration = Duration::from_millis(300);
+
+    /// RED (T-05-MCP-SERVER fix round, review finding 1) — **a write that breaks the link settles
+    /// every request on it, and the next request connects again**: Folio takes a small call, then
+    /// reads nothing, so a call bigger than the transport holds is written in part and runs out of
+    /// its bound. Both calls are answered that Folio did not answer, the broken link is closed —
+    /// Folio hears the small call, then whatever part of the big one was written, then the end —
+    /// and the next request goes whole on a new connection, never after the cut frame.
+    ///
+    /// MUTATION: answer only the failed request, as Folio gone, and keep the link, and the first
+    /// answer is `folio_gone`.
+    #[test]
+    fn a_write_that_breaks_the_link_settles_every_request_on_it_and_the_next_connects_again() {
+        on_a_worker(|ctx| {
+            let folio = FakeFolio::start(ctx, "broken");
+            let name = folio.name();
+            let world = Counted::sending_within(SHORT_SEND);
+            let mut session = Session::start(present(&name), Arc::clone(&world));
+            session.initialize();
+            session.call(61, "small");
+            let stalled = folio.accept_unread(ctx);
+            match stalled.receive(ctx).expect("the small call arrives") {
+                ToolHeard::Frame(call) => assert_eq!(call.kind, ToolFrameKind::Call),
+                other => panic!("a call, not {other:?}"),
+            }
+            session.send(&json!({
+                "jsonrpc": "2.0", "id": 62, "method": "tools/call",
+                "params": {"name": "big", "arguments": {"text": "x".repeat(3 * 1024 * 1024)}}
+            }));
+            let first = session.next();
+            assert_eq!(first["error"]["data"]["reason"], "no_answer", "{first}");
+            let mut answers = [first, session.next()];
+            answers.sort_by_key(|answer| answer["id"].as_u64());
+            assert_fault(&answers[0], 61, &ToolsFault::NoAnswer);
+            assert_fault(&answers[1], 62, &ToolsFault::NoAnswer);
+            // Folio's end: the rest of what was written, then the end — never a later request.
+            loop {
+                match stalled.receive(ctx) {
+                    Ok(ToolHeard::Frame(frame)) => assert_eq!(frame.kind, ToolFrameKind::Call),
+                    Ok(_) => {}
+                    Err(_) => break,
+                }
+            }
+            session.list(63);
+            let again = folio.accept(ctx, ToolFrameKind::Welcome, "");
+            let list = again.frame();
+            assert_eq!(
+                (list.kind, list.body.as_slice()),
+                (ToolFrameKind::List, &b"{}"[..])
+            );
+            again
+                .link
+                .send(
+                    ctx,
+                    &ToolFrame::new(
+                        ToolFrameKind::Listed,
+                        list.request,
+                        json!({"result": {"tools": []}}).to_string().into_bytes(),
+                    ),
+                )
+                .expect("the list is written");
+            let listed = session.next();
+            assert_eq!(listed["id"], 63);
+            assert_eq!(listed["result"], json!({"tools": []}));
+            let lines = session.finish();
+            assert_eq!(world.connects(), 2);
+            assert_nothing_secret(&lines, &name);
+            folio.retire(ctx);
+        });
+    }
+
+    /// RED (T-05-MCP-SERVER fix round, review finding 3) — **requests cancelled while the link's
+    /// worker is held keep their room, and none of them is sent**: with the worker held in its
+    /// connect for the first request (cancelled only once it is held there), request and
+    /// cancellation pairs past the bound are refused at once — the work
+    /// queued for the worker stays bounded — and once the worker is let go Folio hears the hello
+    /// and then the session's end: not one call, not one cancel.
+    ///
+    /// MUTATION: give a request's room back at its cancellation and the requests past the bound
+    /// are queued instead of refused; send an `Ask` without asking whether it is still wanted and
+    /// Folio hears the cancelled calls.
+    #[test]
+    fn requests_cancelled_behind_a_held_worker_keep_their_room_and_none_is_sent() {
+        on_a_worker(|ctx| {
+            let folio = FakeFolio::start(ctx, "queued");
+            let name = folio.name();
+            let (release, gate) = channel();
+            let (entered, held_in_connect) = channel();
+            let world = Counted::held_until(entered, gate);
+            let mut session = Session::start(present(&name), Arc::clone(&world));
+            session.initialize();
+            let bound = bt_mcp::MAX_IN_FLIGHT as u64;
+            session.call(1, "cancelled");
+            held_in_connect
+                .recv()
+                .expect("the worker is held in its connect");
+            session.cancel(1);
+            for id in 2..=bound + 8 {
+                session.call(id, "cancelled");
+                session.cancel(id);
+            }
+            session.send(&json!({"jsonrpc": "2.0", "id": bound + 9, "method": "ping"}));
+            for id in bound + 1..=bound + 8 {
+                let refused = session.next();
+                assert_eq!(
+                    refused["id"], id,
+                    "refused before the ping's answer: {refused}"
+                );
+                assert_eq!(refused["error"]["data"]["reason"], "too_many_in_flight");
+            }
+            assert_eq!(session.next()["id"], bound + 9, "then the ping's answer");
+            release.send(()).expect("the worker is let go");
+            let held = folio.accept(ctx, ToolFrameKind::Welcome, "");
+            let lines = session.finish();
+            assert_eq!(
+                held.heard.recv().expect("Folio hears the end"),
+                None,
+                "Folio heard no cancelled call and no cancel"
+            );
+            assert_eq!(world.connects(), 1);
             assert_nothing_secret(&lines, &name);
             folio.retire(ctx);
         });

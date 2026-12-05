@@ -78,7 +78,7 @@ use crate::attention_pipe::{Overlapped, OwnedHandle, open_client, wide, win32_io
 use crate::launch_clock::RealClock;
 use crate::tool_frame::{
     MAX_TOOL_FRAME_BYTES, MAX_TOOL_FRAME_HEAD_BYTES, ToolFrame, ToolFrameKind, ToolHeard,
-    ToolLinkFault, encode_tool_frame, heard_of,
+    ToolLinkFault, ToolSendFault, encode_tool_frame, heard_of,
 };
 
 /// **How long a client waits for its hello to be answered**: Folio's answer is one look in the
@@ -188,6 +188,8 @@ pub struct ToolLink {
     pipe: OwnedHandle,
     /// Signalled by [`Self::close`]: every wait below ends on it.
     stop: OwnedHandle,
+    /// How long one frame may take to be written: [`SEND_WITHIN`] unless a test says otherwise.
+    send_within: Duration,
     sending: Mutex<()>,
     receiving: Mutex<()>,
 }
@@ -205,6 +207,7 @@ impl ToolLink {
         Ok(Self {
             pipe,
             stop: new_event()?,
+            send_within: SEND_WITHIN,
             sending: Mutex::new(()),
             receiving: Mutex::new(()),
         })
@@ -266,7 +269,7 @@ impl ToolLink {
             return Err(ToolLinkFault::NotFolio);
         }
         link.send(worker, &ToolFrame::new(ToolFrameKind::Hello, 0, hello))
-            .map_err(ToolLinkFault::Failed)?;
+            .map_err(|fault| ToolLinkFault::Failed(fault.into()))?;
         match link.receive_within(worker, Some(HELLO_WITHIN)) {
             Ok(ToolHeard::Frame(frame)) if frame.kind == ToolFrameKind::Welcome => Ok(link),
             Ok(ToolHeard::Frame(frame)) if frame.kind == ToolFrameKind::Refused => Err(
@@ -276,14 +279,27 @@ impl ToolLink {
         }
     }
 
-    /// **One frame out**, whole, within [`SEND_WITHIN`].
+    /// This link with each frame's write bounded by `within` instead of [`SEND_WITHIN`] — a test's
+    /// way to meet the bound without waiting out the product's.
+    #[cfg(any(test, feature = "trust-harness"))]
+    #[must_use]
+    pub fn sending_within(mut self, within: Duration) -> Self {
+        self.send_within = within;
+        self
+    }
+
+    /// **One frame out**, whole, within [`SEND_WITHIN`]: one write, so one wait.
     ///
     /// # Errors
     ///
-    /// A frame past [`MAX_TOOL_FRAME_BYTES`] (nothing written), a closed link, a peer that did not
-    /// take it in time, or the pipe's own error.
-    pub fn send(&self, worker: &WorkerCtx, frame: &ToolFrame) -> io::Result<()> {
-        self.send_bytes(worker, &encode_tool_frame(frame)?)
+    /// [`ToolSendFault::TooLong`] for a frame past [`MAX_TOOL_FRAME_BYTES`], nothing written; and
+    /// [`ToolSendFault::Broken`] for a closed link, a peer that did not take the whole message in
+    /// time, or the pipe's own error — part of the message may be in the pipe, and the link
+    /// carries nothing more.
+    pub fn send(&self, worker: &WorkerCtx, frame: &ToolFrame) -> Result<(), ToolSendFault> {
+        let bytes = encode_tool_frame(frame).map_err(|_| ToolSendFault::TooLong)?;
+        self.send_bytes(worker, &bytes)
+            .map_err(ToolSendFault::Broken)
     }
 
     fn send_bytes(&self, worker: &WorkerCtx, bytes: &[u8]) -> io::Result<()> {
@@ -305,7 +321,7 @@ impl ToolLink {
             &overlapped,
             event.handle(),
             self.stop.0,
-            milliseconds(SEND_WITHIN),
+            milliseconds(self.send_within),
         );
         match settled.done {
             Ok(()) if settled.moved as usize == bytes.len() => Ok(()),

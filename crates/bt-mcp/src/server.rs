@@ -13,12 +13,18 @@
 //! A request cancelled by `notifications/cancelled` gets no response (MCP 2025-06-18's
 //! cancellation page); the backend is told, and an answer it gives later is dropped.
 //!
-//! **Bounds**: [`MAX_IN_FLIGHT`] requests waiting on the backend at once, and [`MAX_LINE_BYTES`] per
+//! **Bounds**: [`MAX_IN_FLIGHT`] requests the backend holds at once, and [`MAX_LINE_BYTES`] per
 //! line. Past either the request is answered at once with a structured error and the loop goes on.
+//! A request is held from its dispatch until the backend answers or lets go of its [`McpReply`] —
+//! **a cancellation does not give its room back**: it only stops the answer from being written, so
+//! a client that sends request and cancellation in turn meets the bound as one that only sends
+//! requests, and the backend never holds more than the bound's worth of queued work. The backend
+//! asks [`McpReply::is_wanted`] before it starts a request's work, and lets go of a cancelled one
+//! unstarted.
 
 use std::collections::{HashMap, HashSet};
 use std::io::{self, BufRead, Write};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
 
 use bt_effects::admission::WorkerCtx;
@@ -38,9 +44,10 @@ pub const MCP_PROTOCOL_VERSION: &str = "2025-06-18";
 /// own (the specification's version negotiation).
 pub const MCP_SPOKEN_VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
 
-/// **The most requests waiting on the backend at once**, per session: a `card_ask` waiting on a
-/// person and a few calls beside it are far below it, and a client looping on calls meets a refusal
-/// instead of an unbounded queue.
+/// **The most requests the backend holds at once**, per session — answered or cancelled ones are
+/// counted until the backend lets go of their reply: a `card_ask` waiting on a person and a few
+/// calls beside it are far below it, and a client looping on calls, or on calls and their
+/// cancellations, meets a refusal instead of an unbounded queue.
 pub const MAX_IN_FLIGHT: usize = 32;
 
 /// **The longest line read**, in bytes: four mebibytes is many times any argument object an agent
@@ -163,8 +170,12 @@ pub trait McpSpawn {
 struct Wire {
     /// The writer's feed; `None` once the session has ended.
     lines: Mutex<Option<mpsc::Sender<String>>>,
-    /// The requests waiting on the backend, by key, with the id each is answered under.
+    /// The requests whose answer the client still waits for, by key, with the id each is
+    /// answered under.
     pending: Mutex<HashMap<McpCallKey, McpId>>,
+    /// The replies the backend holds — pending or cancelled, not yet answered or let go of: the
+    /// count [`MAX_IN_FLIGHT`] bounds.
+    held: AtomicUsize,
     /// Whether the client said `notifications/initialized`.
     listening: AtomicBool,
 }
@@ -203,6 +214,14 @@ impl McpReply {
         self.key
     }
 
+    /// **Whether the client still waits for this answer**: false once it cancelled the request or
+    /// the session ended. A backend asks before it starts the request's work, and lets go of the
+    /// reply unstarted when the answer is not wanted — which also gives its room back.
+    #[must_use]
+    pub fn is_wanted(&self) -> bool {
+        self.wire.pending().contains_key(&self.key)
+    }
+
     /// **Answer the request**: its result, or an error.
     pub fn answer(mut self, outcome: Result<Value, McpError>) {
         self.settle(outcome);
@@ -210,6 +229,7 @@ impl McpReply {
 
     fn settle(&mut self, outcome: Result<Value, McpError>) {
         self.spent = true;
+        self.wire.held.fetch_sub(1, Ordering::AcqRel);
         let Some(id) = self.wire.pending().remove(&self.key) else {
             return;
         };
@@ -378,18 +398,15 @@ impl<B: McpBackend> Session<'_, B> {
     }
 
     fn dispatch(&mut self, id: &McpId, ask: ToolsAsk) {
-        let key = {
-            let mut pending = self.wire.pending();
-            if pending.len() >= MAX_IN_FLIGHT {
-                drop(pending);
-                self.refuse(Some(id), LoopFault::TooManyInFlight);
-                return;
-            }
-            self.next_key += 1;
-            let key = McpCallKey(self.next_key);
-            pending.insert(key, id.clone());
-            key
-        };
+        // Only this thread adds to the count; a reply let go of on another only lowers it.
+        if self.wire.held.load(Ordering::Acquire) >= MAX_IN_FLIGHT {
+            self.refuse(Some(id), LoopFault::TooManyInFlight);
+            return;
+        }
+        self.wire.held.fetch_add(1, Ordering::AcqRel);
+        self.next_key += 1;
+        let key = McpCallKey(self.next_key);
+        self.wire.pending().insert(key, id.clone());
         let reply = McpReply {
             key,
             wire: Arc::clone(&self.wire),
@@ -515,6 +532,7 @@ pub fn serve_mcp<B: McpBackend>(
     let wire = Arc::new(Wire {
         lines: Mutex::new(Some(lines)),
         pending: Mutex::new(HashMap::new()),
+        held: AtomicUsize::new(0),
         listening: AtomicBool::new(false),
     });
     let mut session = Session {

@@ -311,6 +311,112 @@ fn a_frame_said_before_the_peer_closed_is_heard_before_the_end() {
     });
 }
 
+/// **A test's clock for the socket arm's deadlines**: each wait the link makes first has the
+/// server say the next piece of its answer, then waits for the socket within the suite's patience —
+/// the piece is already there — and moves the clock by [`DRIBBLE_STEP`], or by the whole bound
+/// when less is left. Progress never stops; only the clock decides when the deadline comes.
+#[cfg(unix)]
+struct Dribbling {
+    began: std::time::Instant,
+    moved: Mutex<std::time::Duration>,
+    /// The server's end, handed over once the listener has it.
+    peer: Mutex<Receiver<std::os::unix::net::UnixStream>>,
+    server: Mutex<Option<std::os::unix::net::UnixStream>>,
+    pieces: Mutex<std::collections::VecDeque<Vec<u8>>>,
+}
+
+/// How far one of [`Dribbling`]'s waits moves its clock.
+#[cfg(unix)]
+const DRIBBLE_STEP: std::time::Duration = std::time::Duration::from_secs(2);
+
+#[cfg(unix)]
+impl crate::launch_clock::LaunchClock for Dribbling {
+    fn now(&self) -> std::time::Instant {
+        self.began + *self.moved.lock().expect("the clock")
+    }
+
+    fn wait(
+        &self,
+        bound: std::time::Duration,
+        ready: &mut dyn FnMut(std::time::Duration) -> bool,
+    ) -> bool {
+        use std::io::Write;
+        if let Some(piece) = self.pieces.lock().expect("the pieces").pop_front() {
+            let mut server = self.server.lock().expect("the server's end");
+            let server = server.get_or_insert_with(|| {
+                self.peer
+                    .lock()
+                    .expect("the hand-over")
+                    .recv()
+                    .expect("the server's end arrives")
+            });
+            server.write_all(&piece).expect("the piece is said");
+        }
+        let acted = ready(crate::door_skipped::PATIENCE);
+        *self.moved.lock().expect("the clock") += if acted {
+            DRIBBLE_STEP.min(bound)
+        } else {
+            bound
+        };
+        acted
+    }
+}
+
+/// RED (T-05-MCP-SERVER fix round, review finding 2) — **a hello answered piece by piece is
+/// refused at its deadline, however steadily the pieces come.** The server says its welcome a
+/// piece at a time — the length, then one byte — each piece when the client waits again, and each
+/// wait moves the client's clock by two seconds. [`HELLO_WITHIN`] is five: the answer's third wait
+/// has one second left and its fourth none, so the client gives up with the welcome unfinished. A
+/// bound that started afresh at every read would wait out every piece and be welcomed.
+///
+/// MUTATION: read the deadline afresh for each wait (the clock's reading plus the bound, inside the
+/// read) and the client is welcomed.
+#[cfg(unix)]
+#[test]
+fn a_hello_answered_piece_by_piece_past_its_deadline_is_no_answer() {
+    on_a_worker(|ctx| {
+        let (pipe, links) = endpoint(ctx, "dribbled");
+        let name = pipe.name().to_owned();
+        let welcome = crate::tool_frame::encode_tool_frame(&ToolFrame::new(
+            ToolFrameKind::Welcome,
+            0,
+            Vec::new(),
+        ))
+        .expect("within the bound");
+        let length = u32::try_from(welcome.len()).expect("a short frame");
+        let mut pieces = std::collections::VecDeque::new();
+        pieces.push_back(length.to_be_bytes().to_vec());
+        pieces.extend(welcome.iter().map(|byte| vec![*byte]));
+        let (to_clock, peer) = channel();
+        let clock = Arc::new(Dribbling {
+            began: std::time::Instant::now(),
+            moved: Mutex::new(std::time::Duration::ZERO),
+            peer: Mutex::new(peer),
+            server: Mutex::new(None),
+            pieces: Mutex::new(pieces),
+        });
+        let on_clock: Arc<dyn crate::launch_clock::LaunchClock> = clock.clone();
+        let client = worker(move |ctx| {
+            ToolLink::connect_on(ctx, &name, b"{}", |_| Ok(()), on_clock).map(drop)
+        });
+        let server = links.recv().expect("the server got the link");
+        to_clock
+            .send(server.stream.try_clone().expect("the server's end"))
+            .expect("the clock takes it");
+        let answered = client.join().expect("the client returns");
+        assert!(
+            matches!(answered, Err(ToolLinkFault::NoAnswer)),
+            "the hello is refused at its deadline: {answered:?}"
+        );
+        assert!(
+            !clock.pieces.lock().expect("the pieces").is_empty(),
+            "the welcome was still coming"
+        );
+        server.close(ctx);
+        assert!(pipe.retire_within(ctx, crate::door_skipped::PATIENCE));
+    });
+}
+
 /// **A frame past the bound is answered by its head and the link goes on**: the receiver throws its
 /// body away, hears whose it was, and reads the next frame whole.
 #[test]

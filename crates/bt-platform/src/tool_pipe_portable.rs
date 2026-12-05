@@ -8,7 +8,7 @@ use std::path::Path;
 use std::{io, time::Duration};
 
 use crate::admission::WorkerCtx;
-use crate::tool_frame::{ToolFrame, ToolHeard, ToolLinkFault};
+use crate::tool_frame::{ToolFrame, ToolHeard, ToolLinkFault, ToolSendFault};
 
 /// The Windows arm's bound, unchanged: wire policy, not the transport's.
 pub const HELLO_WITHIN: Duration = Duration::from_secs(5);
@@ -46,11 +46,18 @@ impl ToolLink {
         Err(ToolLinkFault::NotAnEndpoint)
     }
 
+    /// The link unchanged: it never writes.
+    #[cfg(any(test, feature = "trust-harness"))]
+    #[must_use]
+    pub fn sending_within(self, _within: Duration) -> Self {
+        self
+    }
+
     /// # Errors
     ///
-    /// Always `Unsupported`.
-    pub fn send(&self, _worker: &WorkerCtx, _frame: &ToolFrame) -> io::Result<()> {
-        Err(absent())
+    /// Always [`ToolSendFault::Broken`], `Unsupported`.
+    pub fn send(&self, _worker: &WorkerCtx, _frame: &ToolFrame) -> Result<(), ToolSendFault> {
+        Err(ToolSendFault::Broken(absent()))
     }
 
     /// # Errors

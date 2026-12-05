@@ -929,8 +929,9 @@ pub const MCP_VERB: &str = "mcp";
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum McpFault {
     /// Anything after the verb: it takes no argument, and everything it needs comes from its
-    /// environment.
-    ExtraArgument(String),
+    /// environment. What was given is not kept — a wrapper that passed the credential or the
+    /// endpoint as an argument would otherwise have it said back.
+    ExtraArgument,
 }
 
 /// **`folio mcp`, recognised before the flag grammar**, as [`attention`] is and for the same
@@ -946,9 +947,7 @@ where
     }
     Some(match args.next() {
         None => Ok(()),
-        Some(extra) => Err(McpFault::ExtraArgument(
-            extra.to_string_lossy().into_owned(),
-        )),
+        Some(_) => Err(McpFault::ExtraArgument),
     })
 }
 
