@@ -149,7 +149,7 @@ fn answer_in(
     match asks.answer_grant(asked, choice).expect("answered") {
         Answered::Allowed(consent) => GrantAnswer::Allowed(consent),
         Answered::AlwaysAllowed(consent, _) => GrantAnswer::AlwaysAllowed(consent),
-        Answered::Denied => GrantAnswer::Denied,
+        Answered::Denied => GrantAnswer::Denied(asked),
     }
 }
 
@@ -796,13 +796,25 @@ fn an_answer_is_applied_once_to_its_own_call_and_its_own_card() {
         Err(DoorRefusal::Denied)
     );
     assert_eq!(
-        door.answer_at_door(operation(1), &read, GrantAnswer::NoLongerAsked, &facts),
+        door.answer_at_door(
+            operation(1),
+            &read,
+            GrantAnswer::NoLongerAsked(GrantAsks::new().ask_grant(card.clone())),
+            &facts
+        ),
         Err(DoorRefusal::OtherAsk),
         "answered once: its card is gone"
     );
     let _ = asked(door.door_decides(operation(6), &read, &facts));
+    let gone = GrantAsks::new().ask_grant(read.request.clone());
+    door.card_raised(operation(6), gone);
     assert_eq!(
-        door.answer_at_door(operation(6), &read, GrantAnswer::NoLongerAsked, &facts),
+        door.answer_at_door(
+            operation(6),
+            &read,
+            GrantAnswer::NoLongerAsked(gone),
+            &facts
+        ),
         Err(DoorRefusal::NoLongerAsked)
     );
     let elsewhere = ask(
@@ -843,8 +855,37 @@ fn an_answer_is_applied_once_to_its_own_call_and_its_own_card() {
         "no refused answer holds anything"
     );
 
-    // Two calls, two cards, one request: A's consent is not B's.
+    // Two calls, two cards, one request: A's Deny is not B's — B keeps waiting, and A's Deny
+    // refuses A.
     let mut asks = GrantAsks::new();
+    let card_a = asked(door.door_decides(operation(7), &read, &facts));
+    let card_b = asked(door.door_decides(operation(8), &read, &facts));
+    let deny_a = answer_in(
+        &mut asks,
+        &mut door,
+        operation(7),
+        &card_a,
+        GrantChoice::Deny,
+    );
+    let a_asked = deny_a.answers();
+    let b_asked = asks.ask_grant(card_b);
+    door.card_raised(operation(8), b_asked);
+    assert!(!door.answer_is_for(operation(8), &deny_a));
+    assert_eq!(
+        door.answer_at_door(operation(8), &read, deny_a, &facts),
+        Err(DoorRefusal::OtherAsk)
+    );
+    assert!(
+        door.answer_is_for(operation(8), &GrantAnswer::NoLongerAsked(b_asked)),
+        "B keeps waiting on its own card"
+    );
+    assert_eq!(
+        door.answer_at_door(operation(7), &read, GrantAnswer::Denied(a_asked), &facts),
+        Err(DoorRefusal::Denied)
+    );
+    door.forget_ask(operation(8));
+
+    // A's consent is not B's either.
     let card_a = asked(door.door_decides(operation(4), &read, &facts));
     let card_b = asked(door.door_decides(operation(5), &read, &facts));
     let for_a = answer_in(

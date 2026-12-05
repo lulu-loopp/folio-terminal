@@ -2055,18 +2055,22 @@ fn grant_card_answer(
     operation: OperationId,
     choice: GrantChoice,
 ) -> GrantAnswer {
-    let asked = host
-        .grant_asks
+    let asked = raised_card_of(host, operation);
+    match host.asks.answer_grant(asked, choice).expect("answered") {
+        crate::grant::Answered::Allowed(consent) => GrantAnswer::Allowed(consent),
+        crate::grant::Answered::AlwaysAllowed(consent, _) => GrantAnswer::AlwaysAllowed(consent),
+        crate::grant::Answered::Denied => GrantAnswer::Denied(asked),
+    }
+}
+
+/// The ask of the grant card last raised for `operation`.
+fn raised_card_of(host: &FakeHost, operation: OperationId) -> AskId {
+    host.grant_asks
         .iter()
         .rev()
         .find(|(raised, _)| *raised == operation)
         .map(|(_, asked)| *asked)
-        .expect("a grant card was raised");
-    match host.asks.answer_grant(asked, choice).expect("answered") {
-        crate::grant::Answered::Allowed(consent) => GrantAnswer::Allowed(consent),
-        crate::grant::Answered::AlwaysAllowed(consent, _) => GrantAnswer::AlwaysAllowed(consent),
-        crate::grant::Answered::Denied => GrantAnswer::Denied,
-    }
+        .expect("a grant card was raised")
 }
 
 impl Scene {
@@ -2150,7 +2154,7 @@ fn a_denied_or_unanswered_grant_card_runs_nothing() {
             &scene.registry,
             &mut scene.host,
             gone,
-            GrantAnswer::NoLongerAsked,
+            GrantAnswer::NoLongerAsked(raised_card_of(&scene.host, gone)),
         )
         .expect("waiting")
         .answered;
@@ -2226,7 +2230,7 @@ fn a_call_waiting_on_its_grant_card_ends_not_executed() {
                 &scene.registry,
                 &mut scene.host,
                 waiting,
-                GrantAnswer::NoLongerAsked
+                GrantAnswer::NoLongerAsked(raised_card_of(&scene.host, waiting))
             )
             .is_none(),
         "answered once"
@@ -2393,15 +2397,23 @@ fn two_reads_of_another_tab_waiting_run_on_the_first_allow() {
     );
 }
 
-/// **A consent is spent only on the call whose card it answers** (the review's item 4): of two
-/// calls waiting on cards for the same request, A's answer handed in for B answers nothing — B
-/// keeps waiting, nothing is dispatched or held; B's own answer then admits B, and A runs on the
-/// Allow B's answer holds.
+/// **An answer is applied only to the call whose card it answers** (the review's item 4): of two
+/// calls waiting on cards for the same request, A's Deny or A's Allow handed in for B answers
+/// nothing — B keeps waiting, nothing is refused, dispatched or held; B's own answer then admits
+/// B, and A runs on the Allow B's answer holds.
 #[test]
-fn a_consent_for_one_card_is_not_spent_on_another_call() {
+fn an_answer_for_one_card_is_not_applied_to_another_call() {
     let mut scene = ungranted_scene();
     let first = waiting_on(scene.call("files__search", &no_arguments()));
     let second = waiting_on(scene.call("files__search", &no_arguments()));
+    let deny_first = GrantAnswer::Denied(raised_card_of(&scene.host, first));
+    assert!(
+        scene
+            .face
+            .grant_answered(&scene.registry, &mut scene.host, second, deny_first)
+            .is_none(),
+        "A's Deny is not B's"
+    );
     let for_first = grant_card_answer(&mut scene.host, first, GrantChoice::Allow);
     assert!(
         scene

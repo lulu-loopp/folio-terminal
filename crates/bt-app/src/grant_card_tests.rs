@@ -121,9 +121,9 @@ pub(crate) fn road(heard: &Heard) -> impl FnOnce(GrantReply) + 'static {
     move |reply| {
         heard.borrow_mut().push(match reply {
             GrantReply::Allowed(_) => "allowed",
-            GrantReply::Denied => "denied",
+            GrantReply::Denied(_) => "denied",
             GrantReply::AlwaysAllowed(_) => "always allowed",
-            GrantReply::NoLongerAsked => "no longer asked",
+            GrantReply::NoLongerAsked(_) => "no longer asked",
         });
     }
 }

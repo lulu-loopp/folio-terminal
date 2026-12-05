@@ -226,26 +226,28 @@ pub enum DoorDecision {
 }
 
 /// **The person's answer to a card, as the grant card's seam hands it back** (`bt-app`'s
-/// `GrantDesk::ask_grant`): once per ask.
+/// `GrantDesk::ask_grant`): once per ask. Every answer names the card it answers, and is applied
+/// only to the call that card was raised for ([`GrantDoor::answer_is_for`]): a Deny handed to
+/// another call refuses nothing there, as an Allow admits nothing.
 #[derive(Debug)]
 pub enum GrantAnswer {
     /// Allow: this operation, and as long as the resource's Allow holds (Q9).
     Allowed(Consent),
-    Denied,
+    /// Deny, on card `AskId`.
+    Denied(AskId),
     /// *Always allow*: this operation; the row is `grants.json`'s owner's to keep.
     AlwaysAllowed(Consent),
-    /// The card went unanswered: its asker withdrew or went.
-    NoLongerAsked,
+    /// Card `AskId` went unanswered: its asker withdrew or went.
+    NoLongerAsked(AskId),
 }
 
 impl GrantAnswer {
-    /// The card a consent answers; `None` for an answer that carries none (Deny, no longer
-    /// asked), which reaches only the call whose card's road it came by.
+    /// The card this answer answers.
     #[must_use]
-    pub const fn answers(&self) -> Option<AskId> {
+    pub const fn answers(&self) -> AskId {
         match self {
-            Self::Allowed(consent) | Self::AlwaysAllowed(consent) => Some(consent.ask()),
-            Self::Denied | Self::NoLongerAsked => None,
+            Self::Allowed(consent) | Self::AlwaysAllowed(consent) => consent.ask(),
+            Self::Denied(asked) | Self::NoLongerAsked(asked) => *asked,
         }
     }
 }
@@ -538,15 +540,13 @@ impl GrantDoor {
     }
 
     /// **Whether `answer` may be applied to `operation`**: the call still waits on its card, and
-    /// a consent answers that card and no other (a revoke voids the card, and with it an answer
-    /// already on its way).
+    /// the answer — an Allow, a Deny or *no longer asked* alike — answers that card and no other
+    /// (a revoke voids the card, and with it an answer already on its way).
     #[must_use]
     pub fn answer_is_for(&self, operation: OperationId, answer: &GrantAnswer) -> bool {
-        self.asking.get(&operation).is_some_and(|pending| {
-            answer
-                .answers()
-                .is_none_or(|answered| pending.asked == Some(answered))
-        })
+        self.asking
+            .get(&operation)
+            .is_some_and(|pending| pending.asked == Some(answer.answers()))
     }
 
     /// **The card of `operation` is no longer asked** — withdrawn, its call cancelled.
@@ -605,8 +605,8 @@ impl GrantDoor {
         }
         self.asking.remove(&operation);
         let consent = match answer {
-            GrantAnswer::Denied => return Err(DoorRefusal::Denied),
-            GrantAnswer::NoLongerAsked => return Err(DoorRefusal::NoLongerAsked),
+            GrantAnswer::Denied(_) => return Err(DoorRefusal::Denied),
+            GrantAnswer::NoLongerAsked(_) => return Err(DoorRefusal::NoLongerAsked),
             GrantAnswer::Allowed(consent) | GrantAnswer::AlwaysAllowed(consent) => consent,
         };
         let request = self.door_shaped(&ask.request, facts);

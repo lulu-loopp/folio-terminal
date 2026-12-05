@@ -1103,8 +1103,9 @@ impl ToolFace {
     }
 
     /// **The grant card of a waiting call came back** (the grant card's seam): applied only to
-    /// the call whose card it answers — a consent given on another card, or on a card a revoke
-    /// voided, answers nothing here (`None`, the call keeps waiting). Then the caller is checked
+    /// the call whose card it answers — an Allow, a Deny or *no longer asked* given on another
+    /// card, or on a card a revoke voided, answers nothing here (`None`, the call keeps waiting;
+    /// a wrong refusal is a wrong outcome too). Then the caller is checked
     /// against the registry again, its route again (a republish while the card waited refuses it
     /// `tool_changed`), the configuration root resolved again, and the door applies the answer
     /// once — the person's Deny, a card no longer asked, a generation or a root that moved each

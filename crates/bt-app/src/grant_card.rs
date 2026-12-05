@@ -394,7 +394,7 @@ impl GrantDesk {
     pub(crate) fn end_every_grant_ask(&mut self) -> Vec<AskId> {
         let ended = self.asks.end_every_ask();
         for id in &ended {
-            self.reply(*id, GrantReply::NoLongerAsked);
+            self.reply(*id, GrantReply::NoLongerAsked(*id));
         }
         // An ask no longer asked heard so when it ended; nothing is owed on what is left.
         self.roads.clear();
@@ -424,7 +424,7 @@ impl GrantDesk {
         if !self.asks.withdraw_ask(id) {
             return false;
         }
-        self.reply(id, GrantReply::NoLongerAsked);
+        self.reply(id, GrantReply::NoLongerAsked(id));
         true
     }
 
@@ -435,7 +435,7 @@ impl GrantDesk {
     pub(crate) fn settle_gone(&mut self, live: impl Fn(&Requester) -> bool) -> Vec<AskId> {
         let ended = self.asks.end_asks_unless(live);
         for id in &ended {
-            self.reply(*id, GrantReply::NoLongerAsked);
+            self.reply(*id, GrantReply::NoLongerAsked(*id));
         }
         ended
     }
@@ -464,7 +464,7 @@ impl GrantDesk {
         }
         match self.asks.answer_grant(id, choice) {
             Ok(Answered::Allowed(consent)) => self.reply(id, GrantReply::Allowed(consent)),
-            Ok(Answered::Denied) => self.reply(id, GrantReply::Denied),
+            Ok(Answered::Denied) => self.reply(id, GrantReply::Denied(id)),
             Ok(Answered::AlwaysAllowed(consent, record)) => {
                 store.record_always(&record, granted_at);
                 self.reply(id, GrantReply::AlwaysAllowed(consent));
