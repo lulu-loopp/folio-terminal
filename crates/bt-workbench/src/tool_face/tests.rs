@@ -2148,13 +2148,14 @@ fn a_denied_or_unanswered_grant_card_runs_nothing() {
     let line = refused_with(scene.answer_grant_card(denied, GrantChoice::Deny));
     assert!(line.contains("\"reason\":\"denied\""), "{line}");
     let gone = waiting_on(scene.call("files__search", &no_arguments()));
+    let gone_card = raised_card_of(&scene.host, gone);
     let progress = scene
         .face
         .grant_answered(
             &scene.registry,
             &mut scene.host,
             gone,
-            GrantAnswer::NoLongerAsked(raised_card_of(&scene.host, gone)),
+            GrantAnswer::NoLongerAsked(gone_card),
         )
         .expect("waiting")
         .answered;
@@ -2223,6 +2224,7 @@ fn a_call_waiting_on_its_grant_card_ends_not_executed() {
         "{line}"
     );
     assert_eq!(scene.host.grant_withdrawn, [waiting]);
+    let card = raised_card_of(&scene.host, waiting);
     assert!(
         scene
             .face
@@ -2230,7 +2232,7 @@ fn a_call_waiting_on_its_grant_card_ends_not_executed() {
                 &scene.registry,
                 &mut scene.host,
                 waiting,
-                GrantAnswer::NoLongerAsked(raised_card_of(&scene.host, waiting))
+                GrantAnswer::NoLongerAsked(card)
             )
             .is_none(),
         "answered once"

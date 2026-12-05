@@ -662,16 +662,12 @@ fn a_new_generation_holds_nothing_given_under_the_old() {
             None,
         )
     };
+    // A card asked under 1, answered after the account moved to 2.
+    let card = asked(door.door_decides(operation(5), &read_at(1), &facts));
     let _ = allow_through_card(&mut door, operation(1), &read_at(1), &facts);
     facts.rows.push((
         read_at(1).request.grant_key_of().expect("a key"),
         Generation::new(1),
-    ));
-    // A card asked under 1, answered after the account moved to 2.
-    let card = asked(GrantDoor::default().door_decides(
-        operation(2),
-        &read_at(1),
-        &Facts::at_one(&[&mail]),
     ));
     facts.set_generation(&mail, 2);
     assert_eq!(
@@ -695,7 +691,8 @@ fn a_new_generation_holds_nothing_given_under_the_old() {
         ),
         Err(DoorRefusal::StaleGeneration)
     );
-    // A card asked under 2 is not spent on a call composed under 1.
+    // A card asked under 1 is not spent on a call composed under 2.
+    let _ = asked(door.door_decides(operation(6), &read_at(2), &facts));
     assert_eq!(
         answered_at(
             &mut door,
