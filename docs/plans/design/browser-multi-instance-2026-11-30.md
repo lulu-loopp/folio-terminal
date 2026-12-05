@@ -58,6 +58,18 @@ rule B, open. What changes: the downloads under a CDP client and the rule (§3),
 the focus (§3), whether a page can read `/json/list` (§7, answered), the
 held CDP session (§8, §9), the spike and the tests (§10), the questions (§11).
 
+**Corrected 2026-12-05 by B1b's macOS ticket** (T-05-BROWSER-PROFILES-MACOS,
+0.5.0 plan ticket 14; the coordinator's ruling Q1 of 2026-12-05). Its probe
+(`trace/tickets-05/reports/evidence-05-14-probe/`, macOS 26.6.2) measured that
+every store of an application lives in **one area per bundle identifier**,
+whatever Folio data folder the process was started over, and that a removal
+from one process succeeds while another process's page is on the store and
+deletes its folder. A sweep that removed every listed identifier no profile of
+*its* records owns would therefore delete a store another Folio is showing.
+What changes: the sweep, the order a store is removed in and what was
+established (§4), where a store's identifier is kept (§6) and the macOS tests
+(§10).
+
 ## 1. What is asked, and what exists today
 
 **The ask.** The owner, 2026-11-30: each browser pane is its own isolated
@@ -641,19 +653,50 @@ WKWebView has no protocol Playwright can attach to. What macOS gets:
   silently creates a new, empty store. So:
   - the profile's record in `browser-profiles.json` holds the store's UUID,
     which Folio generates; the profile's name is Folio's label (§2);
+    *(2026-12-05: the record is `settings.json`'s, as ticket 10 built it —
+    `browser.profiles[].store`, schema 46, minted when the profile is added
+    and written only on a Mac)*;
   - a named profile is removed only after every view on it is gone; an "in
     use" answer is a refusal with its reason, and the UUID is forgotten once
     removal succeeds;
   - a Blank profile is a store with a fresh UUID, removed at pane close once
     its view is released (isolation was measured between identifier stores,
     not between two non-persistent stores);
-  - the start's sweep compares `fetchAllDataStoreIdentifiers` with the profile
-    list and removes the identifiers no profile and no open pane owns.
+  - ~~the start's sweep compares `fetchAllDataStoreIdentifiers` with the
+    profile list and removes the identifiers no profile and no open pane
+    owns.~~ **Corrected 2026-12-05 (ruling Q1):** the start's sweep removes
+    only what records name — a Blank's store whose cleanup record
+    (`Folio/BrowserProfiles/Blank/<id>.record`, written before the store is
+    first made) names a Folio that has exited, then the record; a named
+    profile's store whose record is marked `Removing` is removed by the
+    deletion's own road, begun again at the start. An identifier no record
+    names is **counted and left**, and logged by count, never by UUID: one
+    store area is shared by every Folio data folder on the Mac, and a removal
+    reaches across processes, so such a store may be another Folio's. The
+    listing is asked only after a WebKit object exists: as the process's first
+    WebKit call `fetchAllDataStoreIdentifiers` crashes it (SIGSEGV in
+    `WTF::RunLoop::dispatch`, macOS 26.6.2, 2026-12-05).
+  - **The order a store is removed in** (measured 2026-12-05): WebKit refuses
+    with "Data store is in use" while a view of this process is alive on the
+    store, and with "… (by network process)" while the store object is alive
+    or died in the same turn — a view is released when its autorelease pool
+    drains, at the end of the AppKit event that closed it, not when the
+    reference is dropped. So a closed page's view and store object are held
+    weakly, the removal is asked on a later turn once both read empty, and a
+    refused answer is asked again a bounded number of times (three) before the
+    store is left: a Blank's record stays for the next start's sweep, a named
+    profile's deletion says its folder could not be deleted. A removed UUID is
+    refused for the rest of the process, so it is never opened again.
 
   **Not yet established**, so open items for B1b's macOS ticket: the API was
   run on macOS 26 only, not on 14; and page-level storage (`localStorage`)
   could not be exercised from an ssh-launched process, so its isolation is the
-  ticket's in-app test.
+  ticket's in-app test. *(2026-12-05: `localStorage` isolation between two
+  named profiles and Folio's own is the ticket's in-app test
+  (`crates/bt-platform/tests/macos_browser_stores.rs` ①). macOS 14 itself is
+  still not run — the stated gap, accepted under ruling Q3: the capability
+  asks the class at run time whether the three selectors answer, so a Mac
+  before 14 offers no profile but Folio's own.)*
 - **Folio's own browser tools**, through MC1 (§5), implemented over WebKit's
   script evaluation and snapshot calls. They are the same tools Windows offers,
   so an agent written against them works on both.
@@ -977,6 +1020,9 @@ numbers are used everywhere now, and the old ones are given in brackets.
 - macOS: the profile's UUID round trip; removal with a view open refused with
   its reason; a removed UUID forgotten; the sweep removing an orphaned
   identifier; `localStorage` isolation between two profiles, in the app.
+  *(2026-12-05, ruling Q1: "an orphaned identifier" is one a Blank record of
+  an exited Folio names; one no record names is counted and left, and a sweep
+  that removes it is a planted red.)*
 - Where they run: the real-engine tests need a signed-in desktop session.
   Session 0 (a service, an ssh login) creates the environment but refuses the
   controller with `0x80070578`, `ERROR_INVALID_WINDOW_HANDLE` (S-1), so that
