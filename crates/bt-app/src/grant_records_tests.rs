@@ -668,6 +668,33 @@ impl ToolHost for RevokeHost {
     fn cancel_hosted(&mut self, operation: OperationId) {
         self.cancelled.push(operation);
     }
+
+    fn open_browser(
+        &mut self,
+        _: &bt_workbench::tool_face::ToolCaller,
+        _: OperationId,
+    ) -> Result<(), bt_workbench::tool_face::BrowserRefused> {
+        unreachable!("no browser verb is called here")
+    }
+
+    fn withdraw_browser_open(&mut self, _: OperationId) {
+        unreachable!("no browser verb is called here")
+    }
+
+    fn browser_panes(
+        &self,
+        _: &bt_workbench::tool_face::ToolCaller,
+    ) -> Option<Vec<bt_workbench::tool_face::BrowserPaneFacts>> {
+        unreachable!("no browser verb is called here")
+    }
+
+    fn close_browser(
+        &mut self,
+        _: &bt_workbench::tool_face::ToolCaller,
+        _: bt_workbench::session::BrowserPaneId,
+    ) -> Result<(), bt_workbench::tool_face::CallRefusal> {
+        unreachable!("no browser verb is called here")
+    }
 }
 
 /// **A revoke from the table reaches the tool face** (T-05-GRANT-DOOR, T3b): the row leaves the

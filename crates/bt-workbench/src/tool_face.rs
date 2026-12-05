@@ -1503,6 +1503,11 @@ impl ToolFace {
                     host.withdraw_card(operation);
                     revoked_reply(operation)
                 }
+                WaitsOn::Browser => {
+                    reserved.settle(ActionOutcome::OutcomeUnknown(CancelCause::Revoked));
+                    host.withdraw_browser_open(operation);
+                    revoked_reply(operation)
+                }
             };
             ended.push((operation, reply));
         }

@@ -34,6 +34,26 @@ fn browser_pane(n: u8) -> BrowserPaneId {
 /// the test's own whose host admits every open: the ids the application's answers are keyed by.
 fn operations(count: usize) -> Vec<OperationId> {
     struct Admits;
+    impl bt_workbench::tool_face::grant_door::DoorFacts for Admits {
+        fn generation_now(
+            &self,
+            _: &bt_workbench::grant::ResourceId,
+        ) -> Option<bt_workbench::grant::Generation> {
+            unreachable!("only browser_open is called")
+        }
+        fn marks_of_profile(
+            &self,
+            _: &bt_workbench::grant::ResourceId,
+        ) -> bt_workbench::tool_face::grant_door::ProfileMarks {
+            unreachable!("only browser_open is called")
+        }
+        fn always_allowed(&self, _: &bt_workbench::grant::GrantRequest) -> bool {
+            unreachable!("only browser_open is called")
+        }
+        fn signed_in_profiles_always_allowed(&self) -> bool {
+            unreachable!("only browser_open is called")
+        }
+    }
     impl bt_workbench::tool_face::ToolHost for Admits {
         fn now_seconds(&self) -> u64 {
             1_764_800_000
@@ -67,13 +87,30 @@ fn operations(count: usize) -> Vec<OperationId> {
         fn withdraw_card(&mut self, _: OperationId) {
             unreachable!("only browser_open is called")
         }
-        fn standing_grant(
+        fn config_root(&self, _: &ToolCaller) -> Option<bt_workbench::grant::ConfigRoot> {
+            unreachable!("only browser_open is called")
+        }
+        fn pane_anywhere(
             &self,
+            _: bt_workbench::session::SessionId,
+        ) -> Option<bt_workbench::tool_face::PaneFacts> {
+            unreachable!("only browser_open is called")
+        }
+        fn raise_grant_card(
+            &mut self,
             _: &ToolCaller,
-            _: &bt_workbench::tool_face::tool_names::ServerId,
-            _: bt_workbench::tool_face::ToolClass,
-            _: bt_workbench::grant::Generation,
-        ) -> bool {
+            _: OperationId,
+            _: bt_workbench::grant::GrantRequest,
+        ) -> bt_workbench::grant::AskId {
+            unreachable!("only browser_open is called")
+        }
+        fn withdraw_grant_card(
+            &mut self,
+            _: OperationId,
+        ) -> bt_workbench::tool_face::GrantCardWithdrawal {
+            unreachable!("only browser_open is called")
+        }
+        fn end_granted_access(&mut self, _: &bt_workbench::tool_face::grant_door::DoorRevoked) {
             unreachable!("only browser_open is called")
         }
         fn dispatch_hosted(
