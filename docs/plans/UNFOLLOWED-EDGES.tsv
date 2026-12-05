@@ -3112,7 +3112,7 @@ crates/bt-app/src/marks.rs	bt-app crate::marks::view_box_extent	Ambiguous	map	1
 crates/bt-app/src/marks.rs	bt-app crate::marks::view_box_extent	Ambiguous	next	2	
 crates/bt-app/src/marks.rs	bt-app crate::marks::view_box_extent	Ambiguous	parse	1	
 crates/bt-app/src/marks.rs	bt-app crate::marks::view_box_extent	Ambiguous	skip	1	
-crates/bt-app/src/mcp_server.rs	bt-app crate::mcp_server::<Machine as ToolsWorld>::spawn	Dynamic	body	1	2026-12-04: T-05-MCP-SERVER (0.5.0 plan ticket 23): the thread door runs the boxed body its caller handed it: `folio mcp`'s link worker, pipe reader or the loop's writer, in that standalone process
+crates/bt-app/src/mcp_server.rs	bt-app crate::mcp_server::<Spawner as McpSpawn>::spawn	Dynamic	body	1	2026-12-05: T-05-MCP-SERVER (0.5.0 plan ticket 23): the thread door runs the boxed body the MCP loop handed it: the loop's writer, in `folio mcp`'s standalone process
 crates/bt-app/src/mcp_server.rs	bt-app crate::mcp_server::LinkedTools::order	Ambiguous	send	1	2026-12-04: T-05-MCP-SERVER (0.5.0 plan ticket 23): std's Mutex and mpsc Sender on the link worker's orders; the send never waits
 crates/bt-app/src/mcp_server.rs	bt-app crate::mcp_server::LinkedTools::order	Ambiguous	unwrap_or_else	1	2026-12-04: T-05-MCP-SERVER (0.5.0 plan ticket 23): std's Mutex and mpsc Sender on the link worker's orders; the send never waits
 crates/bt-app/src/mcp_server.rs	bt-app crate::mcp_server::ToolsFault::of_link	Ambiguous	find	1	2026-12-04: T-05-MCP-SERVER (0.5.0 plan ticket 23): std's array, Option and str methods on a refusal word
