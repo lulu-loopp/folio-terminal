@@ -397,9 +397,11 @@ fn fetch_over_https(place: FeedPlace<'_>) -> Result<Vec<u8>, HttpsRefusal> {
     })
 }
 
-/// **A feed read, held for the calendar's refresh**: the generation it was read under, when.
+/// **A feed read, held for the calendar's refresh**: the generation it was read under, which
+/// of the calendar's fetches read it, when.
 struct HeldFeed {
     generation: u64,
+    fetch: u64,
     fetched: Instant,
     fetched_at: SystemTime,
     calendar: Arc<IcsCalendar>,
@@ -410,16 +412,50 @@ struct HeldFeed {
 /// notes the epoch before it reads the address and holds what it read only when the epoch is
 /// still that one. So a fetch that was out while the address was replaced or forgotten answers
 /// its own requester and leaves no copy behind (0.5.0 T-05-ICS-READER review, P2-8).
+///
+/// Each fetch of a calendar is numbered as it begins, and what it read is held only when no
+/// fetch of that calendar begun after it is held already: of two fetches out at once, the
+/// later one's feed stands, whichever ends last (0.5.0 T-05-ICS-READER review r2, P2-4).
 #[derive(Default)]
 struct HeldFeeds {
     feeds: BTreeMap<String, HeldFeed>,
     epochs: BTreeMap<String, u64>,
+    fetches: BTreeMap<String, u64>,
+}
+
+/// Where a fetch of a calendar began: the address epoch then, and the fetch's own number.
+#[derive(Clone, Copy)]
+struct FetchBegun {
+    epoch: u64,
+    fetch: u64,
 }
 
 impl HeldFeeds {
     /// The address epoch of calendar `id`.
     fn epoch(&self, id: &str) -> u64 {
         self.epochs.get(id).copied().unwrap_or(0)
+    }
+
+    /// A fetch of calendar `id` begins: its epoch and its number, the next after every fetch
+    /// of it begun before.
+    fn fetch_begins(&mut self, id: &str) -> FetchBegun {
+        let epoch = self.epoch(id);
+        let fetches = self.fetches.entry(id.to_owned()).or_insert(0);
+        *fetches = fetches.wrapping_add(1);
+        FetchBegun {
+            epoch,
+            fetch: *fetches,
+        }
+    }
+
+    /// Whether what the fetch `begun` read is calendar `id`'s to hold: its address has not
+    /// moved since, and no fetch of it begun later is held.
+    fn holds_as_newest(&self, id: &str, begun: FetchBegun) -> bool {
+        self.epoch(id) == begun.epoch
+            && self
+                .feeds
+                .get(id)
+                .is_none_or(|feed| feed.fetch < begun.fetch)
     }
 
     /// Drop calendar `id`'s copy and move its epoch on: its address is being replaced or
@@ -627,7 +663,8 @@ struct FreshFeed {
 }
 
 /// **The calendar's feed, fetched and read now**, and held for its refresh — unless the
-/// calendar's address was replaced or forgotten while this was out ([`HeldFeeds`]). The address
+/// calendar's address was replaced or forgotten while this was out, or a fetch of it begun
+/// later is held already ([`HeldFeeds`]). The address
 /// is fetched from the store, the request made from slices of it, and the address overwritten
 /// when this returns.
 fn read_feed(
@@ -637,7 +674,7 @@ fn read_feed(
     held: &Mutex<HeldFeeds>,
     account: &CalendarAccount,
 ) -> Result<FreshFeed, CalendarError> {
-    let epoch = held_feeds(held).epoch(&account.id);
+    let begun = held_feeds(held).fetch_begins(&account.id);
     let kept = secrets
         .fetch_secret(worker, &account.address_key)
         .map_err(CalendarError::SecretStore)?
@@ -657,11 +694,12 @@ fn read_feed(
     let calendar =
         Arc::new(crate::ics_reader::read_calendar(&body).map_err(CalendarError::NotACalendar)?);
     let mut feeds = held_feeds(held);
-    if feeds.epoch(&account.id) == epoch {
+    if feeds.holds_as_newest(&account.id, begun) {
         feeds.feeds.insert(
             account.id.clone(),
             HeldFeed {
                 generation: account.generation,
+                fetch: begun.fetch,
                 fetched,
                 fetched_at,
                 calendar: Arc::clone(&calendar),

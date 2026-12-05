@@ -474,3 +474,87 @@ fn a_fetch_out_while_the_address_is_forgotten_leaves_no_copy() {
     drop(door);
     drop(folder);
 }
+
+/// RED (review r2 P2-4) — **of two fetches out at once, the later one's feed is held**: an
+/// `Events` fetch is held while a `Test` begun after it reads a newer feed; let go, the older
+/// fetch answers its own requester and the next `Events` is answered from the newer copy.
+///
+/// MUTATION: hold what any fetch read while the address stands — the older feed replaces the
+/// newer one, with a fresh time, and the next read is answered from it.
+#[test]
+fn an_older_fetch_does_not_replace_a_newer_ones_feed() {
+    const NEWER: &[u8] = b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\n\
+UID:newer@example.com\r\nDTSTART:20260310T100000Z\r\nDTEND:20260310T110000Z\r\n\
+SUMMARY:newer\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+    let folder = crate::test_support::ScratchFolder::create(
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/tb-tests")
+            .join(bt_testpath::unique_name("calendar-order")),
+    );
+    let (started, fetch_started) = mpsc::channel::<()>();
+    let (let_go, released) = mpsc::channel::<()>();
+    let started = Mutex::new(started);
+    let released = Mutex::new(released);
+    let fetches = AtomicUsize::new(0);
+    let fetch: CalendarFetch = Arc::new(move |_place: FeedPlace<'_>| {
+        if fetches.fetch_add(1, Ordering::SeqCst) == 0 {
+            started.lock().unwrap().send(()).unwrap();
+            released.lock().unwrap().recv().unwrap();
+            Ok(GOOGLE.to_vec())
+        } else {
+            Ok(NEWER.to_vec())
+        }
+    });
+    let door = CalendarErrands::over(
+        fetch,
+        SecretStore::throwaway(&folder),
+        Arc::new(|_line: &str| {}),
+    );
+    let account = TestCalendars::account(Duration::from_secs(1800));
+    let run = |errand: CalendarErrand| {
+        let (sent, answer) = mpsc::channel();
+        door.begin_calendar_errand(account.clone(), errand, move |outcome| {
+            let _ = sent.send(outcome);
+        })
+        .expect("the door starts the errand");
+        answer
+    };
+    assert!(matches!(
+        run(CalendarErrand::KeepAddress {
+            address: CalendarAddress::from_pasted(ADDRESS.to_owned()),
+        })
+        .recv()
+        .unwrap(),
+        Ok(CalendarAnswer::AddressKept)
+    ));
+    let (from, to) = (1_772_323_200, 1_775_001_600);
+    let older = run(CalendarErrand::Events { from, to });
+    fetch_started.recv().unwrap();
+    assert!(matches!(
+        run(CalendarErrand::Test).recv().unwrap(),
+        Ok(CalendarAnswer::Read { events: 1 })
+    ));
+    let_go.send(()).unwrap();
+    assert!(
+        matches!(older.recv().unwrap(), Ok(CalendarAnswer::Events(events)) if !events.from_copy),
+        "the older fetch answers its own requester"
+    );
+    match run(CalendarErrand::Events { from, to }).recv().unwrap() {
+        Ok(CalendarAnswer::Events(events)) => {
+            assert!(
+                events.from_copy,
+                "the next read is answered from the copy held"
+            );
+            let summaries: Vec<&str> = events
+                .between
+                .occurrences
+                .iter()
+                .map(|occurrence| occurrence.summary.as_str())
+                .collect();
+            assert_eq!(summaries, vec!["newer"], "the newer feed is the one held");
+        }
+        other => panic!("{other:?}"),
+    }
+    drop(door);
+    drop(folder);
+}
