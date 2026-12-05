@@ -4,7 +4,7 @@
 # name) with the number of calls behind it. Held equal to the tree by bt-source's call_graph test;
 # shrink-only against the merge base by scripts/ci/check-unfollowed-edges.ps1 - a key added or grown
 # carries a reason 'YYYY-MM-DD: <why>'. Never edit a key or a count by hand.
-# Ambiguous calls with exactly one candidate, not listed by site above or below (bt_source::call_graph::Unresolved::sole_candidate; a guard naming a callee's callers counts each as a call of its one candidate): 2104. A call whose name is renamed to one only one item declares leaves the list and is counted here.
+# Ambiguous calls with exactly one candidate, not listed by site above or below (bt_source::call_graph::Unresolved::sole_candidate; a guard naming a callee's callers counts each as a call of its one candidate): 2121. A call whose name is renamed to one only one item declares leaves the list and is counted here.
 file	item	kind	name	sites	reason
 crates/bt-app/src/action_log_file.rs	bt-app crate::action_log_file::<File as ActionLogFileOps>::bytes_now	Ambiguous	len	1	2026-12-04: T-05-ROUTE-ENVELOPE-LOG review fix round (0.5.0 plan ticket 19, L2): std's Metadata len of the action log's open file, asked only by the folio-action-log worker's writer
 crates/bt-app/src/action_log_file.rs	bt-app crate::action_log_file::<SystemDisk as ActionLogDisk>::open_log_file	Ambiguous	open	1	2026-12-04: T-05-ROUTE-ENVELOPE-LOG review fix round (0.5.0 plan ticket 19, L2): std's OpenOptions open of the action log, its lock or its room file, reached only from the folio-action-log worker's door body
@@ -3226,7 +3226,7 @@ crates/bt-app/src/main.rs	bt-app crate::new_window_runtime	Ambiguous	send_event	
 crates/bt-app/src/main.rs	bt-app crate::new_window_runtime	Ambiguous	text	1	
 crates/bt-app/src/main.rs	bt-app crate::new_window_runtime	Ambiguous	to_owned	1	
 crates/bt-app/src/main.rs	bt-app crate::note_text_site	Ambiguous	len	1	
-crates/bt-app/src/main.rs	bt-app crate::open_the_data_directorys_endpoints	Ambiguous	send_event	2	
+crates/bt-app/src/main.rs	bt-app crate::open_the_data_directorys_endpoints	Ambiguous	send_event	3	
 crates/bt-app/src/main.rs	bt-app crate::opening_window_attributes	Ambiguous	with_inner_size	1	
 crates/bt-app/src/main.rs	bt-app crate::opening_window_attributes	Ambiguous	with_title	1	
 crates/bt-app/src/main.rs	bt-app crate::opening_window_attributes	Ambiguous	with_transparent	1	
@@ -4513,6 +4513,10 @@ crates/bt-app/src/quake.rs	bt-app crate::quake::typed_into_a_prompt	Ambiguous	co
 crates/bt-app/src/quake.rs	bt-app crate::quake::typed_into_a_prompt	Ambiguous	is_control	1	
 crates/bt-app/src/quake.rs	bt-app crate::quake::typed_into_a_prompt	Ambiguous	is_empty	1	
 crates/bt-app/src/quake.rs	bt-app crate::quake::typed_into_a_prompt	Ambiguous	push	1	
+crates/bt-app/src/question_card.rs	bt-app crate::question_card::QuestionDesk::settle_gone	Ambiguous	into_iter	1	
+crates/bt-app/src/question_card.rs	bt-app crate::question_card::QuestionDesk::settle_gone	Ambiguous	map	1	
+crates/bt-app/src/question_card.rs	bt-app crate::question_card::QuestionDesk::settle_gone	Ambiguous	partition	1	
+crates/bt-app/src/question_card.rs	bt-app crate::question_card::QuestionDesk::settle_gone	Dynamic	live	1	
 crates/bt-app/src/quit.rs	bt-app crate::quit::Quit::recovery	Ambiguous	collect	1	
 crates/bt-app/src/quit.rs	bt-app crate::quit::Quit::recovery	Ambiguous	into_iter	1	
 crates/bt-app/src/quit.rs	bt-app crate::quit::Quit::recovery	Ambiguous	map	1	
@@ -7154,6 +7158,13 @@ crates/bt-app/src/tab_activity.rs	bt-app crate::tab_activity::activity_key_on	Am
 crates/bt-app/src/tab_activity.rs	bt-app crate::tab_activity::activity_key_on	Ambiguous	next	2	2026-12-03: T-05-RECENT-MODEL fix round (0.5.0 tickets row 8); Iterator::next taking at most two characters of one character's upper case; pure, in-memory, no wait
 crates/bt-app/src/tab_activity.rs	bt-app crate::tab_activity::activity_key_on	Ambiguous	to_owned	1	2026-12-03: T-05-RECENT-MODEL fix round (0.5.0 tickets row 8); OsStr::to_owned of a Unix name, which is its own key; pure, in-memory, no wait
 crates/bt-app/src/tab_activity.rs	bt-app crate::tab_activity::activity_key_on	Ambiguous	to_uppercase	1	2026-12-03: T-05-RECENT-MODEL fix round (0.5.0 tickets row 8); char::to_uppercase, the case fold of one character; pure, in-memory, no wait
+crates/bt-app/src/tab_activity.rs	bt-app crate::tab_activity::recent_files_of	Ambiguous	as_secs	1	
+crates/bt-app/src/tab_activity.rs	bt-app crate::tab_activity::recent_files_of	Ambiguous	collect	1	
+crates/bt-app/src/tab_activity.rs	bt-app crate::tab_activity::recent_files_of	Ambiguous	into_owned	1	
+crates/bt-app/src/tab_activity.rs	bt-app crate::tab_activity::recent_files_of	Ambiguous	map	1	
+crates/bt-app/src/tab_activity.rs	bt-app crate::tab_activity::recent_files_of	Ambiguous	map_or	1	
+crates/bt-app/src/tab_activity.rs	bt-app crate::tab_activity::recent_files_of	Ambiguous	to_string_lossy	1	
+crates/bt-app/src/tab_activity.rs	bt-app crate::tab_activity::recent_files_of	Dynamic	seconds	2	
 crates/bt-app/src/table_merge.rs	bt-app crate::table_merge::MergePass::replaced	Ambiguous	then	1	
 crates/bt-app/src/taskbar_lane.rs	bt-app crate::taskbar_lane::TaskbarLane::ask	Ambiguous	unwrap_or_else	1	
 crates/bt-app/src/taskbar_lane.rs	bt-app crate::taskbar_lane::TaskbarLane::last_request	Ambiguous	unwrap_or_else	1	
@@ -7215,6 +7226,61 @@ crates/bt-app/src/toast.rs	bt-app crate::toast::ratio	Ambiguous	clamp	1
 crates/bt-app/src/toast.rs	bt-app crate::toast::wrap_body	Dynamic	measure	1	
 crates/bt-app/src/tool_credential.rs	bt-app crate::tool_credential::mint_child_credentials	Ambiguous	map	1	2026-12-04: T-05-TOOL-FACE-CORE (0.5.0 plan ticket 17, T2): std's Option map over the open tool endpoint's name, in memory: no door
 crates/bt-app/src/tool_credential.rs	bt-app crate::tool_credential::tool_endpoint_opened	Ambiguous	is_ok	1	2026-12-04: T-05-TOOL-FACE-CORE (0.5.0 plan ticket 17, T2): std's Result is_ok on the endpoint cell's OnceLock::set, in memory: no door
+crates/bt-app/src/tool_desk.rs	bt-app crate::tool_desk::FolioApp::hello	Ambiguous	as_bytes	1	
+crates/bt-app/src/tool_desk.rs	bt-app crate::tool_desk::FolioApp::hello	Ambiguous	to_vec	1	
+crates/bt-app/src/tool_desk.rs	bt-app crate::tool_desk::FolioApp::hello	Ambiguous	word	1	
+crates/bt-app/src/tool_desk.rs	bt-app crate::tool_desk::FolioApp::serve_tool_endpoint	Ambiguous	say	1	
+crates/bt-app/src/tool_desk.rs	bt-app crate::tool_desk::FolioApp::serve_tool_endpoint	Ambiguous	take	1	
+crates/bt-app/src/tool_desk.rs	bt-app crate::tool_desk::FolioApp::with_tool_face	Dynamic	body	1	
+crates/bt-app/src/tool_host.rs	bt-app crate::tool_host::<ProductHost as DoorFacts>::generation_now	Ambiguous	then_some	1	
+crates/bt-app/src/tool_host.rs	bt-app crate::tool_host::<ProductHost as ToolHost>::now_seconds	Ambiguous	as_secs	1	
+crates/bt-app/src/tool_host.rs	bt-app crate::tool_host::<ProductHost as ToolHost>::now_seconds	Ambiguous	duration_since	1	
+crates/bt-app/src/tool_host.rs	bt-app crate::tool_host::<ProductHost as ToolHost>::now_seconds	Ambiguous	map_or	1	
+crates/bt-app/src/tool_host.rs	bt-app crate::tool_host::<ProductHost as ToolHost>::raise_grant_card	Ambiguous	borrow_mut	1	
+crates/bt-app/src/tool_host.rs	bt-app crate::tool_host::<ProductHost as ToolHost>::raise_grant_card	Ambiguous	push	1	
+crates/bt-app/src/tool_host.rs	bt-app crate::tool_host::ProductHost::facts_of	Ambiguous	into_owned	1	
+crates/bt-app/src/tool_wire.rs	bt-app crate::tool_wire::ToolEndpoint::call_settled	Ambiguous	checked_sub	1	
+crates/bt-app/src/tool_wire.rs	bt-app crate::tool_wire::ToolEndpoint::call_settled	Ambiguous	fetch_update	1	
+crates/bt-app/src/tool_wire.rs	bt-app crate::tool_wire::ToolEndpoint::call_settled	Ambiguous	get	1	
+crates/bt-app/src/tool_wire.rs	bt-app crate::tool_wire::ToolEndpoint::hang_up	Ambiguous	remove	1	
+crates/bt-app/src/tool_wire.rs	bt-app crate::tool_wire::ToolEndpoint::say	Ambiguous	is_ok	1	
+crates/bt-app/src/tool_wire.rs	bt-app crate::tool_wire::ToolEndpoint::take	Ambiguous	collect	1	
+crates/bt-app/src/tool_wire.rs	bt-app crate::tool_wire::ToolEndpoint::take	Ambiguous	drain	1	
+crates/bt-app/src/tool_wire.rs	bt-app crate::tool_wire::ToolEndpoint::writer_of	Ambiguous	clone	1	
+crates/bt-app/src/tool_wire.rs	bt-app crate::tool_wire::ToolEndpoint::writer_of	Ambiguous	get	1	
+crates/bt-app/src/tool_wire.rs	bt-app crate::tool_wire::ToolEndpoint::writer_of	Ambiguous	map	1	
+crates/bt-app/src/tool_wire.rs	bt-app crate::tool_wire::accept	Ambiguous	clone	1	
+crates/bt-app/src/tool_wire.rs	bt-app crate::tool_wire::accept	Ambiguous	insert	1	
+crates/bt-app/src/tool_wire.rs	bt-app crate::tool_wire::accept	Ambiguous	len	1	
+crates/bt-app/src/tool_wire.rs	bt-app crate::tool_wire::accept	Ambiguous	remove	2	
+crates/bt-app/src/tool_wire.rs	bt-app crate::tool_wire::call_of	Ambiguous	remove	2	
+crates/bt-app/src/tool_wire.rs	bt-app crate::tool_wire::carry_call	Ambiguous	park	2	
+crates/bt-app/src/tool_wire.rs	bt-app crate::tool_wire::carry_call	Ambiguous	take	2	
+crates/bt-app/src/tool_wire.rs	bt-app crate::tool_wire::carry_call	Dynamic	refuse	2	
+crates/bt-app/src/tool_wire.rs	bt-app crate::tool_wire::credential_of	Ambiguous	and_then	1	
+crates/bt-app/src/tool_wire.rs	bt-app crate::tool_wire::credential_of	Ambiguous	as_str	1	
+crates/bt-app/src/tool_wire.rs	bt-app crate::tool_wire::credential_of	Ambiguous	get	2	
+crates/bt-app/src/tool_wire.rs	bt-app crate::tool_wire::error_body	Ambiguous	to_string	1	
+crates/bt-app/src/tool_wire.rs	bt-app crate::tool_wire::listing_body	Ambiguous	to_string	1	
+crates/bt-app/src/tool_wire.rs	bt-app crate::tool_wire::listing_body	Ambiguous	unwrap_or	1	
+crates/bt-app/src/tool_wire.rs	bt-app crate::tool_wire::lock	Ambiguous	unwrap_or_else	1	
+crates/bt-app/src/tool_wire.rs	bt-app crate::tool_wire::open	Ambiguous	as_str	1	
+crates/bt-app/src/tool_wire.rs	bt-app crate::tool_wire::open	Ambiguous	into_boxed_str	1	
+crates/bt-app/src/tool_wire.rs	bt-app crate::tool_wire::open	Ambiguous	ok	1	
+crates/bt-app/src/tool_wire.rs	bt-app crate::tool_wire::open	Ambiguous	to_owned	1	
+crates/bt-app/src/tool_wire.rs	bt-app crate::tool_wire::park	Ambiguous	push_back	1	
+crates/bt-app/src/tool_wire.rs	bt-app crate::tool_wire::park	Dynamic	(value)	1	
+crates/bt-app/src/tool_wire.rs	bt-app crate::tool_wire::park_bounded	Ambiguous	len	1	
+crates/bt-app/src/tool_wire.rs	bt-app crate::tool_wire::park_bounded	Ambiguous	push_back	1	
+crates/bt-app/src/tool_wire.rs	bt-app crate::tool_wire::park_bounded	Dynamic	(value)	1	
+crates/bt-app/src/tool_wire.rs	bt-app crate::tool_wire::reply_body	Ambiguous	to_string	1	
+crates/bt-app/src/tool_wire.rs	bt-app crate::tool_wire::wire_of	Ambiguous	as_f64	1	
+crates/bt-app/src/tool_wire.rs	bt-app crate::tool_wire::wire_of	Ambiguous	as_i64	1	
+crates/bt-app/src/tool_wire.rs	bt-app crate::tool_wire::wire_of	Ambiguous	collect	2	
+crates/bt-app/src/tool_wire.rs	bt-app crate::tool_wire::wire_of	Ambiguous	into_iter	2	
+crates/bt-app/src/tool_wire.rs	bt-app crate::tool_wire::wire_of	Ambiguous	map	2	
+crates/bt-app/src/tool_wire.rs	bt-app crate::tool_wire::wire_of	Ambiguous	map_or_else	1	
+crates/bt-app/src/tool_wire.rs	bt-app crate::tool_wire::wire_of	Ambiguous	unwrap_or	1	
 crates/bt-app/src/tooltip.rs	bt-app crate::tooltip::NameSource::label	Ambiguous	text	3	
 crates/bt-app/src/tooltip.rs	bt-app crate::tooltip::TooltipAnchors::push_faced	Ambiguous	is_empty	1	
 crates/bt-app/src/tooltip.rs	bt-app crate::tooltip::TooltipAnchors::push_faced	Dynamic	into	1	
@@ -11863,6 +11929,8 @@ crates/bt-platform/src/tool_pipe.rs	bt-platform crate::tool_pipe::names_a_tool_p
 crates/bt-platform/src/tool_pipe.rs	bt-platform crate::tool_pipe::names_a_tool_pipe	Ambiguous	is_ascii_hexdigit	1	2026-12-04: T-05-MCP-SERVER (0.5.0 plan ticket 23): std's str, Path and byte methods checking an endpoint name's shape before anything is opened
 crates/bt-platform/src/tool_pipe.rs	bt-platform crate::tool_pipe::names_a_tool_pipe	Ambiguous	is_empty	1	2026-12-04: T-05-MCP-SERVER (0.5.0 plan ticket 23): std's str, Path and byte methods checking an endpoint name's shape before anything is opened
 crates/bt-platform/src/tool_pipe.rs	bt-platform crate::tool_pipe::new_event	Ambiguous	map_err	1	2026-12-04: T-05-MCP-SERVER (0.5.0 plan ticket 23): std's Result::map_err on CreateEventW's answer
+crates/bt-platform/src/tool_pipe.rs	bt-platform crate::tool_pipe::server::ToolPipe::start_named	Ambiguous	clone	1	
+crates/bt-platform/src/tool_pipe.rs	bt-platform crate::tool_pipe::server::listen	Dynamic	on_link	1	
 crates/bt-platform/src/tool_pipe_unix.rs	bt-platform crate::tool_pipe::ToolLink::connect_on	Ambiguous	into_owned	1	2026-12-05: T-05-MCP-SERVER fix round (0.5.0 plan ticket 23): the peer check handed in (the launch family's vetting in the product), the hello's send, the link clock's reading for the hello's deadline, and std's Result, Cow and io::Error methods
 crates/bt-platform/src/tool_pipe_unix.rs	bt-platform crate::tool_pipe::ToolLink::connect_on	Ambiguous	is_err	1	2026-12-05: T-05-MCP-SERVER fix round (0.5.0 plan ticket 23): the peer check handed in (the launch family's vetting in the product), the hello's send, the link clock's reading for the hello's deadline, and std's Result, Cow and io::Error methods
 crates/bt-platform/src/tool_pipe_unix.rs	bt-platform crate::tool_pipe::ToolLink::connect_on	Ambiguous	kind	1	2026-12-05: T-05-MCP-SERVER fix round (0.5.0 plan ticket 23): the peer check handed in (the launch family's vetting in the product), the hello's send, the link clock's reading for the hello's deadline, and std's Result, Cow and io::Error methods
@@ -11894,6 +11962,9 @@ crates/bt-platform/src/tool_pipe_unix.rs	bt-platform crate::tool_pipe::names_a_t
 crates/bt-platform/src/tool_pipe_unix.rs	bt-platform crate::tool_pipe::names_a_tool_pipe	Ambiguous	is_some_and	1	2026-12-04: T-05-MCP-SERVER (0.5.0 plan ticket 23): std's str, Path and byte methods checking an endpoint name's shape before anything is opened
 crates/bt-platform/src/tool_pipe_unix.rs	bt-platform crate::tool_pipe::names_a_tool_pipe	Ambiguous	len	1	2026-12-04: T-05-MCP-SERVER (0.5.0 plan ticket 23): std's str, Path and byte methods checking an endpoint name's shape before anything is opened
 crates/bt-platform/src/tool_pipe_unix.rs	bt-platform crate::tool_pipe::names_a_tool_pipe	Ambiguous	to_str	1	2026-12-04: T-05-MCP-SERVER (0.5.0 plan ticket 23): std's str, Path and byte methods checking an endpoint name's shape before anything is opened
+crates/bt-platform/src/tool_pipe_unix.rs	bt-platform crate::tool_pipe::server::ToolPipeName::mint	Ambiguous	map	1	
+crates/bt-platform/src/tool_pipe_unix.rs	bt-platform crate::tool_pipe::server::listen	Ambiguous	kind	2	
+crates/bt-platform/src/tool_pipe_unix.rs	bt-platform crate::tool_pipe::server::listen	Dynamic	on_link	1	
 crates/bt-platform/src/touch_pan.rs	bt-platform crate::touch_pan::PanTrack::step	Ambiguous	then_some	1	
 crates/bt-platform/src/tray.rs	bt-platform crate::tray::badge_the_icon	Ambiguous	enumerate	1	2026-11-19: T-TRAY-87B-WINDOWS-ICON (0.4.10 plan row 87, part 87b); the badge drawn into the icon's pixels: an enumerate over the pixel buffer; in-memory, no wait
 crates/bt-platform/src/tray.rs	bt-platform crate::tray::tray_callback_read	Ambiguous	is_some	1	2026-11-19: T-TRAY-87B-WINDOWS-ICON's re-review fold (0.4.10 plan row 87, part 87b), P2-R1: whether a version-0 callback is a verb (Option::is_some), which is when the version is asked for again; pure, no wait
@@ -14392,16 +14463,46 @@ crates/bt-workbench/src/session/agent.rs	bt-workbench crate::session::agent::Fol
 crates/bt-workbench/src/session/agent.rs	bt-workbench crate::session::agent::Fold::prune	Dynamic	renumber	3	2026-12-04: T-05-05B (0.5.0 plan ticket 5b, A3c); a local closure mapping an old span index to its new one, called three times; no wait
 crates/bt-workbench/src/session/agent.rs	bt-workbench crate::session::agent::mint_epoch	Ambiguous	and_then	1	2026-12-04: T-05-05B (0.5.0 plan ticket 5b, A3c); the next run number, refused at the last one (u32::checked_add, Option::and_then, NonZeroU32::new, get); in-memory, no wait
 crates/bt-workbench/src/session/agent.rs	bt-workbench crate::session::agent::mint_epoch	Ambiguous	get	1	2026-12-04: T-05-05B (0.5.0 plan ticket 5b, A3c); the next run number, refused at the last one (u32::checked_add, Option::and_then, NonZeroU32::new, get); in-memory, no wait
-crates/bt-workbench/src/tool_face.rs	bt-workbench crate::tool_face::ToolFace::revoke_access	Dynamic	cancel_hosted	1	2026-12-04: T-05-GRANT-DOOR (0.5.0 plan ticket 22, T3b): the tool host's own (ToolHost), bt-app's host from ticket 24; a revoke asks it to cancel a hosted call running under the grant on its server
-crates/bt-workbench/src/tool_face.rs	bt-workbench crate::tool_face::ToolFace::revoke_access	Dynamic	end_granted_access	1	2026-12-04: T-05-GRANT-DOOR (0.5.0 plan ticket 22, T3b): the tool host's own (ToolHost), bt-app's host from ticket 24; told once per revoke which named-profile panes and hosted instances the grant admitted
-crates/bt-workbench/src/tool_face.rs	bt-workbench crate::tool_face::ToolFace::revoke_access	Dynamic	withdraw_card	1	2026-12-04: T-05-GRANT-DOOR (0.5.0 plan ticket 22, T3b): the tool host's own (ToolHost), bt-app's host from ticket 24; a card_ask call ended by a revoke has its card taken away
-crates/bt-workbench/src/tool_face.rs	bt-workbench crate::tool_face::ToolFace::revoke_access	Dynamic	withdraw_grant_card	1	2026-12-04: T-05-GRANT-DOOR (0.5.0 plan ticket 22, T3b): the tool host's own (ToolHost), bt-app's host from ticket 24; a call waiting on its grant card has the card taken away (GrantDesk::withdraw_grant_ask)
+crates/bt-workbench/src/tool_face.rs	bt-workbench crate::tool_face::ToolFace::admit_what_stands_now	Ambiguous	is_err	1	
+crates/bt-workbench/src/tool_face.rs	bt-workbench crate::tool_face::ToolFace::card_answered	Ambiguous	push	6	
+crates/bt-workbench/src/tool_face.rs	bt-workbench crate::tool_face::ToolFace::card_answered	Ambiguous	unwrap_or	1	
+crates/bt-workbench/src/tool_face.rs	bt-workbench crate::tool_face::ToolFace::connection_closed	Ambiguous	collect	1	
+crates/bt-workbench/src/tool_face.rs	bt-workbench crate::tool_face::ToolFace::connection_closed	Ambiguous	filter_map	1	
+crates/bt-workbench/src/tool_face.rs	bt-workbench crate::tool_face::ToolFace::listing	Ambiguous	collect	1	
+crates/bt-workbench/src/tool_face.rs	bt-workbench crate::tool_face::ToolFace::listing	Ambiguous	iter	1	
+crates/bt-workbench/src/tool_face.rs	bt-workbench crate::tool_face::ToolFace::listing	Ambiguous	map	1	
+crates/bt-workbench/src/tool_face.rs	bt-workbench crate::tool_face::bounded_string	Ambiguous	count	1	
+crates/bt-workbench/src/tool_face.rs	bt-workbench crate::tool_face::list_panes	Ambiguous	push	1	
+crates/bt-workbench/src/tool_face.rs	bt-workbench crate::tool_face::read_arguments	Ambiguous	is_some	4	
+crates/bt-workbench/src/tool_face.rs	bt-workbench crate::tool_face::read_arguments	Ambiguous	replace	4	
+crates/bt-workbench/src/tool_face.rs	bt-workbench crate::tool_face::read_arguments	Ambiguous	then_some	2	
+crates/bt-workbench/src/tool_face.rs	bt-workbench crate::tool_face::read_arguments	Ambiguous	unwrap_or	1	
+crates/bt-workbench/src/tool_face.rs	bt-workbench crate::tool_face::read_pane	Ambiguous	find	1	
+crates/bt-workbench/src/tool_face.rs	bt-workbench crate::tool_face::read_pane	Ambiguous	unwrap_or	1	
+crates/bt-workbench/src/tool_face.rs	bt-workbench crate::tool_face::recent_files	Ambiguous	push	1	
+crates/bt-workbench/src/tool_face.rs	bt-workbench crate::tool_face::seconds_value	Ambiguous	unwrap_or	1	
 crates/bt-workbench/src/tool_face.rs	bt-workbench crate::tool_face::status_line_reply	Ambiguous	push	1	2026-12-04: T-05-GRANT-DOOR review fix round (0.5.0 plan ticket 22, T3b): Vec's push building a call's status line, in memory; reached from bt-app now that a revoke refuses a call still waiting on its card through RevokeAtFace
 crates/bt-workbench/src/tool_face/action_log.rs	bt-workbench crate::tool_face::action_log::ActionRecord::line	Ambiguous	unwrap_or	1	2026-12-04: T-05-GRANT-DOOR (0.5.0 plan ticket 22): Option's unwrap_or on the line's tool name, in memory; reached from bt-app now that a revoke settles lines through RevokeAtFace
 crates/bt-workbench/src/tool_face/action_log.rs	bt-workbench crate::tool_face::action_log::LogSlot::complete	Dynamic	(value)	1	2026-12-04: T-05-GRANT-DOOR (0.5.0 plan ticket 22): the store's own completion closure (bt-app's action_log_file, ticket 19), called once per slot; reached from bt-app now that a revoke settles lines through RevokeAtFace
 crates/bt-workbench/src/tool_face/action_log.rs	bt-workbench crate::tool_face::action_log::program_word	Ambiguous	all	1	2026-12-04: T-05-GRANT-DOOR (0.5.0 plan ticket 22): Iterator's all over the program word's bytes, in memory; reached from bt-app now that a revoke settles lines through RevokeAtFace
 crates/bt-workbench/src/tool_face/action_log.rs	bt-workbench crate::tool_face::action_log::program_word	Ambiguous	is_ascii_digit	1	2026-12-04: T-05-GRANT-DOOR (0.5.0 plan ticket 22): u8's is_ascii_digit, in memory; reached from bt-app now that a revoke settles lines through RevokeAtFace
 crates/bt-workbench/src/tool_face/action_log.rs	bt-workbench crate::tool_face::action_log::program_word	Ambiguous	is_ascii_lowercase	1	2026-12-04: T-05-GRANT-DOOR (0.5.0 plan ticket 22): u8's is_ascii_lowercase, in memory; reached from bt-app now that a revoke settles lines through RevokeAtFace
+crates/bt-workbench/src/tool_face/grant_door.rs	bt-workbench crate::tool_face::grant_door::GrantDoor::answer_at_door	Ambiguous	map_err	1	
+crates/bt-workbench/src/tool_face/source_envelope.rs	bt-workbench crate::tool_face::source_envelope::bounded_text	Ambiguous	collect	2	
+crates/bt-workbench/src/tool_face/source_envelope.rs	bt-workbench crate::tool_face::source_envelope::bounded_text	Ambiguous	count	1	
+crates/bt-workbench/src/tool_face/source_envelope.rs	bt-workbench crate::tool_face::source_envelope::bounded_text	Ambiguous	skip	1	
+crates/bt-workbench/src/tool_face/source_envelope.rs	bt-workbench crate::tool_face::source_envelope::bounded_text	Ambiguous	take	1	
+crates/bt-workbench/src/tool_face/source_envelope.rs	bt-workbench crate::tool_face::source_envelope::decoded_head	Ambiguous	chunks	1	
+crates/bt-workbench/src/tool_face/source_envelope.rs	bt-workbench crate::tool_face::source_envelope::decoded_head	Ambiguous	get	1	
+crates/bt-workbench/src/tool_face/source_envelope.rs	bt-workbench crate::tool_face::source_envelope::decoded_head	Dynamic	sextet	1	
+crates/bt-workbench/src/tool_face/source_envelope.rs	bt-workbench crate::tool_face::source_envelope::escape_source	Ambiguous	encode_utf16	1	
+crates/bt-workbench/src/tool_face/source_envelope.rs	bt-workbench crate::tool_face::source_envelope::hosted_reply	Ambiguous	clone	2	
+crates/bt-workbench/src/tool_face/source_envelope.rs	bt-workbench crate::tool_face::source_envelope::hosted_reply	Ambiguous	extend	1	
+crates/bt-workbench/src/tool_face/source_envelope.rs	bt-workbench crate::tool_face::source_envelope::hosted_reply	Ambiguous	push	3	
+crates/bt-workbench/src/tool_face/source_envelope.rs	bt-workbench crate::tool_face::source_envelope::hosted_reply	Ambiguous	unwrap_or	2	
+crates/bt-workbench/src/tool_face/source_envelope.rs	bt-workbench crate::tool_face::source_envelope::hosted_reply	Dynamic	put	22	
+crates/bt-workbench/src/tool_face/source_envelope.rs	bt-workbench crate::tool_face::source_envelope::image_refusal	Ambiguous	as_slice	1	
+crates/bt-workbench/src/tool_face/source_envelope.rs	bt-workbench crate::tool_face::source_envelope::is_format_character	Ambiguous	contains	1	
 vendor/alacritty_terminal/src/grid/mod.rs	alacritty_terminal crate::grid::Grid::clear_viewport	Ambiguous	is_empty	1	
 vendor/alacritty_terminal/src/grid/mod.rs	alacritty_terminal crate::grid::Grid::clear_viewport	Ambiguous	map	1	
 vendor/alacritty_terminal/src/grid/mod.rs	alacritty_terminal crate::grid::Grid::clear_viewport	Ambiguous	reset	1	
