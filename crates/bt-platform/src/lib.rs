@@ -9913,6 +9913,10 @@ pub use taskbar_state::{TaskbarReading, TaskbarState};
 /// rules apply to a target, so it is one place.
 pub mod handoff;
 
+/// **An agent's configuration root, resolved through the file system** (0.5.0
+/// T-05-GRANT-DOOR): the half of a grant's key that names where the agent keeps its settings.
+pub mod config_root;
+
 /// **The application menu bar** — what is on it, and the one door that installs
 /// it (M3-2).
 ///

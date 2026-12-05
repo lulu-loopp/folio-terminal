@@ -46,8 +46,8 @@
 use std::collections::HashMap;
 
 use bt_workbench::grant::{
-    Answered, AskId, AskShows, Consent, GrantAsks, GrantChoice, GrantRequest, NotAnswered,
-    Operation, OperationClass, Requester,
+    Answered, AskId, AskShows, GrantAsks, GrantChoice, GrantRequest, NotAnswered, Operation,
+    OperationClass, Requester,
 };
 use bt_workbench::session::SessionId;
 
@@ -326,21 +326,10 @@ fn record_line(record: &bt_workbench::grant::ExecutionRecord) -> String {
     line
 }
 
-/// **What the asker hears**, once per ask.
-#[derive(Debug)]
-#[allow(
-    dead_code,
-    reason = "T-05-GRANT-DOOR until 2027-01-31: the grant door (ticket 22) spends the consent where the call runs"
-)]
-pub(crate) enum GrantReply {
-    /// Allow: this operation, once, spent where the call runs.
-    Allowed(Consent),
-    Denied,
-    /// *Always allow*: this operation, and the row handed to `grants.json`'s owner.
-    AlwaysAllowed(Consent),
-    /// The card went unanswered: its asker withdrew or went.
-    NoLongerAsked,
-}
+/// **What the asker hears**, once per ask: the grant door's own answer type, so the reply the desk
+/// hands back is what `ToolFace::grant_answered` takes — Allow and *Always allow* each carry the
+/// one consent, spent where the call runs.
+pub(crate) use bt_workbench::tool_face::grant_door::GrantAnswer as GrantReply;
 
 /// Where one ask's answer goes.
 type ReplyRoad = Box<dyn FnOnce(GrantReply)>;
@@ -361,8 +350,8 @@ impl GrantDesk {
     /// window, its focus or its keyboard.
     #[allow(
         dead_code,
-        reason = "T-05-GRANT-DOOR until 2027-01-31: the grant door (ticket 22) asks through this \
-                  seam once the tool face (ticket 17) carries a call to it"
+        reason = "T-05-MCP-SERVER until 2027-01-31: the tool host's `raise_grant_card` asks through \
+                  this seam once the transport (ticket 23) carries a call to the face"
     )]
     pub(crate) fn ask_grant(
         &mut self,
@@ -405,7 +394,7 @@ impl GrantDesk {
     pub(crate) fn end_every_grant_ask(&mut self) -> Vec<AskId> {
         let ended = self.asks.end_every_ask();
         for id in &ended {
-            self.reply(*id, GrantReply::NoLongerAsked);
+            self.reply(*id, GrantReply::NoLongerAsked(*id));
         }
         // An ask no longer asked heard so when it ended; nothing is owed on what is left.
         self.roads.clear();
@@ -428,14 +417,14 @@ impl GrantDesk {
     /// so. Answers whether it was waiting.
     #[allow(
         dead_code,
-        reason = "T-05-GRANT-DOOR until 2027-01-31: a withdrawal reaches the desk from the tool \
-                  face's cancellation, which the grant door carries"
+        reason = "T-05-MCP-SERVER until 2027-01-31: the tool host's `withdraw_grant_card` reaches \
+                  the desk once the transport (ticket 23) carries a call to the face"
     )]
     pub(crate) fn withdraw_grant_ask(&mut self, id: AskId) -> bool {
         if !self.asks.withdraw_ask(id) {
             return false;
         }
-        self.reply(id, GrantReply::NoLongerAsked);
+        self.reply(id, GrantReply::NoLongerAsked(id));
         true
     }
 
@@ -446,7 +435,7 @@ impl GrantDesk {
     pub(crate) fn settle_gone(&mut self, live: impl Fn(&Requester) -> bool) -> Vec<AskId> {
         let ended = self.asks.end_asks_unless(live);
         for id in &ended {
-            self.reply(*id, GrantReply::NoLongerAsked);
+            self.reply(*id, GrantReply::NoLongerAsked(*id));
         }
         ended
     }
@@ -475,7 +464,7 @@ impl GrantDesk {
         }
         match self.asks.answer_grant(id, choice) {
             Ok(Answered::Allowed(consent)) => self.reply(id, GrantReply::Allowed(consent)),
-            Ok(Answered::Denied) => self.reply(id, GrantReply::Denied),
+            Ok(Answered::Denied) => self.reply(id, GrantReply::Denied(id)),
             Ok(Answered::AlwaysAllowed(consent, record)) => {
                 store.record_always(&record, granted_at);
                 self.reply(id, GrantReply::AlwaysAllowed(consent));

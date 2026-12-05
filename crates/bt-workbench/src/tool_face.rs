@@ -47,8 +47,8 @@
 //! take. The list is published whole ([`ToolFace::publish_hosted`]). A hosted tool's class is
 //! Folio's ([`ToolClass::of_hosted_tool`], Q35), never its server's say-so. A hosted call is
 //! admitted at the same admission point as Folio's own — its server's start and the dispatch are
-//! the effect — and only under a grant ([`ToolHost::standing_grant`]; the card that asks for one is
-//! the grant door's, ticket 22). Its answer comes back by its operation id
+//! the effect — and only through the grant door ([`grant_door`]: a row, an Allow that holds, or the
+//! card). Its answer comes back by its operation id
 //! ([`ToolFace::hosted_answered`]) and reaches the agent in the envelope, every MCP result form
 //! mapped ([`source_envelope::hosted_reply`]). A connection that goes takes its waiting calls with
 //! it, each `outcome_unknown` ([`ToolFace::connection_closed`]).
@@ -58,13 +58,20 @@
 //!
 //! **The verbs of 0.5.0's core** ([`FolioVerb`]): `pane_list`, `pane_read` and `recent_files`
 //! (read; the caller's tab without a card), and `card_ask` (operate, under T3a's *notify*, granted
-//! with registration). `pane_send` is 0.5.1's. Reading another tab (*read other*) is the grant
-//! door's (ticket 22): until it lands such a call is refused `not_in_your_tab`.
+//! with registration). `pane_send` is 0.5.1's. Reading a pane of another tab is T3a's *read other*,
+//! through the grant door: asked once per agent run.
+//!
+//! **The grant door** ([`grant_door`]; C5, T3a, T3b): between admission and effect, every call
+//! that needs the person's grant is decided in one order — deny, never-always, always-allow, ask
+//! — and a call waiting on its grant card is not admitted until its answer
+//! ([`ToolFace::grant_answered`]). The record the card showed is the record executed, and a
+//! revoke ends the calls running under it ([`ToolFace::revoke_access`]).
 //!
 //! **What *Always allow* is never offered for** ([`ToolClass::grant_request`]): a social write —
 //! the class that composes every grant request a call asks marks its resource social.
 
 pub mod action_log;
+pub mod grant_door;
 pub mod source_envelope;
 pub mod tool_names;
 
@@ -72,6 +79,10 @@ use std::collections::HashMap;
 use std::fmt;
 
 use action_log::{ActionOutcome, ActionRecord, ActionWho, LogSlot, LogUnavailable, ReservedAction};
+use grant_door::{
+    AdmittedBy, DoorAsk, DoorDecision, DoorFacts, DoorRefusal, DoorRevoked, GrantAnswer, GrantDoor,
+    HostedWrites, READ_OTHER_TIER, TIER_GENERATION,
+};
 use source_envelope::{
     ContentBlock, INVALID_PARAMS, RpcError, ServerAnswer, ToolReply, ToolResult, WireValue,
     bounded_text, folio_source_reply, hosted_reply,
@@ -79,8 +90,8 @@ use source_envelope::{
 use tool_names::{NotExported, ServerId, ToolNamespace, ToolRoute};
 
 use crate::grant::{
-    Generation, GrantRequest, Operation, OperationClass, ProgramName, Requester, Resource,
-    ResourceKind,
+    AskId, ConfigRoot, ExecutionRecord, Generation, GrantKey, GrantRequest, Operation,
+    OperationClass, ProgramName, Requester, Resource, ResourceId, ResourceKind,
 };
 use crate::session::{
     AgentEpoch, BrowserOpener, BrowserPaneId, ChildPhase, ConnectionId, ConnectionStanding,
@@ -474,9 +485,8 @@ pub enum CallRefusal {
     CancelledBeforeAdmission,
     /// The action log could not reserve the call's line.
     LogUnavailable,
-    /// At admission: the call needs the person's grant and none stands for it — a hosted tool, a
-    /// social write, or a program in the pane, which holds no run's grants. The card that asks for
-    /// one is the grant door's (ticket 22).
+    /// At admission: the call needs the person's grant and its caller can hold none — a program in
+    /// the pane, which holds no run's grants and is asked no card.
     GrantRequired,
     /// The browser pane named is not one the caller opened, or its opener's run has ended.
     NotYours,
@@ -493,6 +503,9 @@ pub enum CallRefusal {
     RuntimeTooOld,
     /// At admission: this platform opens no Blank browser for an agent yet.
     NotOnThisPlatform,
+    /// The grant door refused it ([`grant_door`]): the person's Deny, a stale generation, a root
+    /// that moved, a revoke, a record that changed, a hosted write 0.5.0 does not offer.
+    Door(DoorRefusal),
     /// At admission: the hosted tool the call arrived for is no longer exported as it was — removed,
     /// renamed, given another class, or its server's generation moved since. The call is refused,
     /// never sent on under a policy it did not arrive under, nor to another route.
@@ -520,6 +533,7 @@ impl CallRefusal {
             Self::CancelledBeforeAdmission => "cancelled_before_admission",
             Self::LogUnavailable => "log_unavailable",
             Self::GrantRequired => "grant_required",
+            Self::Door(refusal) => refusal.word(),
             Self::ToolChanged => "tool_changed",
             Self::NotYours => "not_yours",
             Self::NoSuchPane => "no_such_pane",
@@ -543,6 +557,9 @@ pub enum CancelCause {
     /// Its holder went without settling it — a host callback that panicked, the face dropped with
     /// it waiting (the action log's note).
     Abandoned,
+    /// The grant it was admitted under was revoked while it ran (T3b): cancelled, and the other
+    /// side may already have acted.
+    Revoked,
 }
 
 impl CancelCause {
@@ -554,6 +571,7 @@ impl CancelCause {
             Self::TimedOut => "timed_out",
             Self::Disconnected => "disconnected",
             Self::Abandoned => "abandoned",
+            Self::Revoked => "revoked",
         }
     }
 }
@@ -638,9 +656,10 @@ pub enum CardAnswer {
 }
 
 /// **What the face asks of the application** (`bt-app`, the pane tools' ticket): the time, what
-/// the caller's tab holds now, a terminal's screen, the tab's recent files, and the card — plus the
-/// action log's store. Every read is of the state at the moment it is asked.
-pub trait ToolHost {
+/// the caller's tab holds now, a terminal's screen, the tab's recent files, the card, the grant
+/// door's facts ([`DoorFacts`]) and its card. Every read is of the state at the moment it is
+/// asked.
+pub trait ToolHost: DoorFacts {
     /// Seconds since 1970.
     fn now_seconds(&self) -> u64;
 
@@ -661,17 +680,36 @@ pub trait ToolHost {
     /// **Take the card of `operation` away unanswered.**
     fn withdraw_card(&mut self, operation: OperationId);
 
-    /// **Whether a grant the person gave stands for `caller`'s run calling a `class` tool of
-    /// `server` now, under the server's `generation`** — an *Always allow* row, or an answer that
-    /// holds for the run (C5's table, the grant door's, ticket 22), given under that generation and
-    /// no other. Never asked for a social write or a program in the pane.
-    fn standing_grant(
-        &self,
+    /// **The configuration root of `caller`'s agent, resolved now** (the note's §5, *the canonical
+    /// root*): the folder the run's hook named, through `bt-platform`'s `resolve_config_root` —
+    /// links, junctions and case seen through as the file system sees them; `None` when the hook
+    /// named none or it does not resolve. Asked when a call meets the grant door and again when
+    /// its card is answered.
+    fn config_root(&self, caller: &ToolCaller) -> Option<ConfigRoot>;
+
+    /// **Pane `pane`, wherever it is now** — in any tab of any window — for *read other* (T3a);
+    /// `None` when no pane shows that session.
+    fn pane_anywhere(&self, pane: SessionId) -> Option<PaneFacts>;
+
+    /// **Raise the grant card for `operation`** (the grant card's seam, `GrantDesk::ask_grant`),
+    /// answered later through [`ToolFace::grant_answered`] with `operation`. `request` is the
+    /// door's, frozen: the card is rendered from it.
+    fn raise_grant_card(
+        &mut self,
         caller: &ToolCaller,
-        server: &ServerId,
-        class: ToolClass,
-        generation: Generation,
-    ) -> bool;
+        operation: OperationId,
+        request: GrantRequest,
+    ) -> AskId;
+
+    /// **Take the grant card of `operation` away unanswered** (`GrantDesk::withdraw_grant_ask`),
+    /// and say whether it was: a card the person already answered keeps that answer, which is on
+    /// its way to [`ToolFace::grant_answered`].
+    fn withdraw_grant_card(&mut self, operation: OperationId) -> GrantCardWithdrawal;
+
+    /// **End what a revoked grant admitted outside the face** (T3b): close the named-profile panes
+    /// it opened for that agent, wherever they moved, and stop the hosted instances it admitted for
+    /// each agent run — a shared instance keeps running for its other callers.
+    fn end_granted_access(&mut self, revoked: &DoorRevoked);
 
     /// **Start `call` on its hosted server for `caller`** (the hosting, ticket 28): the server's
     /// start, if it is not running, and the dispatch are this call's effect. Answered later through
@@ -857,19 +895,31 @@ pub enum CallProgress {
     Waiting(OperationId),
 }
 
-/// What an admitted call waits on.
+/// What a waiting call waits on.
 #[derive(Debug)]
 enum WaitsOn {
-    /// A person, on the card `card_ask` raised.
+    /// A person, on the card `card_ask` raised (admitted).
     Card,
-    /// A hosted server's answer, the agent told it under `exported`.
+    /// A hosted server's answer, the agent told it under `exported` (admitted).
     Server { exported: String },
     /// A browser pane's browser, to come up with its endpoint.
     Browser,
+    /// **A person, on the grant card** (not admitted: the door decides on the answer).
+    Grant(Box<GrantWait>),
 }
 
-/// A call admitted and waiting: on a person, or on a hosted server — its reserved line (settled
-/// once, or by its guard), the connection it came on, and what it waits on.
+/// **A call waiting on its grant card**: everything its admission needs again when the answer
+/// comes — the caller and its credential, the call as read, and the door's question.
+#[derive(Debug)]
+struct GrantWait {
+    caller: ToolCaller,
+    credential: ToolVerifier,
+    call: ReadCall,
+    ask: DoorAsk,
+}
+
+/// A call waiting: on a person, or on a hosted server — its reserved line (settled once, or by
+/// its guard), the connection it came on, and what it waits on.
 #[derive(Debug)]
 struct WaitingCall {
     reserved: ReservedAction,
@@ -877,13 +927,43 @@ struct WaitingCall {
     on: WaitsOn,
 }
 
-/// **The face**: the operation ids it minted, the one list of exported names, and the calls
-/// waiting on a person or a server. One per process, beside the session registry.
+/// **Whether a grant card was taken away** ([`ToolHost::withdraw_grant_card`]): the card's own
+/// state at the desk, which alone says whether the person already answered it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum GrantCardWithdrawal {
+    /// It was still asked; it now reads *No longer asked*, and nothing the person presses on it
+    /// is taken.
+    Withdrawn,
+    /// The person answered it first (or it was already no longer asked): that answer stands.
+    AlreadyAnswered,
+}
+
+/// **What a grant card's answer came to** ([`ToolFace::grant_answered`]): its own call's
+/// progress, and every other call waiting on a card that the answer's Allow now covers and that
+/// the person had not answered yet, each admitted on its own and its card taken away.
+#[derive(Debug)]
+pub struct GrantAnswered {
+    pub answered: CallProgress,
+    pub resumed: Vec<(OperationId, CallProgress)>,
+}
+
+impl GrantAnswered {
+    const fn alone(answered: CallProgress) -> Self {
+        Self {
+            answered,
+            resumed: Vec::new(),
+        }
+    }
+}
+
+/// **The face**: the operation ids it minted, the one list of exported names, the calls waiting
+/// on a person or a server, and the grant door. One per process, beside the session registry.
 #[derive(Debug, Default)]
 pub struct ToolFace {
     last_operation: u64,
     namespace: ToolNamespace,
     waiting: HashMap<OperationId, WaitingCall>,
+    door: GrantDoor,
 }
 
 /// **A hosted tool the list did not export**, and why (Settings says which, ticket 26).
@@ -904,19 +984,29 @@ impl ToolFace {
     /// whole before it is published, on every `list_changed` too): a new list of Folio's own verbs
     /// and then `tools`, in the order given, replaces the old whole. A tool whose exported name
     /// breaks the client-facing rules or repeats one already in the list without case is not
-    /// exported, and never takes an earlier route; each is answered. A call already waiting keeps
+    /// exported, and never takes an earlier route; nor is a hosted act while hosted servers offer
+    /// their reads only (Q8, [`HostedWrites`]); each is answered. A call already waiting keeps
     /// the route it was admitted under; one that arrived and is not yet admitted is checked against
     /// the new list at its admission ([`CallRefusal::ToolChanged`]).
     pub fn publish_hosted(&mut self, tools: &[HostedTool]) -> Vec<Unexported> {
         let mut namespace = ToolNamespace::new();
         let mut unexported = Vec::new();
         for hosted in tools {
-            if let Err(why) = namespace.add_hosted(
-                &hosted.server,
-                &hosted.tool,
-                hosted.class,
-                hosted.generation,
-            ) {
+            let offered = if hosted.class == ToolClass::Operate
+                && self.door.hosted_writes() == HostedWrites::ReadsOnly
+            {
+                Err(NotExported::ActsNotOffered)
+            } else {
+                Ok(())
+            };
+            if let Err(why) = offered.and_then(|()| {
+                namespace.add_hosted(
+                    &hosted.server,
+                    &hosted.tool,
+                    hosted.class,
+                    hosted.generation,
+                )
+            }) {
                 unexported.push(Unexported {
                     server: hosted.server.clone(),
                     tool: hosted.tool.clone(),
@@ -1013,6 +1103,7 @@ impl ToolFace {
             operation,
             tool: None,
             class: None,
+            grant: None,
         };
         // From here the slot is the guard's, before any host callback: a refusal settles it, and
         // so does an unwind — the clock's included.
@@ -1072,7 +1163,9 @@ impl ToolFace {
     }
 
     /// **The effect-admission point** (C6 finding 1): the caller is checked again against the
-    /// registry now, the caller's tab is asked of the host now, and only then does the effect run.
+    /// registry now, the caller's tab is asked of the host now, a call that needs the person's
+    /// grant passes the grant door — refused, admitted, or held on the grant card until its answer
+    /// ([`Self::grant_answered`]) — and only then does the effect run.
     pub fn admit<L, H: ToolHost>(
         &mut self,
         registry: &Registry<L>,
@@ -1084,25 +1177,80 @@ impl ToolFace {
             caller,
             credential,
             call,
-            mut reserved,
+            reserved,
         } = arrival;
-        if let Err(refusal) = still_admitted(registry, &caller, credential) {
+        if let Err(refusal) =
+            still_admitted(registry, &caller, credential).and_then(|()| self.route_stands(&call))
+        {
             return CallProgress::Replied(settle_refused(reserved, refusal));
         }
-        if let ReadCall::Hosted {
-            exported,
-            call: hosted,
-            class,
-            generation,
-        } = &call
-        {
-            // The policy the call arrived under must still be the tool's now (MCN §6.3: a class
-            // or trust change between discovery and a call is applied at the call's admission).
-            let admitted = self
-                .hosted_route_stands(exported, hosted, *class, *generation)
-                .and_then(|()| granted(host, &caller, &hosted.server, *class, *generation));
-            if let Err(refusal) = admitted {
-                return CallProgress::Replied(settle_refused(reserved, refusal));
+        let granted = match door_ask_of(registry, host, &caller, operation, &call) {
+            Err(refusal) => return CallProgress::Replied(settle_refused(reserved, refusal)),
+            Ok(None) => None,
+            Ok(Some(ask)) => match self.door.door_decides(operation, &ask, host) {
+                DoorDecision::Refused(refusal) => {
+                    return CallProgress::Replied(settle_refused(
+                        reserved,
+                        CallRefusal::Door(refusal),
+                    ));
+                }
+                DoorDecision::Admitted(by) => Some((by, ask.request)),
+                DoorDecision::Ask(request) => {
+                    // Not admitted: a cancel from here is `not_executed`. The card is raised while
+                    // the guard is still held here, so an unwinding host settles the line.
+                    let asked = host.raise_grant_card(&caller, operation, *request);
+                    self.door.card_raised(operation, asked);
+                    self.waiting.insert(
+                        operation,
+                        WaitingCall {
+                            reserved,
+                            connection: caller.connection,
+                            on: WaitsOn::Grant(Box::new(GrantWait {
+                                caller,
+                                credential,
+                                call,
+                                ask,
+                            })),
+                        },
+                    );
+                    return CallProgress::Waiting(operation);
+                }
+            },
+        };
+        self.run_effect(registry, host, operation, caller, call, reserved, granted)
+    }
+
+    /// **The effect of an admitted call** — `granted` says by what the door admitted it and the
+    /// request it admitted, for a call that needed a grant: the door compares that request with
+    /// the call as it stands here before anything runs (T3a), and the line says what admitted it.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the admitted call's parts, each moved into its effect once"
+    )]
+    fn run_effect<L, H: ToolHost>(
+        &mut self,
+        registry: &Registry<L>,
+        host: &mut H,
+        operation: OperationId,
+        caller: ToolCaller,
+        call: ReadCall,
+        mut reserved: ReservedAction,
+        granted: Option<(AdmittedBy, GrantRequest)>,
+    ) -> CallProgress {
+        if let Some((by, admitted)) = &granted {
+            reserved.record_mut().grant = Some(*by);
+            // The call as it stands at its effect, composed again from the call itself.
+            let at = match door_ask_of(registry, host, &caller, operation, &call) {
+                Ok(Some(at)) => at.request,
+                Ok(None) => admitted.clone(),
+                Err(refusal) => {
+                    self.door.finish_admitted(operation);
+                    return CallProgress::Replied(settle_refused(reserved, refusal));
+                }
+            };
+            if let Err(refusal) = self.door.execute_admitted(operation, &at, &*host) {
+                self.door.finish_admitted(operation);
+                return CallProgress::Replied(settle_refused(reserved, CallRefusal::Door(refusal)));
             }
         }
         // From here the effect may run: a callback that unwinds drops `reserved`, which settles
@@ -1110,7 +1258,7 @@ impl ToolFace {
         reserved.admit();
         let answered = match call {
             ReadCall::PaneList => list_panes(host, &caller),
-            ReadCall::PaneRead { pane } => read_pane(host, &caller, pane),
+            ReadCall::PaneRead { pane } => read_pane(host, &caller, pane, granted.is_some()),
             ReadCall::RecentFiles => recent_files(host, &caller),
             ReadCall::CardAsk(question) => {
                 host.raise_card(&caller, operation, question);
@@ -1169,6 +1317,9 @@ impl ToolFace {
                 return CallProgress::Waiting(operation);
             }
         };
+        if granted.is_some() {
+            self.door.finish_admitted(operation);
+        }
         CallProgress::Replied(match answered {
             Ok(source) => {
                 let tool = reserved.record().tool.clone().unwrap_or_default();
@@ -1177,6 +1328,201 @@ impl ToolFace {
             }
             Err(refusal) => settle_refused(reserved, refusal),
         })
+    }
+
+    /// **The grant card of a waiting call came back** (the grant card's seam): applied only to
+    /// the call whose card it answers — an Allow, a Deny or *no longer asked* given on another
+    /// card, or on a card a revoke voided, answers nothing here (`None`, the call keeps waiting;
+    /// a wrong refusal is a wrong outcome too). Then the caller is checked
+    /// against the registry again, its route again (a republish while the card waited refuses it
+    /// `tool_changed`), the configuration root resolved again, and the door applies the answer
+    /// once — the person's Deny, a card no longer asked, a generation or a root that moved each
+    /// refuse it `not_executed`; an Allow runs its effect. An Allow that now holds for the run (or
+    /// a row just recorded) admits every other call waiting on a card it covers that is still
+    /// unanswered, each card taken away (Q9: asked once) — without spending this consent again; a
+    /// card already answered keeps its answer. `None` for an operation not
+    /// waiting on a grant card.
+    pub fn grant_answered<L, H: ToolHost>(
+        &mut self,
+        registry: &Registry<L>,
+        host: &mut H,
+        operation: OperationId,
+        answer: GrantAnswer,
+    ) -> Option<GrantAnswered> {
+        if !matches!(self.waiting.get(&operation)?.on, WaitsOn::Grant(_))
+            || !self.door.answer_is_for(operation, &answer)
+        {
+            return None;
+        }
+        let WaitingCall { reserved, on, .. } = self.waiting.remove(&operation)?;
+        let WaitsOn::Grant(wait) = on else {
+            return None;
+        };
+        let GrantWait {
+            caller,
+            credential,
+            call,
+            mut ask,
+        } = *wait;
+        if let Err(refusal) =
+            still_admitted(registry, &caller, credential).and_then(|()| self.route_stands(&call))
+        {
+            self.door.forget_ask(operation);
+            return Some(GrantAnswered::alone(CallProgress::Replied(settle_refused(
+                reserved, refusal,
+            ))));
+        }
+        ask.root_now = host.config_root(&caller);
+        let answered = match self.door.answer_at_door(operation, &ask, answer, host) {
+            Err(refusal) => {
+                return Some(GrantAnswered::alone(CallProgress::Replied(settle_refused(
+                    reserved,
+                    CallRefusal::Door(refusal),
+                ))));
+            }
+            Ok(by) => self.run_effect(
+                registry,
+                host,
+                operation,
+                caller,
+                call,
+                reserved,
+                Some((by, ask.request)),
+            ),
+        };
+        Some(GrantAnswered {
+            answered,
+            resumed: self.admit_what_stands_now(registry, host),
+        })
+    }
+
+    /// **Every call waiting on a grant card that what stands now covers, admitted** — oldest
+    /// first, each its own admission (the caller, its route and its root checked again), once its
+    /// card is taken away unanswered. A call nothing covers keeps waiting on its card, and so does
+    /// one whose card the person already answered: that answer — a Deny above all — is its own,
+    /// and decides it when it arrives.
+    fn admit_what_stands_now<L, H: ToolHost>(
+        &mut self,
+        registry: &Registry<L>,
+        host: &mut H,
+    ) -> Vec<(OperationId, CallProgress)> {
+        let mut waiting: Vec<OperationId> = self
+            .waiting
+            .iter()
+            .filter(|(_, waiting)| matches!(waiting.on, WaitsOn::Grant(_)))
+            .map(|(operation, _)| *operation)
+            .collect();
+        waiting.sort_unstable();
+        let mut resumed = Vec::new();
+        for operation in waiting {
+            let Some(WaitingCall {
+                on: WaitsOn::Grant(wait),
+                ..
+            }) = self.waiting.get(&operation)
+            else {
+                continue;
+            };
+            if still_admitted(registry, &wait.caller, wait.credential)
+                .and_then(|()| self.route_stands(&wait.call))
+                .is_err()
+            {
+                continue;
+            }
+            let mut ask = wait.ask.clone();
+            ask.root_now = host.config_root(&wait.caller);
+            let Some((request, by)) = self.door.covered_now(operation, &ask, &*host) else {
+                continue;
+            };
+            // The call's own card is claimed first: an answer the person already gave on it —
+            // a Deny above all — is that call's, on its way here, and stands; the call keeps
+            // waiting for it.
+            if host.withdraw_grant_card(operation) == GrantCardWithdrawal::AlreadyAnswered {
+                continue;
+            }
+            self.door.admit_covered(operation, request, by, &*host);
+            let Some(WaitingCall {
+                reserved,
+                on: WaitsOn::Grant(wait),
+                ..
+            }) = self.waiting.remove(&operation)
+            else {
+                continue;
+            };
+            let GrantWait { caller, call, .. } = *wait;
+            let progress = self.run_effect(
+                registry,
+                host,
+                operation,
+                caller,
+                call,
+                reserved,
+                Some((by, ask.request)),
+            );
+            resumed.push((operation, progress));
+        }
+        resumed
+    }
+
+    /// **Revoke `key`'s access, calls in flight included** (T3b; the grant door's
+    /// [`GrantDoor::revoke_access`]): every Allow the face's door holds under it goes, so the next
+    /// call is asked; every call running under it is ended `outcome_unknown:revoked` — its line
+    /// settled, its dispatch cancelled on its server, its agent told *cancelled; the other side
+    /// may already have acted*, and never retried; the host closes the named-profile panes and
+    /// stops the hosted instances the grant admitted. Answers each ended call's reply, oldest
+    /// first. The row is `grants.json`'s owner's to take out; it calls this through its hook.
+    pub fn revoke_access<H: ToolHost>(
+        &mut self,
+        host: &mut H,
+        key: &GrantKey,
+    ) -> Vec<(OperationId, ToolReply)> {
+        let revoked = self.door.revoke_access(key);
+        let mut ended = Vec::new();
+        let mut reached: Vec<OperationId> = revoked.running.clone();
+        reached.extend(revoked.queued.iter().copied());
+        reached.extend(revoked.asked.iter().copied());
+        reached.sort_unstable();
+        for operation in reached {
+            let Some(WaitingCall { reserved, on, .. }) = self.waiting.remove(&operation) else {
+                continue;
+            };
+            self.door.finish_admitted(operation);
+            let reply = match on {
+                // Never dispatched: nothing ran, and the reply says so.
+                WaitsOn::Grant(_) => {
+                    let reply = settle_refused(reserved, CallRefusal::Door(DoorRefusal::Revoked));
+                    let _ = host.withdraw_grant_card(operation);
+                    reply
+                }
+                WaitsOn::Server { .. } => {
+                    reserved.settle(ActionOutcome::OutcomeUnknown(CancelCause::Revoked));
+                    host.cancel_hosted(operation);
+                    revoked_reply(operation)
+                }
+                WaitsOn::Card => {
+                    reserved.settle(ActionOutcome::OutcomeUnknown(CancelCause::Revoked));
+                    host.withdraw_card(operation);
+                    revoked_reply(operation)
+                }
+            };
+            ended.push((operation, reply));
+        }
+        host.end_granted_access(&revoked);
+        ended
+    }
+
+    /// **Whether `call`'s route still stands as it arrived** — a hosted call's, through
+    /// [`Self::hosted_route_stands`]; Folio's own verbs do not move. Asked at admission and again
+    /// when a grant card the call waited on is answered, so a republish during the wait refuses it.
+    fn route_stands(&self, call: &ReadCall) -> Result<(), CallRefusal> {
+        match call {
+            ReadCall::Hosted {
+                exported,
+                call: hosted,
+                class,
+                generation,
+            } => self.hosted_route_stands(exported, hosted, *class, *generation),
+            _ => Ok(()),
+        }
     }
 
     /// **Whether a hosted call's route still stands as it arrived**: the exported name routes now
@@ -1266,6 +1612,7 @@ impl ToolFace {
         let WaitsOn::Server { exported } = on else {
             return None;
         };
+        self.door.finish_admitted(operation);
         let outcome = match answer {
             ServerAnswer::RpcError { .. } => ActionOutcome::ServerError,
             ServerAnswer::Result { is_error: true, .. } => ActionOutcome::ToolError,
@@ -1317,12 +1664,13 @@ impl ToolFace {
         })
     }
 
-    /// **An admitted call ended without its answer** — withdrawn by the agent, its caller's wait
-    /// run out, its connection gone: it is `outcome_unknown`, never `not_executed` (the card was
-    /// raised, the server asked; what came of it is not known), and its card is taken away or its
-    /// dispatch cancelled on its server. The line is settled before the host is asked, so a
-    /// withdrawal that unwinds leaves it settled with its cause. `None` for an operation that is
-    /// not waiting.
+    /// **A waiting call ended without its answer** — withdrawn by the agent, its caller's wait
+    /// run out, its connection gone. An admitted call is `outcome_unknown`, never `not_executed`
+    /// (the card was raised, the server asked; what came of it is not known), and its card is
+    /// taken away or its dispatch cancelled on its server. A call still waiting on its grant card
+    /// was never admitted: it is `not_executed`, and its grant card is taken away. The line is
+    /// settled before the host is asked, so a withdrawal that unwinds leaves it settled with its
+    /// cause. `None` for an operation that is not waiting.
     pub fn cancel<H: ToolHost>(
         &mut self,
         host: &mut H,
@@ -1330,18 +1678,29 @@ impl ToolFace {
         cause: CancelCause,
     ) -> Option<ToolReply> {
         let WaitingCall { reserved, on, .. } = self.waiting.remove(&operation)?;
+        if matches!(on, WaitsOn::Grant(_)) {
+            let reply = settle_refused(reserved, CallRefusal::CancelledBeforeAdmission);
+            self.door.forget_ask(operation);
+            let _ = host.withdraw_grant_card(operation);
+            return Some(reply);
+        }
         reserved.settle(ActionOutcome::OutcomeUnknown(cause));
         match on {
             WaitsOn::Card => host.withdraw_card(operation),
-            WaitsOn::Server { .. } => host.cancel_hosted(operation),
+            WaitsOn::Server { .. } => {
+                self.door.finish_admitted(operation);
+                host.cancel_hosted(operation);
+            }
             WaitsOn::Browser => host.withdraw_browser_open(operation),
+            WaitsOn::Grant(_) => {}
         }
         Some(status_reply(operation, "outcome_unknown", cause.word()))
     }
 
     /// **A connection went** (its `folio mcp` closed, or the wire lost it): every call waiting on
-    /// it ends `outcome_unknown:disconnected`, oldest first, each answered once — the binding of a
-    /// call to the connection it came on, which nothing else inherits.
+    /// it ends — `outcome_unknown:disconnected` once admitted, `not_executed` while it waited on
+    /// its grant card — oldest first, each answered once: the binding of a call to the connection
+    /// it came on, which nothing else inherits.
     pub fn connection_closed<H: ToolHost>(
         &mut self,
         host: &mut H,
@@ -1415,24 +1774,113 @@ fn program_of<L>(registry: &Registry<L>, caller: &ToolCaller) -> Option<ProgramN
     }
 }
 
-/// **Whether a grant stands for a hosted call at its admission** (C5; Q35): never for a program in
-/// the pane, which holds no run's grants, nor for a social write, which is asked every time; for
-/// anything else, the host's answer now, for this caller, this class and this generation.
-fn granted<H: ToolHost>(
+/// **The requester a run's call is at the grant door** (C5): the caller's session, child and run,
+/// the program its hook line named, and its configuration root resolved now.
+fn requester_of<L, H: ToolHost>(
+    registry: &Registry<L>,
     host: &H,
     caller: &ToolCaller,
-    server: &ServerId,
-    class: ToolClass,
-    generation: Generation,
-) -> Result<(), CallRefusal> {
-    let stands = matches!(caller.principal, ToolPrincipal::Run(_))
-        && !class.never_always()
-        && host.standing_grant(caller, server, class, generation);
-    if stands {
-        Ok(())
-    } else {
-        Err(CallRefusal::GrantRequired)
+    run: AgentEpoch,
+) -> Requester {
+    let mut requester = Requester::new(caller.session, caller.incarnation, run);
+    if let Some(program) = program_of(registry, caller) {
+        requester = requester.with_program(program);
     }
+    if let Some(root) = host.config_root(caller) {
+        requester = requester.with_root(root);
+    }
+    requester
+}
+
+/// **What the grant door must decide for `call`, if anything** (C5; T3a): a hosted tool — the
+/// server at the generation the call arrived under (the door refuses it once the server's is
+/// another), the tool's class Folio's, a write as the record of what is sent to it — or a pane of another tab, under *read other*. `None` for a call that needs no grant;
+/// refused for a program in the pane, which holds no run's grants and is asked no card, and for a
+/// pane no tab shows.
+fn door_ask_of<L, H: ToolHost>(
+    registry: &Registry<L>,
+    host: &H,
+    caller: &ToolCaller,
+    operation: OperationId,
+    call: &ReadCall,
+) -> Result<Option<DoorAsk>, CallRefusal> {
+    let (resource, label, operation_asked, class, generation) = match call {
+        ReadCall::Hosted {
+            exported,
+            call,
+            class,
+            generation,
+        } => {
+            let server = ResourceId::new(ResourceKind::Server, call.server.as_str())
+                .ok_or(CallRefusal::UnknownTool)?;
+            let operation_asked = match class.operation_class() {
+                OperationClass::Read => Operation::Read,
+                OperationClass::Operate => Operation::Operate,
+                OperationClass::Write => {
+                    Operation::Write(hosted_execution_record(operation, exported, call))
+                }
+            };
+            (
+                server,
+                call.server.as_str().to_owned(),
+                operation_asked,
+                *class,
+                // The server's generation as the call arrived under it: the door refuses it when
+                // the server's generation now is another (a stale generation).
+                *generation,
+            )
+        }
+        ReadCall::PaneRead { pane: Some(target) } => {
+            let tab = host.caller_tab(caller.session).ok_or(CallRefusal::NoPane)?;
+            if tab.iter().any(|facts| facts.pane == *target) {
+                return Ok(None);
+            }
+            let facts = host
+                .pane_anywhere(*target)
+                .ok_or(CallRefusal::NotInYourTab)?;
+            let tier = ResourceId::new(ResourceKind::Tier, READ_OTHER_TIER)
+                .ok_or(CallRefusal::NotInYourTab)?;
+            let (title, _) = bounded_text(&facts.title, PANE_TITLE_BOUND, false);
+            (
+                tier,
+                title,
+                Operation::Read,
+                ToolClass::Read,
+                TIER_GENERATION,
+            )
+        }
+        _ => return Ok(None),
+    };
+    let ToolPrincipal::Run(run) = caller.principal else {
+        return Err(CallRefusal::GrantRequired);
+    };
+    let request = class.grant_request(
+        requester_of(registry, host, caller, run),
+        Resource::new(resource, generation, &label),
+        operation_asked,
+    );
+    Ok(Some(DoorAsk {
+        request,
+        pane: None,
+        root_now: host.config_root(caller),
+    }))
+}
+
+/// **A hosted write's execution record** (the note's §5, Q8): what Folio sends — the server, the
+/// tool, and each argument by name, as the wire will carry it. What the server then does is the
+/// server's; the card says so.
+fn hosted_execution_record(
+    operation: OperationId,
+    exported: &str,
+    call: &HostedCall,
+) -> ExecutionRecord {
+    let mut record = ExecutionRecord::new(&operation.to_string(), exported, call.server.as_str());
+    if let Some(members) = members(&call.arguments) {
+        for (name, value) in members {
+            record = record.with_effect(name, &value.to_line());
+        }
+    }
+    record
 }
 
 /// **The admission check** (C6 finding 1; the session note §2.8): the session live, the credential
@@ -1650,18 +2098,23 @@ fn list_panes<H: ToolHost>(host: &H, caller: &ToolCaller) -> Result<WireValue, C
 }
 
 /// `pane_read`: a terminal of the caller's tab as the tab is now — the caller's own when no pane
-/// is named.
+/// is named — or, once the grant door admitted *read other* (`other_tab`), a terminal of another
+/// tab as it is now.
 fn read_pane<H: ToolHost>(
     host: &H,
     caller: &ToolCaller,
     pane: Option<SessionId>,
+    other_tab: bool,
 ) -> Result<WireValue, CallRefusal> {
     let tab = host.caller_tab(caller.session).ok_or(CallRefusal::NoPane)?;
     let target = pane.unwrap_or(caller.session);
-    let facts = tab
-        .iter()
-        .find(|facts| facts.pane == target)
-        .ok_or(CallRefusal::NotInYourTab)?;
+    let facts = match tab.into_iter().find(|facts| facts.pane == target) {
+        Some(facts) => facts,
+        None if other_tab => host
+            .pane_anywhere(target)
+            .ok_or(CallRefusal::NotInYourTab)?,
+        None => return Err(CallRefusal::NotInYourTab),
+    };
     if facts.kind != PaneKind::Terminal {
         return Err(CallRefusal::NotATerminal);
     }
@@ -1748,6 +2201,30 @@ fn refusal_reply(operation: OperationId, refusal: CallRefusal) -> ToolReply {
         }),
         _ => status_reply(operation, "not_executed", refusal.word()),
     }
+}
+
+/// **What a call ended by a revoke is answered** (T3b; the owner's packet Q10, assumed): Folio's
+/// status line, `outcome_unknown` with the reason `revoked`, and the plain statement that it was
+/// cancelled and the other side may already have acted.
+fn revoked_reply(operation: OperationId) -> ToolReply {
+    let line = WireValue::Object(vec![
+        ("folio_status".to_owned(), WireValue::Integer(1)),
+        ("outcome".to_owned(), WireValue::text("outcome_unknown")),
+        (
+            "reason".to_owned(),
+            WireValue::text(CancelCause::Revoked.word()),
+        ),
+        (
+            "said".to_owned(),
+            WireValue::text("cancelled; the other side may already have acted"),
+        ),
+        ("operation".to_owned(), operation_value(operation)),
+    ])
+    .to_line();
+    ToolReply::Result(ToolResult {
+        content: vec![ContentBlock::Text(line)],
+        is_error: true,
+    })
 }
 
 /// **A refusal of a call whose line is reserved**: the line completed, and the reply.

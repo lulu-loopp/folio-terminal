@@ -79,6 +79,9 @@ pub enum NotExported {
     TooLong,
     /// The exported name equals one already in the list, compared without case.
     Duplicate,
+    /// An act (*operate*) of a hosted server, while 0.5.0 offers hosted servers' reads only (the
+    /// owner's packet Q8: the hosted click-and-type road is gone).
+    ActsNotOffered,
 }
 
 /// **`<server>__<tool>`**, or why it cannot be exported on its own: its characters or its length.

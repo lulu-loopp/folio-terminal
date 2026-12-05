@@ -29,13 +29,16 @@
 //! session, its child and the agent run the call was admitted under; the agent program as the
 //! run's hook line named it, never as the caller says; the operation id Folio minted; the
 //! registered tool name — a hosted tool's under its exported `<server>__<tool>` name, never a
-//! spelling the caller sent that names no tool; the class Folio gives the tool; and the outcome
-//! from a closed list. The store adds how long the call took. Never an argument, a result, a
+//! spelling the caller sent that names no tool; the class Folio gives the tool; the outcome from a
+//! closed list; and, for a call the grant door admitted, what admitted it (`grant=`: a row, the
+//! master switch, an Allow held for the run or the pane, or a card answered for it) — so every
+//! answer and every use of a grant is on a line (C5), the person's Deny as `refused:denied`. The store adds how long the call took. Never an argument, a result, a
 //! request object or a secret, on refusal paths too: the types here have no field that could carry
 //! one.
 
 use std::fmt;
 
+use super::grant_door::AdmittedBy;
 use super::{CallRefusal, CancelCause, OperationId, ToolClass};
 use crate::grant::ProgramName;
 use crate::session::{AgentEpoch, Boot, Incarnation, SessionId};
@@ -76,6 +79,9 @@ pub struct ActionRecord {
     pub tool: Option<String>,
     /// The class Folio gives that tool; `None` with it.
     pub class: Option<ToolClass>,
+    /// What admitted it at the grant door; `None` for a call that needed no grant, or was not
+    /// admitted.
+    pub grant: Option<AdmittedBy>,
 }
 
 /// **How a call ended**, from a closed list.
@@ -123,7 +129,7 @@ impl ActionRecord {
         );
         format!(
             "{} boot={} session={session} child={incarnation} run={run} program={} op={} tool={} \
-             class={} outcome={outcome}",
+             class={} outcome={outcome} grant={}",
             self.when
                 .map_or_else(|| "-".to_owned(), |when| when.to_string()),
             self.boot,
@@ -131,6 +137,7 @@ impl ActionRecord {
             self.operation,
             self.tool.as_deref().unwrap_or("-"),
             self.class.map_or("-", ToolClass::word),
+            self.grant.map_or("-", AdmittedBy::word),
         )
     }
 }
