@@ -6794,7 +6794,8 @@ mod webview2_runtime_probe {
     /// so the download goes where the browser would put it anyway, and the agent
     /// hears where — and its connection read on the worker until the download
     /// completes or the connection ends, then `wake`. No clock: the browser's own
-    /// event, or its end, ends the read.
+    /// event, or its end, ends the read. A message over the socket's ceiling, and the
+    /// tail it leaves, are passed over (case 9's oversized address).
     fn an_agents_watched_download(
         port_file: crate::PortFile,
         href: String,
@@ -6814,12 +6815,19 @@ mod webview2_runtime_probe {
                         .expect("the agent's connection");
                 start_an_agents_download(&socket, &href, true);
                 let outcome = loop {
+                    // The oversized `downloadWillBegin` that ends Folio's own connection
+                    // comes to this one too: refused over the socket's ceiling, then its
+                    // tail read as a message of its own, which is no JSON. Both are
+                    // passed over; `downloadProgress` is small.
                     let message = match socket.receive() {
                         Ok(Some(message)) => message,
                         Ok(None) => break AgentHeard::Ended("the connection closed".to_owned()),
+                        Err(why) if why.starts_with("a message over") => continue,
                         Err(why) => break AgentHeard::Ended(why),
                     };
-                    let value = crate::JsonValue::parse(&message).expect("JSON");
+                    let Ok(value) = crate::JsonValue::parse(&message) else {
+                        continue;
+                    };
                     if value.field("method").and_then(crate::JsonValue::as_str)
                         != Some("Browser.downloadProgress")
                     {
