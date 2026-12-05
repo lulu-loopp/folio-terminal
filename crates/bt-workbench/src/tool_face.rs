@@ -94,8 +94,8 @@ use crate::grant::{
     OperationClass, ProgramName, Requester, Resource, ResourceId, ResourceKind,
 };
 use crate::session::{
-    AgentEpoch, ChildPhase, ConnectionId, ConnectionStanding, Incarnation, Registry, SessionId,
-    ToolVerifier,
+    AgentEpoch, BrowserOpener, BrowserPaneId, ChildPhase, ConnectionId, ConnectionStanding,
+    Incarnation, Registry, SessionId, ToolVerifier,
 };
 
 /// **The face's version**, reported with its capabilities at `initialize` (T1): it changes when a
@@ -238,11 +238,32 @@ pub enum FolioVerb {
     PaneRead,
     RecentFiles,
     CardAsk,
+    /// `browser_open` (B1b; 0.5.0 T-05-AGENT-BLANK-ENDPOINT): a Blank browser pane in the caller's
+    /// tab, unfocused, with its debugging endpoint where the platform has one.
+    BrowserOpen,
+    /// `browser_list`: the browser panes of the caller's tab, and the caller's own wherever they
+    /// went.
+    BrowserList,
+    /// `browser_close`: one of the caller's own browser panes.
+    BrowserClose,
 }
 
 impl FolioVerb {
-    /// Every verb, in the order `tools/list` gives them.
-    pub const ALL: [Self; 4] = [
+    /// Every verb a call can name, routed by its name.
+    pub const ALL: [Self; 7] = [
+        Self::PaneList,
+        Self::PaneRead,
+        Self::RecentFiles,
+        Self::CardAsk,
+        Self::BrowserOpen,
+        Self::BrowserList,
+        Self::BrowserClose,
+    ];
+
+    /// **The verbs `tools/list` gives**, in its order. The three browser verbs are callable (the
+    /// CLI's `folio browser`, T1's other adapter) and not listed until the MCP half is ticket 25's
+    /// (the coordinator's ruling of 2026-12-05 on ticket 20's §1).
+    pub const LISTED: [Self; 4] = [
         Self::PaneList,
         Self::PaneRead,
         Self::RecentFiles,
@@ -290,6 +311,33 @@ impl FolioVerb {
                               the answer: a title, one or two lines, and up to four choices or \
                               one line of text.",
                 input_schema: r#"{"type":"object","properties":{"title":{"type":"string","maxLength":80},"lines":{"type":"array","items":{"type":"string","maxLength":240},"minItems":1,"maxItems":2},"choices":{"type":"array","items":{"type":"string","maxLength":40},"minItems":1,"maxItems":4},"text":{"type":"boolean"}},"required":["title","lines"],"additionalProperties":false}"#,
+            },
+            Self::BrowserOpen => VerbSpec {
+                name: "browser_open",
+                class: ToolClass::Operate,
+                resource: ResourceKind::Tier,
+                grant_tier: "operate",
+                description: "Open a blank browser pane of your own in your Folio tab, without \
+                              taking the focus. On Windows the answer carries its debugging \
+                              endpoint, for Playwright's connectOverCDP.",
+                input_schema: NO_ARGUMENTS,
+            },
+            Self::BrowserList => VerbSpec {
+                name: "browser_list",
+                class: ToolClass::Read,
+                resource: ResourceKind::Tier,
+                grant_tier: "read_other",
+                description: "List the browser panes of your Folio tab and your own: each pane's \
+                              id, its profile, and its endpoint when it is yours.",
+                input_schema: NO_ARGUMENTS,
+            },
+            Self::BrowserClose => VerbSpec {
+                name: "browser_close",
+                class: ToolClass::Operate,
+                resource: ResourceKind::Tier,
+                grant_tier: "operate",
+                description: "Close one of the browser panes you opened, its whole browser with it.",
+                input_schema: r#"{"type":"object","properties":{"pane":{"type":"string","description":"A browser pane id from browser_list"}},"required":["pane"],"additionalProperties":false}"#,
             },
         }
     }
@@ -377,6 +425,20 @@ pub struct ToolCaller {
 }
 
 impl ToolCaller {
+    /// **The opener a browser pane this caller opens records** (the session note §3.5): the
+    /// child and the run the credential resolved to — the one place an opener is made.
+    #[must_use]
+    pub const fn opener(&self) -> BrowserOpener {
+        BrowserOpener {
+            session: self.session,
+            incarnation: self.incarnation,
+            run: match self.principal {
+                ToolPrincipal::Run(run) => Some(run),
+                ToolPrincipal::ProgramInPane => None,
+            },
+        }
+    }
+
     const fn who(&self) -> ActionWho {
         ActionWho {
             session: self.session,
@@ -426,6 +488,21 @@ pub enum CallRefusal {
     /// At admission: the call needs the person's grant and its caller can hold none — a program in
     /// the pane, which holds no run's grants and is asked no card.
     GrantRequired,
+    /// The browser pane named is not one the caller opened, or its opener's run has ended.
+    NotYours,
+    /// No browser pane has the id named.
+    NoSuchPane,
+    /// At admission: as many Blank browsers as the cap allows exist already (BMI §2); none is
+    /// closed for this one.
+    BlankCap,
+    /// At admission: a policy on this machine adds browser arguments, so an agent's Blank browser
+    /// is not made (the owner's packet Q4, its default).
+    PolicyRefuses,
+    /// At admission: the browser runtime here is older than the one an agent's Blank browser was
+    /// measured on.
+    RuntimeTooOld,
+    /// At admission: this platform opens no Blank browser for an agent yet.
+    NotOnThisPlatform,
     /// The grant door refused it ([`grant_door`]): the person's Deny, a stale generation, a root
     /// that moved, a revoke, a record that changed, a hosted write 0.5.0 does not offer.
     Door(DoorRefusal),
@@ -458,6 +535,12 @@ impl CallRefusal {
             Self::GrantRequired => "grant_required",
             Self::Door(refusal) => refusal.word(),
             Self::ToolChanged => "tool_changed",
+            Self::NotYours => "not_yours",
+            Self::NoSuchPane => "no_such_pane",
+            Self::BlankCap => "blank_cap",
+            Self::PolicyRefuses => "policy_refuses",
+            Self::RuntimeTooOld => "runtime_too_old",
+            Self::NotOnThisPlatform => "not_on_this_platform",
         }
     }
 }
@@ -636,7 +719,102 @@ pub trait ToolHost: DoorFacts {
     /// **Cancel the dispatched call `operation`** on its server (the transport's cancellation): its
     /// effect may have happened.
     fn cancel_hosted(&mut self, operation: OperationId);
+
+    /// **Open a Blank browser pane for `caller`** in the tab that shows it, unfocused, its opener
+    /// `caller.opener()` (B1b): answered later through [`ToolFace::browser_opened`] with
+    /// `operation`, or refused now, before any pane exists.
+    ///
+    /// # Errors
+    ///
+    /// Why no pane was made.
+    fn open_browser(
+        &mut self,
+        caller: &ToolCaller,
+        operation: OperationId,
+    ) -> Result<(), BrowserRefused>;
+
+    /// **The open `operation` was cancelled before it was answered**: its pane, if one was made,
+    /// is closed — nobody will be told its endpoint.
+    fn withdraw_browser_open(&mut self, operation: OperationId);
+
+    /// **The browser panes of the tab that shows `caller`, and `caller`'s own wherever they are**,
+    /// each with its endpoint only when its opener is `caller`; `None` when no pane shows it.
+    fn browser_panes(&self, caller: &ToolCaller) -> Option<Vec<BrowserPaneFacts>>;
+
+    /// **Close `pane`**, one `caller` opened, its whole browser with it.
+    ///
+    /// # Errors
+    ///
+    /// [`CallRefusal::NoSuchPane`] or [`CallRefusal::NotYours`].
+    fn close_browser(
+        &mut self,
+        caller: &ToolCaller,
+        pane: BrowserPaneId,
+    ) -> Result<(), CallRefusal>;
 }
+
+/// **The profile a browser pane is on**, as `browser_list` says it: Folio's own, a Blank, or a
+/// named one — never which named one.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BrowserProfileKind {
+    Folio,
+    Blank,
+    Named,
+}
+
+impl BrowserProfileKind {
+    const fn word(self) -> &'static str {
+        match self {
+            Self::Folio => "folio",
+            Self::Blank => "blank",
+            Self::Named => "named",
+        }
+    }
+}
+
+/// **One browser pane as `browser_list` answers it** (the coordinator's ruling 10 of 2026-12-05):
+/// its id, its profile's kind and — only for a pane whose opener is the caller — its endpoint.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct BrowserPaneFacts {
+    pub pane: BrowserPaneId,
+    pub profile: BrowserProfileKind,
+    pub endpoint: Option<String>,
+}
+
+/// **Why `browser_open` was refused before any pane was made**: the word, and the sentence that
+/// says the rest (the cap's count, its limit and the remedy).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct BrowserRefused {
+    pub refusal: CallRefusal,
+    pub detail: String,
+}
+
+/// **How an admitted `browser_open` ended**: its pane, with its endpoint where there is one, or
+/// why there is no pane after all.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum BrowserOpened {
+    Ready {
+        pane: BrowserPaneId,
+        endpoint: Option<String>,
+    },
+    /// The browser did not come up: its environment or its endpoint was refused. The pane is
+    /// closed.
+    Failed { detail: String },
+    /// The pane closed before its browser was ready.
+    Closed,
+}
+
+/// **The sentence an endpoint is handed with** (BMI §3, *the wording*; the coordinator's ruling
+/// of 2026-12-05 on ticket 20's §1, its exact words): what Folio's gate covers, what the agent's
+/// own windows are, and rule A — as the code keeps it: a download a CDP client of the agent's lets
+/// land before WebView2's cancel acts is deleted (the coordinator's ruling of 2026-12-05 on the
+/// guest run's finding); one the client redirects itself is the client's, because a file Folio
+/// never learns of it cannot delete (the ruling of 2026-12-05 on Codex's review, P1). No safety
+/// claim.
+pub const BROWSER_ENDPOINT_NOTE: &str = "Folio checks this pane's own navigations. Windows you \
+open yourself through this endpoint are your own browser: Folio does not check them, and they \
+close with this pane. Downloads in this pane are cancelled; a file that lands first is deleted. A \
+download you redirect yourself through this endpoint is yours.";
 
 /// **A hosted call as its server is asked it**: the server, the tool by the name the server gave
 /// it, and the arguments as the caller sent them — handed to the server and to nothing else.
@@ -670,6 +848,11 @@ enum ReadCall {
     },
     RecentFiles,
     CardAsk(CardQuestion),
+    BrowserOpen,
+    BrowserList,
+    BrowserClose {
+        pane: BrowserPaneId,
+    },
     /// A hosted tool, under its exported name, with the class Folio gave it and its server's
     /// generation, as published when the call arrived.
     Hosted {
@@ -722,6 +905,8 @@ enum WaitsOn {
     Card,
     /// A hosted server's answer, the agent told it under `exported` (admitted).
     Server { exported: String },
+    /// A browser pane's browser, to come up with its endpoint.
+    Browser,
     /// **A person, on the grant card** (not admitted: the door decides on the answer).
     Grant(Box<GrantWait>),
 }
@@ -845,7 +1030,7 @@ impl ToolFace {
     /// **`tools/list`**: every verb, with Folio's own annotation.
     #[must_use]
     pub fn listing() -> Vec<ToolListing> {
-        FolioVerb::ALL
+        FolioVerb::LISTED
             .iter()
             .map(|verb| {
                 let spec = verb.spec();
@@ -1090,6 +1275,38 @@ impl ToolFace {
                 );
                 return CallProgress::Waiting(operation);
             }
+            ReadCall::BrowserOpen => {
+                if let Err(refused) = host.open_browser(&caller, operation) {
+                    return CallProgress::Replied(settle_browser_refused(reserved, &refused));
+                }
+                self.waiting.insert(
+                    operation,
+                    WaitingCall {
+                        reserved,
+                        connection: caller.connection,
+                        on: WaitsOn::Browser,
+                    },
+                );
+                return CallProgress::Waiting(operation);
+            }
+            ReadCall::BrowserList => {
+                return CallProgress::Replied(match host.browser_panes(&caller) {
+                    Some(panes) => {
+                        reserved.settle(ActionOutcome::Ok);
+                        browser_list_reply(&panes)
+                    }
+                    None => settle_refused(reserved, CallRefusal::NoPane),
+                });
+            }
+            ReadCall::BrowserClose { pane } => {
+                return CallProgress::Replied(match host.close_browser(&caller, pane) {
+                    Ok(()) => {
+                        reserved.settle(ActionOutcome::Ok);
+                        folio_statement(vec![("closed".to_owned(), browser_pane_value(pane))])
+                    }
+                    Err(refusal) => settle_refused(reserved, refusal),
+                });
+            }
             ReadCall::Hosted { exported, call, .. } => {
                 host.dispatch_hosted(&caller, operation, call);
                 self.waiting.insert(
@@ -1289,6 +1506,11 @@ impl ToolFace {
                     host.withdraw_card(operation);
                     revoked_reply(operation)
                 }
+                WaitsOn::Browser => {
+                    reserved.settle(ActionOutcome::OutcomeUnknown(CancelCause::Revoked));
+                    host.withdraw_browser_open(operation);
+                    revoked_reply(operation)
+                }
             };
             ended.push((operation, reply));
         }
@@ -1410,6 +1632,46 @@ impl ToolFace {
         Some(ToolReply::Result(hosted_reply(&exported, answer)))
     }
 
+    /// **A waiting `browser_open` came back**, by its operation id: the pane and — where there is
+    /// one — its endpoint with [`BROWSER_ENDPOINT_NOTE`], in Folio's own statement (nothing in it
+    /// is a page's or a server's text), or why there is no pane, as a tool error. The answer goes
+    /// to the call's own connection and to no other: the face keeps no copy. `None` for an
+    /// operation that is not a `browser_open` waiting.
+    pub fn browser_opened(
+        &mut self,
+        operation: OperationId,
+        opened: BrowserOpened,
+    ) -> Option<ToolReply> {
+        if !matches!(self.waiting.get(&operation)?.on, WaitsOn::Browser) {
+            return None;
+        }
+        let WaitingCall { reserved, .. } = self.waiting.remove(&operation)?;
+        Some(match opened {
+            BrowserOpened::Ready { pane, endpoint } => {
+                reserved.settle(ActionOutcome::Ok);
+                let mut members = vec![("pane".to_owned(), browser_pane_value(pane))];
+                if let Some(endpoint) = endpoint {
+                    members.push(("endpoint".to_owned(), WireValue::Text(endpoint)));
+                    members.push(("note".to_owned(), WireValue::text(BROWSER_ENDPOINT_NOTE)));
+                }
+                folio_statement(members)
+            }
+            BrowserOpened::Failed { detail } => {
+                reserved.settle(ActionOutcome::ToolError);
+                detailed_status_reply(operation, "tool_error", "browser_failed", &detail)
+            }
+            BrowserOpened::Closed => {
+                reserved.settle(ActionOutcome::ToolError);
+                detailed_status_reply(
+                    operation,
+                    "tool_error",
+                    "browser_closed",
+                    "The pane closed before its browser was ready.",
+                )
+            }
+        })
+    }
+
     /// **A waiting call ended without its answer** — withdrawn by the agent, its caller's wait
     /// run out, its connection gone. An admitted call is `outcome_unknown`, never `not_executed`
     /// (the card was raised, the server asked; what came of it is not known), and its card is
@@ -1437,6 +1699,7 @@ impl ToolFace {
                 self.door.finish_admitted(operation);
                 host.cancel_hosted(operation);
             }
+            WaitsOn::Browser => host.withdraw_browser_open(operation),
             WaitsOn::Grant(_) => {}
         }
         Some(status_reply(operation, "outcome_unknown", cause.word()))
@@ -1697,6 +1960,14 @@ fn read_arguments(verb: FolioVerb, arguments: &WireValue) -> Option<ReadCall> {
     let members = members(arguments)?;
     match verb {
         FolioVerb::PaneList => members.is_empty().then_some(ReadCall::PaneList),
+        FolioVerb::BrowserOpen => members.is_empty().then_some(ReadCall::BrowserOpen),
+        FolioVerb::BrowserList => members.is_empty().then_some(ReadCall::BrowserList),
+        FolioVerb::BrowserClose => match members {
+            [(key, value)] if key == "pane" => Some(ReadCall::BrowserClose {
+                pane: BrowserPaneId::parse(value.as_text()?)?,
+            }),
+            _ => None,
+        },
         FolioVerb::RecentFiles => members.is_empty().then_some(ReadCall::RecentFiles),
         FolioVerb::PaneRead => match members {
             [] => Some(ReadCall::PaneRead { pane: None }),
@@ -1752,6 +2023,40 @@ fn read_arguments(verb: FolioVerb, arguments: &WireValue) -> Option<ReadCall> {
 
 fn session_value(session: SessionId) -> WireValue {
     WireValue::Text(session.to_string())
+}
+
+fn browser_pane_value(pane: BrowserPaneId) -> WireValue {
+    WireValue::Text(pane.to_string())
+}
+
+/// **Folio's own statement**, one line: `folio_browser` and the members after it. Not an envelope:
+/// nothing in it is a page's, a pane's or a server's text.
+fn folio_statement(members: Vec<(String, WireValue)>) -> ToolReply {
+    let mut line = vec![("folio_browser".to_owned(), WireValue::Integer(1))];
+    line.extend(members);
+    ToolReply::Result(ToolResult {
+        content: vec![ContentBlock::Text(WireValue::Object(line).to_line())],
+        is_error: false,
+    })
+}
+
+/// `browser_list`'s answer: each pane's id, its profile's kind, and its endpoint when it is the
+/// caller's.
+fn browser_list_reply(panes: &[BrowserPaneFacts]) -> ToolReply {
+    let panes = panes
+        .iter()
+        .map(|facts| {
+            let mut members = vec![
+                ("pane".to_owned(), browser_pane_value(facts.pane)),
+                ("profile".to_owned(), WireValue::text(facts.profile.word())),
+            ];
+            if let Some(endpoint) = &facts.endpoint {
+                members.push(("endpoint".to_owned(), WireValue::Text(endpoint.clone())));
+            }
+            WireValue::Object(members)
+        })
+        .collect();
+    folio_statement(vec![("panes".to_owned(), WireValue::Array(panes))])
 }
 
 fn operation_value(operation: OperationId) -> WireValue {
@@ -1931,6 +2236,40 @@ fn revoked_reply(operation: OperationId) -> ToolReply {
 }
 
 /// **A refusal of a call whose line is reserved**: the line completed, and the reply.
+/// A Folio status line with the sentence that says the rest of its reason.
+fn detailed_status_reply(
+    operation: OperationId,
+    outcome: &str,
+    reason: &str,
+    detail: &str,
+) -> ToolReply {
+    let line = WireValue::Object(vec![
+        ("folio_status".to_owned(), WireValue::Integer(1)),
+        ("outcome".to_owned(), WireValue::text(outcome)),
+        ("reason".to_owned(), WireValue::text(reason)),
+        ("detail".to_owned(), WireValue::text(detail)),
+        ("operation".to_owned(), operation_value(operation)),
+    ])
+    .to_line();
+    ToolReply::Result(ToolResult {
+        content: vec![ContentBlock::Text(line)],
+        is_error: true,
+    })
+}
+
+/// **A `browser_open` refused before any pane was made**: `not_executed`, its word and its
+/// sentence.
+fn settle_browser_refused(reserved: ReservedAction, refused: &BrowserRefused) -> ToolReply {
+    let operation = reserved.record().operation;
+    reserved.settle(ActionOutcome::Refused(refused.refusal));
+    detailed_status_reply(
+        operation,
+        "not_executed",
+        refused.refusal.word(),
+        &refused.detail,
+    )
+}
+
 fn settle_refused(reserved: ReservedAction, refusal: CallRefusal) -> ToolReply {
     let operation = reserved.record().operation;
     reserved.settle(ActionOutcome::Refused(refusal));

@@ -479,6 +479,11 @@ pub(crate) struct PlatformAnswers {
     pub(crate) high_contrast: Option<bt_render::SystemContrast>,
     /// `WindowHost::application_is_active`: `false`, another application in front.
     pub(crate) application_is_active: bool,
+    /// `WindowHost::page_address`: `false`, no web engine here, so a page's open is refused
+    /// there. A test that sets it is given a stand-in address, and the seat is made: its own
+    /// engine door then answers (a test thread is not the window thread, so it refuses the
+    /// environment where it stands — ticket 20's immediate refusal, through the real open).
+    pub(crate) hosts_pages: bool,
 }
 
 impl Default for PlatformAnswers {
@@ -501,6 +506,7 @@ impl Default for PlatformAnswers {
             present_facts: bt_platform::NativePresentFacts::default(),
             high_contrast: None,
             application_is_active: false,
+            hosts_pages: false,
         }
     }
 }
@@ -801,12 +807,19 @@ impl WindowHost for HeadlessWindow {
         Some(HeadlessUia::default())
     }
     /// **A headless window hosts no web engine**: the place is recorded, and the answer is the
-    /// refusal a page's open takes when there is no engine to open it in.
+    /// refusal a page's open takes when there is no engine to open it in — unless the test
+    /// scripted [`PlatformAnswers::hosts_pages`], when the page is given a stand-in address.
     fn page_address(
         &self,
         page: bt_platform::PageVisual,
     ) -> Result<crate::webhost::SeatAddress, String> {
         self.ledger.record(WindowEffect::PageAddressed(page));
+        if self.answers.get().hosts_pages {
+            return Ok(crate::webhost::SeatAddress::new(
+                page,
+                bt_platform::NativeWindow::stand_in(0x20),
+            ));
+        }
         Err("a headless window hosts no web engine".to_owned())
     }
     fn ime_facts(&self) -> NativeFacts {

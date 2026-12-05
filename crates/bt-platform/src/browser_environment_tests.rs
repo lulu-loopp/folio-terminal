@@ -1007,6 +1007,42 @@ fn added_arguments_refuse_only_an_agents_blank_and_a_moved_folder_every_profile_
     assert_eq!(runtime.reported().len(), 3);
 }
 
+/// **An agent's Blank is refused before its pane exists** (0.5.0 ticket 20): at the cap, under a
+/// policy that adds arguments, and on a runtime below the floor or none — each with its sentence,
+/// the cap's naming its count, its limit and the remedy.
+#[test]
+fn an_agents_blank_is_admitted_under_the_cap_the_policies_and_the_floor() {
+    let none = PolicyFindings::default();
+    let floor = || Ok("158.0.4370.45".to_owned());
+    let agent = blank("agent-1", true);
+    assert_eq!(agent_blank_admission(3, &none, floor(), &agent), Ok(()));
+    let capped = agent_blank_admission(BLANK_ENVIRONMENT_CAP, &none, floor(), &agent);
+    assert_eq!(capped, Err(AgentBlankRefusal::Cap(BLANK_ENVIRONMENT_CAP)));
+    assert_eq!(
+        capped.expect_err("refused").to_string(),
+        "4 of 4 Blank browsers are open; close one of your browser panes."
+    );
+    let arguments = PolicyFindings(vec![finding(WebPolicy::AdditionalBrowserArguments)]);
+    assert!(matches!(
+        agent_blank_admission(0, &arguments, floor(), &agent),
+        Err(AgentBlankRefusal::Policy(PolicyRefusal::ArgumentsAdded(_)))
+    ));
+    let old = agent_blank_admission(0, &none, Ok("157.0.1.2".to_owned()), &agent);
+    assert_eq!(
+        old,
+        Err(AgentBlankRefusal::RuntimeTooOld("157.0.1.2".to_owned()))
+    );
+    assert!(
+        old.expect_err("refused")
+            .to_string()
+            .contains("older than 158.0.4370.45")
+    );
+    assert!(matches!(
+        agent_blank_admission(0, &none, Err("0x80070002".to_owned()), &agent),
+        Err(AgentBlankRefusal::RuntimeTooOld(read)) if read.contains("0x80070002")
+    ));
+}
+
 #[test]
 fn a_policy_is_looked_up_under_the_programs_names_and_star_where_it_applies() {
     assert_eq!(

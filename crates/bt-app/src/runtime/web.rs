@@ -132,19 +132,30 @@ impl<B: Backend> Runtime<'_, B> {
                 return;
             }
         };
+        // **The spare's browser pane id, minted now** (B1b): a page that adopts the spare adopts
+        // its id, as it adopts everything else the seat was born with. An id already issued is a
+        // spare not made, said as every other.
         let proxy = self.app.event_proxy.clone();
-        let opened = webhost::WebSeat::open_parked(
-            bt_platform::PageVisual {
-                tab: crate::web_spare::SPARE_TAB,
-                seat: 1,
-            },
-            &parent,
-            self.window.renderer.scale_factor(),
-            self.web_color_scheme_in_force(),
-            Box::new(move || {
-                let _ = proxy.send_event(AppEvent::WebPageSpoke);
-            }),
-        );
+        let opened = self
+            .app
+            .session_registry
+            .mint_browser_pane(bt_platform::attention_pipe::unguessable_bits())
+            .map_err(|_| "a fresh browser pane id was already issued".to_owned())
+            .and_then(|pane| {
+                webhost::WebSeat::open_parked(
+                    bt_platform::PageVisual {
+                        tab: crate::web_spare::SPARE_TAB,
+                        seat: 1,
+                    },
+                    pane,
+                    &parent,
+                    self.window.renderer.scale_factor(),
+                    self.web_color_scheme_in_force(),
+                    Box::new(move || {
+                        let _ = proxy.send_event(AppEvent::WebPageSpoke);
+                    }),
+                )
+            });
         let (mut seat, said) = match opened {
             Ok(opened) => opened,
             Err(error) => {
@@ -750,6 +761,21 @@ impl<B: Backend> Runtime<'_, B> {
                 }
                 // **A window the page asked for** (F-SWEEP-048, #27): a new web pane, or the
                 // refusal said where the page is — the line a refused link in a document gets.
+                // **Never from an agent's pane** (ticket 20): a pane it opens beside would be on
+                // Folio's own profile and take the focus. What the agent opens through its endpoint
+                // is its own browser's window, not a Folio pane.
+                webhost::WebOutcome::NewWindow(webhost::NewWindow::Open(_))
+                    if self
+                        .window
+                        .web
+                        .get(&leaf)
+                        .is_some_and(webhost::WebSeat::opened_by_an_agent) =>
+                {
+                    crate::diagnostics::stderr_line(
+                        "BT_WEB an agent's browser pane asked for a window; no pane is opened for it"
+                            .to_owned(),
+                    );
+                }
                 webhost::WebOutcome::NewWindow(webhost::NewWindow::Open(url)) => {
                     self.open_web_page_beside(leaf, &url)?;
                 }
@@ -766,7 +792,12 @@ impl<B: Backend> Runtime<'_, B> {
                 // goes for its reason — a fact with nowhere to be drawn is still
                 // a fact.
                 webhost::WebOutcome::Fault(text) => {
-                    crate::diagnostics::stderr_line(format!("BT_WEB {text}"))
+                    crate::diagnostics::stderr_line(format!("BT_WEB {text}"));
+                    self.agent_browser_faulted(leaf, text)?;
+                }
+                // **What became of a Blank browser, for its agent's pane** (ticket 20).
+                webhost::WebOutcome::BlankBrowser(event) => {
+                    self.agent_browser_heard(leaf, &event)?;
                 }
                 // Only a parked spare says this, and a pane's seat is never parked: its owner
                 // (`web_spare`) reads it, and a window has nothing to add.
@@ -1066,9 +1097,15 @@ impl<B: Backend> Runtime<'_, B> {
                 seat: seat.0,
             })
             .map_err(|error| anyhow!(error))?;
+        let pane = self
+            .app
+            .session_registry
+            .mint_browser_pane(bt_platform::attention_pipe::unguessable_bits())
+            .map_err(|_| anyhow!("a fresh browser pane id was already issued"))?;
         let proxy = self.app.event_proxy.clone();
         match webhost::WebSeat::open(
             address,
+            pane,
             url,
             minted,
             // **This window's scale factor, at birth** (§7.8 ⑨). Every number a
@@ -1154,7 +1191,7 @@ impl<B: Backend> Runtime<'_, B> {
 
     /// **A page's seat enters this window** — the one bookkeeping tail, whichever road made the
     /// seat: a controller of its own, or the spare's adopted (ticket 60, SW-3).
-    fn seat_a_web_page(
+    pub(super) fn seat_a_web_page(
         &mut self,
         leaf: LeafId,
         index: usize,
@@ -1681,10 +1718,14 @@ impl<B: Backend> Runtime<'_, B> {
     /// then it is listed under its site, which is what a Recent row and an
     /// unopened pin already print (`webnav::site_label`).
     fn commit_web_page(&mut self, leaf: LeafId) -> Result<()> {
+        // **An agent's page is neither saved nor listed** (0.5.0 ticket 20, ruling 9): its pane
+        // holds no buffer, so the layout writes an empty preview pane in its slot and the tab's
+        // switcher has no row for it.
         let Some(url) = self
             .window
             .web
             .get(&leaf)
+            .filter(|web| !web.opened_by_an_agent())
             .and_then(webhost::WebSeat::identity)
         else {
             return Ok(());

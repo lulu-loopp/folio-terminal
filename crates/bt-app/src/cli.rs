@@ -951,6 +951,78 @@ where
     })
 }
 
+/// The verb an agent runs to open, list and close its own browser panes: `folio browser`
+/// (0.5.0 ticket 20; `crate::browser_verb`).
+pub const BROWSER_VERB: &str = "browser";
+
+/// **What `folio browser` asks Folio** — one of the three browser verbs of the tool face.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BrowserAsk {
+    /// `open`: a Blank browser pane of the caller's own, in its tab.
+    Open,
+    /// `list`: the browser panes of the caller's tab.
+    List,
+    /// `close <pane>`: one of the caller's own panes, by its id.
+    Close(String),
+}
+
+/// One call of `folio browser`: what it asks, and whether the answer is printed as Folio's JSON
+/// object (`--json`) rather than as lines for a person.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BrowserCall {
+    /// What is asked.
+    pub ask: BrowserAsk,
+    /// `--json`.
+    pub json: bool,
+}
+
+/// **A `folio browser` line outside its grammar.** What was given is not kept: the line it is
+/// refused with is constant.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BrowserUsage;
+
+/// **`folio browser`, recognised before the flag grammar**, as [`attention`] and [`mcp`] are: it
+/// opens no window and claims no instance. `open [--json]`, `list [--json]`,
+/// `close <pane> [--json]`; anything else is [`BrowserUsage`]. `None` when the first argument is
+/// not the verb.
+pub fn browser<I>(args: I) -> Option<Result<BrowserCall, BrowserUsage>>
+where
+    I: IntoIterator<Item = OsString>,
+{
+    let mut args = args.into_iter();
+    if args.next()?.to_str()? != BROWSER_VERB {
+        return None;
+    }
+    Some(browser_arguments(args))
+}
+
+/// The verb's words after `browser`.
+fn browser_arguments(args: impl Iterator<Item = OsString>) -> Result<BrowserCall, BrowserUsage> {
+    let words = args
+        .map(OsString::into_string)
+        .collect::<Result<Vec<String>, OsString>>()
+        .map_err(|_| BrowserUsage)?;
+    let json = words.iter().filter(|word| *word == "--json").count();
+    if json > 1 {
+        return Err(BrowserUsage);
+    }
+    let rest: Vec<&str> = words
+        .iter()
+        .map(String::as_str)
+        .filter(|word| *word != "--json")
+        .collect();
+    let ask = match rest.as_slice() {
+        ["open"] => BrowserAsk::Open,
+        ["list"] => BrowserAsk::List,
+        ["close", pane] if !pane.starts_with('-') => BrowserAsk::Close((*pane).to_owned()),
+        _ => return Err(BrowserUsage),
+    };
+    Ok(BrowserCall {
+        ask,
+        json: json == 1,
+    })
+}
+
 /// The switch `packaging/msix/AppxManifest.xml` puts on the `ExeServer`'s
 /// command line, spelled once.
 pub const EXPLORER_COMMAND_FLAG: &str = "--explorer-command";

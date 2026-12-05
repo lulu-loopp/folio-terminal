@@ -728,6 +728,69 @@ fn a_lost_connection_is_reported_by_what_it_cost() {
     );
 }
 
+/// RED (0.5.0 ticket 20, the coordinator's rulings of 2026-12-05 on Codex's reviews) — **a
+/// download whose cancel the lost connection left unanswered has an outcome unknown to Folio**:
+/// under the browser's default behaviour, its cancel sent and Folio's connection gone before any
+/// answer, the keeper says the outcome is unknown before it says the loss, names no owner (a
+/// client's redirect is not told to Folio's session), deletes no file for it, and deletes the
+/// Blank's own folder — where a default download lands — and only that, once the browser has
+/// exited.
+///
+/// MUTATION: drop the unsettled downloads' report in `Keeper::lost` — no `OutcomeUnknown` is said.
+#[test]
+fn a_download_the_lost_connection_left_unanswered_has_an_unknown_outcome() {
+    let world = world();
+    let (reports, log, _) = kept(
+        &world,
+        job(true),
+        effects(&world),
+        vec![
+            KeeperCommand::Identify { browser: who(5) },
+            KeeperCommand::Opened(Ok(9333)),
+            KeeperCommand::Message(OPEN_ANSWER.to_owned()),
+            // A download begins under the default behaviour and Folio sends the cancels — and
+            // its connection is gone before any answer.
+            KeeperCommand::Message(
+                r#"{"method":"Browser.downloadWillBegin","params":{"guid":"g"}}"#.to_owned(),
+            ),
+            KeeperCommand::ConnectionLost("a message over the ceiling".to_owned()),
+            KeeperCommand::Exited,
+        ],
+    );
+    let unknown = reports
+        .iter()
+        .position(|report| {
+            *report
+                == KeeperReport::Download(BlankDownload::OutcomeUnknown {
+                    guid: "g".to_owned(),
+                })
+        })
+        .expect("the download's outcome is said to be unknown");
+    let lost = reports
+        .iter()
+        .position(|report| matches!(report, KeeperReport::ConnectionLost(_)))
+        .expect("the loss is said");
+    assert!(
+        unknown < lost,
+        "said before the loss, which closes the browser"
+    );
+    assert!(
+        !log.iter()
+            .any(|what| matches!(what, Did::RemovedDownload(_))),
+        "no file is deleted for a download whose outcome Folio does not know: {log:?}"
+    );
+    let deleted: Vec<&Did> = log
+        .iter()
+        .filter(|what| matches!(what, Did::Deleted(_)))
+        .collect();
+    assert_eq!(
+        deleted,
+        [&Did::Deleted(job(true).record.folder)],
+        "the Blank's own folder, where a default download lands, and nothing else, is deleted"
+    );
+    assert_eq!(reports.last(), Some(&KeeperReport::Cleaned));
+}
+
 /// The keeper's own part of the close: **`Browser.close` handed to its writer**,
 /// and nothing ended by the keeper itself — the end is the ender's.
 #[test]

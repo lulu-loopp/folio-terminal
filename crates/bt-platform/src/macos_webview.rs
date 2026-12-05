@@ -2307,6 +2307,19 @@ pub fn may_remove_browser_profile(
     }
 }
 
+/// **Whether an agent's Blank browser may be asked for now** (0.5.0 ticket 20): never on
+/// this platform, whose pages carry no endpoint (the coordinator's ruling 7).
+///
+/// # Errors
+///
+/// Always [`crate::AgentBlankRefusal::NotOnThisPlatform`].
+pub fn agent_blank_admitted(
+    request: &crate::EnvironmentRequest,
+) -> Result<(), crate::AgentBlankRefusal> {
+    let _ = request;
+    Err(crate::AgentBlankRefusal::NotOnThisPlatform)
+}
+
 /// **Retire `profile`'s environment for the profile's removal.** No profile but Folio's own
 /// is opened on this platform, so there is nothing to retire: refused only for Folio's own.
 ///
