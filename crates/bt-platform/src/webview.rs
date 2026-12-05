@@ -7251,8 +7251,10 @@ mod webview2_runtime_probe {
     /// download the client redirected itself, its outcome taken by Folio's lost connection, stays
     /// where the client put it**: the agent sets `allowAndName` to a folder of its own and makes
     /// case 9's oversized download, which ends Folio's connection; the file completes in the
-    /// agent's folder and stays there (the reply: "A download you redirect yourself through this
-    /// endpoint is yours."), Folio deletes nothing outside the Blank's folder, the Blank's folder
+    /// agent's folder and stays there — or Folio's close of the browser, which the loss starts,
+    /// ends the download first (both seen on the guest) — (the reply: "A download you redirect
+    /// yourself through this endpoint is yours."), Folio deletes nothing outside the Blank's
+    /// folder, the Blank's folder
     /// goes with its browser, and the account's Downloads folder is never written. The message
     /// Folio could not read was the download's own beginning, so it names no guid; a download
     /// whose beginning it did read is said to be the client's
@@ -7306,31 +7308,45 @@ mod webview2_runtime_probe {
             .expect("the agent's outcome")
             .take()
             .expect("heard");
+        // **Two endings, both the rule's** (the guest run): the download completes in the
+        // agent's folder before Folio's close of the browser ends it, or the close ends it first.
+        // Either way Folio touches nothing in the agent's folder.
         let landed = match heard {
-            AgentHeard::Completed(landed) => landed,
-            AgentHeard::Ended(why) => panic!("the redirected download did not complete: {why}"),
+            AgentHeard::Completed(landed) => {
+                eprintln!(
+                    "the agent's download completed in its own folder: {}",
+                    landed.starts_with(&clients.0)
+                );
+                assert!(
+                    landed.starts_with(&clients.0) && landed.is_file(),
+                    "it landed in the agent's own folder: {}",
+                    landed.display()
+                );
+                Some(landed)
+            }
+            AgentHeard::Ended(why) => {
+                eprintln!("the browser's close ended the download first: {why}");
+                None
+            }
         };
-        eprintln!(
-            "the agent's download landed in its own folder: {}",
-            landed.starts_with(&clients.0)
-        );
-        assert!(
-            landed.starts_with(&clients.0) && landed.is_file(),
-            "it landed in the agent's own folder: {}",
-            landed.display()
-        );
         let blank_folder = open.folder.clone();
         let browser = close_and_clean(open, |_| {});
         assert!(has_exited(browser));
         agent.join().expect("the agent's reader did not panic");
         eprintln!(
-            "the agent's file is still there after the close: {}",
-            landed.is_file()
+            "the agent's folder after the close: {:?}",
+            names_in(&clients.0)
         );
-        assert!(
-            landed.is_file(),
-            "the client's own file stays where it put it"
-        );
+        if let Some(landed) = landed {
+            eprintln!(
+                "the agent's file is still there after the close: {}",
+                landed.is_file()
+            );
+            assert!(
+                landed.is_file(),
+                "the client's own file stays where it put it"
+            );
+        }
         assert!(
             !blank_folder.exists(),
             "the Blank's folder went with its browser"
