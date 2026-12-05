@@ -185,6 +185,7 @@ mod psreadline_artefact;
 mod pty_door;
 mod put_away_activity;
 mod quake;
+mod question_card;
 mod quit;
 mod recent_folders;
 mod recovered;
@@ -223,6 +224,9 @@ mod text_field;
 mod text_scale;
 mod toast;
 mod tool_credential;
+mod tool_desk;
+mod tool_host;
+mod tool_wire;
 mod tooltip;
 mod trace;
 mod trace_sink;
@@ -877,6 +881,12 @@ enum AppEvent {
     /// this says only that there are some, which is the shape every other member of the family has
     /// and for the same reason — one nudge for any number of arrivals.
     AttentionSpoke,
+    /// **Something spoke into this process's tool endpoint** (`tool_wire`; 0.5.0
+    /// T-05-MCP-PANE-TOOLS): a `folio mcp` said hello, asked for the list, called a tool, cancelled
+    /// one, or went. Owed a wake for [`Self::AttentionSpoke`]'s reason — an agent's call arrives
+    /// while nothing else moves — and carrying nothing on the same footing: the frames are parked
+    /// in the endpoint's inbox by its threads, and this says only that there are some.
+    ToolSpoke,
     /// **A second `folio.exe` handed this one its command line** (§7.59, `launch_wire`).
     ///
     /// The same family as [`Self::AttentionSpoke`] and owed a wake of its own for that variant's
@@ -1117,6 +1127,7 @@ impl AppEvent {
             Self::FilesReady => Station::Files,
             Self::GitReady => Station::Git,
             Self::AttentionSpoke => Station::Attention,
+            Self::ToolSpoke => Station::Tools,
             Self::BackgroundPictureReady => Station::Picture,
             // The station the acquisition opened, charged again for the half of
             // the same gesture that finishes it.
@@ -9432,6 +9443,14 @@ struct App<B: Backend = Native> {
     /// The grant cards waiting for an answer, and where each answer goes (0.5.0 T-05-CARD): one
     /// object per card across every window.
     grant_desk: grant_card::GrantDesk,
+    /// **The tool face and the calls on the tool endpoint's connections** (0.5.0
+    /// T-05-MCP-PANE-TOOLS): on the application, beside the session registry, because a call's pane
+    /// may stand in any window.
+    tool_desk: tool_desk::ToolDesk,
+    /// **The agents' own questions** (`card_ask`), one object across windows.
+    question_desk: question_card::QuestionDesk,
+    /// What the tool face's host keeps between a call and its answer.
+    host_roads: tool_host::HostRoads,
     /// Whether the last re-read of `settings.json` found a file that would not
     /// parse, so that it is said once — [`Self::profiles_file_broken`]'s rule.
     settings_file_broken: bool,
@@ -9916,6 +9935,9 @@ impl<B: Backend> App<B> {
             pins_fault,
             grant_store,
             grant_desk: grant_card::GrantDesk::default(),
+            tool_desk: tool_desk::ToolDesk::default(),
+            question_desk: question_card::QuestionDesk::default(),
+            host_roads: tool_host::HostRoads::default(),
             settings_fault,
             session_fault,
             recent,
@@ -35337,13 +35359,13 @@ fn new_window_runtime<B: Backend>(parts: NewWindowParts<B>) -> WindowRuntime<B> 
 /// something weaker: no attention endpoint means hooks cannot reach this window,
 /// no launch endpoint means a second launch opens its own, and both are where
 /// every machine was before these slices existed.
-fn open_the_data_directorys_endpoints(proxy: &LoopProxy) {
+fn open_the_data_directorys_endpoints(proxy: &LoopProxy) -> Option<tool_wire::ToolEndpoint> {
     if !persist::is_storage_writer() {
         // The claim is already taken and held by another live Folio, which is
         // the process these names belong to. Saying so is `main`'s — the
         // settings-fault card `is_storage_writer` raises there names what this
         // window will and will not keep.
-        return;
+        return None;
     }
     // **The attention endpoint, before the first shell exists to be told about it.**
     //
@@ -35366,6 +35388,14 @@ fn open_the_data_directorys_endpoints(proxy: &LoopProxy) {
             let _ = proxy.send_event(AppEvent::LaunchAsked);
         });
     }
+    // **And the tool endpoint, third, before the first shell for the attention endpoint's reason**
+    // (0.5.0 T-05-MCP-PANE-TOOLS): its name is minted and recorded here, waiting for nothing, so
+    // every pane born from here on is told `FOLIO_TOOL_*`; its listener starts on a worker of its
+    // own. Its action log opens beside it, in the same data folder.
+    let proxy = proxy.clone();
+    tool_wire::open(&persist::storage_dir(), move || {
+        let _ = proxy.send_event(AppEvent::ToolSpoke);
+    })
 }
 
 /// **Only the writer binds the data directory's endpoints** (audit 3 A-3).
@@ -35444,10 +35474,14 @@ mod endpoint_claim_tests {
             .find("if !persist::is_storage_writer() {")
             .expect("the door refuses a process that does not hold the claim");
         assert!(
-            door[refusal..].contains("return;"),
+            door[refusal..].contains("return None;"),
             "the refusal does not leave:\n{door}"
         );
-        for endpoint in ["attention_wire::open(", "launch_wire::open("] {
+        for endpoint in [
+            "attention_wire::open(",
+            "launch_wire::open(",
+            "tool_wire::open(",
+        ] {
             let at = door
                 .find(endpoint)
                 .unwrap_or_else(|| panic!("{endpoint} is no longer behind the claim:\n{door}"));
@@ -35776,7 +35810,7 @@ impl Runtime<'_, Native> {
         // **The data directory's two endpoints, opened by its writer and by nobody else** (§7.59,
         // audit 3 A-3). One call and one gate, so that a third door added beside them cannot be
         // added outside it.
-        open_the_data_directorys_endpoints(&proxy);
+        let tool_endpoint = open_the_data_directorys_endpoints(&proxy);
         // **The language, before anything is measured.** Every width in this
         // window is measured from the words that go in it, and the first of
         // those measurements happens as soon as a chrome frame is built — so the
@@ -36635,6 +36669,9 @@ impl Runtime<'_, Native> {
             window_pictures: vec![(window.id(), opening.clone())],
             update_job: the_update_job,
         });
+        // The tool endpoint the claim-gated door opened, if it opened one: its frames are this
+        // application's to answer.
+        app.tool_desk.endpoint = tool_endpoint;
         // **The rest of the file's windows, queued at the door.** A window that
         // held a pinned tab opens straight away, through the very same door
         // `Ctrl+Shift+M` goes through; a window that held none is a question, and
@@ -37870,6 +37907,18 @@ impl<B: Backend> App<B> {
         self.grant_desk.reopen_grant(session)
     }
 
+    /// **The process is going: every agent's question still waiting is gone** — each `card_ask`
+    /// answered `gone` once, through the tool face, before the endpoint's writers go with the
+    /// process.
+    fn end_every_tool_question(&mut self) {
+        self.question_desk.end_every_question();
+        for (operation, answer) in self.question_desk.take_answers() {
+            if let Some(reply) = self.tool_desk.face.card_answered(operation, answer) {
+                self.tool_desk.answered_later(operation, reply);
+            }
+        }
+    }
+
     /// **The process is going: every grant question still waiting ends**, and each asker hears
     /// *no longer asked* exactly once, in the order they asked
     /// ([`grant_card::GrantDesk::end_every_grant_ask`]) — before anything that carries the replies
@@ -38018,6 +38067,9 @@ impl<B: Backend> App<B> {
         // T-05-CARD, the fix round of 2026-12-04): once each, on every road to the end this is the
         // seam of, while whatever carries the replies to their askers is still standing.
         self.end_every_grant_card();
+        // **And every agent's question still waiting is gone** (0.5.0 T-05-MCP-PANE-TOOLS), its
+        // asker told so once, while the tool endpoint's writers can still carry it.
+        self.end_every_tool_question();
         // The process is ending: the session's last write and its writer's retirement are exit
         // doors (§5.3 rows 16 and 16b).
         bt_platform::admission::exiting();
@@ -52566,6 +52618,10 @@ impl<B: Backend> FolioApp<B> {
         if let Some(app) = self.app.as_mut() {
             app.settle_grant_cards();
         }
+        // **And the tool calls waiting on what this turn moved** (0.5.0 T-05-MCP-PANE-TOOLS): the
+        // grant cards answered, the questions answered or gone with their askers, the grants the
+        // file took away — each carried to the call that waits for it.
+        self.serve_tools_turn();
         // **The retirement's own turn, and nothing else's** (multiwindow slice
         // E2 phase ④). Past this point every window is hidden, its shells are
         // shut and its picture is on the disk; the only thing the loop is still
@@ -53976,6 +54032,10 @@ impl ApplicationHandler<AppEvent> for FolioApp {
             // **The Connectors page's errands, answered by their workers** (0.5.0
             // T-05-CONNECTOR-ACCOUNTS): the records, `settings.json`, every window redrawn.
             AppEvent::ConnectorAnswered => self.answer_connectors(),
+            AppEvent::ToolSpoke => {
+                self.serve_tool_endpoint();
+                Ok(())
+            }
             AppEvent::BrowserProfilesAnswered => self.answer_browser_profiles(),
             // **The one place the family list moves onto the screen.** The walk
             // finished on a worker and left its answer in `settings`' mailbox;

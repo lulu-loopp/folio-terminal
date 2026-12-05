@@ -183,10 +183,6 @@ impl ActionLogFile {
     ///
     /// The system's refusal of the writer's thread: then there is no log, and every call is
     /// refused for want of one.
-    #[allow(
-        dead_code,
-        reason = "T-05-MCP-PANE-TOOLS until 2027-01-31: Folio's side of the tool endpoint (ticket 24) opens the log beside the tool face and reserves each call's line"
-    )]
     pub(crate) fn start(folder: PathBuf) -> io::Result<Self> {
         let bounds = LogBounds {
             file_bytes: ACTION_LOG_FILE_BYTES,
@@ -245,10 +241,6 @@ impl ActionLogFile {
     ///
     /// [`ACTION_LOG_ORDERS`] reservations already wait for the writer, or the writer has gone:
     /// refused now, and `answer` is never called.
-    #[allow(
-        dead_code,
-        reason = "T-05-MCP-PANE-TOOLS until 2027-01-31: Folio's side of the tool endpoint (ticket 24) reserves each call's line before it hands the call to the face"
-    )]
     pub(crate) fn reserve_line(
         &self,
         answer: impl FnOnce(Result<LogSlot, LogUnavailable>) + Send + 'static,

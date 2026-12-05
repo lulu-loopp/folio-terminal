@@ -13,7 +13,7 @@
 //! | an [`AttentionCap`], a [`ToolVerifier`] | [`Registry::reserve_child`], beside the incarnation | with the incarnation |
 //! | an [`AgentEpoch`] (a run) | [`Registry::hear`], [`Registry::observe_commands`], [`Registry::osc_row`] | the run's `Left`, its scope's end, the child's end |
 //! | an [`AgentRecord`] | the run's fold, or the [`ResumeSeed`] the child was reserved with | the run's end, the child's own end ([`ChildEnd`]) |
-//! | a [`ConnectionId`] | [`Registry::connect`] | its run's end, its child's end |
+//! | a [`ConnectionId`] | [`Registry::connect`] | its run's end, its child's end, [`Registry::disconnect`] |
 //!
 //! **The state machine** (the note's §2.3). A session is live until [`Registry::end`], then a
 //! tombstone for the rest of the boot. A child is `Reserved` → `Current` → `Exited`, or
@@ -1026,6 +1026,12 @@ impl<L> Registry<L> {
             },
         );
         Some(id)
+    }
+
+    /// **A tool connection ended** — its `folio mcp` closed, or the wire lost it: it is gone from
+    /// here on, whatever its child and run do. Nothing else is bound to it.
+    pub fn disconnect(&mut self, id: ConnectionId) {
+        self.connections.remove(&id);
     }
 
     /// **What a tool connection may act as now**: its run, a program in the pane, or gone.

@@ -328,7 +328,7 @@ const NS_PER_MS: u64 = 1_000_000;
 /// Held against [`Station`] by `every_station_has_a_slot_in_the_ledger`: a
 /// further variant added without widening this would have its milliseconds
 /// charged to nobody, and the line would silently stop adding up.
-const STATION_COUNT: usize = 227;
+const STATION_COUNT: usize = 228;
 
 /// How deep the dispatched messages [`Heartbeat::message_began_at`] keeps
 /// apart can nest (ticket 64).
@@ -1092,9 +1092,12 @@ pub enum Station {
     /// F2). Byte 225.
     UiaFlush = 225,
     /// **The publication handed to the window's hook** — `UiaHook::publish`: the snapshot's one
-    /// lock, held only to swap the `Arc` (§5.3 row 32), and the old publication let go. Byte 226,
-    /// the run's end.
+    /// lock, held only to swap the `Arc` (§5.3 row 32), and the old publication let go. Byte 226.
     UiaPublish = 226,
+    /// `FolioApp::serve_tool_endpoint` — what the tool endpoint's links heard, answered on this
+    /// thread: hellos, lists, calls through the tool face, cancels, links that ended (0.5.0
+    /// T-05-MCP-PANE-TOOLS). Byte 227, the run's end.
+    Tools = 227,
 }
 
 impl Station {
@@ -1329,6 +1332,7 @@ impl Station {
             Self::TurnPresent => "pay_the_turns_present",
             Self::UiaFlush => "flush_uia",
             Self::UiaPublish => "UiaHook::publish",
+            Self::Tools => "serve_tool_endpoint",
         }
     }
 
@@ -1577,6 +1581,7 @@ impl Station {
             224 => Self::TurnPresent,
             225 => Self::UiaFlush,
             226 => Self::UiaPublish,
+            227 => Self::Tools,
             _ => Self::Starting,
         }
     }
@@ -5478,6 +5483,7 @@ mod tests {
             (Station::FileIndex, "apply_file_index_results"),
             (Station::Chrome, "refresh_chrome"),
             (Station::WebSpoke, "drive_web_page"),
+            (Station::Tools, "serve_tool_endpoint"),
         ] {
             assert_eq!(station.label(), label);
             assert_eq!(

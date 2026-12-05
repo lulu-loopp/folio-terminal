@@ -56,10 +56,6 @@ pub(crate) const TAB_ACTIVITY_PINNED_CAPACITY: usize = 16;
 
 /// **What the model saw happen to a file**, as a word the reader can print.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[allow(
-    dead_code,
-    reason = "T-05-MCP-PANE-TOOLS until 2027-01-31: `recent_files` (ticket 24) names each entry's witnesses; the model has no other reader in 0.5.0"
-)]
 pub(crate) enum ActivityWitness {
     /// A terminal pane of the tab printed its name, and the disk said it is a file.
     Mentioned,
@@ -71,7 +67,7 @@ impl ActivityWitness {
     /// The word for this witness — `mentioned` or `opened`, and nothing that claims a write.
     #[allow(
         dead_code,
-        reason = "T-05-MCP-PANE-TOOLS until 2027-01-31: `recent_files` (ticket 24) prints these words; the model has no other reader in 0.5.0"
+        reason = "T-05-O3A-RECENT-VIEW until 2027-06-30: O3a's Recent view (0.5.5) prints these words; `recent_files` answers the moments by field"
     )]
     pub(crate) fn witness_word(self) -> &'static str {
         match self {
@@ -85,7 +81,7 @@ impl ActivityWitness {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[allow(
     dead_code,
-    reason = "T-05-MCP-PANE-TOOLS until 2027-01-31: `recent_files` (ticket 24) reads each sighting's pane and moment; the model has no other reader in 0.5.0"
+    reason = "T-05-O3A-RECENT-VIEW until 2027-06-30: `recent_files` reads each sighting's moment; its pane is O3a's Recent view's (0.5.5)"
 )]
 pub(crate) struct Sighting {
     /// The pane of the tab it happened in: the terminal that printed the name, or the preview
@@ -98,10 +94,6 @@ pub(crate) struct Sighting {
 /// **One file in a tab's activity**: the latest sighting by each witness, whether the person has
 /// looked since the last mention, and whether it is pinned.
 #[derive(Clone, Debug, Eq, PartialEq)]
-#[allow(
-    dead_code,
-    reason = "T-05-MCP-PANE-TOOLS until 2027-01-31: `recent_files` (ticket 24) reads these fields; the model has no other reader in 0.5.0"
-)]
 pub(crate) struct FileActivity {
     /// The file, in the spelling its latest witness was handed: a mention's is the path
     /// resolver's door-ready name (`bt_term::PathVerdict::door_ready`), an open's the name the
@@ -118,10 +110,6 @@ pub(crate) struct FileActivity {
 
 impl FileActivity {
     /// Each witness that has seen the file, with its latest sighting, the newer first.
-    #[allow(
-        dead_code,
-        reason = "T-05-MCP-PANE-TOOLS until 2027-01-31: `recent_files` (ticket 24) lists each entry's witnesses; the model has no other reader in 0.5.0"
-    )]
     pub(crate) fn witnesses(&self) -> Vec<(ActivityWitness, Sighting)> {
         let mut seen: Vec<(ActivityWitness, Sighting)> = [
             self.mentioned
@@ -229,7 +217,7 @@ impl TabActivity {
     /// a pin would pass [`TAB_ACTIVITY_PINNED_CAPACITY`]; a pin does not move the entry.
     #[allow(
         dead_code,
-        reason = "T-05-MCP-PANE-TOOLS until 2027-01-31: ticket 24 reads the pin; its writer is O3a's Recent view (0.5.5), which has no ticket yet"
+        reason = "T-05-O3A-RECENT-VIEW until 2027-06-30: `recent_files` reads the pin; its writer is O3a's Recent view (0.5.5)"
     )]
     pub(crate) fn pin_activity(&mut self, path: &Path, pinned: bool) -> bool {
         let pinned_now = self.entries.iter().filter(|entry| entry.pinned).count();
@@ -246,10 +234,6 @@ impl TabActivity {
 
     /// **What the tab has seen**: the pinned entries first, then the rest, each part with the
     /// one touched most recently first.
-    #[allow(
-        dead_code,
-        reason = "T-05-MCP-PANE-TOOLS until 2027-01-31: `recent_files` (ticket 24) is this list's reader; the model has no other reader in 0.5.0"
-    )]
     pub(crate) fn activity_entries(&self) -> Vec<&FileActivity> {
         let (pinned, rest): (Vec<&FileActivity>, Vec<&FileActivity>) =
             self.entries.iter().partition(|entry| entry.pinned);
@@ -295,6 +279,37 @@ impl TabActivity {
 }
 
 const _: () = assert!(TAB_ACTIVITY_PINNED_CAPACITY < TAB_ACTIVITY_CAPACITY);
+
+/// **A tab's activity as `recent_files` answers it** (MC1; 0.5.0 T-05-MCP-PANE-TOOLS): each file
+/// in the model's own order — pinned first, then the latest touched — with when a pane mentioned it
+/// and when the person opened it (seconds since 1970), and whether it is unread or pinned. The
+/// model's bound ([`TAB_ACTIVITY_CAPACITY`]) is the answer's.
+pub(crate) fn recent_files_of(activity: &TabActivity) -> Vec<bt_workbench::tool_face::RecentFile> {
+    let seconds = |at: SystemTime| {
+        at.duration_since(SystemTime::UNIX_EPOCH)
+            .map_or(0, |since| since.as_secs())
+    };
+    activity
+        .activity_entries()
+        .into_iter()
+        .map(|entry| {
+            let mut file = bt_workbench::tool_face::RecentFile {
+                path: entry.path.to_string_lossy().into_owned(),
+                mentioned: None,
+                opened: None,
+                unread: entry.unread,
+                pinned: entry.pinned,
+            };
+            for (witness, sighting) in entry.witnesses() {
+                match witness {
+                    ActivityWitness::Mentioned => file.mentioned = Some(seconds(sighting.at)),
+                    ActivityWitness::Opened => file.opened = Some(seconds(sighting.at)),
+                }
+            }
+            file
+        })
+        .collect()
+}
 
 #[cfg(test)]
 #[path = "tab_activity_tests.rs"]

@@ -348,11 +348,6 @@ impl GrantDesk {
     /// card already waiting, and `reply` is called exactly once — with the person's answer, or with
     /// [`GrantReply::NoLongerAsked`] when the asker withdraws or goes. Nothing here touches a
     /// window, its focus or its keyboard.
-    #[allow(
-        dead_code,
-        reason = "T-05-MCP-SERVER until 2027-01-31: the tool host's `raise_grant_card` asks through \
-                  this seam once the transport (ticket 23) carries a call to the face"
-    )]
     pub(crate) fn ask_grant(
         &mut self,
         request: GrantRequest,
@@ -415,11 +410,6 @@ impl GrantDesk {
 
     /// **The asker withdrew its question**: the card reads *No longer asked* and the asker hears
     /// so. Answers whether it was waiting.
-    #[allow(
-        dead_code,
-        reason = "T-05-MCP-SERVER until 2027-01-31: the tool host's `withdraw_grant_card` reaches \
-                  the desk once the transport (ticket 23) carries a call to the face"
-    )]
     pub(crate) fn withdraw_grant_ask(&mut self, id: AskId) -> bool {
         if !self.asks.withdraw_ask(id) {
             return false;

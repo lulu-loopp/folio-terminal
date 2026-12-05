@@ -344,10 +344,6 @@ pub(crate) fn mark_used(browser: &mut BrowserV1, id: &str, now: u64) -> bool {
 /// **The two flags of a named profile the agents' doors read** — the grant door (ticket 22) and
 /// the browser tools (ticket 25).
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-#[allow(
-    dead_code,
-    reason = "T-05-GRANT-DOOR until 2027-01-31: the grant door (0.5.0 plan ticket 22) and the browser tools (ticket 25) are the readers of a profile's two flags"
-)]
 pub(crate) struct ProfileFlags {
     /// An agent acts on this profile's pages only through a proposal the person answers.
     pub(crate) ask_before_acting: bool,
@@ -357,10 +353,6 @@ pub(crate) struct ProfileFlags {
 
 /// **The flags of the profile `id`**, or `None` for an id no record has (Folio's own and a Blank
 /// have none: neither is a named profile).
-#[allow(
-    dead_code,
-    reason = "T-05-GRANT-DOOR until 2027-01-31: the grant door (0.5.0 plan ticket 22) and the browser tools (ticket 25) are the readers of a profile's two flags"
-)]
 pub(crate) fn profile_flags(browser: &BrowserV1, id: &str) -> Option<ProfileFlags> {
     browser
         .profiles
