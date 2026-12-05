@@ -881,7 +881,7 @@ impl crate::launch_conversation::Connection for Client<'_> {
 ///   the Folio that is running may be a different build in a different folder — upgrading while a
 ///   window is open is the ordinary way that happens, and the wire's own version check is what
 ///   answers *that* difference. What this rules out is a program that is not this program.
-fn vetted_server(pipe: HANDLE) -> io::Result<u32> {
+pub(crate) fn vetted_server(pipe: HANDLE) -> io::Result<u32> {
     let pid = server_process_id(pipe)?;
     if pid == 0 || pid == u32::MAX {
         return Err(io::Error::new(

@@ -9993,6 +9993,30 @@ pub mod launch_pipe;
 #[path = "launch_pipe_portable.rs"]
 pub mod launch_pipe;
 
+/// **The tool endpoint's frames**, the same on every arm (MC1; T-05-MCP-SERVER): a head naming
+/// the frame's kind and its request id, then its body; a frame past the bound still says whose it
+/// was.
+pub mod tool_frame;
+
+/// **The tool endpoint** (MC1; T-05-MCP-SERVER): `folio mcp`'s one connection to the running Folio
+/// for its MCP session, several calls in flight on it at once. A third pipe of the attention
+/// endpoint's family on Windows, sharing its descriptor, owned handle, overlapped event and client
+/// open, and the launch endpoint's check of who answered.
+#[cfg(windows)]
+pub mod tool_pipe;
+
+/// **The same endpoint, where the kernel names doors with paths**: a socket in the private runtime
+/// directory, `0600`, its principal the user rather than the logon session (stated, not
+/// substituted), and both ends asking the kernel who is at the other end.
+#[cfg(unix)]
+#[path = "tool_pipe_unix.rs"]
+pub mod tool_pipe;
+
+/// The same endpoint on a platform with neither: absent, and saying so.
+#[cfg(all(not(windows), not(unix)))]
+#[path = "tool_pipe_portable.rs"]
+pub mod tool_pipe;
+
 /// **An elevated pane's pipe and launch primitives** (T-ADMIN-2): one attempt's
 /// protected pipe, the `runas` launch of the host, and the handshake both ends
 /// run. A second door onto [`attention_pipe`]'s boundary, sharing its owned
