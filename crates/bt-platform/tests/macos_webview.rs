@@ -240,12 +240,12 @@ mod mac {
     ) -> bool {
         let deadline = Instant::now() + std::time::Duration::from_secs_f64(seconds);
         loop {
-            seen.extend(host.drain());
+            seen.extend(host.drain().into_iter().map(|heard| heard.event));
             if wanted(seen.as_slice()) {
                 return true;
             }
             if Instant::now() >= deadline {
-                seen.extend(host.drain());
+                seen.extend(host.drain().into_iter().map(|heard| heard.event));
                 return wanted(seen.as_slice());
             }
             settle(0.05);
