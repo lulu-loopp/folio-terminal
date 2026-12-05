@@ -14823,17 +14823,36 @@ pub struct PreviewMenu {
 /// the same eight a Settings picker shows (`docs/DESIGN.md` §7.1.6c-5, 裁决二).
 pub const PROFILE_LIST_SHOWN: usize = 8;
 
+/// **How many of the list's items a surface `surface_height` pixels tall shows at once**, at
+/// `scale` (Codex review of the branch, second pass, item 4): the house's cap of
+/// [`PROFILE_LIST_SHOWN`], or fewer where the window is shorter than eight items and the list's
+/// frame — the list stays inside the window, and the rest scroll in it. Never fewer than one.
+/// The one count the layout draws and the keyboard, the wheel and the list's opening keep the
+/// current item in view by.
+#[must_use]
+pub fn profile_list_rows_that_fit(surface_height: f32, scale: f32) -> usize {
+    let px = |value: f32| value * scale;
+    let border = (FLOAT_WINDOW_BORDER_LOGICAL_PX * scale).max(1.0);
+    let padding = px(MENU_PADDING_LOGICAL_PX);
+    let item_height = px(ITEM_HEIGHT_LOGICAL_PX).round().max(1.0);
+    let room = surface_height - 2.0 * px(MENU_EDGE_MARGIN_LOGICAL_PX) - 2.0 * (border + padding);
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let fit = (room / item_height).floor().max(1.0) as usize;
+    fit.min(PROFILE_LIST_SHOWN)
+}
+
 /// **The first item to show so that `index` is in view**, moving no further than it must from
-/// `first` (`block: "nearest"`: an item already in view moves nothing), of `count` items.
-fn first_showing(first: usize, index: usize, count: usize) -> usize {
+/// `first` (`block: "nearest"`: an item already in view moves nothing), of `count` items,
+/// `shown` at a time.
+fn first_showing(first: usize, index: usize, count: usize, shown: usize) -> usize {
     let first = if index < first {
         index
-    } else if index >= first + PROFILE_LIST_SHOWN {
-        index + 1 - PROFILE_LIST_SHOWN
+    } else if index >= first + shown {
+        index + 1 - shown
     } else {
         first
     };
-    first.min(count.saturating_sub(PROFILE_LIST_SHOWN))
+    first.min(count.saturating_sub(shown))
 }
 
 /// What a point in the switcher is over: a row, or the pin at the end of one.
@@ -14940,24 +14959,25 @@ impl PreviewMenu {
     }
 
     /// **`Open in profile ▸`**: the browser profile list out beside the menu, the item at
-    /// `current` (the profile the page is on) in view of its `count`; or taken in.
-    pub fn toggle_profiles(&mut self, current: usize, count: usize) {
+    /// `current` (the profile the page is on) in view of its `count`, `shown` at a time
+    /// ([`profile_list_rows_that_fit`]); or taken in.
+    pub fn toggle_profiles(&mut self, current: usize, count: usize, shown: usize) {
         if self.profiles_open {
             self.take_in_profiles();
         } else if self.open.is_some() {
             self.profiles_open = true;
-            self.profiles_first = first_showing(0, current, count);
+            self.profiles_first = first_showing(0, current, count, shown);
         }
     }
 
     /// **The list put out from the keyboard**, the keyboard's item on `current`, in view.
-    pub fn put_out_profiles_by_key(&mut self, current: usize, count: usize) {
+    pub fn put_out_profiles_by_key(&mut self, current: usize, count: usize, shown: usize) {
         if self.open.is_none() {
             return;
         }
         self.profiles_open = true;
         self.profiles_key = Some(current.min(count.saturating_sub(1)));
-        self.profiles_first = first_showing(0, current, count);
+        self.profiles_first = first_showing(0, current, count, shown);
     }
 
     /// **The list taken in**, the menu left up. Answers whether it was out.
@@ -14972,7 +14992,13 @@ impl PreviewMenu {
     /// **The keyboard's item moved one down (or up) the list of `count`**, the list following it
     /// no further than it must. Answers whether anything moved.
     /// The keyboard's first move starts from `current`, the profile the page is on.
-    pub fn move_profile_key(&mut self, down: bool, current: usize, count: usize) -> bool {
+    pub fn move_profile_key(
+        &mut self,
+        down: bool,
+        current: usize,
+        count: usize,
+        shown: usize,
+    ) -> bool {
         if !self.profiles_open || count == 0 {
             return false;
         }
@@ -14983,14 +15009,14 @@ impl PreviewMenu {
             Some(at) => at.saturating_sub(1),
         };
         self.profiles_key = Some(to);
-        self.profiles_first = first_showing(self.profiles_first, to, count);
+        self.profiles_first = first_showing(self.profiles_first, to, count, shown);
         from != Some(to)
     }
 
-    /// **The list scrolled by `rows`** (positive: down) of `count` items, held inside its ends.
-    /// Answers whether it moved.
-    pub fn scroll_profiles(&mut self, rows: isize, count: usize) -> bool {
-        let last = count.saturating_sub(PROFILE_LIST_SHOWN);
+    /// **The list scrolled by `rows`** (positive: down) of `count` items, `shown` at a time, held
+    /// inside its ends. Answers whether it moved.
+    pub fn scroll_profiles(&mut self, rows: isize, count: usize, shown: usize) -> bool {
+        let last = count.saturating_sub(shown);
         let first = self.profiles_first.saturating_add_signed(rows).min(last);
         let moved = first != self.profiles_first;
         self.profiles_first = first;
@@ -15254,8 +15280,10 @@ pub fn preview_menu_layout(
 /// **The browser profile list, beside the menu** (0.5.0 T-05-BROWSER-PROFILES): its first item
 /// level with the row that put it out, on the menu's right where the window has room and on its
 /// left where it has not, and clamped inside the window as the menu is. **At most
-/// [`PROFILE_LIST_SHOWN`] items are shown** (Codex review of the branch, P2; the dropdown rule):
-/// the rest scroll inside it from `section.first`, with the house's bar down its inner edge.
+/// [`PROFILE_LIST_SHOWN`] items are shown** (Codex review of the branch, P2; the dropdown rule),
+/// **and no more than the window's height holds** ([`profile_list_rows_that_fit`]; second pass,
+/// item 4): the rest scroll inside it from `section.first`, with the house's bar down its inner
+/// edge. Its width is held inside the window's too.
 fn preview_profile_list_layout(
     menu: [f32; 4],
     row: [f32; 4],
@@ -15265,7 +15293,10 @@ fn preview_profile_list_layout(
     measure: &mut dyn FnMut(&str, f32) -> f32,
 ) -> PreviewProfileListLayout {
     let choices = &section.choices;
-    let shown = choices.len().min(PROFILE_LIST_SHOWN);
+    let (surface_width, surface_height) = surface;
+    let shown = choices
+        .len()
+        .min(profile_list_rows_that_fit(surface_height, scale));
     let first = section.first.min(choices.len() - shown);
     let px = |value: f32| value * scale;
     let border = (FLOAT_WINDOW_BORDER_LOGICAL_PX * scale).max(1.0);
@@ -15280,18 +15311,18 @@ fn preview_profile_list_layout(
                 + measure(&choice.name, px(ITEM_FONT_LOGICAL_PX))
         })
         .fold(0.0_f32, f32::max);
+    let edge = px(MENU_EDGE_MARGIN_LOGICAL_PX);
     // A profile's name is the person's, of any length, so the list is held to the switcher's own
-    // widest.
+    // widest — and to the window's, a margin each side.
     let width = (chrome + content)
         .clamp(
             px(FILE_MENU_MIN_WIDTH_LOGICAL_PX),
             px(FILE_MENU_MIN_WIDTH_LOGICAL_PX + RECENT_ITEM_MAX_WIDTH_LOGICAL_PX),
         )
+        .min(surface_width - 2.0 * edge)
         .round();
     #[allow(clippy::cast_precision_loss)]
     let height = (2.0 * (border + padding) + item_height * shown as f32).round();
-    let (surface_width, surface_height) = surface;
-    let edge = px(MENU_EDGE_MARGIN_LOGICAL_PX);
     let gap = px(MENU_OFFSET_LOGICAL_PX);
     let left = if menu[2] + gap + width <= surface_width - edge {
         menu[2] + gap

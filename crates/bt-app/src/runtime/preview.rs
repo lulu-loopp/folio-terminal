@@ -12108,7 +12108,7 @@ impl<B: Backend> Runtime<'_, B> {
 
     /// **Where the page the ⌄ menu hangs under stands in its profile list**: the index of the
     /// profile it is on, and how many items the list has — `None` where the menu offers no list.
-    fn preview_profile_spot(&self) -> Option<(usize, usize)> {
+    fn preview_profile_spot(&self) -> Option<(usize, usize, usize)> {
         if !browser_profiles::profiles_open_here() {
             return None;
         }
@@ -12125,16 +12125,29 @@ impl<B: Backend> Runtime<'_, B> {
             .iter()
             .position(|(item, _)| *item == browser_profiles::ProfileListItem::Open(current.clone()))
             .unwrap_or(0);
-        Some((at, list.len()))
+        Some((at, list.len(), self.preview_profile_rows()))
+    }
+
+    /// **How many of the list's items this window shows at once** — the layout's own count
+    /// ([`profiles::profile_list_rows_that_fit`]), so the item kept in view is one it draws.
+    fn preview_profile_rows(&self) -> usize {
+        let (_, height) = self.window.renderer.presentation_geometry().swapchain_size;
+        #[allow(clippy::cast_precision_loss)]
+        profiles::profile_list_rows_that_fit(
+            height as f32,
+            self.window.renderer.scale_factor() as f32,
+        )
     }
 
     /// **`Open in profile ▸`**: the list out beside the menu with the profile the page is on in
     /// view, or taken in.
     pub(in crate::runtime) fn toggle_preview_profiles(&mut self) -> Result<()> {
-        let Some((current, count)) = self.preview_profile_spot() else {
+        let Some((current, count, shown)) = self.preview_profile_spot() else {
             return Ok(());
         };
-        self.window.preview_menu.toggle_profiles(current, count);
+        self.window
+            .preview_menu
+            .toggle_profiles(current, count, shown);
         if self.refresh_chrome() {
             self.present_chrome_change()?;
         }
@@ -12155,20 +12168,20 @@ impl<B: Backend> Runtime<'_, B> {
         let Some(leaf) = self.window.preview_menu.leaf() else {
             return Ok(false);
         };
-        let Some((current, count)) = self.preview_profile_spot() else {
+        let Some((current, count, shown)) = self.preview_profile_spot() else {
             return Ok(false);
         };
         let menu = &mut self.window.preview_menu;
         let out = menu.profiles_open();
         match key {
             Key::Named(NamedKey::ArrowRight) if !out => {
-                menu.put_out_profiles_by_key(current, count);
+                menu.put_out_profiles_by_key(current, count, shown);
             }
             Key::Named(NamedKey::ArrowDown) if out => {
-                menu.move_profile_key(true, current, count);
+                menu.move_profile_key(true, current, count, shown);
             }
             Key::Named(NamedKey::ArrowUp) if out => {
-                menu.move_profile_key(false, current, count);
+                menu.move_profile_key(false, current, count, shown);
             }
             Key::Named(NamedKey::Enter) if out => {
                 let index = menu.profiles_key().unwrap_or(current);
@@ -12189,7 +12202,7 @@ impl<B: Backend> Runtime<'_, B> {
     /// **A notch over the profile list scrolls it** (the dropdown rule: a notch over a picker is
     /// the picker's), by whole items. Answers whether the notch was the list's.
     pub(in crate::runtime) fn scroll_preview_profiles(&mut self, travel: f32) -> Result<bool> {
-        let Some((_, count)) = self.preview_profile_spot() else {
+        let Some((_, count, shown)) = self.preview_profile_spot() else {
             return Ok(false);
         };
         let scale = self.window.renderer.scale_factor() as f32;
@@ -12197,7 +12210,7 @@ impl<B: Backend> Runtime<'_, B> {
         // Positive travel is back up the list (`vertical_wheel_travel`).
         #[allow(clippy::cast_possible_truncation)]
         let rows = -(travel / item).round() as isize;
-        if self.window.preview_menu.scroll_profiles(rows, count) && self.refresh_chrome() {
+        if self.window.preview_menu.scroll_profiles(rows, count, shown) && self.refresh_chrome() {
             self.present_chrome_change()?;
         }
         Ok(true)

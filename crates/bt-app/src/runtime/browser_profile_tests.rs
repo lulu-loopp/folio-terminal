@@ -1106,3 +1106,141 @@ fn a_profile_is_chosen_from_the_keyboard_alone_where_profiles_open() {
     press_a_menu_key(&mut folio, NamedKey::Escape, KeyCode::Escape);
     assert_eq!(folio.window.preview_menu.leaf(), None, "`Esc` shut it");
 }
+
+/// Whether `inner` lies inside `outer`, edges included.
+fn lies_inside(inner: [f32; 4], outer: [f32; 4]) -> bool {
+    inner[0] >= outer[0] && inner[1] >= outer[1] && inner[2] <= outer[2] && inner[3] <= outer[3]
+}
+
+/// The window taken down to the smallest the seats allow, as a person drags it there.
+fn at_the_smallest_window(folio: &mut HeadlessFolio) -> [f32; 4] {
+    folio
+        .runtime()
+        .apply_window_min_inner_size()
+        .expect("the window's floor is worked out");
+    let (width, height) = folio
+        .window
+        .window_min_inner_size
+        .expect("the seats set a floor");
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let small = winit::dpi::PhysicalSize::new(width as u32, height as u32);
+    folio.window.window.size = small;
+    folio
+        .runtime()
+        .resized(small)
+        .expect("the window takes its smallest rectangle");
+    #[allow(clippy::cast_precision_loss)]
+    let surface = [0.0, 0.0, width as f32, height as f32];
+    surface
+}
+
+/// RED (Codex review of the branch, second pass, item 4) — **at the smallest window the list
+/// stays inside it, and the pointer and the keyboard each reach the profile they ask for**: the
+/// list shows as many items as the window's height holds (eight at most), its frame and every
+/// item box inside the window; a press on the last item shown moves the page to it; and the
+/// keyboard walked to the last profile keeps that item among the ones drawn, and `Enter` moves
+/// the page there.
+///
+/// MUTATION: lay out eight items whatever the window's height (`profile_list_rows_that_fit`
+/// unused in `preview_profile_list_layout`) — the list's foot leaves the window.
+///
+/// Run on macOS too: `cargo test -p bt-app --bin folio -- browser_profile_tests::at_the_smallest_window_the_profile_list_fits_and_is_reached`.
+#[test]
+fn at_the_smallest_window_the_profile_list_fits_and_is_reached() {
+    if browser_profiles::profiles_open_here() {
+        at_the_smallest_window_the_profile_list_fits_and_is_reached_where_profiles_open();
+    } else {
+        settings_has_no_profile_block();
+    }
+}
+
+/// Where a profile opens (Windows).
+fn at_the_smallest_window_the_profile_list_fits_and_is_reached_where_profiles_open() {
+    let names = many_names(10);
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let (mut folio, leaf) = a_web_page_on("browser-profiles-smallest", &names, None);
+    let surface = at_the_smallest_window(&mut folio);
+    let list_up = |folio: &mut HeadlessFolio| {
+        let layout = folio
+            .runtime()
+            .preview_menu_layout()
+            .expect("the menu is up");
+        let (frame, first, _) = layout.profile_list_view().expect("the list is out");
+        let (_, items) = layout.profile_boxes().expect("the section is laid out");
+        (frame, first, items)
+    };
+    let fits = |frame: [f32; 4], items: &[[f32; 4]]| {
+        assert!(
+            lies_inside(frame, surface),
+            "the list {frame:?} lies inside the window {surface:?}"
+        );
+        for item in items {
+            assert!(lies_inside(*item, frame), "item {item:?} inside {frame:?}");
+        }
+        assert!(
+            (1..=crate::profiles::PROFILE_LIST_SHOWN).contains(&items.len()),
+            "{} items shown",
+            items.len()
+        );
+    };
+
+    // The pointer: the row pressed puts the list out; the last item shown, pressed, is chosen.
+    folio
+        .runtime()
+        .toggle_preview_menu(leaf.seat)
+        .expect("the menu opens");
+    let (row, _) = folio
+        .runtime()
+        .preview_menu_layout()
+        .and_then(|layout| layout.profile_boxes())
+        .expect("the section is laid out");
+    let (x, y) = centre(row);
+    let at = winit::dpi::PhysicalPosition::new(x, y);
+    folio.press(at);
+    folio.release(at);
+    let (frame, first, items) = list_up(&mut folio);
+    fits(frame, &items);
+    let last_shown = first + items.len() - 1;
+    let (x, y) = centre(items[items.len() - 1]);
+    let at = winit::dpi::PhysicalPosition::new(x, y);
+    folio.press(at);
+    folio.release(at);
+    assert_eq!(folio.window.preview_menu.leaf(), None, "the menu shut");
+    assert_eq!(
+        folio.window.web.get(&leaf).map(WebSeat::pane_profile),
+        Some(match last_shown {
+            0 => PaneProfile::Own,
+            1 => PaneProfile::Blank,
+            named => PaneProfile::Named(format!("p{}", named - 1)),
+        }),
+        "the item pressed is item {last_shown}"
+    );
+
+    // The keyboard: walked to the last profile, the item it is on is one of those drawn.
+    folio
+        .runtime()
+        .toggle_preview_menu(leaf.seat)
+        .expect("the menu opens");
+    press_a_menu_key(&mut folio, NamedKey::ArrowRight, KeyCode::ArrowRight);
+    for _ in 0..12 {
+        press_a_menu_key(&mut folio, NamedKey::ArrowDown, KeyCode::ArrowDown);
+    }
+    press_a_menu_key(&mut folio, NamedKey::ArrowUp, KeyCode::ArrowUp);
+    assert_eq!(
+        folio.window.preview_menu.profiles_key(),
+        Some(11),
+        "on site 10, the last profile"
+    );
+    let (frame, first, items) = list_up(&mut folio);
+    fits(frame, &items);
+    assert!(
+        (first..first + items.len()).contains(&11),
+        "the keyboard's item is drawn: {first}..{}",
+        first + items.len()
+    );
+    press_a_menu_key(&mut folio, NamedKey::Enter, KeyCode::Enter);
+    assert_eq!(
+        folio.window.web.get(&leaf).map(WebSeat::pane_profile),
+        Some(PaneProfile::Named("p10".to_owned()))
+    );
+}
