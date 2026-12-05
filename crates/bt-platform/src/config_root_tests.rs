@@ -151,3 +151,70 @@ fn a_verbatim_spelling_resolves_to_the_plain_root() {
     assert_eq!(roots[0].as_deref(), Some(root.as_str()));
     let _ = std::fs::remove_dir_all(&base);
 }
+
+/// **A root nested in another is its own root** (exact equality, never an ancestor's): the folder
+/// and a folder inside it resolve to two roots, neither a prefix that stands for the other.
+#[test]
+fn a_root_nested_in_another_is_another_root() {
+    let base = scratch("bt-platform-config-root-nested");
+    let outer = base.join("agent");
+    let inner = outer.join("profiles").join("work");
+    std::fs::create_dir_all(&inner).expect("the nested root");
+    let roots = resolved(vec![outer, inner]);
+    let outer = roots[0].clone().expect("the outer root");
+    let inner = roots[1].clone().expect("the inner root");
+    assert_ne!(outer, inner);
+    assert!(inner.starts_with(&outer), "{inner} lies in {outer}");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// **A link retargeted is resolved to its new target**: the root a link names is what it points
+/// at when it is resolved, so the spelling that named one folder's root names the other's after
+/// the link moved — and the two roots stay two.
+#[test]
+fn a_link_retargeted_resolves_to_its_new_target() {
+    let base = scratch("bt-platform-config-root-retarget");
+    let first = base.join("first");
+    let second = base.join("second");
+    std::fs::create_dir_all(&first).expect("one folder");
+    std::fs::create_dir_all(&second).expect("another folder");
+    let link = base.join("link");
+    link_folder(&link, &first);
+    let before = resolved(vec![link.clone(), first.clone()]);
+    assert_eq!(before[0], before[1], "the link names the first folder");
+    #[cfg(windows)]
+    std::fs::remove_dir(&link).expect("the junction itself");
+    #[cfg(unix)]
+    std::fs::remove_file(&link).expect("the link itself");
+    link_folder(&link, &second);
+    let after = resolved(vec![link.clone(), second]);
+    assert_eq!(after[0], after[1], "the link names the second folder now");
+    assert_ne!(after[0], before[0], "two folders, two roots");
+    #[cfg(windows)]
+    std::fs::remove_dir(&link).expect("the junction itself");
+    #[cfg(unix)]
+    std::fs::remove_file(&link).expect("the link itself");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// **A final path that is not Unicode is no root** (Windows: an unpaired UTF-16 surrogate), and
+/// never the root of the folder whose name holds U+FFFD where the surrogate stood — read before
+/// the verbatim prefix is taken off, so no lossy reading can merge the two. No file system: the
+/// answer is the file system's as the host would hand it.
+#[cfg(windows)]
+#[test]
+fn a_final_path_that_is_not_unicode_is_no_root() {
+    use std::os::windows::ffi::OsStringExt;
+    let wide = |tail: u16| -> PathBuf {
+        let mut units: Vec<u16> = r"\\?\C:\Users\someone\agent-".encode_utf16().collect();
+        units.push(tail);
+        PathBuf::from(std::ffi::OsString::from_wide(&units))
+    };
+    let spelled = Path::new(r"C:\Users\someone\agent");
+    assert_eq!(resolve_config_root(spelled, |_| Some(wide(0xD800))), None);
+    assert_eq!(
+        resolve_config_root(spelled, |_| Some(wide(0xFFFD))).as_deref(),
+        Some("C:\\Users\\someone\\agent-\u{FFFD}"),
+        "a folder really named with U+FFFD keeps its own root"
+    );
+}

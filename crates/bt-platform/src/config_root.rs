@@ -32,8 +32,10 @@ pub fn resolve_config_root(
     if !spelled.is_absolute() {
         return None;
     }
-    let real = final_folder(spelled)?;
-    crate::handoff::strip_verbatim_prefix(&real)
+    // Unicode first: the prefix is taken off a string, and a lossy reading of a final path (an
+    // unpaired surrogate read as U+FFFD) would name another folder's root.
+    let real = final_folder(spelled)?.into_os_string().into_string().ok()?;
+    crate::handoff::strip_verbatim_prefix(Path::new(&real))
         .into_os_string()
         .into_string()
         .ok()

@@ -4,8 +4,12 @@
 //! the rows' keys.
 
 use bt_persist::{GrantOperationV1, GrantRecordV1, GrantResourceKindV1, GrantResourceV1, GrantsV1};
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use bt_workbench::grant::{
-    AlwaysRecord, Generation, GrantKey, GrantRequest, Operation, Resource, ResourceId, ResourceKind,
+    AlwaysRecord, AskId, Generation, GrantKey, GrantRequest, Operation, Resource, ResourceId,
+    ResourceKind,
 };
 
 use super::*;
@@ -530,15 +534,23 @@ fn a_damaged_edit_that_crosses_a_write_is_put_back_and_refuses_the_file() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// The tool face's host, as far as a revoke reaches it: what it was asked to end.
+/// The tool face's host, as far as a grant reaches it: its cards go to the process's grant desk,
+/// the answer comes back on the road the desk was handed, and what it was asked to dispatch and
+/// to end is written down.
 #[derive(Default)]
 struct RevokeHost {
+    desk: crate::grant_card::GrantDesk,
+    /// The request each card was raised for, and the card's answer once its road is taken.
+    asked: Vec<(OperationId, AskId, GrantRequest)>,
+    answered: Rc<RefCell<Vec<crate::grant_card::GrantReply>>>,
+    dispatched: Vec<OperationId>,
+    cancelled: Vec<OperationId>,
     ended: Vec<bt_workbench::tool_face::grant_door::DoorRevoked>,
 }
 
 impl bt_workbench::tool_face::grant_door::DoorFacts for RevokeHost {
     fn generation_now(&self, _: &ResourceId) -> Option<Generation> {
-        None
+        Some(Generation::new(1))
     }
 
     fn marks_of_profile(
@@ -597,7 +609,7 @@ impl ToolHost for RevokeHost {
         &self,
         _: &bt_workbench::tool_face::ToolCaller,
     ) -> Option<bt_workbench::grant::ConfigRoot> {
-        None
+        bt_workbench::grant::ConfigRoot::resolved("C:/Users/someone/.claude")
     }
 
     fn pane_anywhere(
@@ -610,9 +622,15 @@ impl ToolHost for RevokeHost {
     fn raise_grant_card(
         &mut self,
         _: &bt_workbench::tool_face::ToolCaller,
-        _: OperationId,
-        _: GrantRequest,
-    ) {
+        operation: OperationId,
+        request: GrantRequest,
+    ) -> AskId {
+        let answered = Rc::clone(&self.answered);
+        let asked = self.desk.ask_grant(request.clone(), move |reply| {
+            answered.borrow_mut().push(reply)
+        });
+        self.asked.push((operation, asked, request));
+        asked
     }
 
     fn withdraw_grant_card(&mut self, _: OperationId) {}
@@ -624,12 +642,15 @@ impl ToolHost for RevokeHost {
     fn dispatch_hosted(
         &mut self,
         _: &bt_workbench::tool_face::ToolCaller,
-        _: OperationId,
+        operation: OperationId,
         _: bt_workbench::tool_face::HostedCall,
     ) {
+        self.dispatched.push(operation);
     }
 
-    fn cancel_hosted(&mut self, _: OperationId) {}
+    fn cancel_hosted(&mut self, operation: OperationId) {
+        self.cancelled.push(operation);
+    }
 }
 
 /// **A revoke from the table reaches the tool face** (T-05-GRANT-DOOR, T3b): the row leaves the
@@ -653,6 +674,132 @@ fn a_revoke_from_the_table_reaches_the_tool_face() {
     assert!(reach.ended.is_empty(), "no call was in flight");
     assert_eq!(host.ended.len(), 1, "the host is asked once");
     assert!(!store.grant_matches(&request));
+    let _ = store.document().settle();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// **A call in flight, from the store's revoke to its agent** (T-05-GRANT-DOOR, T3b; the review's
+/// evidence list): an agent's hosted read waits on its card at the process's grant desk; the
+/// person answers *Always allow* there, the row reaches `grants.json` and the consent the face; the
+/// call is dispatched; the row is revoked from the table, and the revoke reaches the face, which
+/// ends the call `outcome_unknown:revoked` and asks its host to cancel it — and the run's next
+/// read is asked afresh.
+#[test]
+fn a_revoke_from_the_table_ends_the_call_its_card_admitted() {
+    use bt_workbench::session::{ChildLanding, ChildProgram, ChildPurpose, FreshCredentials};
+    use bt_workbench::tool_face::source_envelope::WireValue;
+    use bt_workbench::tool_face::{CallProgress, HostedTool, ToolClass, ToolRequest};
+
+    let (dir, path) = scratch("folio-grant-records-revoke-in-flight");
+    let mut registry = crate::test_support::fixture_registry();
+    let session = registry
+        .create(bt_platform::attention_pipe::unguessable_bits())
+        .expect("fresh bits are no issued id");
+    let credential = bt_workbench::session::ToolVerifier::from_digest([0x22; 32]);
+    let token = registry
+        .reserve_child(
+            session,
+            ChildPurpose::Spawn,
+            FreshCredentials {
+                attention: bt_platform::attention_pipe::unguessable_bits(),
+                tool: Some(credential),
+            },
+            ChildProgram::Agent {
+                vendor: crate::attention_map::CLAUDE_CODE.to_owned(),
+            },
+            None,
+        )
+        .expect("a live session takes its next child");
+    let incarnation = registry
+        .commit_child(token, ChildLanding::Running)
+        .expect("the token is the reservation")
+        .incarnation;
+    let _ = crate::grant_card::grant_card_tests::started(&mut registry, session, incarnation);
+    let connection = ToolFace::initialize(&mut registry, credential).expect("connected");
+    let mut face = ToolFace::new();
+    let unexported = face.publish_hosted(&[HostedTool {
+        server: bt_workbench::tool_face::tool_names::ServerId::parse("files").expect("an id"),
+        tool: "search".to_owned(),
+        class: ToolClass::Read,
+        generation: Generation::new(1),
+    }]);
+    assert!(unexported.is_empty(), "{unexported:?}");
+    let mut host = RevokeHost::default();
+    let lines = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let arguments = WireValue::Object(Vec::new());
+    let call = |face: &mut ToolFace, host: &mut RevokeHost, number: u64| {
+        let lines = std::sync::Arc::clone(&lines);
+        face.call(
+            &registry,
+            host,
+            ToolRequest {
+                connection,
+                credential,
+                tool: "files__search",
+                arguments: &arguments,
+            },
+            Ok(bt_workbench::tool_face::action_log::LogSlot::new(
+                number,
+                move |line| lines.lock().expect("the lines").push(line),
+            )),
+        )
+    };
+    let CallProgress::Waiting(operation) = call(&mut face, &mut host, 1) else {
+        panic!("a read with no row waits on its card");
+    };
+    let (raised, asked, request) = host.asked[0].clone();
+    assert_eq!(raised, operation);
+
+    let mut store = GrantStore::at(path);
+    assert!(host.desk.press_grant_verb(
+        asked,
+        crate::grant_card::GrantVerb::AlwaysAllow,
+        |requester| crate::grant_card::asker_is_live(&registry, requester),
+        &mut store,
+        1_764_800_000,
+    ));
+    let key = request
+        .grant_key_of()
+        .expect("a hosted read may be always allowed");
+    assert!(store.grant_matches(&request), "the row is in the table");
+    let reply = host
+        .answered
+        .borrow_mut()
+        .pop()
+        .expect("the card's road was taken");
+    let answered = face
+        .grant_answered(&registry, &mut host, operation, reply)
+        .expect("the call waits on its card");
+    assert!(matches!(answered.answered, CallProgress::Waiting(waiting) if waiting == operation));
+    assert_eq!(host.dispatched, [operation]);
+
+    let mut reach = RevokeAtFace {
+        face: &mut face,
+        host: &mut host,
+        ended: Vec::new(),
+    };
+    assert!(store.revoke_grant(&key, &mut reach));
+    let ended = std::mem::take(&mut reach.ended);
+    assert_eq!(ended.len(), 1);
+    assert_eq!(ended[0].0, operation);
+    let line = ended[0].1.first_line().expect("a line").to_owned();
+    assert!(
+        line.contains("\"outcome\":\"outcome_unknown\",\"reason\":\"revoked\""),
+        "{line}"
+    );
+    assert_eq!(host.cancelled, [operation]);
+    assert_eq!(host.ended.len(), 1);
+    assert!(!store.grant_matches(&request));
+    assert!(
+        matches!(call(&mut face, &mut host, 2), CallProgress::Waiting(_)),
+        "the run's next read is asked afresh"
+    );
+    assert_eq!(host.asked.len(), 2);
+    assert!(
+        lines.lock().expect("the lines")[0].ends_with("outcome=outcome_unknown:revoked grant=card"),
+        "{:?}",
+        lines.lock().expect("the lines")
+    );
     let _ = store.document().settle();
     let _ = std::fs::remove_dir_all(&dir);
 }

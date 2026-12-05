@@ -42,7 +42,7 @@ pub(crate) fn landed_child(
 
 /// **The child's agent starts a conversation**, as its hook's start line says, and the run it
 /// opened.
-fn started(
+pub(crate) fn started(
     registry: &mut crate::SessionRegistry,
     session: SessionId,
     incarnation: Incarnation,

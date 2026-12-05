@@ -127,24 +127,32 @@ enum PanicIn {
     Clock,
 }
 
-/// **A grant the fake host holds**: for one caller's session, one server, one class, under one
-/// generation of the server — a grant for any other is no grant.
+/// **A row of `grants.json` the fake host holds**, as ticket 15 keeps one: the agent program, its
+/// canonical configuration root, the resource and the operation class — no session, no run —
+/// under one generation of the resource. A request of any other key or generation is no grant.
 #[derive(Clone, Debug)]
 struct FakeGrant {
-    session: SessionId,
-    server: &'static str,
-    class: ToolClass,
+    key: GrantKey,
     generation: Generation,
 }
 
-/// A grant for `pane` to call `server`'s `class` tools under the server's first generation.
-fn grant(pane: Pane, server: &'static str, class: ToolClass) -> FakeGrant {
+/// The row for `program` under `root` to call `server`'s `class` tools under the server's first
+/// generation.
+fn row_of(program: &str, root: &str, server: &str, class: ToolClass) -> FakeGrant {
     FakeGrant {
-        session: pane.session,
-        server,
-        class,
+        key: GrantKey {
+            program: ProgramName::recognised(program).expect("a program"),
+            root: ConfigRoot::resolved(root).expect("a root"),
+            resource: ResourceId::new(ResourceKind::Server, server).expect("an id"),
+            class: class.operation_class(),
+        },
         generation: Generation::new(1),
     }
+}
+
+/// The row for the scenes' agent (`claude`, under `/cfg/claude`) to call `server`'s `class` tools.
+fn grant(server: &str, class: ToolClass) -> FakeGrant {
+    row_of("claude", "/cfg/claude", server, class)
 }
 
 /// A host that answers from fixed facts and records every effect and every log line.
@@ -158,7 +166,7 @@ struct FakeHost {
     cards: Vec<(OperationId, CardQuestion)>,
     withdrawn: Vec<OperationId>,
     panic_in: PanicIn,
-    /// The grants that stand, each for one caller, server, class and generation.
+    /// The rows of `grants.json`, each one key at one generation.
     grants: Vec<FakeGrant>,
     dispatched: Vec<(OperationId, HostedCall)>,
     cancelled: Vec<OperationId>,
@@ -171,6 +179,9 @@ struct FakeHost {
     elsewhere: Vec<PaneFacts>,
     /// The grant cards raised, and those withdrawn.
     grant_cards: Vec<(OperationId, GrantRequest)>,
+    /// The card queue the fake desk keeps, and each raised card's ask.
+    asks: crate::grant::GrantAsks,
+    grant_asks: Vec<(OperationId, crate::grant::AskId)>,
     grant_withdrawn: Vec<OperationId>,
     /// What revokes asked the host to end.
     ended: Vec<grant_door::DoorRevoked>,
@@ -266,8 +277,11 @@ impl ToolHost for FakeHost {
         _caller: &ToolCaller,
         operation: OperationId,
         request: GrantRequest,
-    ) {
+    ) -> crate::grant::AskId {
+        let asked = self.asks.ask_grant(request.clone());
         self.grant_cards.push((operation, request));
+        self.grant_asks.push((operation, asked));
+        asked
     }
 
     fn withdraw_grant_card(&mut self, operation: OperationId) {
@@ -304,17 +318,12 @@ impl grant_door::DoorFacts for FakeHost {
         grant_door::ProfileMarks::default()
     }
 
-    /// A row stands for a request of its caller's, to its server, of its class's operation
-    /// class, under its generation — and only where a grant may stand at all.
+    /// A row stands for a request keyed as it is — program, root, resource, class — under its
+    /// generation, and only where a grant may stand at all (`GrantStore::grant_matches`).
     fn always_allowed(&self, request: &GrantRequest) -> bool {
-        request.grant_key_of().is_some_and(|key| {
-            self.grants.iter().any(|grant| {
-                grant.session == request.requester().session()
-                    && grant.server == key.resource.id()
-                    && grant.class.operation_class() == key.class
-                    && request.may_use_a_grant(&key, grant.generation)
-            })
-        })
+        self.grants
+            .iter()
+            .any(|row| request.may_use_a_grant(&row.key, row.generation))
     }
 
     fn signed_in_profiles_always_allowed(&self) -> bool {
@@ -1447,8 +1456,8 @@ fn hosted_scene() -> Scene {
     ]);
     assert!(unexported.is_empty(), "{unexported:?}");
     scene.host.grants = vec![
-        grant(scene.pane, "alpha", ToolClass::Read),
-        grant(scene.pane, "beta", ToolClass::Read),
+        grant("alpha", ToolClass::Read),
+        grant("beta", ToolClass::Read),
     ];
     scene
 }
@@ -1605,20 +1614,17 @@ fn a_hosted_call_runs_only_through_the_grant_door_at_its_admission() {
     assert_eq!(scene.host.grant_cards[0].0, waiting);
     assert!(scene.host.dispatched.is_empty(), "nothing was started");
     scene.host.grants = vec![
-        grant(scene.pane, "plain", ToolClass::Write),
-        grant(scene.pane, "social", ToolClass::SocialWrite),
+        grant("plain", ToolClass::Write),
+        grant("social", ToolClass::SocialWrite),
     ];
     for tool in ["plain__go", "social__post"] {
         let line = refused_with(scene.call(tool, &no_arguments()));
-        assert!(
-            line.contains("\"reason\":\"hosted_writes_not_offered\""),
-            "{line}"
-        );
+        assert!(line.contains("\"reason\":\"hosted_reads_only\""), "{line}");
     }
     assert!(scene.host.dispatched.is_empty(), "nothing was started");
     assert!(
         scene.host.lines()[1]
-            .contains(" class=social_write outcome=refused:hosted_writes_not_offered grant=-")
+            .contains(" class=social_write outcome=refused:hosted_reads_only grant=-")
     );
 
     // A program in the pane: a connection made before any run opened.
@@ -1626,7 +1632,7 @@ fn a_hosted_call_runs_only_through_the_grant_door_at_its_admission() {
     let pane = agent_pane(&mut registry, 3);
     let connection = ToolFace::initialize(&mut registry, pane.credential).expect("connected");
     let mut host = FakeHost {
-        grants: vec![grant(pane, "plain", ToolClass::Write)],
+        grants: vec![grant("plain", ToolClass::Write)],
         ..FakeHost::default()
     };
     let mut face = ToolFace::new();
@@ -1693,11 +1699,11 @@ fn a_hosted_call_whose_tool_changed_after_arrival_is_refused_at_admission() {
     for tools in republished {
         let mut scene = hosted_scene();
         scene.host.grants.extend([
-            grant(scene.pane, "alpha", ToolClass::Write),
-            grant(scene.pane, "alpha", ToolClass::SocialWrite),
+            grant("alpha", ToolClass::Write),
+            grant("alpha", ToolClass::SocialWrite),
             FakeGrant {
                 generation: Generation::new(2),
-                ..grant(scene.pane, "alpha", ToolClass::Read)
+                ..grant("alpha", ToolClass::Read)
             },
         ]);
         let arrival = arrived_at_alpha(&mut scene);
@@ -1728,29 +1734,49 @@ fn a_hosted_call_whose_tool_changed_after_arrival_is_refused_at_admission() {
     assert_eq!(scene.host.dispatched.len(), 1);
 }
 
-/// **A grant stands for its caller, class and generation only**: a grant for another pane, for
-/// another class of the same server, for the server's next generation, or for another server is
-/// no grant — the call waits on its grant card and nothing is dispatched.
+/// **A row stands for its key and generation, not for a session** (ticket 15's rows: program,
+/// canonical root, resource, class; C5): a row of another program, under another root, of another
+/// class, at the server's next generation or for another server is no grant — the call waits on
+/// its card and nothing is dispatched; another session whose agent has the same key stands on the
+/// same row. (An Allow held for a run is the run's alone:
+/// [`a_hosted_read_waits_on_its_card_and_an_allow_holds_for_the_run`] and the door's own tests.)
 #[test]
-fn a_grant_for_another_caller_class_or_generation_is_no_grant() {
-    let mut other = scene();
-    let elsewhere = agent_pane(&mut other.registry, 9);
-    let wrong = [
-        grant(elsewhere, "alpha", ToolClass::Read),
-        grant(other.pane, "alpha", ToolClass::Operate),
+fn a_row_stands_for_its_key_and_generation_and_not_for_a_session() {
+    let misses = [
+        row_of("codex", "/cfg/claude", "alpha", ToolClass::Read),
+        row_of("claude", "/cfg/other", "alpha", ToolClass::Read),
+        grant("alpha", ToolClass::Operate),
         FakeGrant {
             generation: Generation::new(2),
-            ..grant(other.pane, "alpha", ToolClass::Read)
+            ..grant("alpha", ToolClass::Read)
         },
-        grant(other.pane, "beta", ToolClass::Read),
+        grant("beta", ToolClass::Read),
     ];
-    for held in wrong {
+    for row in misses {
         let mut scene = hosted_scene();
-        scene.host.grants = vec![held.clone()];
+        scene.host.grants = vec![row.clone()];
         let waiting = waiting_on(scene.call("alpha__search", &no_arguments()));
-        assert_eq!(scene.host.grant_cards[0].0, waiting, "{held:?}");
-        assert!(scene.host.dispatched.is_empty(), "{held:?}");
+        assert_eq!(scene.host.grant_cards[0].0, waiting, "{row:?}");
+        assert!(scene.host.dispatched.is_empty(), "{row:?}");
     }
+    // Another session, its own child and run, the same program and root: the same key.
+    let mut scene = hosted_scene();
+    scene.host.grants = vec![grant("alpha", ToolClass::Read)];
+    let neighbour = scene.neighbour;
+    open_run(&mut scene.registry, neighbour, "conversation-2", 20);
+    let connection =
+        ToolFace::initialize(&mut scene.registry, neighbour.credential).expect("connected");
+    let _ = waiting_on(call(
+        &mut scene.face,
+        &scene.registry,
+        &mut scene.host,
+        neighbour,
+        connection,
+        "alpha__search",
+        &no_arguments(),
+    ));
+    assert!(scene.host.grant_cards.is_empty(), "no card: the row stands");
+    assert_eq!(scene.host.dispatched.len(), 1);
 }
 
 /// **A replaced pane's hosted call is refused before its server is started** (C6 finding 1: a
@@ -1983,9 +2009,7 @@ fn the_widest_record_line_fits_its_bound() {
     };
     let widest = [
         ActionOutcome::Refused(CallRefusal::CancelledBeforeAdmission),
-        ActionOutcome::Refused(CallRefusal::Door(
-            grant_door::DoorRefusal::HostedWritesNotOffered,
-        )),
+        ActionOutcome::Refused(CallRefusal::Door(grant_door::DoorRefusal::HostedReadsOnly)),
         ActionOutcome::OutcomeUnknown(CancelCause::Disconnected),
     ]
     .iter()
@@ -2024,18 +2048,21 @@ fn a_hosted_dispatch_that_panics_settles_its_line_once_as_abandoned() {
 // The grant door at the face (T-05-GRANT-DOOR)
 // ---------------------------------------------------------------------------
 
-/// **The person's answer to the grant card the host raised for `operation`**, through the card's
-/// own queue — what `bt-app`'s desk hands back.
-fn grant_card_answer(host: &FakeHost, operation: OperationId, choice: GrantChoice) -> GrantAnswer {
-    let request = host
-        .grant_cards
+/// **The person's answer to the grant card the host raised for `operation`**, through the fake
+/// desk's own queue — what `bt-app`'s desk hands back.
+fn grant_card_answer(
+    host: &mut FakeHost,
+    operation: OperationId,
+    choice: GrantChoice,
+) -> GrantAnswer {
+    let asked = host
+        .grant_asks
         .iter()
+        .rev()
         .find(|(raised, _)| *raised == operation)
-        .map(|(_, request)| request.clone())
+        .map(|(_, asked)| *asked)
         .expect("a grant card was raised");
-    let mut asks = crate::grant::GrantAsks::new();
-    let asked = asks.ask_grant(request);
-    match asks.answer_grant(asked, choice).expect("answered") {
+    match host.asks.answer_grant(asked, choice).expect("answered") {
         crate::grant::Answered::Allowed(consent) => GrantAnswer::Allowed(consent),
         crate::grant::Answered::AlwaysAllowed(consent, _) => GrantAnswer::AlwaysAllowed(consent),
         crate::grant::Answered::Denied => GrantAnswer::Denied,
@@ -2044,7 +2071,15 @@ fn grant_card_answer(host: &FakeHost, operation: OperationId, choice: GrantChoic
 
 impl Scene {
     fn answer_grant_card(&mut self, operation: OperationId, choice: GrantChoice) -> CallProgress {
-        let answer = grant_card_answer(&self.host, operation, choice);
+        self.answer_grant_card_whole(operation, choice).answered
+    }
+
+    fn answer_grant_card_whole(
+        &mut self,
+        operation: OperationId,
+        choice: GrantChoice,
+    ) -> GrantAnswered {
+        let answer = grant_card_answer(&mut self.host, operation, choice);
         self.face
             .grant_answered(&self.registry, &mut self.host, operation, answer)
             .expect("waiting on its grant card")
@@ -2117,7 +2152,8 @@ fn a_denied_or_unanswered_grant_card_runs_nothing() {
             gone,
             GrantAnswer::NoLongerAsked,
         )
-        .expect("waiting");
+        .expect("waiting")
+        .answered;
     let line = refused_with(progress);
     assert!(line.contains("\"reason\":\"no_longer_asked\""), "{line}");
     assert!(scene.host.dispatched.is_empty());
@@ -2274,7 +2310,7 @@ fn revoke_ends_the_calls_running_under_the_grant_and_says_so() {
         scene.host.lines()
     );
     // The row is gone from grants.json (its owner's), and nothing else admits the next call.
-    scene.host.grants = vec![grant(scene.pane, "beta", ToolClass::Read)];
+    scene.host.grants = vec![grant("beta", ToolClass::Read)];
     let _ = waiting_on(scene.call("alpha__search", &no_arguments()));
     assert_eq!(scene.host.grant_cards.len(), 1, "the next call is asked");
     assert!(
@@ -2284,4 +2320,238 @@ fn revoke_ends_the_calls_running_under_the_grant_and_says_so() {
             .is_some(),
         "another grant's call runs on"
     );
+}
+
+// ---------------------------------------------------------------------------
+// The grant door at the face: the fix round (Codex review of T-05-GRANT-DOOR)
+// ---------------------------------------------------------------------------
+
+/// **Two reads waiting before either is answered are asked once** (Q9; the review's item 5): A
+/// and B arrive, each on its card; A's Allow holds for the run, and B is admitted through that
+/// hold on its own — its card taken away, A's consent not spent again — and B's own answer, had
+/// it come, answers nothing.
+#[test]
+fn two_hosted_reads_waiting_run_on_the_first_allow() {
+    let mut scene = ungranted_scene();
+    let first = waiting_on(scene.call("files__search", &no_arguments()));
+    let second = waiting_on(scene.call("files__search", &no_arguments()));
+    assert_eq!(scene.host.grant_cards.len(), 2);
+    let late = grant_card_answer(&mut scene.host, second, GrantChoice::Allow);
+    let whole = scene.answer_grant_card_whole(first, GrantChoice::Allow);
+    assert_eq!(waiting_on(whole.answered), first);
+    assert_eq!(whole.resumed.len(), 1);
+    assert_eq!(whole.resumed[0].0, second);
+    assert!(matches!(whole.resumed[0].1, CallProgress::Waiting(op) if op == second));
+    assert_eq!(scene.host.dispatched.len(), 2);
+    assert_eq!(scene.host.grant_withdrawn, [second], "B's card taken away");
+    assert!(
+        scene
+            .face
+            .grant_answered(&scene.registry, &mut scene.host, second, late)
+            .is_none(),
+        "B's own answer answers nothing now"
+    );
+    let _ = scene.face.hosted_answered(first, &text_answer("a"));
+    let _ = scene.face.hosted_answered(second, &text_answer("b"));
+    let lines = scene.host.lines();
+    assert!(lines[0].ends_with("outcome=ok grant=card"), "{lines:?}");
+    assert!(lines[1].ends_with("outcome=ok grant=run"), "{lines:?}");
+}
+
+/// **Two reads of another tab waiting are asked once** (T3a, Q9; the review's item 5): B reads
+/// the other tab as soon as A's Allow holds, without a second card.
+#[test]
+fn two_reads_of_another_tab_waiting_run_on_the_first_allow() {
+    let mut scene = scene();
+    let far = agent_pane(&mut scene.registry, 3);
+    scene.host.elsewhere.push(terminal(far.session, "far"));
+    scene.host.screens.insert(
+        far.session,
+        ScreenRead {
+            text: "elsewhere".to_owned(),
+            revision: 4,
+        },
+    );
+    let arguments = WireValue::Object(vec![(
+        "pane".to_owned(),
+        WireValue::Text(far.session.to_string()),
+    )]);
+    let first = waiting_on(scene.call("pane_read", &arguments));
+    let second = waiting_on(scene.call("pane_read", &arguments));
+    let whole = scene.answer_grant_card_whole(first, GrantChoice::Allow);
+    assert!(line_of(whole.answered).contains("\"text\":\"elsewhere\""));
+    assert_eq!(whole.resumed.len(), 1);
+    let (resumed, progress) = whole.resumed.into_iter().next().expect("B");
+    assert_eq!(resumed, second);
+    assert!(line_of(progress).contains("\"text\":\"elsewhere\""));
+    assert_eq!(scene.host.grant_withdrawn, [second]);
+    assert_eq!(scene.face.waiting_calls(), 0);
+    let lines = scene.host.lines();
+    assert!(
+        lines[1].ends_with("class=read outcome=ok grant=run"),
+        "{lines:?}"
+    );
+}
+
+/// **A consent is spent only on the call whose card it answers** (the review's item 4): of two
+/// calls waiting on cards for the same request, A's answer handed in for B answers nothing — B
+/// keeps waiting, nothing is dispatched or held; B's own answer then admits B, and A runs on the
+/// Allow B's answer holds.
+#[test]
+fn a_consent_for_one_card_is_not_spent_on_another_call() {
+    let mut scene = ungranted_scene();
+    let first = waiting_on(scene.call("files__search", &no_arguments()));
+    let second = waiting_on(scene.call("files__search", &no_arguments()));
+    let for_first = grant_card_answer(&mut scene.host, first, GrantChoice::Allow);
+    assert!(
+        scene
+            .face
+            .grant_answered(&scene.registry, &mut scene.host, second, for_first)
+            .is_none(),
+        "A's answer is not B's"
+    );
+    assert_eq!(scene.face.waiting_calls(), 2);
+    assert!(scene.host.dispatched.is_empty());
+    assert!(scene.host.lines().is_empty(), "no line settled");
+    let whole = scene.answer_grant_card_whole(second, GrantChoice::Allow);
+    assert_eq!(waiting_on(whole.answered), second);
+    assert_eq!(whole.resumed.len(), 1);
+    assert_eq!(whole.resumed[0].0, first);
+    assert_eq!(scene.host.dispatched.len(), 2);
+}
+
+/// RED (plant 7) — **A revoke reaches the cards still asked, and the answers on their way** (T3b;
+/// the review's item 2): two reads wait; B's answer is produced and not yet delivered; A is
+/// answered *Always allow* and B runs on its hold; the row is revoked: both running calls end
+/// `outcome_unknown:revoked`, and B's old answer answers nothing. A call waiting on its card when
+/// the grant is revoked is refused `revoked` — never run, so `not_executed` — its card taken away
+/// and its answer void; the next call is asked afresh.
+#[test]
+fn a_revoke_reaches_waiting_cards_and_answers_on_their_way() {
+    let mut scene = ungranted_scene();
+    let first = waiting_on(scene.call("files__search", &no_arguments()));
+    let second = waiting_on(scene.call("files__search", &no_arguments()));
+    let late = grant_card_answer(&mut scene.host, second, GrantChoice::Allow);
+    let whole = scene.answer_grant_card_whole(first, GrantChoice::AlwaysAllow);
+    assert_eq!(whole.resumed.len(), 1);
+    let key = GrantKey {
+        program: ProgramName::recognised("claude").expect("a program"),
+        root: ConfigRoot::resolved("/cfg/claude").expect("a root"),
+        resource: ResourceId::new(ResourceKind::Server, "files").expect("an id"),
+        class: OperationClass::Read,
+    };
+    let ended = scene.face.revoke_access(&mut scene.host, &key);
+    assert_eq!(
+        ended.iter().map(|(op, _)| *op).collect::<Vec<_>>(),
+        [first, second]
+    );
+    for (_, reply) in &ended {
+        let line = reply.first_line().expect("a line");
+        assert!(
+            line.contains("\"outcome\":\"outcome_unknown\",\"reason\":\"revoked\""),
+            "{line}"
+        );
+    }
+    assert!(
+        scene
+            .face
+            .grant_answered(&scene.registry, &mut scene.host, second, late)
+            .is_none()
+    );
+
+    // A call waiting on its card when the grant goes.
+    let waiting = waiting_on(scene.call("files__search", &no_arguments()));
+    assert_eq!(
+        scene.host.grant_cards.len(),
+        3,
+        "asked afresh after the revoke"
+    );
+    let on_its_way = grant_card_answer(&mut scene.host, waiting, GrantChoice::Allow);
+    let ended = scene.face.revoke_access(&mut scene.host, &key);
+    assert_eq!(ended.len(), 1);
+    assert_eq!(ended[0].0, waiting);
+    let line = ended[0].1.first_line().expect("a line").to_owned();
+    assert!(
+        line.contains("\"outcome\":\"not_executed\",\"reason\":\"revoked\""),
+        "{line}"
+    );
+    assert!(scene.host.grant_withdrawn.contains(&waiting));
+    assert!(
+        scene
+            .face
+            .grant_answered(&scene.registry, &mut scene.host, waiting, on_its_way)
+            .is_none(),
+        "its answer, delivered after, admits nothing"
+    );
+    assert_eq!(scene.host.dispatched.len(), 2, "nothing more ran");
+    let _ = waiting_on(scene.call("files__search", &no_arguments()));
+    assert_eq!(
+        scene.host.grant_cards.len(),
+        4,
+        "the next call is asked afresh"
+    );
+    assert!(
+        scene
+            .host
+            .lines()
+            .iter()
+            .any(|line| line.ends_with("outcome=refused:revoked grant=-")),
+        "{:?}",
+        scene.host.lines()
+    );
+}
+
+/// **A hosted act is not offered in 0.5.0** (Q8; the review's item 3): under reads only, a
+/// hosted *operate* tool is not published, so a call to it — a row for it standing — names no
+/// tool: nothing is dispatched and no card is raised. (A card for one is never raised, so no
+/// answer can admit one: the door's own test.)
+#[test]
+fn a_hosted_act_is_not_published_and_never_runs() {
+    let mut scene = scene();
+    let unexported = scene.face.publish_hosted(&[
+        hosted("files", "click", ToolClass::Operate),
+        hosted("files", "search", ToolClass::Read),
+    ]);
+    assert_eq!(unexported.len(), 1);
+    assert_eq!(unexported[0].why, NotExported::ActsNotOffered);
+    scene.host.grants = vec![grant("files", ToolClass::Operate)];
+    let reply = reply_of(scene.call("files__click", &no_arguments()));
+    assert_eq!(
+        reply,
+        ToolReply::Error(RpcError {
+            code: INVALID_PARAMS,
+            message: "Unknown tool"
+        })
+    );
+    assert!(
+        scene.host.lines()[0].contains(" tool=- class=- outcome=refused:unknown_tool"),
+        "{:?}",
+        scene.host.lines()
+    );
+    assert!(scene.host.dispatched.is_empty());
+    assert!(scene.host.grant_cards.is_empty());
+}
+
+/// **A tool republished while its call's card waits is refused when the card is answered** (the
+/// review's evidence list): the call arrived for a read; the server's list changed it to a write,
+/// or took it away, before the person answered Allow — the call is refused `tool_changed`, and
+/// nothing is dispatched.
+#[test]
+fn a_tool_republished_while_its_card_waits_is_refused_at_the_answer() {
+    let republished: [&[HostedTool]; 3] = [
+        &[hosted("files", "search", ToolClass::Write)],
+        &[hosted_at("files", "search", ToolClass::Read, 2)],
+        &[],
+    ];
+    for tools in republished {
+        let mut scene = ungranted_scene();
+        let waiting = waiting_on(scene.call("files__search", &no_arguments()));
+        let _ = scene.face.publish_hosted(tools);
+        let line = refused_with(scene.answer_grant_card(waiting, GrantChoice::Allow));
+        assert!(
+            line.contains("\"reason\":\"tool_changed\""),
+            "{tools:?}: {line}"
+        );
+        assert!(scene.host.dispatched.is_empty(), "{tools:?}");
+    }
 }

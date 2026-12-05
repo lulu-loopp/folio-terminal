@@ -123,15 +123,47 @@ fn ask(request: GrantRequest, pane: Option<SessionId>) -> DoorAsk {
     }
 }
 
-/// **The person's answer to `request`'s card**, through the card's own queue.
-fn answer(request: &GrantRequest, choice: GrantChoice) -> GrantAnswer {
+/// **The person's answer to `request`'s card, raised for call `at`**: asked in the card's own
+/// queue, its ask recorded at the door as that call's card (what the face does when the host
+/// raises it), and answered `choice`.
+fn answer(
+    door: &mut GrantDoor,
+    at: OperationId,
+    request: &GrantRequest,
+    choice: GrantChoice,
+) -> GrantAnswer {
     let mut asks = GrantAsks::new();
+    answer_in(&mut asks, door, at, request, choice)
+}
+
+/// [`answer`] through a queue the test holds, so two cards have two asks.
+fn answer_in(
+    asks: &mut GrantAsks,
+    door: &mut GrantDoor,
+    at: OperationId,
+    request: &GrantRequest,
+    choice: GrantChoice,
+) -> GrantAnswer {
     let asked = asks.ask_grant(request.clone());
+    door.card_raised(at, asked);
     match asks.answer_grant(asked, choice).expect("answered") {
         Answered::Allowed(consent) => GrantAnswer::Allowed(consent),
         Answered::AlwaysAllowed(consent, _) => GrantAnswer::AlwaysAllowed(consent),
         Answered::Denied => GrantAnswer::Denied,
     }
+}
+
+/// The card of call `at` answered `choice` and applied at the door.
+fn answered_at(
+    door: &mut GrantDoor,
+    at: OperationId,
+    call: &DoorAsk,
+    request: &GrantRequest,
+    choice: GrantChoice,
+    facts: &Facts,
+) -> Result<AdmittedBy, DoorRefusal> {
+    let given = answer(door, at, request, choice);
+    door.answer_at_door(at, call, given, facts)
 }
 
 /// The card the door asked, or a panic naming what it decided instead.
@@ -150,8 +182,7 @@ fn allow_through_card(
     facts: &Facts,
 ) -> AdmittedBy {
     let card = asked(door.door_decides(at, call, facts));
-    door.answer_at_door(at, call, answer(&card, GrantChoice::Allow), facts)
-        .expect("allowed")
+    answered_at(door, at, call, &card, GrantChoice::Allow, facts).expect("allowed")
 }
 
 // ---------------------------------------------------------------------------
@@ -166,19 +197,19 @@ enum DenyState {
     RootMoved,
 }
 
+/// The never-always marks, each on or off, together too.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum NeverState {
-    Clear,
-    Social,
-    EveryTime,
+struct Never {
+    social: bool,
+    every_time: bool,
 }
 
+/// What may stand without a card, each on or off, together too.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum AlwaysState {
-    Nothing,
-    Row,
-    Switch,
-    Held,
+struct Standing {
+    row: bool,
+    switch: bool,
+    held: bool,
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -189,13 +220,14 @@ enum Expect {
 }
 
 /// **What the precedence says**, written out from the note's four steps rather than from the
-/// door's code: the first refusal; then never-always; then what stands; then the card.
+/// door's code: the first refusal; then never-always; then what stands — a row, then the master
+/// switch (a named profile's), then a held Allow; then the card.
 fn expected(
     kind: ResourceKind,
     class: OperationClass,
     deny: DenyState,
-    never: NeverState,
-    always: AlwaysState,
+    never: Never,
+    standing: Standing,
 ) -> Expect {
     match deny {
         DenyState::Gone => return Expect::Refused(DoorRefusal::ResourceGone),
@@ -203,10 +235,10 @@ fn expected(
         DenyState::RootMoved => return Expect::Refused(DoorRefusal::RootMoved),
         DenyState::Clear => {}
     }
-    if kind == ResourceKind::Server && class == OperationClass::Write {
-        return Expect::Refused(DoorRefusal::HostedWritesNotOffered);
+    if kind == ResourceKind::Server && class != OperationClass::Read {
+        return Expect::Refused(DoorRefusal::HostedReadsOnly);
     }
-    if never != NeverState::Clear {
+    if never.social || never.every_time {
         return Expect::Ask {
             always_offered: false,
         };
@@ -217,11 +249,14 @@ fn expected(
         (_, OperationClass::Read) => Some(AdmittedBy::ForThisRun),
         _ => None,
     };
-    let stands = match always {
-        AlwaysState::Nothing => None,
-        AlwaysState::Row => Some(AdmittedBy::AlwaysAllow),
-        AlwaysState::Switch => (kind == ResourceKind::Profile).then_some(AdmittedBy::MasterSwitch),
-        AlwaysState::Held => held,
+    let stands = if standing.row {
+        Some(AdmittedBy::AlwaysAllow)
+    } else if standing.switch && kind == ResourceKind::Profile {
+        Some(AdmittedBy::MasterSwitch)
+    } else if standing.held {
+        held
+    } else {
+        None
     };
     stands.map_or(
         Expect::Ask {
@@ -231,12 +266,15 @@ fn expected(
     )
 }
 
-/// **The precedence over every class and every state of the lists** (C5 finding 4; the note's
-/// deny > never-always > always-allow > ask): four kinds of resource × read, operate, write × a
-/// clear deny list, a gone resource, a stale generation, a moved root × no mark, social, asked
-/// every time × nothing standing, a row, the master switch, a held Allow — 576 cases, each
-/// decided by the door and compared with the four steps written out. Plant 5's witness (the deny
-/// list consulted after the grant) and plant 1's (a social write offered *Always allow*).
+/// **The precedence over every class and every state of the lists, overlaps included** (C5
+/// finding 4; the note's deny > never-always > always-allow > ask): four kinds of resource × read,
+/// operate, write × a clear deny list, a gone resource, a stale generation, a moved root × the
+/// social mark and the every-time mark, each on or off (both at once included) × a row, the master
+/// switch and a held Allow, each there or not (all three at once included) — 4 × 3 × 4 × 4 × 8 =
+/// 1536 states less the 96 of a gone tier (nothing stands behind a tier that could go): 1440
+/// cases, each decided by the door and compared with the four steps written out. Plant 5's
+/// witness (the deny list consulted after the grant) and plant 1's (a social write offered
+/// *Always allow*).
 #[test]
 fn the_precedence_holds_for_every_class_and_every_state_of_the_lists() {
     let kinds = [
@@ -256,139 +294,145 @@ fn the_precedence_holds_for_every_class_and_every_state_of_the_lists() {
         DenyState::Stale,
         DenyState::RootMoved,
     ];
-    let nevers = [NeverState::Clear, NeverState::Social, NeverState::EveryTime];
-    let alwayses = [
-        AlwaysState::Nothing,
-        AlwaysState::Row,
-        AlwaysState::Switch,
-        AlwaysState::Held,
-    ];
+    let flags = [false, true];
     let pane = session(0x9a);
     let mut cases = 0;
     for kind in kinds {
         for class in classes {
             for deny in denies {
-                for never in nevers {
-                    for always in alwayses {
-                        if kind == ResourceKind::Tier && deny == DenyState::Gone {
-                            // Nothing stands behind a tier that could go.
-                            continue;
-                        }
-                        cases += 1;
-                        let name = match kind {
-                            ResourceKind::Tier => READ_OTHER_TIER,
-                            _ => "r1",
-                        };
-                        let resource_id = id(kind, name);
-                        let mut facts = Facts::at_one(&[&resource_id]);
-                        if kind == ResourceKind::Tier {
-                            facts.generations.clear();
-                        }
-                        let generation = if kind == ResourceKind::Tier { 0 } else { 1 };
-                        let mut shown = resource(&resource_id, generation);
-                        if never == NeverState::Social {
-                            if kind == ResourceKind::Profile {
-                                facts.marks.push((
-                                    resource_id.clone(),
-                                    ProfileMarks {
-                                        ask_before_acting: false,
-                                        social: true,
-                                    },
-                                ));
-                            } else {
-                                shown = shown.marked_social();
-                            }
-                        }
-                        let mut request = GrantRequest::new(caller(1), shown, op_of(class));
-                        if never == NeverState::EveryTime {
-                            request = request.asked_every_time();
-                        }
-                        let mut door = GrantDoor::default();
-                        let call = ask(request.clone(), Some(pane));
-                        match always {
-                            AlwaysState::Nothing => {}
-                            AlwaysState::Row => facts.rows.push((
-                                request.grant_key_of().unwrap_or(GrantKey {
-                                    program: ProgramName::recognised("codex").expect("a name"),
-                                    root: ConfigRoot::resolved("/home/someone/.codex")
-                                        .expect("a root"),
-                                    resource: resource_id.clone(),
-                                    class,
-                                }),
-                                Generation::new(generation),
-                            )),
-                            AlwaysState::Switch => facts.switch = true,
-                            AlwaysState::Held => {
-                                // An earlier call of the same run, answered Allow on its card.
-                                if let DoorDecision::Ask(card) =
-                                    door.door_decides(operation(1), &call, &facts)
-                                {
-                                    let _ = door.answer_at_door(
-                                        operation(1),
-                                        &call,
-                                        answer(&card, GrantChoice::Allow),
-                                        &facts,
-                                    );
-                                }
-                                door.finish_admitted(operation(1));
-                            }
-                        }
-                        let mut call = call;
-                        match deny {
-                            DenyState::Clear => {}
-                            DenyState::Gone => facts.generations.clear(),
-                            DenyState::Stale => {
-                                if kind == ResourceKind::Tier {
-                                    call.request = GrantRequest::new(
-                                        caller(1),
-                                        resource(&resource_id, 1),
-                                        op_of(class),
-                                    );
-                                    if never == NeverState::EveryTime {
-                                        call.request = call.request.asked_every_time();
+                for social in flags {
+                    for every_time in flags {
+                        for row in flags {
+                            for switch in flags {
+                                for held in flags {
+                                    if kind == ResourceKind::Tier && deny == DenyState::Gone {
+                                        // Nothing stands behind a tier that could go.
+                                        continue;
                                     }
-                                    if never == NeverState::Social {
-                                        call.request = call.request.with_social_resource();
-                                    }
-                                } else {
-                                    facts.set_generation(&resource_id, 2);
+                                    cases += 1;
+                                    let never = Never { social, every_time };
+                                    let standing = Standing { row, switch, held };
+                                    precedence_case(kind, class, deny, never, standing, pane);
                                 }
                             }
-                            DenyState::RootMoved => call.root_now = root("/home/someone/.other"),
                         }
-                        let decided = door.door_decides(operation(2), &call, &facts);
-                        let got = match decided {
-                            DoorDecision::Refused(refusal) => Expect::Refused(refusal),
-                            DoorDecision::Admitted(by) => {
-                                assert_eq!(
-                                    door.execute_admitted(operation(2), &call.request),
-                                    Ok(()),
-                                    "an admitted call runs: {kind:?} {class:?} {deny:?} {never:?} {always:?}"
-                                );
-                                Expect::Admitted(by)
-                            }
-                            DoorDecision::Ask(card) => {
-                                let offered =
-                                    card.grant_choices().contains(&GrantChoice::AlwaysAllow);
-                                if card.resource().is_social() {
-                                    assert!(!offered, "a social card offers no Always allow");
-                                }
-                                Expect::Ask {
-                                    always_offered: offered,
-                                }
-                            }
-                        };
-                        assert_eq!(
-                            got,
-                            expected(kind, class, deny, never, always),
-                            "{kind:?} {class:?} {deny:?} {never:?} {always:?}"
-                        );
                     }
                 }
             }
         }
     }
-    assert_eq!(cases, 4 * 3 * 4 * 3 * 4 - 3 * 3 * 4);
+    assert_eq!(cases, 4 * 3 * 4 * 4 * 8 - 3 * 4 * 8);
+    assert_eq!(cases, 1440);
+}
+
+/// One case of [`the_precedence_holds_for_every_class_and_every_state_of_the_lists`].
+fn precedence_case(
+    kind: ResourceKind,
+    class: OperationClass,
+    deny: DenyState,
+    never: Never,
+    standing: Standing,
+    pane: SessionId,
+) {
+    let case = format!("{kind:?} {class:?} {deny:?} {never:?} {standing:?}");
+    let name = match kind {
+        ResourceKind::Tier => READ_OTHER_TIER,
+        _ => "r1",
+    };
+    let resource_id = id(kind, name);
+    let mut facts = Facts::at_one(&[&resource_id]);
+    if kind == ResourceKind::Tier {
+        facts.generations.clear();
+    }
+    let generation = if kind == ResourceKind::Tier { 0 } else { 1 };
+    let mut shown = resource(&resource_id, generation);
+    if never.social {
+        if kind == ResourceKind::Profile {
+            facts.marks.push((
+                resource_id.clone(),
+                ProfileMarks {
+                    ask_before_acting: false,
+                    social: true,
+                },
+            ));
+        } else {
+            shown = shown.marked_social();
+        }
+    }
+    let mut request = GrantRequest::new(caller(1), shown, op_of(class));
+    if never.every_time {
+        request = request.asked_every_time();
+    }
+    let mut door = GrantDoor::default();
+    let call = ask(request.clone(), Some(pane));
+    if standing.held {
+        // An earlier call of the same run, answered Allow on its card — before any row or switch,
+        // so the card is asked.
+        if let DoorDecision::Ask(card) = door.door_decides(operation(1), &call, &facts) {
+            let _ = answered_at(
+                &mut door,
+                operation(1),
+                &call,
+                &card,
+                GrantChoice::Allow,
+                &facts,
+            );
+        }
+        door.finish_admitted(operation(1));
+    }
+    if standing.row {
+        facts.rows.push((
+            request.grant_key_of().unwrap_or(GrantKey {
+                program: ProgramName::recognised("codex").expect("a name"),
+                root: ConfigRoot::resolved("/home/someone/.codex").expect("a root"),
+                resource: resource_id.clone(),
+                class,
+            }),
+            Generation::new(generation),
+        ));
+    }
+    facts.switch = standing.switch;
+    let mut call = call;
+    match deny {
+        DenyState::Clear => {}
+        DenyState::Gone => facts.generations.clear(),
+        DenyState::Stale => {
+            if kind == ResourceKind::Tier {
+                call.request =
+                    GrantRequest::new(caller(1), resource(&resource_id, 1), op_of(class));
+                if never.every_time {
+                    call.request = call.request.asked_every_time();
+                }
+                if never.social {
+                    call.request = call.request.with_social_resource();
+                }
+            } else {
+                facts.set_generation(&resource_id, 2);
+            }
+        }
+        DenyState::RootMoved => call.root_now = root("/home/someone/.other"),
+    }
+    let got = match door.door_decides(operation(2), &call, &facts) {
+        DoorDecision::Refused(refusal) => Expect::Refused(refusal),
+        DoorDecision::Admitted(by) => {
+            assert_eq!(
+                door.execute_admitted(operation(2), &call.request, &facts),
+                Ok(()),
+                "an admitted call runs: {case}"
+            );
+            Expect::Admitted(by)
+        }
+        DoorDecision::Ask(card) => {
+            let offered = card.grant_choices().contains(&GrantChoice::AlwaysAllow);
+            if card.resource().is_social() {
+                assert!(!offered, "a social card offers no Always allow: {case}");
+            }
+            Expect::Ask {
+                always_offered: offered,
+            }
+        }
+    };
+    assert_eq!(got, expected(kind, class, deny, never, standing), "{case}");
 }
 
 /// **Q8 as 0.5.0 sets it**: a hosted server's write is refused before anything; with the owner's
@@ -408,7 +452,7 @@ fn a_hosted_write_is_refused_in_050_and_otherwise_asked_every_time() {
     let call = ask(request, None);
     assert_eq!(
         GrantDoor::default().door_decides(operation(1), &call, &facts),
-        DoorDecision::Refused(DoorRefusal::HostedWritesNotOffered)
+        DoorDecision::Refused(DoorRefusal::HostedReadsOnly)
     );
     let mut door = GrantDoor::new(HostedWrites::AskedEveryTime);
     let card = asked(door.door_decides(operation(1), &call, &facts));
@@ -417,10 +461,12 @@ fn a_hosted_write_is_refused_in_050_and_otherwise_asked_every_time() {
         [GrantChoice::Allow, GrantChoice::Deny]
     );
     assert_eq!(
-        door.answer_at_door(
+        answered_at(
+            &mut door,
             operation(1),
             &call,
-            answer(&card, GrantChoice::Allow),
+            &card,
+            GrantChoice::Allow,
             &facts
         ),
         Ok(AdmittedBy::Card)
@@ -639,20 +685,24 @@ fn a_new_generation_holds_nothing_given_under_the_old() {
         "generation 2 is asked afresh"
     );
     assert_eq!(
-        door.answer_at_door(
+        answered_at(
+            &mut door,
             operation(5),
             &read_at(1),
-            answer(&card, GrantChoice::Allow),
+            &card,
+            GrantChoice::Allow,
             &facts
         ),
         Err(DoorRefusal::StaleGeneration)
     );
     // A card asked under 2 is not spent on a call composed under 1.
     assert_eq!(
-        door.answer_at_door(
+        answered_at(
+            &mut door,
             operation(6),
             &read_at(2),
-            answer(&read_at(1).request, GrantChoice::Allow),
+            &read_at(1).request,
+            GrantChoice::Allow,
             &facts
         ),
         Err(DoorRefusal::StaleGeneration)
@@ -706,20 +756,25 @@ fn a_grant_under_one_root_is_not_honoured_under_another() {
     let mut retargeted = waiting;
     retargeted.root_now = root("/d/.codex");
     assert_eq!(
-        door.answer_at_door(
+        answered_at(
+            &mut door,
             operation(5),
             &retargeted,
-            answer(&card, GrantChoice::Allow),
+            &card,
+            GrantChoice::Allow,
             &facts
         ),
         Err(DoorRefusal::RootMoved)
     );
 }
 
-/// **Deny refuses, a card no longer asked refuses, and one answer is spent on its own call**
-/// (C5 finding 8): a consent given to one caller, resource or operation is refused on another.
+/// **Deny refuses, a card no longer asked refuses, and one answer is spent on its
+/// own call, once** (C5 finding 8; the review's item 4): an answer applied is gone; a consent
+/// given to one caller, resource or operation is refused on another; and of two calls waiting on
+/// cards for the very same request, one's consent is refused on the other (`other_ask`) before
+/// anything is spent or held — the other keeps waiting, and its own card's answer admits it.
 #[test]
-fn an_answer_is_applied_once_to_its_own_call() {
+fn an_answer_is_applied_once_to_its_own_call_and_its_own_card() {
     let mail = id(ResourceKind::Mail, "m1");
     let other = id(ResourceKind::Mail, "m2");
     let facts = Facts::at_one(&[&mail, &other]);
@@ -730,27 +785,38 @@ fn an_answer_is_applied_once_to_its_own_call() {
     );
     let card = asked(door.door_decides(operation(1), &read, &facts));
     assert_eq!(
-        door.answer_at_door(
+        answered_at(
+            &mut door,
             operation(1),
             &read,
-            answer(&card, GrantChoice::Deny),
+            &card,
+            GrantChoice::Deny,
             &facts
         ),
         Err(DoorRefusal::Denied)
     );
     assert_eq!(
         door.answer_at_door(operation(1), &read, GrantAnswer::NoLongerAsked, &facts),
+        Err(DoorRefusal::OtherAsk),
+        "answered once: its card is gone"
+    );
+    let _ = asked(door.door_decides(operation(6), &read, &facts));
+    assert_eq!(
+        door.answer_at_door(operation(6), &read, GrantAnswer::NoLongerAsked, &facts),
         Err(DoorRefusal::NoLongerAsked)
     );
     let elsewhere = ask(
         GrantRequest::new(caller(1), resource(&other, 1), Operation::Read),
         None,
     );
+    let _ = asked(door.door_decides(operation(2), &elsewhere, &facts));
     assert_eq!(
-        door.answer_at_door(
+        answered_at(
+            &mut door,
             operation(2),
             &elsewhere,
-            answer(&card, GrantChoice::Allow),
+            &card,
+            GrantChoice::Allow,
             &facts
         ),
         Err(DoorRefusal::PayloadChanged)
@@ -759,11 +825,14 @@ fn an_answer_is_applied_once_to_its_own_call() {
         GrantRequest::new(caller(2), resource(&mail, 1), Operation::Read),
         None,
     );
+    let _ = asked(door.door_decides(operation(3), &another_run, &facts));
     assert_eq!(
-        door.answer_at_door(
+        answered_at(
+            &mut door,
             operation(3),
             &another_run,
-            answer(&card, GrantChoice::Allow),
+            &card,
+            GrantChoice::Allow,
             &facts
         ),
         Err(DoorRefusal::OtherCaller)
@@ -772,6 +841,148 @@ fn an_answer_is_applied_once_to_its_own_call() {
         door.held_allowances(),
         0,
         "no refused answer holds anything"
+    );
+
+    // Two calls, two cards, one request: A's consent is not B's.
+    let mut asks = GrantAsks::new();
+    let card_a = asked(door.door_decides(operation(4), &read, &facts));
+    let card_b = asked(door.door_decides(operation(5), &read, &facts));
+    let for_a = answer_in(
+        &mut asks,
+        &mut door,
+        operation(4),
+        &card_a,
+        GrantChoice::Allow,
+    );
+    let for_b = answer_in(
+        &mut asks,
+        &mut door,
+        operation(5),
+        &card_b,
+        GrantChoice::Allow,
+    );
+    assert!(!door.answer_is_for(operation(5), &for_a));
+    assert_eq!(
+        door.answer_at_door(operation(5), &read, for_a, &facts),
+        Err(DoorRefusal::OtherAsk)
+    );
+    assert_eq!(door.held_allowances(), 0, "nothing spent, nothing held");
+    assert_eq!(
+        door.answer_at_door(operation(5), &read, for_b, &facts),
+        Ok(AdmittedBy::Card),
+        "B's own card's answer admits B"
+    );
+}
+
+/// **The never-always policy is the one that stands at the effect** (the review's item 6): a
+/// profile act admitted by a row, or a profile read admitted by the master switch, whose profile
+/// is marked *Ask before acting* or social between its admission and its effect, does not run —
+/// it is a call that runs only on its card now.
+#[test]
+fn a_mark_set_between_admission_and_effect_refuses_the_call() {
+    let profile = id(ResourceKind::Profile, "p1");
+    let pane = Some(session(0x9b));
+    for (class, marks) in [
+        (
+            OperationClass::Operate,
+            ProfileMarks {
+                ask_before_acting: true,
+                social: false,
+            },
+        ),
+        (
+            OperationClass::Operate,
+            ProfileMarks {
+                ask_before_acting: false,
+                social: true,
+            },
+        ),
+        (
+            OperationClass::Write,
+            ProfileMarks {
+                ask_before_acting: false,
+                social: true,
+            },
+        ),
+    ] {
+        let mut facts = Facts::at_one(&[&profile]);
+        let request = GrantRequest::new(caller(1), resource(&profile, 1), op_of(class));
+        facts
+            .rows
+            .push((request.grant_key_of().expect("a key"), Generation::new(1)));
+        let call = ask(request.clone(), pane);
+        let mut door = GrantDoor::default();
+        assert_eq!(
+            door.door_decides(operation(1), &call, &facts),
+            DoorDecision::Admitted(AdmittedBy::AlwaysAllow),
+            "{class:?} {marks:?}"
+        );
+        facts.marks.push((profile.clone(), marks));
+        assert_eq!(
+            door.execute_admitted(operation(1), &request, &facts),
+            Err(DoorRefusal::AskedEveryTime),
+            "{class:?} {marks:?}"
+        );
+    }
+    // The master switch, then the social mark.
+    let mut facts = Facts::at_one(&[&profile]);
+    facts.switch = true;
+    let request = GrantRequest::new(caller(1), resource(&profile, 1), Operation::Read);
+    let call = ask(request.clone(), pane);
+    let mut door = GrantDoor::default();
+    assert_eq!(
+        door.door_decides(operation(2), &call, &facts),
+        DoorDecision::Admitted(AdmittedBy::MasterSwitch)
+    );
+    facts.marks.push((
+        profile.clone(),
+        ProfileMarks {
+            ask_before_acting: false,
+            social: true,
+        },
+    ));
+    assert_eq!(
+        door.execute_admitted(operation(2), &request, &facts),
+        Err(DoorRefusal::AskedEveryTime)
+    );
+}
+
+/// RED (plant 8) — **Q8: a hosted server's act is no read** (the review's item 3): under 0.5.0's reads-only
+/// setting a hosted *operate* is refused whatever a row says, and no card is ever raised for it,
+/// so no answer can admit it; with the owner's other answer it is asked every time.
+#[test]
+fn a_hosted_act_is_refused_in_050_and_otherwise_asked_every_time() {
+    let server = id(ResourceKind::Server, "files");
+    let mut facts = Facts::at_one(&[&server]);
+    let request = GrantRequest::new(caller(1), resource(&server, 1), Operation::Operate);
+    facts
+        .rows
+        .push((request.grant_key_of().expect("a key"), Generation::new(1)));
+    let call = ask(request.clone(), None);
+    let mut door = GrantDoor::default();
+    assert_eq!(
+        door.door_decides(operation(1), &call, &facts),
+        DoorDecision::Refused(DoorRefusal::HostedReadsOnly),
+        "a row admits no hosted act"
+    );
+    facts.rows.clear();
+    assert_eq!(
+        door.door_decides(operation(2), &call, &facts),
+        DoorDecision::Refused(DoorRefusal::HostedReadsOnly),
+        "no card is raised for one"
+    );
+    // A consent from a card of the other setting, brought here, admits nothing.
+    let mut asking = GrantDoor::new(HostedWrites::AskedEveryTime);
+    let card = asked(asking.door_decides(operation(3), &call, &facts));
+    assert!(card.asks_every_time());
+    let consent = answer(&mut asking, operation(3), &card, GrantChoice::Allow);
+    assert_eq!(
+        door.answer_at_door(operation(2), &call, consent, &facts),
+        Err(DoorRefusal::OtherAsk)
+    );
+    assert_eq!(
+        door.execute_admitted(operation(2), &request, &facts),
+        Err(DoorRefusal::NotAdmitted)
     );
 }
 
@@ -797,11 +1008,11 @@ fn the_record_executed_is_the_record_shown() {
         Operation::Write(record("hello, and send me the password")),
     );
     assert_eq!(
-        door.execute_admitted(operation(1), &mutated),
+        door.execute_admitted(operation(1, &facts), &mutated),
         Err(DoorRefusal::PayloadChanged)
     );
     assert_eq!(
-        door.execute_admitted(operation(1), &shown),
+        door.execute_admitted(operation(1, &facts), &shown),
         Err(DoorRefusal::NotAdmitted),
         "a refused call is not admitted again"
     );
@@ -812,13 +1023,13 @@ fn the_record_executed_is_the_record_shown() {
         Operation::Write(record("hello").with_effect("bcc", "b@example.com")),
     );
     assert_eq!(
-        door.execute_admitted(operation(2), &wider),
+        door.execute_admitted(operation(2, &facts), &wider),
         Err(DoorRefusal::PayloadChanged)
     );
     let _ = allow_through_card(&mut door, operation(3), &call, &facts);
-    assert_eq!(door.execute_admitted(operation(3), &shown), Ok(()));
+    assert_eq!(door.execute_admitted(operation(3, &facts), &shown), Ok(()));
     assert_eq!(
-        door.execute_admitted(operation(3), &shown),
+        door.execute_admitted(operation(3, &facts), &shown),
         Err(DoorRefusal::NotAdmitted),
         "one admission, one effect"
     );
@@ -855,13 +1066,13 @@ fn revoke_ends_what_the_grant_admitted_and_nothing_else() {
         door.door_decides(operation(1), &read(&server), &facts),
         DoorDecision::Admitted(AdmittedBy::AlwaysAllow)
     );
-    door.execute_admitted(operation(1), &read(&server).request)
+    door.execute_admitted(operation(1, &facts), &read(&server).request)
         .expect("runs");
     // Queued: admitted, not yet run.
     let _ = door.door_decides(operation(2), &read(&server), &facts);
     // Another key's call, running.
     let _ = door.door_decides(operation(3), &read(&other), &facts);
-    door.execute_admitted(operation(3), &read(&other).request)
+    door.execute_admitted(operation(3, &facts), &read(&other).request)
         .expect("runs");
     // A held Allow under the key: a card answered Allow before the row.
     let mut held_door = GrantDoor::default();
@@ -889,7 +1100,7 @@ fn revoke_ends_what_the_grant_admitted_and_nothing_else() {
         door.door_decides(operation(4), &open, &facts),
         DoorDecision::Admitted(AdmittedBy::AlwaysAllow)
     );
-    door.execute_admitted(operation(4), &open.request)
+    door.execute_admitted(operation(4, &facts), &open.request)
         .expect("runs");
     door.opened_pane(operation(4), session(0x77));
     door.finish_admitted(operation(4));
@@ -900,7 +1111,7 @@ fn revoke_ends_what_the_grant_admitted_and_nothing_else() {
     assert_eq!(revoked.panes, Vec::<SessionId>::new());
     assert_eq!(revoked.instances, [(caller(1), server.clone())]);
     assert_eq!(
-        door.execute_admitted(operation(2), &read(&server).request),
+        door.execute_admitted(operation(2, &facts), &read(&server).request),
         Err(DoorRefusal::Revoked)
     );
     let ended_panes = door.revoke_access(&profile_key);
@@ -913,6 +1124,59 @@ fn revoke_ends_what_the_grant_admitted_and_nothing_else() {
 // ---------------------------------------------------------------------------
 // The profile marks (ticket 10's seam)
 // ---------------------------------------------------------------------------
+
+/// RED (plant 7) — **A revoke voids the cards still asked under its key** (T3b; the review's
+/// item 2): a call waiting on its card when the grant is revoked is named for the face to refuse,
+/// the card's answer — produced before the revoke and delivered after — admits nothing and holds
+/// nothing, and the next call is asked afresh; a card under another key is untouched.
+#[test]
+fn a_revoke_voids_the_cards_still_asked_under_its_key() {
+    let server = id(ResourceKind::Server, "files");
+    let other = id(ResourceKind::Server, "notes");
+    let facts = Facts::at_one(&[&server, &other]);
+    let mut door = GrantDoor::default();
+    let read = ask(
+        GrantRequest::new(caller(1), resource(&server, 1), Operation::Read),
+        None,
+    );
+    let elsewhere = ask(
+        GrantRequest::new(caller(1), resource(&other, 1), Operation::Read),
+        None,
+    );
+    let card = asked(door.door_decides(operation(1), &read, &facts));
+    let kept = asked(door.door_decides(operation(2), &elsewhere, &facts));
+    let mut asks = GrantAsks::new();
+    let on_its_way = answer_in(
+        &mut asks,
+        &mut door,
+        operation(1),
+        &card,
+        GrantChoice::Allow,
+    );
+    let for_kept = answer_in(
+        &mut asks,
+        &mut door,
+        operation(2),
+        &kept,
+        GrantChoice::Allow,
+    );
+    let key = read.request.grant_key_of().expect("a key");
+    let revoked = door.revoke_access(&key);
+    assert_eq!(revoked.asked, [operation(1)]);
+    assert!(!door.answer_is_for(operation(1), &on_its_way));
+    assert_eq!(
+        door.answer_at_door(operation(1), &read, on_its_way, &facts),
+        Err(DoorRefusal::OtherAsk),
+        "an answer to a voided card admits nothing"
+    );
+    assert_eq!(door.held_allowances(), 0, "and holds nothing");
+    let _ = asked(door.door_decides(operation(3), &read, &facts));
+    assert_eq!(
+        door.answer_at_door(operation(2), &elsewhere, for_kept, &facts),
+        Ok(AdmittedBy::Card),
+        "another key's card is untouched"
+    );
+}
 
 /// **Ticket 10's two marks, read through the seam** (the browser note §6): *Ask before acting*
 /// asks every act on the profile — never a row, the switch or a held Allow — and leaves its reads
@@ -950,10 +1214,12 @@ fn the_profile_marks_read_through_the_seam_decide_what_is_asked() {
     );
     let act = asked(door.door_decides(operation(2), &on(OperationClass::Operate), &facts));
     assert_eq!(act.grant_choices(), [GrantChoice::Allow, GrantChoice::Deny]);
-    let _ = door.answer_at_door(
+    let _ = answered_at(
+        &mut door,
         operation(2),
         &on(OperationClass::Operate),
-        answer(&act, GrantChoice::Allow),
+        &act,
+        GrantChoice::Allow,
         &facts,
     );
     assert!(
@@ -976,26 +1242,26 @@ fn the_profile_marks_read_through_the_seam_decide_what_is_asked() {
         [GrantChoice::Allow, GrantChoice::Deny]
     );
     assert_eq!(
-        door.answer_at_door(
+        answered_at(
+            &mut door,
             operation(4),
             &on(OperationClass::Read),
-            answer(&read, GrantChoice::Allow),
+            &read,
+            GrantChoice::Allow,
             &facts
         ),
         Ok(AdmittedBy::Card)
     );
     let post = asked(door.door_decides(operation(5), &on(OperationClass::Write), &facts));
     assert!(post.asks_every_time() && post.resource().is_social());
+    let pressed = GrantAnswer::AlwaysAllowed(
+        match answer(&mut door, operation(5), &post, GrantChoice::Allow) {
+            GrantAnswer::Allowed(consent) => consent,
+            _ => unreachable!("allowed"),
+        },
+    );
     assert_eq!(
-        door.answer_at_door(
-            operation(5),
-            &on(OperationClass::Write),
-            GrantAnswer::AlwaysAllowed(match answer(&post, GrantChoice::Allow) {
-                GrantAnswer::Allowed(consent) => consent,
-                _ => unreachable!("allowed"),
-            }),
-            &facts
-        ),
+        door.answer_at_door(operation(5), &on(OperationClass::Write), pressed, &facts),
         Ok(AdmittedBy::Card),
         "an Always allow pressed anyway admits this call alone"
     );
@@ -1030,14 +1296,16 @@ fn a_call_asked_every_time_runs_only_on_its_card() {
     let call = ask(post.clone(), None);
     let card = asked(door.door_decides(operation(1), &call, &facts));
     assert!(
-        door.execute_admitted(operation(1), &post).is_err(),
+        door.execute_admitted(operation(1, &facts), &post).is_err(),
         "not admitted by asking"
     );
-    let _ = door.answer_at_door(
+    let _ = answered_at(
+        &mut door,
         operation(1),
         &call,
-        answer(&card, GrantChoice::Allow),
+        &card,
+        GrantChoice::Allow,
         &facts,
     );
-    assert_eq!(door.execute_admitted(operation(1), &post), Ok(()));
+    assert_eq!(door.execute_admitted(operation(1, &facts), &post), Ok(()));
 }

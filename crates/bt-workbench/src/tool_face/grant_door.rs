@@ -53,8 +53,8 @@
 use std::collections::BTreeMap;
 
 use crate::grant::{
-    ConfigRoot, Consent, Generation, GrantKey, GrantRequest, OperationClass, Requester, ResourceId,
-    ResourceKind, SpendRefusal,
+    AskId, ConfigRoot, Consent, Generation, GrantKey, GrantRequest, OperationClass, Requester,
+    ResourceId, ResourceKind, SpendRefusal,
 };
 use crate::session::SessionId;
 
@@ -81,11 +81,14 @@ pub struct ProfileMarks {
     pub social: bool,
 }
 
-/// **What 0.5.0 does with a hosted server's write** (the owner's packet Q8). The coordinator set
-/// 0.5.0's default to [`Self::ReadsOnly`]: Folio can freeze only what it sends to such a server,
-/// not what the server then does, so no hosted write is admitted. [`Self::AskedEveryTime`] is the
-/// packet's recommendation, if the owner accepts the weaker promise: each such write on a card of
-/// its own, every time, never always allowed.
+/// **What 0.5.0 does with a hosted server's tool that is not a read** — its writes and its acts
+/// (the owner's packet Q8). The coordinator set 0.5.0's default to [`Self::ReadsOnly`]: hosted
+/// servers offer their read tools only — Folio can freeze only what it sends to such a server,
+/// not what the server then does, and the hosted click-and-type road is gone in 0.5.0 — so no
+/// hosted write or act is admitted, and an act is not even published
+/// ([`super::ToolFace::publish_hosted`]). [`Self::AskedEveryTime`] is the packet's
+/// recommendation, if the owner accepts the weaker promise: each such call on a card of its own,
+/// every time, never always allowed.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum HostedWrites {
     #[default]
@@ -137,8 +140,9 @@ pub enum DoorRefusal {
     StaleGeneration,
     /// The configuration root no longer resolves to the folder the call came under.
     RootMoved,
-    /// A hosted server's write, while hosted servers offer their reads only ([`HostedWrites`]).
-    HostedWritesNotOffered,
+    /// A hosted server's tool that is not a read — a write, or an act (*operate*: the hosted
+    /// click-and-type road) — while hosted servers offer their reads only ([`HostedWrites`]).
+    HostedReadsOnly,
     /// The person answered Deny.
     Denied,
     /// The card went unanswered: its asker withdrew or went.
@@ -154,6 +158,9 @@ pub enum DoorRefusal {
     AskedEveryTime,
     /// No call was admitted under that operation, or it ran already.
     NotAdmitted,
+    /// The answer is to another card than the one this call asked: a consent is spent only on
+    /// the call whose card it answers.
+    OtherAsk,
 }
 
 impl DoorRefusal {
@@ -164,7 +171,7 @@ impl DoorRefusal {
             Self::ResourceGone => "resource_gone",
             Self::StaleGeneration => "stale_generation",
             Self::RootMoved => "root_moved",
-            Self::HostedWritesNotOffered => "hosted_writes_not_offered",
+            Self::HostedReadsOnly => "hosted_reads_only",
             Self::Denied => "denied",
             Self::NoLongerAsked => "no_longer_asked",
             Self::OtherCaller => "other_caller",
@@ -172,6 +179,7 @@ impl DoorRefusal {
             Self::Revoked => "revoked",
             Self::AskedEveryTime => "asked_every_time",
             Self::NotAdmitted => "not_admitted",
+            Self::OtherAsk => "other_ask",
         }
     }
 }
@@ -230,13 +238,28 @@ pub enum GrantAnswer {
     NoLongerAsked,
 }
 
-/// **What a revoke ended**, for the face and its host to finish: the calls admitted under the
-/// grant and not yet run (refused), the calls running under it (`outcome_unknown:revoked`), the
-/// named-profile panes the grant opened for that agent (closed wherever they moved), and the
-/// hosted servers it admitted, by the agent run that called them (each such instance stopped; a
-/// shared instance keeps running for its other callers).
+impl GrantAnswer {
+    /// The card a consent answers; `None` for an answer that carries none (Deny, no longer
+    /// asked), which reaches only the call whose card's road it came by.
+    #[must_use]
+    pub const fn answers(&self) -> Option<AskId> {
+        match self {
+            Self::Allowed(consent) | Self::AlwaysAllowed(consent) => Some(consent.ask()),
+            Self::Denied | Self::NoLongerAsked => None,
+        }
+    }
+}
+
+/// **What a revoke ended**, for the face and its host to finish: the calls whose card under the
+/// key was still asked (their asks void, an answer already on its way included — refused
+/// `revoked`, never run), the calls admitted under the grant and not yet run (refused), the calls
+/// running under it (`outcome_unknown:revoked`), the named-profile panes the grant opened for
+/// that agent (closed wherever they moved), and the hosted servers it admitted, by the agent run
+/// that called them (each such instance stopped; a shared instance keeps running for its other
+/// callers).
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct DoorRevoked {
+    pub asked: Vec<OperationId>,
     pub queued: Vec<OperationId>,
     pub running: Vec<OperationId>,
     pub panes: Vec<SessionId>,
@@ -335,6 +358,14 @@ struct AdmittedCall {
     revoked: bool,
 }
 
+/// **A call waiting on its card**: the request the card shows (as the door shaped it), and the
+/// card's ask once the host raised it — the one ask whose consent this call may spend.
+#[derive(Clone, Debug)]
+struct PendingAsk {
+    request: GrantRequest,
+    asked: Option<AskId>,
+}
+
 /// **Whose grant admitted something** — the key a revoke reaches it by: the request's own key, as
 /// an *Always allow* of it would be recorded; `None` for a request no row can stand for.
 fn reach_key(request: &GrantRequest) -> Option<GrantKey> {
@@ -357,6 +388,8 @@ fn reach_key(request: &GrantRequest) -> Option<GrantKey> {
 pub struct GrantDoor {
     hosted_writes: HostedWrites,
     held: Vec<HeldAllowance>,
+    /// The calls waiting on their card, by operation.
+    asking: BTreeMap<OperationId, PendingAsk>,
     admitted: BTreeMap<OperationId, AdmittedCall>,
     /// Named-profile panes opened under a grant: by whose key, for whom.
     opened_panes: Vec<(Option<GrantKey>, SessionId)>,
@@ -372,6 +405,12 @@ impl GrantDoor {
             hosted_writes,
             ..Self::default()
         }
+    }
+
+    /// Q8 as this door is set.
+    #[must_use]
+    pub const fn hosted_writes(&self) -> HostedWrites {
+        self.hosted_writes
     }
 
     /// **The request as the door asks it**: a profile the person marked social marks the request
@@ -393,7 +432,7 @@ impl GrantDoor {
                 }
             }
             ResourceKind::Server
-                if class == OperationClass::Write
+                if class != OperationClass::Read
                     && self.hosted_writes == HostedWrites::AskedEveryTime =>
             {
                 shaped = shaped.asked_every_time();
@@ -428,10 +467,10 @@ impl GrantDoor {
             return Some(DoorRefusal::RootMoved);
         }
         if resource.id().kind() == ResourceKind::Server
-            && request.operation().class() == OperationClass::Write
+            && request.operation().class() != OperationClass::Read
             && self.hosted_writes == HostedWrites::ReadsOnly
         {
-            return Some(DoorRefusal::HostedWritesNotOffered);
+            return Some(DoorRefusal::HostedReadsOnly);
         }
         None
     }
@@ -474,16 +513,73 @@ impl GrantDoor {
         if let Some(refusal) = self.denied(&request, ask.root_now.as_ref(), facts) {
             return DoorDecision::Refused(refusal);
         }
-        if request.resource().is_social() || request.asks_every_time() {
-            return DoorDecision::Ask(Box::new(request));
+        if !(request.resource().is_social() || request.asks_every_time())
+            && let Some(by) = self.standing(&request, ask.pane, facts)
+        {
+            self.admit(operation, request, by, facts);
+            return DoorDecision::Admitted(by);
         }
-        match self.standing(&request, ask.pane, facts) {
-            Some(by) => {
-                self.admit(operation, request, by, facts);
-                DoorDecision::Admitted(by)
-            }
-            None => DoorDecision::Ask(Box::new(request)),
+        self.asking.insert(
+            operation,
+            PendingAsk {
+                request: request.clone(),
+                asked: None,
+            },
+        );
+        DoorDecision::Ask(Box::new(request))
+    }
+
+    /// **The card for `operation` was raised as ask `asked`**: from here only that ask's consent
+    /// is spent on this call ([`Self::answer_at_door`]).
+    pub fn card_raised(&mut self, operation: OperationId, asked: AskId) {
+        if let Some(pending) = self.asking.get_mut(&operation) {
+            pending.asked = Some(asked);
         }
+    }
+
+    /// **Whether `answer` may be applied to `operation`**: the call still waits on its card, and
+    /// a consent answers that card and no other (a revoke voids the card, and with it an answer
+    /// already on its way).
+    #[must_use]
+    pub fn answer_is_for(&self, operation: OperationId, answer: &GrantAnswer) -> bool {
+        self.asking.get(&operation).is_some_and(|pending| {
+            answer
+                .answers()
+                .is_none_or(|answered| pending.asked == Some(answered))
+        })
+    }
+
+    /// **The card of `operation` is no longer asked** — withdrawn, its call cancelled.
+    pub fn forget_ask(&mut self, operation: OperationId) {
+        self.asking.remove(&operation);
+    }
+
+    /// **What stands for a call still waiting on its card, now** (the run's Allow another card
+    /// just gave, a row just recorded): the call admitted by it, its card superseded — or `None`,
+    /// and it keeps waiting. Deny and never-always are asked first, exactly as at
+    /// [`Self::door_decides`]; nothing of another call's consent is spent.
+    pub fn stands_now(
+        &mut self,
+        operation: OperationId,
+        ask: &DoorAsk,
+        facts: &impl DoorFacts,
+    ) -> Option<AdmittedBy> {
+        if !self.asking.contains_key(&operation) {
+            return None;
+        }
+        let request = self.door_shaped(&ask.request, facts);
+        if self
+            .denied(&request, ask.root_now.as_ref(), facts)
+            .is_some()
+            || request.resource().is_social()
+            || request.asks_every_time()
+        {
+            return None;
+        }
+        let by = self.standing(&request, ask.pane, facts)?;
+        self.asking.remove(&operation);
+        self.admit(operation, request, by, facts);
+        Some(by)
     }
 
     /// **The card's answer, applied once** to the call `operation` it was asked for. Deny and a
@@ -504,6 +600,10 @@ impl GrantDoor {
         answer: GrantAnswer,
         facts: &impl DoorFacts,
     ) -> Result<AdmittedBy, DoorRefusal> {
+        if !self.answer_is_for(operation, &answer) {
+            return Err(DoorRefusal::OtherAsk);
+        }
+        self.asking.remove(&operation);
         let consent = match answer {
             GrantAnswer::Denied => return Err(DoorRefusal::Denied),
             GrantAnswer::NoLongerAsked => return Err(DoorRefusal::NoLongerAsked),
@@ -568,8 +668,9 @@ impl GrantDoor {
     /// the tool from the call itself, after whatever preparation ran): admitted only if it is the
     /// request the door admitted — the same caller, resource, generation and operation, and for a
     /// write the same record, so **the record shown is the record executed** (T3a). A call the
-    /// door asks every time runs only on a card answered for it. A call revoked before its effect
-    /// is refused and forgotten.
+    /// door asks every time — as the request was admitted, or as the profile's marks make it now
+    /// (`facts`) — runs only on a card answered for it. A call revoked before its effect is refused
+    /// and forgotten.
     ///
     /// # Errors
     ///
@@ -579,17 +680,23 @@ impl GrantDoor {
         &mut self,
         operation: OperationId,
         at: &GrantRequest,
+        facts: &impl DoorFacts,
     ) -> Result<(), DoorRefusal> {
+        // The never-always policy as it stands now: a profile marked social or *Ask before
+        // acting* since the call was admitted makes it a call that runs only on its card.
+        let now = self.door_shaped(at, facts);
         let Some(call) = self.admitted.get(&operation) else {
             return Err(DoorRefusal::NotAdmitted);
         };
+        let never_always = call.request.resource().is_social()
+            || call.request.asks_every_time()
+            || now.resource().is_social()
+            || now.asks_every_time();
         let refused = if call.revoked {
             Some(DoorRefusal::Revoked)
         } else if call.running {
             Some(DoorRefusal::NotAdmitted)
-        } else if (call.request.resource().is_social() || call.request.asks_every_time())
-            && call.by != AdmittedBy::Card
-        {
+        } else if never_always && call.by != AdmittedBy::Card {
             Some(DoorRefusal::AskedEveryTime)
         } else if call.request.requester() != at.requester() {
             Some(DoorRefusal::OtherCaller)
@@ -668,12 +775,23 @@ impl GrantDoor {
     }
 
     /// **Revoke `key`** (T3b): every Allow held under it goes, so the next call is asked again;
-    /// every call admitted under it and not yet run is refused at its effect; every call running
+    /// every card still asked under it is void, so its answer — given or on its way — admits
+    /// nothing and its call is refused; every call admitted under it and not yet run is refused at
+    /// its effect; every call running
     /// under it is handed back to be ended `outcome_unknown:revoked`; and the panes and hosted
     /// instances it admitted are named for the host to close and stop.
     pub fn revoke_access(&mut self, key: &GrantKey) -> DoorRevoked {
         self.held.retain(|held| !held.held_under(key));
         let mut revoked = DoorRevoked::default();
+        // Every card still asked under the key is void: its answer, given or on its way, admits
+        // nothing, and the call's next try asks afresh.
+        self.asking.retain(|operation, pending| {
+            let reached = reach_key(&pending.request).as_ref() == Some(key);
+            if reached {
+                revoked.asked.push(*operation);
+            }
+            !reached
+        });
         let mut gone = Vec::new();
         for (operation, call) in &mut self.admitted {
             if reach_key(&call.request).as_ref() != Some(key) {

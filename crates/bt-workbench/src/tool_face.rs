@@ -80,7 +80,7 @@ use std::fmt;
 use action_log::{ActionOutcome, ActionRecord, ActionWho, LogSlot, LogUnavailable, ReservedAction};
 use grant_door::{
     AdmittedBy, DoorAsk, DoorDecision, DoorFacts, DoorRefusal, DoorRevoked, GrantAnswer, GrantDoor,
-    READ_OTHER_TIER, TIER_GENERATION,
+    HostedWrites, READ_OTHER_TIER, TIER_GENERATION,
 };
 use source_envelope::{
     ContentBlock, INVALID_PARAMS, RpcError, ServerAnswer, ToolReply, ToolResult, WireValue,
@@ -89,8 +89,8 @@ use source_envelope::{
 use tool_names::{NotExported, ServerId, ToolNamespace, ToolRoute};
 
 use crate::grant::{
-    ConfigRoot, ExecutionRecord, Generation, GrantKey, GrantRequest, Operation, OperationClass,
-    ProgramName, Requester, Resource, ResourceId, ResourceKind,
+    AskId, ConfigRoot, ExecutionRecord, Generation, GrantKey, GrantRequest, Operation,
+    OperationClass, ProgramName, Requester, Resource, ResourceId, ResourceKind,
 };
 use crate::session::{
     AgentEpoch, ChildPhase, ConnectionId, ConnectionStanding, Incarnation, Registry, SessionId,
@@ -615,7 +615,7 @@ pub trait ToolHost: DoorFacts {
         caller: &ToolCaller,
         operation: OperationId,
         request: GrantRequest,
-    );
+    ) -> AskId;
 
     /// **Take the grant card of `operation` away unanswered** (`GrantDesk::withdraw_grant_ask`).
     fn withdraw_grant_card(&mut self, operation: OperationId);
@@ -742,6 +742,24 @@ struct WaitingCall {
     on: WaitsOn,
 }
 
+/// **What a grant card's answer came to** ([`ToolFace::grant_answered`]): its own call's
+/// progress, and every other call waiting on a card that the answer's Allow now covers, each
+/// admitted on its own and its card taken away.
+#[derive(Debug)]
+pub struct GrantAnswered {
+    pub answered: CallProgress,
+    pub resumed: Vec<(OperationId, CallProgress)>,
+}
+
+impl GrantAnswered {
+    const fn alone(answered: CallProgress) -> Self {
+        Self {
+            answered,
+            resumed: Vec::new(),
+        }
+    }
+}
+
 /// **The face**: the operation ids it minted, the one list of exported names, the calls waiting
 /// on a person or a server, and the grant door. One per process, beside the session registry.
 #[derive(Debug, Default)]
@@ -770,19 +788,29 @@ impl ToolFace {
     /// whole before it is published, on every `list_changed` too): a new list of Folio's own verbs
     /// and then `tools`, in the order given, replaces the old whole. A tool whose exported name
     /// breaks the client-facing rules or repeats one already in the list without case is not
-    /// exported, and never takes an earlier route; each is answered. A call already waiting keeps
+    /// exported, and never takes an earlier route; nor is a hosted act while hosted servers offer
+    /// their reads only (Q8, [`HostedWrites`]); each is answered. A call already waiting keeps
     /// the route it was admitted under; one that arrived and is not yet admitted is checked against
     /// the new list at its admission ([`CallRefusal::ToolChanged`]).
     pub fn publish_hosted(&mut self, tools: &[HostedTool]) -> Vec<Unexported> {
         let mut namespace = ToolNamespace::new();
         let mut unexported = Vec::new();
         for hosted in tools {
-            if let Err(why) = namespace.add_hosted(
-                &hosted.server,
-                &hosted.tool,
-                hosted.class,
-                hosted.generation,
-            ) {
+            let offered = if hosted.class == ToolClass::Operate
+                && self.door.hosted_writes() == HostedWrites::ReadsOnly
+            {
+                Err(NotExported::ActsNotOffered)
+            } else {
+                Ok(())
+            };
+            if let Err(why) = offered.and_then(|()| {
+                namespace.add_hosted(
+                    &hosted.server,
+                    &hosted.tool,
+                    hosted.class,
+                    hosted.generation,
+                )
+            }) {
                 unexported.push(Unexported {
                     server: hosted.server.clone(),
                     tool: hosted.tool.clone(),
@@ -974,7 +1002,8 @@ impl ToolFace {
                 DoorDecision::Ask(request) => {
                     // Not admitted: a cancel from here is `not_executed`. The card is raised while
                     // the guard is still held here, so an unwinding host settles the line.
-                    host.raise_grant_card(&caller, operation, *request);
+                    let asked = host.raise_grant_card(&caller, operation, *request);
+                    self.door.card_raised(operation, asked);
                     self.waiting.insert(
                         operation,
                         WaitingCall {
@@ -1023,7 +1052,7 @@ impl ToolFace {
                     return CallProgress::Replied(settle_refused(reserved, refusal));
                 }
             };
-            if let Err(refusal) = self.door.execute_admitted(operation, &at) {
+            if let Err(refusal) = self.door.execute_admitted(operation, &at, &*host) {
                 self.door.finish_admitted(operation);
                 return CallProgress::Replied(settle_refused(reserved, CallRefusal::Door(refusal)));
             }
@@ -1073,19 +1102,26 @@ impl ToolFace {
         })
     }
 
-    /// **The grant card of a waiting call came back** (the grant card's seam): the caller is
-    /// checked against the registry again, the configuration root resolved again, and the door
-    /// applies the answer once — the person's Deny, a card no longer asked, a consent spent on
-    /// another call, a generation or a root that moved each refuse it `not_executed`; an Allow
-    /// runs its effect. `None` for an operation not waiting on a grant card.
+    /// **The grant card of a waiting call came back** (the grant card's seam): applied only to
+    /// the call whose card it answers — a consent given on another card, or on a card a revoke
+    /// voided, answers nothing here (`None`, the call keeps waiting). Then the caller is checked
+    /// against the registry again, its route again (a republish while the card waited refuses it
+    /// `tool_changed`), the configuration root resolved again, and the door applies the answer
+    /// once — the person's Deny, a card no longer asked, a generation or a root that moved each
+    /// refuse it `not_executed`; an Allow runs its effect. An Allow that now holds for the run (or
+    /// a row just recorded) admits every other call waiting on a card it covers, each card taken
+    /// away (Q9: asked once) — without spending this consent again. `None` for an operation not
+    /// waiting on a grant card.
     pub fn grant_answered<L, H: ToolHost>(
         &mut self,
         registry: &Registry<L>,
         host: &mut H,
         operation: OperationId,
         answer: GrantAnswer,
-    ) -> Option<CallProgress> {
-        if !matches!(self.waiting.get(&operation)?.on, WaitsOn::Grant(_)) {
+    ) -> Option<GrantAnswered> {
+        if !matches!(self.waiting.get(&operation)?.on, WaitsOn::Grant(_))
+            || !self.door.answer_is_for(operation, &answer)
+        {
             return None;
         }
         let WaitingCall { reserved, on, .. } = self.waiting.remove(&operation)?;
@@ -1101,15 +1137,20 @@ impl ToolFace {
         if let Err(refusal) =
             still_admitted(registry, &caller, credential).and_then(|()| self.route_stands(&call))
         {
-            return Some(CallProgress::Replied(settle_refused(reserved, refusal)));
+            self.door.forget_ask(operation);
+            return Some(GrantAnswered::alone(CallProgress::Replied(settle_refused(
+                reserved, refusal,
+            ))));
         }
         ask.root_now = host.config_root(&caller);
-        match self.door.answer_at_door(operation, &ask, answer, host) {
-            Err(refusal) => Some(CallProgress::Replied(settle_refused(
-                reserved,
-                CallRefusal::Door(refusal),
-            ))),
-            Ok(by) => Some(self.run_effect(
+        let answered = match self.door.answer_at_door(operation, &ask, answer, host) {
+            Err(refusal) => {
+                return Some(GrantAnswered::alone(CallProgress::Replied(settle_refused(
+                    reserved,
+                    CallRefusal::Door(refusal),
+                ))));
+            }
+            Ok(by) => self.run_effect(
                 registry,
                 host,
                 operation,
@@ -1117,8 +1158,71 @@ impl ToolFace {
                 call,
                 reserved,
                 Some((by, ask.request)),
-            )),
+            ),
+        };
+        Some(GrantAnswered {
+            answered,
+            resumed: self.admit_what_stands_now(registry, host),
+        })
+    }
+
+    /// **Every call waiting on a grant card that what stands now covers, admitted** — oldest
+    /// first, each its own admission (the caller, its route and its root checked again), its card
+    /// taken away; a call nothing covers keeps waiting on its card.
+    fn admit_what_stands_now<L, H: ToolHost>(
+        &mut self,
+        registry: &Registry<L>,
+        host: &mut H,
+    ) -> Vec<(OperationId, CallProgress)> {
+        let mut waiting: Vec<OperationId> = self
+            .waiting
+            .iter()
+            .filter(|(_, waiting)| matches!(waiting.on, WaitsOn::Grant(_)))
+            .map(|(operation, _)| *operation)
+            .collect();
+        waiting.sort_unstable();
+        let mut resumed = Vec::new();
+        for operation in waiting {
+            let Some(WaitingCall {
+                on: WaitsOn::Grant(wait),
+                ..
+            }) = self.waiting.get(&operation)
+            else {
+                continue;
+            };
+            if still_admitted(registry, &wait.caller, wait.credential)
+                .and_then(|()| self.route_stands(&wait.call))
+                .is_err()
+            {
+                continue;
+            }
+            let mut ask = wait.ask.clone();
+            ask.root_now = host.config_root(&wait.caller);
+            let Some(by) = self.door.stands_now(operation, &ask, &*host) else {
+                continue;
+            };
+            let Some(WaitingCall {
+                reserved,
+                on: WaitsOn::Grant(wait),
+                ..
+            }) = self.waiting.remove(&operation)
+            else {
+                continue;
+            };
+            host.withdraw_grant_card(operation);
+            let GrantWait { caller, call, .. } = *wait;
+            let progress = self.run_effect(
+                registry,
+                host,
+                operation,
+                caller,
+                call,
+                reserved,
+                Some((by, ask.request)),
+            );
+            resumed.push((operation, progress));
         }
+        resumed
     }
 
     /// **Revoke `key`'s access, calls in flight included** (T3b; the grant door's
@@ -1137,19 +1241,32 @@ impl ToolFace {
         let mut ended = Vec::new();
         let mut reached: Vec<OperationId> = revoked.running.clone();
         reached.extend(revoked.queued.iter().copied());
+        reached.extend(revoked.asked.iter().copied());
         reached.sort_unstable();
         for operation in reached {
             let Some(WaitingCall { reserved, on, .. }) = self.waiting.remove(&operation) else {
                 continue;
             };
-            reserved.settle(ActionOutcome::OutcomeUnknown(CancelCause::Revoked));
-            match on {
-                WaitsOn::Server { .. } => host.cancel_hosted(operation),
-                WaitsOn::Card => host.withdraw_card(operation),
-                WaitsOn::Grant(_) => host.withdraw_grant_card(operation),
-            }
             self.door.finish_admitted(operation);
-            ended.push((operation, revoked_reply(operation)));
+            let reply = match on {
+                // Never dispatched: nothing ran, and the reply says so.
+                WaitsOn::Grant(_) => {
+                    let reply = settle_refused(reserved, CallRefusal::Door(DoorRefusal::Revoked));
+                    host.withdraw_grant_card(operation);
+                    reply
+                }
+                WaitsOn::Server { .. } => {
+                    reserved.settle(ActionOutcome::OutcomeUnknown(CancelCause::Revoked));
+                    host.cancel_hosted(operation);
+                    revoked_reply(operation)
+                }
+                WaitsOn::Card => {
+                    reserved.settle(ActionOutcome::OutcomeUnknown(CancelCause::Revoked));
+                    host.withdraw_card(operation);
+                    revoked_reply(operation)
+                }
+            };
+            ended.push((operation, reply));
         }
         host.end_granted_access(&revoked);
         ended
@@ -1285,6 +1402,7 @@ impl ToolFace {
         let WaitingCall { reserved, on, .. } = self.waiting.remove(&operation)?;
         if matches!(on, WaitsOn::Grant(_)) {
             let reply = settle_refused(reserved, CallRefusal::CancelledBeforeAdmission);
+            self.door.forget_ask(operation);
             host.withdraw_grant_card(operation);
             return Some(reply);
         }
