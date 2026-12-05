@@ -921,6 +921,37 @@ where
     Some(attention_arguments(args))
 }
 
+/// The verb an agent's MCP configuration starts: `folio mcp`, Folio's MCP server over standard
+/// input and output (`crate::mcp_server`).
+pub const MCP_VERB: &str = "mcp";
+
+/// Why `folio mcp` stops before it serves.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum McpFault {
+    /// Anything after the verb: it takes no argument, and everything it needs comes from its
+    /// environment.
+    ExtraArgument(String),
+}
+
+/// **`folio mcp`, recognised before the flag grammar**, as [`attention`] is and for the same
+/// reason: the server opens no window and claims no instance, so no flag of a window's ever
+/// reaches it. `None` when the first argument is not the verb.
+pub fn mcp<I>(args: I) -> Option<Result<(), McpFault>>
+where
+    I: IntoIterator<Item = OsString>,
+{
+    let mut args = args.into_iter();
+    if args.next()?.to_str()? != MCP_VERB {
+        return None;
+    }
+    Some(match args.next() {
+        None => Ok(()),
+        Some(extra) => Err(McpFault::ExtraArgument(
+            extra.to_string_lossy().into_owned(),
+        )),
+    })
+}
+
 /// The switch `packaging/msix/AppxManifest.xml` puts on the `ExeServer`'s
 /// command line, spelled once.
 pub const EXPLORER_COMMAND_FLAG: &str = "--explorer-command";

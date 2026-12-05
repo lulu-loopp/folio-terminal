@@ -49,13 +49,13 @@ drop the test items; a number that moves edits this table and the pictures.
 
 | what | count | pattern |
 |---|---|---|
-| thread-spawn sites | **57** — `bt-app` 39, `bt-platform` 14, `bt-pty` 4 (T-PROGRAMS-REFRESH adds `program-walk`, T-RECOVERED-FOLDER `bt-recovered`, T-DIRWATCH-LIFECYCLE `watch-steward`, T-OS-SIGNALS-MAC `locale-reading`, S-3 the seam's `lane::Executor::start_worker`, whose thread the lane that calls it names) — plus **one** rayon pool, `bt-term::inline_image::resample_pool` (`bt-image-resample-{index}`) | `spawn_at_priority(_with_stack)?\(`, `thread::spawn\(`, `thread::Builder::new\(\)`, `ThreadPoolBuilder::new\(\)` |
-| through the thread door | **53** — `bt-app` 39, `bt-platform` 14; each is a `Worker` by its name and its body is lent a `WorkerCtx` (A1b, A1c; T-PROBE-CHILD adds the probe-output reader site; T-ENV-REFRESH round 4 removes the launch-snapshot worker; T-DIRWATCH-LIFECYCLE adds `watch-steward`; T-OS-SIGNALS-MAC adds `locale-reading`; S-3 adds `lane::Executor::start_worker`). A source guard holds both crates to it, and holds `bt-effects`, the vocabulary the door lends from, to starting none (the assertion `every_thread_bt_app_and_bt_platform_start_comes_through_the_thread_door` of `hang_watch::window_waits_tests::every_door_is_where_the_registry_says`, since A1e) | `spawn_at_priority` |
+| thread-spawn sites | **60** — `bt-app` 40, `bt-platform` 16, `bt-pty` 4 (T-05-MCP-SERVER adds the tool endpoint's listener, one per real arm, and `folio mcp`'s door; T-PROGRAMS-REFRESH adds `program-walk`, T-RECOVERED-FOLDER `bt-recovered`, T-DIRWATCH-LIFECYCLE `watch-steward`, T-OS-SIGNALS-MAC `locale-reading`, S-3 the seam's `lane::Executor::start_worker`, whose thread the lane that calls it names) — plus **one** rayon pool, `bt-term::inline_image::resample_pool` (`bt-image-resample-{index}`) | `spawn_at_priority(_with_stack)?\(`, `thread::spawn\(`, `thread::Builder::new\(\)`, `ThreadPoolBuilder::new\(\)` |
+| through the thread door | **56** — `bt-app` 40, `bt-platform` 16; each is a `Worker` by its name and its body is lent a `WorkerCtx` (A1b, A1c; T-05-MCP-SERVER adds `folio-tool-endpoint`'s two sites and `mcp_server`'s door; T-PROBE-CHILD adds the probe-output reader site; T-ENV-REFRESH round 4 removes the launch-snapshot worker; T-DIRWATCH-LIFECYCLE adds `watch-steward`; T-OS-SIGNALS-MAC adds `locale-reading`; S-3 adds `lane::Executor::start_worker`). A source guard holds both crates to it, and holds `bt-effects`, the vocabulary the door lends from, to starting none (the assertion `every_thread_bt_app_and_bt_platform_start_comes_through_the_thread_door` of `hang_watch::window_waits_tests::every_door_is_where_the_registry_says`, since A1e) | `spawn_at_priority` |
 | bare spawns | **4**, all in `bt-pty` and `Unset` by design: the reader, the writer, the dump publisher (unnamed) and `pty-retirement` | `thread::spawn\(`, `thread::Builder::new\(\)` |
-| of those through the door, in a door process rather than the window process | **4**: `folio-attention-stdin` (`attention_wire::payload_on_stdin`), `folio-explorer-removal` (`explorer_menu::remove_from_explorer_menu`), `folio-explorer-cleanup` (`explorer_menu::cleanup_registrations`), and `folio-remover-ready` (`deferred_removal::schedule`'s readiness pipe); each process's main thread waits as a worker, entered once through `enter_standalone_main`. The uninstaller and copied-remover doors enter once for their whole runs, so their process waits and retry backoff through `wait::sleep_within` are workers' waits too | `enter_standalone_main\(` |
-| named sites / distinct names | **53 / 49**, besides the pool (T-OS-SIGNALS-MAC adds `locale-reading`) | the first argument, or `.name(…)` |
+| of those through the door, in a door process rather than the window process | **5**: `folio mcp`'s one site (`mcp_server`'s world, which starts `folio-mcp-link`, `folio-mcp-pipe` and the loop's `folio-mcp-writer`, T-05-MCP-SERVER), `folio-attention-stdin` (`attention_wire::payload_on_stdin`), `folio-explorer-removal` (`explorer_menu::remove_from_explorer_menu`), `folio-explorer-cleanup` (`explorer_menu::cleanup_registrations`), and `folio-remover-ready` (`deferred_removal::schedule`'s readiness pipe); each process's main thread waits as a worker, entered once through `enter_standalone_main`. The uninstaller and copied-remover doors enter once for their whole runs, so their process waits and retry backoff through `wait::sleep_within` are workers' waits too | `enter_standalone_main\(` |
+| named sites / distinct names | **56 / 53**, besides the pool (T-OS-SIGNALS-MAC adds `locale-reading`; T-05-MCP-SERVER adds `folio-tool-endpoint` at two sites and `mcp_server`'s door, which names `folio-mcp-link`, `folio-mcp-pipe` and `folio-mcp-writer`) | the first argument, or `.name(…)` |
 | `spawn_blocking` | **0** — there is no async runtime | `spawn_blocking` |
-| channel constructions | **34** — 28 `mpsc::channel`, 6 `mpsc::sync_channel`; `bt-app` 27 (T-KEYBOARD-CTRLALT adds the layout-table request and answer pair), `bt-platform` 7 (T-UNINSTALL-UX adds the remover readiness pipe) — and **9** `Condvar::new` (`bt-pty` 3, `bt-platform` 2, `bt-app` 4 — T-PROGRAMS-REFRESH adds the program walk's requests and git's place, T-DIRWATCH-LIFECYCLE the watch steward's requests); no other channel crate | `(sync_)?channel(::<…>)?\(`, `Condvar::new\(` |
+| channel constructions | **35** — 29 `mpsc::channel`, 6 `mpsc::sync_channel`; `bt-app` 28 (T-05-MCP-SERVER adds `folio mcp`'s link orders; T-KEYBOARD-CTRLALT adds the layout-table request and answer pair), `bt-platform` 7 (T-UNINSTALL-UX adds the remover readiness pipe) — and **9** `Condvar::new` (`bt-pty` 3, `bt-platform` 2, `bt-app` 4 — T-PROGRAMS-REFRESH adds the program walk's requests and git's place, T-DIRWATCH-LIFECYCLE the watch steward's requests); no other channel crate | `(sync_)?channel(::<…>)?\(`, `Condvar::new\(` |
 | `AppEvent` variants | **47** — T-STORAGE-WORKER-REQUEST adds `DocumentsAnswered` (recounted: the enum had 46 before it while the row said 45); **45** — T-OS-SIGNALS-MAC adds `LocaleChanged` and `LocaleAnswered`; **43**, recounted at T-OS-SIGNALS-WIN (it adds `VolumesChanged` and `PathDirectoryChanged`; T-DIRWATCH-LIFECYCLE adds `WatchStewardAnswered`; T-RECOVERED-FOLDER adds `RecoveredEditsListed`; the row said 34 before it while the enum had 36; T-PROGRAMS-REFRESH added `ProgramsAnswered`; T-FRESH-FACTS added `DisplayChanged` and `InputLanguageChanged`; T-KEYBOARD-CTRLALT added `LayoutTablesReady`; U-3 added `InstallChannelRead`, U-13 `TrialWritesReleased`, U-18 `UpdateJobOffer` and `UpdateJobProgress`, §5, §10) | `enum AppEvent` in `main.rs` |
 | child-process construction | **one** `Command::new`, inside the doors `bt_platform::quiet_command` and `quiet_breakaway_command`, with **17** product callers — the existing probe, shell, Git, update, rescue and trial callers; `bt_platform::foreground_program` starts the private console-membership helper; `uninstall::leave_armed` starts `--uninstall [--remove-data] --after-pid <pid>`; and `bt_platform::deferred_removal::schedule` starts the internal native copy as `--uninstall-remove`. Both uninstall starts request `CREATE_BREAKAWAY_FROM_JOB` on Windows; a containing job that disallows breakaway makes creation fail and the caller reports failure instead of claiming a detached child exists. No command interpreter or mutable removal script is involved; besides this door, `bt-pty::PtySession::spawn`'s `spawn_command`, the one `ShellExecuteW` in `bt_platform::handoff` and the one `ShellExecuteExW` in `bt_platform::elevated_pipe` (verb `runas`, the elevated host, T-ADMIN-2) remain | `quiet_command(_named)?\(`, `quiet_breakaway_command\(`, `Command::new\(`, `spawn_command\(`, `ShellExecuteW\(`, `ShellExecuteExW\(` |
 | `Runtime` methods | **1,520** — 1,317 in the 28 `runtime/*.rs` topics, 203 still in `main.rs` (§13; recounted at T-RECOVERED-FOLDER round 2, 2026-10-09 — the per-topic cells of §13 other than `attention.rs` keep their 2026-09-23 counts) | a four-space-indented `fn` in an `impl Runtime<'_>` block |
@@ -90,14 +90,14 @@ Consequences that are themselves rules:
 
 ## 2. Processes
 
-### 2.1 One binary, ten argv doors
+### 2.1 One binary, eleven argv doors
 
 The only shipped binary is `folio` (`crates/bt-app/Cargo.toml`'s `[[bin]]`,
 `crates/bt-app/src/main.rs`). `bt-record`, `bt-replay`, `bt-zoom-perf`,
 `render-info-plist`, `bt-conpty-width-probe` and `bt-repaint-oracle` are
 development tools and are not packaged.
 
-`fn main` checks ten argv doors in a fixed order, each headless and each ending
+`fn main` checks eleven argv doors in a fixed order, each headless and each ending
 in `process::exit`; everything else is grammar for the ordinary window launch.
 
 | door | parser | handler |
@@ -105,8 +105,9 @@ in `process::exit`; everything else is grammar for the ordinary window launch.
 | `--console-members <shell-pid>` — exact private word, checked first | `cli::console_members` | one standalone worker main calls `bt_platform::foreground_program::write_console_members`, then exits; Windows only, no window or resident-process console attachment |
 | `--elevated-host <wire-version> <pipe-name> <parent-pid> <parent-start-id> <capability>` — the exact private line of an elevated pane's host (T-ADMIN-2), checked second, before console adoption, the panic hook, any claim, endpoint, settings or diagnostics | `bt_platform::elevated_protocol::HostLine::parse` (the grammar's one spelling; the parent writes it with `HostLine::arguments`) | `elevated_host::serve`: one standalone worker main runs `bt_platform::elevated_pipe::connect_to_parent` within the 15-second launch deadline — the kernel's server pid must be the line's parent pid, then `Hello`, then an `Authenticate` that repeats the capability and the parent start identity — and exits 0 authenticated, 1 refused, 2 for a malformed line; Windows only (elsewhere `Unsupported`, exit 1); the ConPTY relay that keeps it running is T-ADMIN-4's |
 | `--uninstall-remove` — the exact internal, undocumented word accepted by a copied executable, checked third before console adoption and every path that can construct a window; exact grammar is routing, not authentication of the caller or inherited plan | `cli::uninstall_remove` | `bt_platform::deferred_removal::run_from_environment`, on the remover's standalone main; its waits and retries run on that worker, and final failure writes `result.txt` and raises `standalone_alert` |
-| `--uninstall-cleanup [--purge]` (the package managers' hook: the cleanup, in English) and `--uninstall [--remove-data] [--after-pid <pid>]` (a person's uninstall, 0.4.7 T-UNINSTALL-UX: with `--after-pid`, the asker's end waited for first; the cleanup in the settings' language; then, after a cleanup that completed, the program's own files handed to `bt_platform::deferred_removal`) — checked fourth after the three private doors; the two public verbs' words never share a line | `cli::uninstall_cleanup` → `cli::UninstallDoor` | `uninstall::run`, on one standalone main (`uninstall::standalone`) |
-| `attention <family>:<event>` — checked fifth, above the panic hook | `cli::attention` | `attention_wire::run_verb` |
+| `mcp` — exact, nothing after it (2026-12-04, T-05-MCP-SERVER); checked fourth, before console adoption, because its standard input and output are an agent's pipes and carry nothing but MCP messages | `cli::mcp` | `mcp_server::run_verb`: one standalone main serves MCP over stdio (`bt_mcp::serve_mcp`) and carries `tools/list` and `tools/call` to the running Folio over the pane's tool endpoint (`bt_platform::tool_pipe`) named by `FOLIO_TOOL_PIPE`, saying `FOLIO_TOOL_CAP` once in its hello after the peer check; no window, no instance claim, no listening socket, never starts Folio; exit 0 when standard input ends, 2 for a malformed line |
+| `--uninstall-cleanup [--purge]` (the package managers' hook: the cleanup, in English) and `--uninstall [--remove-data] [--after-pid <pid>]` (a person's uninstall, 0.4.7 T-UNINSTALL-UX: with `--after-pid`, the asker's end waited for first; the cleanup in the settings' language; then, after a cleanup that completed, the program's own files handed to `bt_platform::deferred_removal`) — checked fifth, after the three private doors and `mcp`; the two public verbs' words never share a line | `cli::uninstall_cleanup` → `cli::UninstallDoor` | `uninstall::run`, on one standalone main (`uninstall::standalone`) |
+| `attention <family>:<event>` — checked sixth, above the panic hook | `cli::attention` | `attention_wire::run_verb` |
 | `--explorer-command` | `cli::explorer_command` | `explorer_menu::serve` |
 | `--remove-shell-integration` | `cli::remove_shell_integration` | `shell_integration::remove_shell_integration` |
 | `--remove-explorer-menu` | `cli::remove_explorer_menu` | `explorer_menu::remove_from_explorer_menu` |
@@ -151,7 +152,7 @@ settings, sidecars and `launch_wire::hand_over` (which takes the pass's
 `Admitted`), a start holds its installation's `admission` shared for its
 lifetime and reads the update journal's frozen header once (§5.1).
 
-`attention` is checked fifth, above the panic-log hook and above anything that
+`attention` is checked sixth, above the panic-log hook and above anything that
 could build a window, because the caller that matters most is an agent holding
 an approval open. **One instance owns the data directory**
 (`bt_platform::instance::claim_data_directory`, a named mutex or a file lock
@@ -337,6 +338,8 @@ bt-doc          ← bt-detect, bt-viewport, bt-render, bt-term, bt-math, bt-comp
 bt-layout       ← bt-app (itself: no dependencies at all; pure solver)
 bt-workbench    ← bt-app (itself: no dependencies at all; its `bt-layout` edge,
                   §3.3's shrink-only exception, went with A4 on 2026-12-04)
+bt-mcp          ← bt-app (itself: serde_json only; MCP's JSON-RPC wire and its
+                  loop, 2026-12-04, T-05-MCP-SERVER)
 bt-platform     ← bt-persist, bt-app, bt-lint-probe
 bt-viewport     ← bt-render, bt-term, bt-compose, bt-render-probe
 bt-detect       ← bt-term, bt-compose, bt-app (the preview reads `fence`, `table` and
@@ -548,10 +551,10 @@ those manifests actually practise, restated here from what they say:
 
 **The layering rule, restated from what enforces it:**
 
-- **`scripts/check-portable-core.ps1`** — eighteen named crates (`bt-source`,
+- **`scripts/check-portable-core.ps1`** — nineteen named crates (`bt-source`,
   `bt-testpath`, `bt-effects`, `bt-compose`, `bt-unicode`, `bt-doc`, `bt-detect`, `bt-layout`,
   `bt-persist`, `bt-winres`, `bt-math`, `bt-transcript`, `bt-viewport`, `bt-render`, `bt-term`,
-  `bt-pty`, `bt-corpus`, `bt-workbench`) name no Win32 outside a `#[cfg(windows)]` gate. Platform-specific code lives
+  `bt-pty`, `bt-corpus`, `bt-workbench`, `bt-mcp`) name no Win32 outside a `#[cfg(windows)]` gate. Platform-specific code lives
   behind `bt-platform`'s interface. This is the cheap local substitute for a
   non-Windows compile; CI proves the same property by compiling on macOS and
   Linux. `bt_app::platform_gate_tests` alone owns the separate rule that only
@@ -1309,7 +1312,7 @@ its earlier sections). `bt_effects::admission` (re-exported whole as
 forbids `unsafe`. **A thread's role** — `Unset`, `Window`, `Worker(name)`,
 `Callback(name)` — is a thread-local written only by its entries:
 `enter_window_thread`, once, in `fn main` directly after the argument parse (the
-six argv doors above it never make a window); `enter_callback(name)` as the first
+seven argv doors above it never make a window); `enter_callback(name)` as the first
 statement of each OS-owned callback entry — the console control handler, the
 toast's `Activated` handler, Media Foundation's `EventNotify`, the `NSURLSession`
 delegate, the notification centre's delegate and completions, the Finder open's

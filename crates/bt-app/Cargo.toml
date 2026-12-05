@@ -48,6 +48,7 @@ bt-detect = { path = "../bt-detect" }
 bt-doc = { path = "../bt-doc" }
 bt-layout = { path = "../bt-layout" }
 bt-math = { path = "../bt-math" }
+bt-mcp = { path = "../bt-mcp" }
 bt-persist = { path = "../bt-persist" }
 bt-platform = { path = "../bt-platform" }
 bt-pty = { path = "../bt-pty" }
