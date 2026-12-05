@@ -6818,13 +6818,26 @@ mod webview2_runtime_probe {
             let prefix = format!("{number}:cookie=");
             let host = &self.host;
             let seen = &mut self.seen;
+            // A navigation that failed ends the wait too, and is the probe's failure, said.
             wait_on_messages(|| {
                 seen.extend(host.drain().into_iter().map(|heard| heard.event));
-                seen.iter()
-                    .any(|event| matches!(event, WebEvent::NavigationCompleted { .. }))
-                    && title(seen).starts_with(&prefix)
+                let failed = seen.iter().any(|event| {
+                    matches!(event, WebEvent::NavigationCompleted { success: false, .. })
+                });
+                failed
+                    || (seen
+                        .iter()
+                        .any(|event| matches!(event, WebEvent::NavigationCompleted { .. }))
+                        && title(seen).starts_with(&prefix))
             });
-            title(&self.seen).trim_start_matches(&prefix).to_owned()
+            let answer = title(&self.seen).trim_start_matches(&prefix).to_owned();
+            assert!(
+                title(&self.seen).starts_with(&prefix),
+                "{url} did not load: {:?}",
+                self.seen
+            );
+            eprintln!("probe: {url} answered cookie={answer}");
+            answer
         }
     }
 
@@ -6841,11 +6854,22 @@ mod webview2_runtime_probe {
         admitted::<doors::WebEnvironment, _>(|token| host.request_environment(token, request, 1))
             .expect("admitted on the window thread")
             .expect("the environment was asked for");
+        // Either answer ends the wait: a refusal is the probe's failure, said, not a wait for
+        // ever.
         wait_on_messages(|| {
             seen.extend(host.drain().into_iter().map(|heard| heard.event));
             seen.iter()
-                .any(|event| matches!(event, WebEvent::Environment { error: None, .. }))
+                .any(|event| matches!(event, WebEvent::Environment { .. }))
         });
+        if let Some(WebEvent::Environment {
+            error: Some(error), ..
+        }) = seen
+            .iter()
+            .find(|event| matches!(event, WebEvent::Environment { .. }))
+        {
+            panic!("the environment of {request:?} was refused: {error}");
+        }
+        eprintln!("probe: the environment of {request:?} is up");
         admitted::<doors::WebController, _>(|token| {
             host.request_controller(token, window.key(), 1)
         })
@@ -6854,8 +6878,16 @@ mod webview2_runtime_probe {
         wait_on_messages(|| {
             seen.extend(host.drain().into_iter().map(|heard| heard.event));
             seen.iter()
-                .any(|event| matches!(event, WebEvent::Controller { error: None, .. }))
+                .any(|event| matches!(event, WebEvent::Controller { .. }))
         });
+        if let Some(WebEvent::Controller {
+            error: Some(error), ..
+        }) = seen
+            .iter()
+            .find(|event| matches!(event, WebEvent::Controller { .. }))
+        {
+            panic!("the controller on {request:?} was refused: {error}");
+        }
         let compositor =
             admitted::<doors::CompositorBirth, _>(|token| Compositor::new(token, window.key()))
                 .expect("admitted on the window thread")
@@ -6864,6 +6896,7 @@ mod webview2_runtime_probe {
         compositor.attach_web_visual(page).expect("a web visual");
         host.install(&compositor, page, 1)
             .expect("the controller was taken into service");
+        eprintln!("probe: a page is open on {request:?}");
         OpenPage {
             host,
             seen,
@@ -6949,6 +6982,7 @@ mod webview2_runtime_probe {
             "and A nothing of B's"
         );
 
+        eprintln!("probe: A and B keep their cookies apart");
         let blank_root = root.0.join("Blank");
         let mut blank = open_a_blank_pane(&blank_root, "cookies", false);
         let blank_url = server.url("read/1");
@@ -6971,6 +7005,7 @@ mod webview2_runtime_probe {
             has_exited(browser),
             "the Blank's browser went with its folder"
         );
+        eprintln!("probe: the Blank carried no cookie, and its browser and folder are gone");
 
         assert!(
             crate::may_remove_browser_profile(&profile_a).is_err(),
@@ -6987,6 +7022,7 @@ mod webview2_runtime_probe {
                 "nothing of this process holds {profile}'s environment"
             );
             std::fs::remove_dir_all(folder).expect("the folder of a retired profile goes");
+            eprintln!("probe: {profile} retired once its browser exited, and its folder removed");
         }
         drop(server);
         drop(engine);
