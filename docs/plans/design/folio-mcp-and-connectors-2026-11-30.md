@@ -317,19 +317,28 @@ structured error saying Folio is not running; `folio mcp` never starts Folio.
   call's line from the log's writer before it hands the call to the tool
   face, and the face takes no call without one; the writer reserves only
   after it holds the data folder's log (`agent-actions.lock`, held
-  exclusively for the writer's life, so one writer per data folder), has
-  opened `agent-actions.log` with room in its budget, and has written and
-  synced the line's room in `agent-actions.room` (so a full disk refuses the
-  reservation, not the line after the effect); a refused reservation answers
-  the call `not_executed`, `log_unavailable`, and nothing runs. The line is completed once, with the call's duration:
-  the face holds the slot in its settlement guard from the moment it takes
-  the call, and the slot's completion is the writer's sink, so an unwind
-  settles it too (`outcome_unknown:abandoned` once admitted) and a slot let
-  go before it reached the face is released, writing nothing. A line the
-  writer could not write — or whose completion never reached the writer —
-  is counted by the next line it does write (`lost=<n>`); a write that fails
-  part way is cut back to the last whole line, and when it cannot be, the
-  next line starts on a line of its own. The named constants: a record's maximum size
+  exclusively for the writer's life, so one writer per data folder) and has
+  lengthened `agent-actions.log` by the line's room — bytes written and
+  synced after its last line, which the line later overwrites in place, so
+  the space is the log file's own whatever the disk's allocation unit, and a
+  full disk refuses the reservation, not the line after the effect; when one
+  more line's room would pass the file's budget, the room of every line out
+  is first written into `agent-actions.next.log`, which then becomes the
+  current file. A refused reservation answers the call `not_executed`,
+  `log_unavailable`, and nothing runs. The line is completed once, with the
+  call's duration: the face holds the slot in its settlement guard from the
+  moment it takes the call, and the slot's completion is the writer's sink,
+  so an unwind settles it too (`outcome_unknown:abandoned` once admitted) and
+  a slot let go before it reached the face is released, writing nothing. A
+  line the writer could not write is counted by the next line it does write
+  (`lost=<n>`), once — a notice that stood whole before its record failed
+  has said its lines; a write that fails part way is put back to room, and
+  when it cannot be, the next line starts on a line of its own. A writer
+  that ends with lines out — its thread gone, the process ended — leaves
+  their room at the end of the file: the folder's next writer gives it back,
+  counts each line's room as a record lost (a call that may have run is
+  never left out), and starts its first line on a line of its own when the
+  file ends in a fragment. The named constants: a record's maximum size
   (`ACTION_RECORD_BOUND`, 384 bytes), one file's budget
   (`ACTION_LOG_FILE_BYTES`, 1 MiB, the full file becoming
   `agent-actions.1.log` and replacing the one before), and the most lines
