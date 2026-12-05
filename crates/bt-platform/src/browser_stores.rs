@@ -546,9 +546,14 @@ pub fn plan_store_sweep(
 }
 
 /// **The records under the Blank `root`**: each `*.record` file read, unreadable ones with why.
-/// A root that does not exist holds none.
+/// A root that does not exist holds none. On a worker (`worker`): the window thread reads no disk,
+/// so the start's sweep is handed what this read.
 #[must_use]
-pub fn read_blank_store_records(root: &Path) -> Vec<(PathBuf, Result<BlankStoreRecord, String>)> {
+pub fn read_blank_store_records(
+    worker: &crate::admission::WorkerCtx,
+    root: &Path,
+) -> Vec<(PathBuf, Result<BlankStoreRecord, String>)> {
+    let _ = worker;
     let Ok(entries) = std::fs::read_dir(root) else {
         return Vec::new();
     };

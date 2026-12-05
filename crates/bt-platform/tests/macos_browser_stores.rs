@@ -765,9 +765,21 @@ mod mac {
         let record = bt_platform::blank_record_path(root, "person-gone-1");
         let said: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
         let into = Rc::clone(&said);
-        // The process's first WebKit call: the sweep's own object first, then the list.
+        // The records read on a worker, as the product reads them; then the process's first
+        // WebKit call: the sweep's own object first, then the list.
+        let records = {
+            let root = root.to_path_buf();
+            bt_platform::spawn_at_priority(
+                "stores-probe-records",
+                bt_platform::ThreadPriority::BelowNormal,
+                move |worker| bt_platform::read_blank_store_records(worker, &root),
+            )
+            .expect("the door starts a thread")
+            .join()
+            .expect("the worker did not panic")
+        };
         bt_platform::sweep_browser_stores(
-            root,
+            records,
             BTreeSet::new(),
             Box::new(move |line| into.borrow_mut().push(line)),
         );

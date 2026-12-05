@@ -773,8 +773,15 @@ pub(crate) struct ProfileFolders {
     remover: Box<dyn FolderRemover>,
     answers: std::sync::mpsc::Sender<FolderAnswer>,
     answered: std::sync::mpsc::Receiver<FolderAnswer>,
+    /// The Blank store records the start's worker read, for the window thread's sweep.
+    records_read: std::sync::mpsc::Sender<BlankStoreRecords>,
+    records: std::sync::mpsc::Receiver<BlankStoreRecords>,
     wake: Arc<dyn Fn() + Send + Sync>,
 }
+
+/// **The Blank store records under a data folder's Blank root**, each with what was read of it
+/// (`bt_platform::read_blank_store_records`).
+type BlankStoreRecords = Vec<(PathBuf, Result<bt_platform::BlankStoreRecord, String>)>;
 
 impl ProfileFolders {
     /// A door over `web_folder` — `None` where this machine names none — keeping profiles as
@@ -787,14 +794,56 @@ impl ProfileFolders {
         wake: impl Fn() + Send + Sync + 'static,
     ) -> Self {
         let (answers, answered) = std::sync::mpsc::channel();
+        let (records_read, records) = std::sync::mpsc::channel();
         Self {
             web_folder,
             keeping,
             remover,
             answers,
             answered,
+            records_read,
+            records,
             wake: Arc::new(wake),
         }
+    }
+
+    /// **Read the Blank store records for the start's sweep, on a worker** (0.5.0
+    /// T-05-BROWSER-PROFILES-MACOS; `folio-blank-store-records`): where profiles are stores, the
+    /// records under the Blank root beside the web folder, handed back with a wake — the window
+    /// thread reads no disk — and swept when the loop takes them ([`sweep_stores_read`]). Nothing
+    /// where profiles are folders (their own sweep is `webhost::sweep_blank_browsers_at_start`) or
+    /// no web folder is named; a worker that cannot start is said, and nothing is swept.
+    pub(crate) fn begin_store_sweep(&self) {
+        let ProfileKeeping::Stores { .. } = self.keeping else {
+            return;
+        };
+        let Some(root) = self
+            .web_folder
+            .as_deref()
+            .and_then(crate::webhost::blank_profiles_root_beside)
+        else {
+            return;
+        };
+        let (read, wake) = (self.records_read.clone(), Arc::clone(&self.wake));
+        let started = bt_platform::spawn_at_priority(
+            "folio-blank-store-records",
+            bt_platform::ThreadPriority::BelowNormal,
+            move |worker| {
+                // A loop that has gone (the application ended) has nobody left to sweep.
+                let _ = read.send(bt_platform::read_blank_store_records(worker, &root));
+                wake();
+            },
+        );
+        if let Err(error) = started {
+            crate::diagnostics::note(&format!(
+                "web: the sweep of Blank browser stores left behind could not start: {error}"
+            ));
+        }
+    }
+
+    /// The records the start's worker read, once it has answered.
+    fn take_store_records(&self) -> Option<BlankStoreRecords> {
+        self.records.try_recv().ok()
     }
 
     /// Folio's own web folder on this machine, beside which every other profile's folder is.
@@ -849,6 +898,28 @@ impl ProfileFolders {
     fn take_answers(&self) -> Vec<FolderAnswer> {
         self.answered.try_iter().collect()
     }
+}
+
+/// **The start's sweep of a Mac's Blank stores, once the worker read their records**
+/// ([`ProfileFolders::begin_store_sweep`]) — on the window thread, WebKit's: a store whose record
+/// names a Folio that has exited is removed, then its record; a store neither a record nor a
+/// profile of `browser` names is counted and left, every Folio data folder on the Mac sharing the
+/// application's one store area (ruling Q1). Its lines are counts, never identifiers. Nothing
+/// until the records are read, and nothing again after.
+pub(crate) fn sweep_stores_read(folders: &ProfileFolders, browser: &BrowserV1) {
+    let Some(records) = folders.take_store_records() else {
+        return;
+    };
+    let named = browser
+        .profiles
+        .iter()
+        .filter_map(|record| record.store.clone())
+        .collect();
+    bt_platform::sweep_browser_stores(
+        records,
+        named,
+        Box::new(|line| crate::diagnostics::note(&line)),
+    );
 }
 
 /// **What the platform is asked about a profile's browsers**: whether it may be removed, and its

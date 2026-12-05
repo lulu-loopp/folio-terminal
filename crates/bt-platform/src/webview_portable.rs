@@ -405,11 +405,11 @@ pub fn remove_browser_store(
 
 /// **The start's sweep of left-behind stores**: there are none here.
 pub fn sweep_browser_stores(
-    root: &Path,
+    records: Vec<(std::path::PathBuf, Result<crate::BlankStoreRecord, String>)>,
     named: std::collections::BTreeSet<String>,
     say: Box<dyn Fn(String)>,
 ) {
-    let _ = (root, named, say);
+    let _ = (records, named, say);
 }
 
 /// **Which environment the process has** (0.4.5 ticket 60). There is no process-wide environment

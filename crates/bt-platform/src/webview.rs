@@ -1050,11 +1050,11 @@ pub fn remove_browser_store(profile: &BrowserProfile, store: &str, answer: crate
 /// own sweep (`sweep_blank_browsers_at_start`).
 #[cfg(windows)]
 pub fn sweep_browser_stores(
-    root: &Path,
+    records: Vec<(std::path::PathBuf, Result<crate::BlankStoreRecord, String>)>,
     named: std::collections::BTreeSet<String>,
     say: Box<dyn Fn(String)>,
 ) {
-    let _ = (root, named, say);
+    let _ = (records, named, say);
 }
 
 /// Take an exit watch off the environment it was put on.

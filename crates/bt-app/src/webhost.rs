@@ -849,30 +849,6 @@ pub(crate) fn sweep_blank_browsers_at_start() {
     }
 }
 
-/// **Sweep, once at start and on the window thread, the stores Blank panes of a
-/// Folio that died left behind** (0.5.0 T-05-BROWSER-PROFILES-MACOS; ruling Q1):
-/// through this data folder's Blank records only, a store removed when its
-/// record's Folio is gone and the record after it. `browser` is the profiles'
-/// records, whose stores are named: an identifier neither they nor a Blank record
-/// name is counted and left — every data folder on this Mac shares Folio's one
-/// store area, and a store no record here names may be another Folio's. Nothing
-/// where profiles are not stores (`bt_platform::sweep_browser_stores`).
-pub(crate) fn sweep_browser_stores_at_start(browser: &bt_persist::BrowserV1) {
-    let Some(root) = blank_profiles_root() else {
-        return;
-    };
-    let named = browser
-        .profiles
-        .iter()
-        .filter_map(|record| record.store.clone())
-        .collect();
-    bt_platform::sweep_browser_stores(
-        &root,
-        named,
-        Box::new(|line| crate::diagnostics::note(&line)),
-    );
-}
-
 // ── The keyboard contract ──────────────────────────────────────────────────
 
 /// One chord the window takes back from a focused page, and what it does.

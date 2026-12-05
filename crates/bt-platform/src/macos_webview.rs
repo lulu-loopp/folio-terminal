@@ -129,7 +129,7 @@ use crate::macos_impl::{window_for, window_thread};
 use crate::{
     BlankStoreRecord, BrowserProfile, Compositor, EnvironmentAnswer, EnvironmentRefusal,
     EnvironmentRequest, NativeWindow, ProcessIdentity, RemovalRefusal, StoreAnswer, StoreBook,
-    StoreHold, StoreNext, SweepLiveness, WebWarmUp, plan_store_sweep, read_blank_store_records,
+    StoreHold, StoreNext, SweepLiveness, WebWarmUp, plan_store_sweep,
 };
 
 // ── the panic that must not leave this file ────────────────────────────────
@@ -1517,7 +1517,19 @@ impl WebHost {
         let folder = request.folder();
         let what = "the page's engine";
         let mtm = window_thread(what)?;
-        self.enter_profile_store(request)?;
+        // **A Blank's cleanup record, before its store is first made**
+        // ([`Self::request_controller`]): written here, in the door's body, so a Folio that dies
+        // with the pane open leaves the next start what to remove.
+        if let (Some(text), Some(record)) = (self.enter_profile_store(request)?, request.record()) {
+            let written = record
+                .parent()
+                .map_or(Ok(()), std::fs::create_dir_all)
+                .and_then(|()| std::fs::write(record, text));
+            if let Err(error) = written {
+                self.leave_profile_store();
+                return Err(format!("the Blank's record could not be written: {error}"));
+            }
+        }
         std::fs::create_dir_all(folder)
             .map_err(|error| format!("{what}: {} could not be made: {error}", folder.display()))?;
         let path = NSString::from_str(&folder.to_string_lossy());
@@ -1536,12 +1548,17 @@ impl WebHost {
 
     /// **Count this host on the store `request` names** (none for Folio's own), and off
     /// the one it was on before: the new one first, so a host asking again for its own
-    /// Blank does not let go of it on the way.
-    fn enter_profile_store(&mut self, request: &EnvironmentRequest) -> Result<(), String> {
+    /// Blank does not let go of it on the way. Answers the text of the cleanup record a
+    /// Blank newly counted is owed, for the caller to write.
+    fn enter_profile_store(
+        &mut self,
+        request: &EnvironmentRequest,
+    ) -> Result<Option<String>, String> {
         let profile = request.profile();
         if request.endpoint() {
             return Err(EnvironmentRefusal::NotOnThisPlatform(profile.clone()).to_string());
         }
+        let mut owed = None;
         let entered = match (profile, request.store()) {
             (BrowserProfile::Own, _) => None,
             (_, None) => {
@@ -1565,11 +1582,22 @@ impl WebHost {
                             )
                         })
                         .map_err(|refusal| refusal.to_string())?;
-                    if let (BrowserProfile::Blank(id), Some(record)) = (profile, request.record())
-                        && let Err(why) = write_blank_store_record(record, id, store)
-                    {
-                        STORES.with(|book| book.borrow_mut().leave_store(profile));
-                        return Err(why);
+                    if let BrowserProfile::Blank(id) = profile {
+                        let text = this_folio().and_then(|folio| {
+                            BlankStoreRecord {
+                                id: id.clone(),
+                                store: store.to_owned(),
+                                folio,
+                            }
+                            .store_record_text()
+                        });
+                        match text {
+                            Ok(text) => owed = Some(text),
+                            Err(why) => {
+                                STORES.with(|book| book.borrow_mut().leave_store(profile));
+                                return Err(why);
+                            }
+                        }
                     }
                 }
                 Some((profile.clone(), store.to_owned()))
@@ -1579,7 +1607,7 @@ impl WebHost {
             self.leave_profile_store();
             self.on_store = entered;
         }
-        Ok(())
+        Ok(owed)
     }
 
     /// **This host is no longer on its profile's store**: the last host of a Blank lets
@@ -2425,23 +2453,6 @@ fn this_folio() -> Result<ProcessIdentity, String> {
         .ok_or_else(|| String::from("this process's start could not be read"))
 }
 
-/// **Write a Blank's cleanup record** before its store is first made, so a Folio that dies with
-/// the pane open leaves the next start what to remove.
-fn write_blank_store_record(record: &Path, id: &str, store: &str) -> Result<(), String> {
-    let text = BlankStoreRecord {
-        id: id.to_owned(),
-        store: store.to_owned(),
-        folio: this_folio()?,
-    }
-    .store_record_text()?;
-    if let Some(root) = record.parent() {
-        std::fs::create_dir_all(root)
-            .map_err(|error| format!("the Blank's record could not be written: {error}"))?;
-    }
-    std::fs::write(record, text)
-        .map_err(|error| format!("the Blank's record could not be written: {error}"))
-}
-
 /// **Ask WebKit to remove `store`**; its answer goes to the book, and what the book says next is
 /// carried out ([`carry_out_store`]) — asked again, the record deleted and the deletion told, or
 /// left and said. The book is never borrowed across the call: an answer may arrive at once.
@@ -2487,15 +2498,10 @@ fn carry_out_store(next: StoreNext) {
     match next {
         StoreNext::Again(store) => ask_store_removal(store),
         StoreNext::Removed { record, answer } => {
-            // The record goes last: the store it names is gone.
-            if let Some(record) = record
-                && let Err(error) = std::fs::remove_file(&record)
-                && error.kind() != std::io::ErrorKind::NotFound
-            {
-                crate::stderr_road::say(format!(
-                    "BT_MAC_WEB a Blank browser's store was removed and its record was left: \
-                     {error}"
-                ));
+            // The record goes last, on a worker (the window thread waits on no disk): the store
+            // it names is gone.
+            if let Some(record) = record {
+                remove_blank_store_record(record);
             }
             if let Some(answer) = answer {
                 answer(Ok(()));
@@ -2594,20 +2600,48 @@ pub fn remove_browser_store(profile: &BrowserProfile, store: &str, answer: Store
     }
 }
 
+/// **Delete a removed Blank store's record**, on a worker of its own (`folio-blank-record`); one
+/// that could not be deleted is said, and the next start's sweep finds its store already gone.
+fn remove_blank_store_record(record: std::path::PathBuf) {
+    let started = crate::spawn_at_priority(
+        "folio-blank-record",
+        crate::ThreadPriority::BelowNormal,
+        move |_worker| match std::fs::remove_file(&record) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                crate::stderr_road::say(format!(
+                    "BT_MAC_WEB a Blank browser's store was removed and its record was left: \
+                     {error}"
+                ));
+            }
+            _ => {}
+        },
+    );
+    if let Err(error) = started {
+        crate::stderr_road::say(format!(
+            "BT_MAC_WEB a Blank browser's store was removed and its record was left: {error}"
+        ));
+    }
+}
+
 /// **The start's sweep of the Blank stores a Folio that died left behind** — on the window
-/// thread, through this data folder's records under `root` only (ruling Q1, 2026-12-05): a
-/// record whose Folio is gone has its store removed, then the record; a running Folio's record
-/// and one whose Folio cannot be asked are left; an identifier no record names — not a Blank
-/// record's, not one of the named profiles' `named` — is counted and never removed: every
-/// Folio data folder on this Mac shares the application's one store area, and a removal from
-/// this process would delete a store another Folio is showing. `say` is told what was done, by
-/// counts — no identifier is written in a line.
+/// thread, through `records`, this data folder's Blank records as a worker read them
+/// ([`crate::read_blank_store_records`]; ruling Q1, 2026-12-05): a record whose Folio is gone has
+/// its store removed, then the record; a running Folio's record and one whose Folio cannot be
+/// asked are left; an identifier no record names — not a Blank record's, not one of the named
+/// profiles' `named` — is counted and never removed: every Folio data folder on this Mac shares
+/// the application's one store area, and a removal from this process would delete a store
+/// another Folio is showing. `say` is told what was done, by counts — no identifier is written in
+/// a line.
 ///
 /// **WebKit first** (measured on macOS 26.6.2, 2026-12-05): `+fetchAllDataStoreIdentifiers:`
 /// as the process's first WebKit call crashes it (SIGSEGV in `WTF::RunLoop::dispatch`, WebKit's
 /// main run loop not yet made); making a store object first does not. So the default store's
 /// object is made — an object, not its data — before the list is asked for.
-pub fn sweep_browser_stores(root: &Path, named: BTreeSet<String>, say: Box<dyn Fn(String)>) {
+pub fn sweep_browser_stores(
+    records: Vec<(std::path::PathBuf, Result<BlankStoreRecord, String>)>,
+    named: BTreeSet<String>,
+    say: Box<dyn Fn(String)>,
+) {
     let Some(mtm) = MainThreadMarker::new() else {
         say(String::from(
             "web: the browser profiles' stores were not swept: off the window's thread",
@@ -2617,7 +2651,6 @@ pub fn sweep_browser_stores(root: &Path, named: BTreeSet<String>, say: Box<dyn F
     if !browser_profile_stores_available() {
         return;
     }
-    let records = read_blank_store_records(root);
     // SAFETY: a class method on the main thread; it makes the store object, nothing more.
     let first = unsafe { WKWebsiteDataStore::defaultDataStore(mtm) };
     drop(first);

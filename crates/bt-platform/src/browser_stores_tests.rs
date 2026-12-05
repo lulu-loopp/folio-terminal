@@ -40,6 +40,19 @@ fn blank(id: &str) -> BrowserProfile {
     BrowserProfile::Blank(id.to_owned())
 }
 
+/// The records under `root`, read on a worker the thread door starts, as the product reads them.
+fn read_on_a_worker(root: &std::path::Path) -> Vec<(PathBuf, Result<BlankStoreRecord, String>)> {
+    let root = root.to_path_buf();
+    crate::spawn_at_priority(
+        "blank-store-records-test",
+        crate::ThreadPriority::BelowNormal,
+        move |worker| read_blank_store_records(worker, &root),
+    )
+    .expect("the door starts a thread")
+    .join()
+    .expect("the worker did not panic")
+}
+
 /// Where a removal's answer is kept for a test to read back.
 type AnswerSlot = Rc<RefCell<Option<Result<(), String>>>>;
 
@@ -373,7 +386,7 @@ fn a_swept_store_goes_through_the_book_and_an_open_one_is_not_swept() {
 #[test]
 fn the_blank_records_are_read_one_file_each() {
     let root = bt_testpath::temp_path("bt-platform-blank-stores");
-    assert!(read_blank_store_records(&root).is_empty());
+    assert!(read_on_a_worker(&root).is_empty());
     std::fs::create_dir_all(&root).expect("a scratch root");
     std::fs::write(
         root.join("person-1.record"),
@@ -382,7 +395,7 @@ fn the_blank_records_are_read_one_file_each() {
     .expect("written");
     std::fs::write(root.join("torn.record"), "folio-blank-store 1\nid").expect("written");
     std::fs::write(root.join("other.txt"), "not a record").expect("written");
-    let read = read_blank_store_records(&root);
+    let read = read_on_a_worker(&root);
     std::fs::remove_dir_all(&root).expect("the scratch root removed");
     assert_eq!(read.len(), 2);
     assert_eq!(read[0].1, Ok(record("person-1", A, 1)));

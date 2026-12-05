@@ -50685,6 +50685,12 @@ impl<B: Backend> FolioApp<B> {
         let Some(app) = self.app.as_mut() else {
             return Ok(());
         };
+        // The start's sweep of a Mac's Blank stores, once its records are read (0.5.0
+        // T-05-BROWSER-PROFILES-MACOS).
+        browser_profiles::sweep_stores_read(
+            &app.profile_folders,
+            &app.settings_store.loaded().browser,
+        );
         let turned = browser_profiles::browser_profiles_turn(
             &mut app.settings_store,
             &mut app.browser_profile_rows,
@@ -53583,9 +53589,9 @@ impl ApplicationHandler<AppEvent> for FolioApp {
             Ok((app, window)) => {
                 let id = window.window.id();
                 // **The stores a Blank of a Folio that died left behind** (0.5.0
-                // T-05-BROWSER-PROFILES-MACOS): swept on this thread — WebKit's — through the
-                // records, the profiles' own stores named by the settings just read.
-                webhost::sweep_browser_stores_at_start(&app.settings_store.loaded().browser);
+                // T-05-BROWSER-PROFILES-MACOS): their records read on a worker, then swept on
+                // this thread — WebKit's — when the read is answered (`answer_browser_profiles`).
+                app.profile_folders.begin_store_sweep();
                 self.app = Some(app);
                 self.windows.insert(id, window);
                 // **And the Connectors page's accounts settled once** (0.5.0
