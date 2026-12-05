@@ -516,3 +516,242 @@ fn a_fixture_cut_anywhere_is_refused_or_read_and_never_a_panic() {
         }
     }
 }
+
+// ── the review's cases (0.5.0 T-05-ICS-READER review, 2026-12-04) ──────────────────────────
+
+/// One calendar of `body` (its events and zones), with the New York zone beside them.
+fn calendar_of(body: &str) -> IcsCalendar {
+    let text = format!(
+        "BEGIN:VCALENDAR\r\nBEGIN:VTIMEZONE\r\nTZID:America/New_York\r\nBEGIN:DAYLIGHT\r\n\
+TZOFFSETFROM:-0500\r\nTZOFFSETTO:-0400\r\nDTSTART:19700308T020000\r\n\
+RRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=2SU\r\nEND:DAYLIGHT\r\nBEGIN:STANDARD\r\n\
+TZOFFSETFROM:-0400\r\nTZOFFSETTO:-0500\r\nDTSTART:19701101T020000\r\n\
+RRULE:FREQ=YEARLY;BYMONTH=11;BYDAY=1SU\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\n{body}END:VCALENDAR\r\n"
+    );
+    read_calendar(text.as_bytes()).expect("a calendar")
+}
+
+/// RED (review P1) — **a rule's lists cannot multiply into work past its ceiling**: a value
+/// named a thousand times is one value, and a yearly rule naming every day, hour, minute and
+/// second (31 million candidates in one period) is cut at the count, before one is made.
+///
+/// MUTATION (plant P-e): take the candidates out of the budget without refusing past it
+/// (`saturating_sub`) — the yearly period is built whole, 31 million starts.
+#[test]
+fn a_rules_lists_cannot_multiply_past_the_candidate_ceiling() {
+    let thousand = |value: &str| vec![value; 1000].join(",");
+    let repeated = format!(
+        "BEGIN:VEVENT\r\nUID:repeated\r\nDTSTART:20260101T090000Z\r\n\
+RRULE:FREQ=DAILY;BYHOUR={};BYMINUTE={};BYSECOND={}\r\nEND:VEVENT\r\n",
+        thousand("9"),
+        thousand("0"),
+        thousand("0")
+    );
+    let calendar = calendar_of(&repeated);
+    let rule = &calendar.series[0].master.as_ref().expect("a master").rules[0];
+    assert_eq!(
+        (&rule.by_hour, &rule.by_minute, &rule.by_second),
+        (&vec![9], &vec![0], &vec![0])
+    );
+    let week = calendar.events_between(at(2026, 3, 2, 0, 0), at(2026, 3, 9, 0, 0));
+    assert_eq!(
+        starts_of(&week, "repeated")
+            .iter()
+            .map(|(start, _)| *start)
+            .collect::<Vec<_>>(),
+        (0..7)
+            .map(|day| at(2026, 3, 2, 9, 0) + day * DAY)
+            .collect::<Vec<_>>()
+    );
+    assert!(!week.cut);
+
+    let every = |highest: i64| {
+        (0..=highest)
+            .map(|value| value.to_string())
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+    let dense = format!(
+        "BEGIN:VEVENT\r\nUID:dense\r\nDTSTART:20260101T000000Z\r\n\
+RRULE:FREQ=YEARLY;BYDAY=MO,TU,WE,TH,FR,SA,SU;BYHOUR={};BYMINUTE={};BYSECOND={}\r\nEND:VEVENT\r\n",
+        every(23),
+        every(59),
+        every(59)
+    );
+    let calendar = calendar_of(&dense);
+    let rule = calendar.series[0].master.as_ref().expect("a master").rules[0]
+        .completed(at(2026, 1, 1, 0, 0));
+    let mut work = CANDIDATE_CEILING;
+    assert_eq!(
+        rule.period_starts(at(2026, 1, 1, 0, 0), 0, &mut work),
+        None,
+        "a year of every second is refused at its count"
+    );
+    let minute = calendar.events_between(at(2026, 1, 1, 0, 0), at(2026, 1, 1, 0, 1));
+    assert!(minute.cut, "and the answer says it was cut");
+    assert!(minute.occurrences.len() <= 60);
+}
+
+/// RED (review P2-2) — **the occurrences looked for before the window are only those that can
+/// reach it**: a secondly rule with no length, asked for one minute nine days on, answers that
+/// minute's sixty and is not cut.
+///
+/// MUTATION: widen every lookback by a day and fourteen hours, as before — 136,800 starts
+/// before the window pass the occurrence ceiling and the minute comes back empty and cut.
+#[test]
+fn the_lookback_is_the_longest_occurrence_not_a_day_and_a_half() {
+    let calendar = calendar_of(
+        "BEGIN:VEVENT\r\nUID:s\r\nDTSTART:20260101T000000Z\r\nRRULE:FREQ=SECONDLY\r\n\
+END:VEVENT\r\n",
+    );
+    let from = at(2026, 1, 10, 12, 0);
+    let minute = calendar.events_between(from, from + 60);
+    assert_eq!(
+        starts_of(&minute, "s")
+            .iter()
+            .map(|(start, _)| *start)
+            .collect::<Vec<_>>(),
+        (0..60).map(|second| from + second).collect::<Vec<_>>()
+    );
+    assert!(!minute.cut);
+    // And a long event still reaches into a window that begins after it starts.
+    let calendar = calendar_of(
+        "BEGIN:VEVENT\r\nUID:long\r\nDTSTART:20260101T000000Z\r\nDURATION:PT30H\r\n\
+RRULE:FREQ=WEEKLY\r\nEND:VEVENT\r\n",
+    );
+    let hour = calendar.events_between(at(2026, 1, 9, 2, 0), at(2026, 1, 9, 3, 0));
+    assert_eq!(
+        starts_of(&hour, "long"),
+        vec![(at(2026, 1, 8, 0, 0), at(2026, 1, 9, 6, 0))]
+    );
+}
+
+/// RED (review P2-3) — **a time a rule makes in the hour the clocks skip is no occurrence and
+/// is not counted** (§3.3.10): a daily 02:30 in New York from 7 March 2026, three times, is the
+/// 7th, the 9th and the 10th.
+///
+/// MUTATION: count every candidate (`exists` answering true) — the 8th is there at 03:30 and
+/// the 10th is not.
+#[test]
+fn a_rule_time_the_clocks_skip_is_neither_placed_nor_counted() {
+    let calendar = calendar_of(
+        "BEGIN:VEVENT\r\nUID:gap\r\nDTSTART;TZID=America/New_York:20260307T023000\r\n\
+RRULE:FREQ=DAILY;COUNT=3\r\nEND:VEVENT\r\n",
+    );
+    let days = calendar.events_between(at(2026, 3, 6, 0, 0), at(2026, 3, 13, 0, 0));
+    assert_eq!(
+        starts_of(&days, "gap")
+            .iter()
+            .map(|(start, _)| *start)
+            .collect::<Vec<_>>(),
+        vec![
+            at(2026, 3, 7, 7, 30),
+            at(2026, 3, 9, 6, 30),
+            at(2026, 3, 10, 6, 30)
+        ]
+    );
+}
+
+/// RED (review P2-4) — **a zone whose rules ended long ago keeps their last transition**:
+/// daylight and standard time both ended in 2020, the last change in October back to standard
+/// time, so July 2026 is at -05:00.
+///
+/// MUTATION: look for onsets only in the two years before the instant — the first daylight
+/// onset (2000) is the latest found, and July 2026 is at -04:00.
+#[test]
+fn a_zone_rule_that_ended_keeps_its_last_transition() {
+    let calendar = read_calendar(
+        b"BEGIN:VCALENDAR\r\nBEGIN:VTIMEZONE\r\nTZID:Folio/Ended\r\nBEGIN:STANDARD\r\n\
+TZOFFSETFROM:-0400\r\nTZOFFSETTO:-0500\r\nDTSTART:19991031T020000\r\n\
+RRULE:FREQ=YEARLY;BYMONTH=10;BYDAY=-1SU;UNTIL=20201025T060000Z\r\nEND:STANDARD\r\n\
+BEGIN:DAYLIGHT\r\nTZOFFSETFROM:-0500\r\nTZOFFSETTO:-0400\r\nDTSTART:20000402T020000\r\n\
+RRULE:FREQ=YEARLY;BYMONTH=4;BYDAY=1SU;UNTIL=20200405T070000Z\r\nEND:DAYLIGHT\r\n\
+END:VTIMEZONE\r\nBEGIN:VEVENT\r\nUID:z\r\nDTSTART;TZID=Folio/Ended:20260715T120000\r\n\
+END:VEVENT\r\nEND:VCALENDAR\r\n",
+    )
+    .expect("a calendar");
+    let day = calendar.events_between(at(2026, 7, 15, 0, 0), at(2026, 7, 16, 0, 0));
+    assert_eq!(only(&day, "z").starts_at, at(2026, 7, 15, 17, 0));
+}
+
+/// RED (review P2-5) — **an `RDATE` period is its own span**: one from 2 to 20 March is in a
+/// window on the 10th, and a period that names a start the rule makes keeps its own length.
+///
+/// MUTATION: look for `RDATE`s within the master's lookback only — the period is not found on
+/// the 10th; or keep the rule's start when one is named twice — the 3rd ends after one hour.
+#[test]
+fn an_rdate_period_is_looked_for_on_its_own_span_and_keeps_its_length() {
+    let calendar = calendar_of(
+        "BEGIN:VEVENT\r\nUID:p\r\nDTSTART:20260301T090000Z\r\nDURATION:PT1H\r\n\
+RDATE;VALUE=PERIOD:20260302T000000Z/20260320T000000Z\r\nEND:VEVENT\r\n\
+BEGIN:VEVENT\r\nUID:q\r\nDTSTART:20260301T090000Z\r\nDURATION:PT1H\r\n\
+RRULE:FREQ=DAILY;COUNT=5\r\nRDATE;VALUE=PERIOD:20260303T090000Z/PT3H\r\nEND:VEVENT\r\n",
+    );
+    let tenth = calendar.events_between(at(2026, 3, 10, 0, 0), at(2026, 3, 11, 0, 0));
+    assert_eq!(
+        starts_of(&tenth, "p"),
+        vec![(at(2026, 3, 2, 0, 0), at(2026, 3, 20, 0, 0))]
+    );
+    let third = calendar.events_between(at(2026, 3, 3, 0, 0), at(2026, 3, 4, 0, 0));
+    assert_eq!(
+        starts_of(&third, "q"),
+        vec![(at(2026, 3, 3, 9, 0), at(2026, 3, 3, 12, 0))]
+    );
+}
+
+/// RED (review P2-6) — **an `RDATE` stated in UTC is that instant**, in the hour a New York
+/// morning repeats: 06:30Z on 1 November 2026 (01:30 standard time, the second 01:30) is placed
+/// at 06:30Z, and an `EXDATE` of 06:30Z takes it out.
+///
+/// MUTATION: place an `RDATE` by its wall-clock time in the series' zone — it comes back as the
+/// first 01:30, 05:30Z, and the `EXDATE` misses it.
+#[test]
+fn a_utc_rdate_keeps_its_instant_in_an_hour_that_repeats() {
+    let series = |extra: &str| {
+        calendar_of(&format!(
+            "BEGIN:VEVENT\r\nUID:r\r\nDTSTART;TZID=America/New_York:20261030T090000\r\n\
+RDATE:20261101T063000Z\r\n{extra}END:VEVENT\r\n"
+        ))
+    };
+    let day = series("").events_between(at(2026, 11, 1, 0, 0), at(2026, 11, 2, 0, 0));
+    assert_eq!(
+        starts_of(&day, "r"),
+        vec![(at(2026, 11, 1, 6, 30), at(2026, 11, 1, 6, 30))]
+    );
+    let day = series("EXDATE:20261101T063000Z\r\n")
+        .events_between(at(2026, 11, 1, 0, 0), at(2026, 11, 2, 0, 0));
+    assert!(starts_of(&day, "r").is_empty(), "{day:#?}");
+}
+
+/// RED (review P2-7) — **a THISANDFUTURE override moves the later occurrences on its own
+/// clock**: a daily 09:00 in a fixed +02:00 zone, overridden on the 5th by the same instant
+/// written in UTC (07:00Z), is at 07:00Z on the 6th too.
+///
+/// MUTATION: shift the series' wall-clock time and read it in the override's zone — the 6th is
+/// at 09:00Z.
+#[test]
+fn a_this_and_future_override_moves_later_occurrences_on_its_own_clock() {
+    let calendar = read_calendar(
+        b"BEGIN:VCALENDAR\r\nBEGIN:VTIMEZONE\r\nTZID:Folio/Plus2\r\nBEGIN:STANDARD\r\n\
+TZOFFSETFROM:+0200\r\nTZOFFSETTO:+0200\r\nDTSTART:19700101T000000\r\nEND:STANDARD\r\n\
+END:VTIMEZONE\r\nBEGIN:VEVENT\r\nUID:f\r\nDTSTART;TZID=Folio/Plus2:20260101T090000\r\n\
+RRULE:FREQ=DAILY\r\nSUMMARY:daily\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nUID:f\r\n\
+RECURRENCE-ID;RANGE=THISANDFUTURE:20260105T070000Z\r\nDTSTART:20260105T070000Z\r\n\
+SUMMARY:renamed\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
+    )
+    .expect("a calendar");
+    let days = calendar.events_between(at(2026, 1, 4, 0, 0), at(2026, 1, 7, 0, 0));
+    let placed: Vec<(i64, &str)> = days
+        .occurrences
+        .iter()
+        .map(|occurrence| (occurrence.starts_at, occurrence.summary.as_str()))
+        .collect();
+    assert_eq!(
+        placed,
+        vec![
+            (at(2026, 1, 4, 7, 0), "daily"),
+            (at(2026, 1, 5, 7, 0), "renamed"),
+            (at(2026, 1, 6, 7, 0), "renamed"),
+        ]
+    );
+}

@@ -77,6 +77,11 @@ pub(crate) const ANSWER_PERIOD_CEILING: u64 = 2_000_000;
 /// arithmetic that overflows.
 pub(crate) const INTERVAL_CEILING: i64 = 1_000_000;
 
+/// **The candidate starts one rule's expansion may make**, all its periods told: the work a
+/// rule is allowed before it is cut, whatever its `BY` lists multiply to. A period whose
+/// candidates would pass what is left is not built (0.5.0 T-05-ICS-READER review, P1).
+pub(crate) const CANDIDATE_CEILING: u64 = 1_000_000;
+
 /// Seconds in a day.
 const DAY: i64 = 86_400;
 
@@ -737,13 +742,39 @@ fn parse_rule(property: &ContentLine) -> Option<RecurrenceRule> {
         }
     }
     rule.frequency = frequency?;
+    // Each list once and in order: a value named twice is one value (§3.3.10 sets), and the
+    // periods' candidates are then made in time order. `BYSECOND=60` (a leap second) is the
+    // minute's last second, as everywhere else in this reader.
+    for second in &mut rule.by_second {
+        *second = (*second).min(59);
+    }
+    for list in [
+        &mut rule.by_second,
+        &mut rule.by_minute,
+        &mut rule.by_hour,
+        &mut rule.by_month_day,
+        &mut rule.by_year_day,
+        &mut rule.by_week_no,
+        &mut rule.by_month,
+        &mut rule.by_set_pos,
+    ] {
+        list.sort_unstable();
+        list.dedup();
+    }
+    rule.by_day.sort_unstable();
+    rule.by_day.dedup();
     Some(rule)
 }
 
-/// How a rule ends, against a candidate's wall-clock seconds.
-trait UntilBound {
+/// **The clock a rule's candidates are wall-clock times on**: where the rule ends, and which
+/// wall-clock times exist there.
+trait RuleClock {
     /// Whether the candidate at `local` seconds is past the rule's `UNTIL`.
     fn is_past(&self, local: i64) -> bool;
+    /// Whether `local` names a time on this clock: not in the hour a zone skips when its clocks
+    /// go forward. A candidate that does not is no occurrence and is not counted (§3.3.10:
+    /// "nonexistent local time … MUST be ignored and MUST NOT be counted").
+    fn exists(&self, local: i64) -> bool;
 }
 
 /// **What one expansion found**: the starts, in wall-clock seconds, and the periods walked.
@@ -751,7 +782,9 @@ trait UntilBound {
 struct RuleStarts {
     starts: Vec<i64>,
     periods: u64,
-    /// The rule walked [`PERIOD_CEILING`] periods and was stopped there.
+    /// The rule walked [`PERIOD_CEILING`] periods, or would have made more than
+    /// [`CANDIDATE_CEILING`] candidates, or kept more than [`OCCURRENCE_CEILING`] starts, and
+    /// was stopped there.
     cut: bool,
 }
 
@@ -964,57 +997,70 @@ impl RecurrenceRule {
         true
     }
 
-    /// The starts of period `index`, sorted, after `BYSETPOS`.
-    fn period_starts(&self, start: i64, index: i64) -> Vec<i64> {
+    /// **The starts of period `index`, sorted, after `BYSETPOS`** — or `None` when making them
+    /// would pass the `work` left (each candidate is one unit, counted before any is made, so a
+    /// rule whose lists multiply past the budget costs nothing but the count).
+    fn period_starts(&self, start: i64, index: i64, work: &mut u64) -> Option<Vec<i64>> {
         let period = self.period_days(start, index);
         let first_second = self.period_start(start, index);
-        let mut found = Vec::new();
-        for day in period.clone() {
-            if !self.keeps_day(day, &period) {
-                continue;
+        // The clock parts are the period's own (a finer frequency's one hour, minute or second)
+        // or the rule's lists, the same for every day of the period.
+        let hours: &[i64] = &if self.frequency <= Frequency::Hourly {
+            let hour = first_second.rem_euclid(DAY) / 3600;
+            if self.by_hour.is_empty() || self.by_hour.contains(&hour) {
+                vec![hour]
+            } else {
+                Vec::new()
             }
-            let hours: Vec<i64> = if self.frequency <= Frequency::Hourly {
-                let hour = first_second.rem_euclid(DAY) / 3600;
-                if self.by_hour.is_empty() || self.by_hour.contains(&hour) {
-                    vec![hour]
-                } else {
-                    Vec::new()
-                }
+        } else {
+            self.by_hour.clone()
+        };
+        let minutes: &[i64] = &if self.frequency <= Frequency::Minutely {
+            let minute = first_second.rem_euclid(3600) / 60;
+            if self.by_minute.is_empty() || self.by_minute.contains(&minute) {
+                vec![minute]
             } else {
-                self.by_hour.clone()
-            };
-            let minutes: Vec<i64> = if self.frequency <= Frequency::Minutely {
-                let minute = first_second.rem_euclid(3600) / 60;
-                if self.by_minute.is_empty() || self.by_minute.contains(&minute) {
-                    vec![minute]
-                } else {
-                    Vec::new()
-                }
+                Vec::new()
+            }
+        } else {
+            self.by_minute.clone()
+        };
+        let seconds: &[i64] = &if self.frequency == Frequency::Secondly {
+            let second = first_second.rem_euclid(60);
+            if self.by_second.is_empty() || self.by_second.contains(&second) {
+                vec![second]
             } else {
-                self.by_minute.clone()
-            };
-            let seconds: Vec<i64> = if self.frequency == Frequency::Secondly {
-                let second = first_second.rem_euclid(60);
-                if self.by_second.is_empty() || self.by_second.contains(&second) {
-                    vec![second]
-                } else {
-                    Vec::new()
-                }
-            } else {
-                self.by_second.clone()
-            };
-            for hour in &hours {
-                for minute in &minutes {
-                    for second in &seconds {
-                        found.push(day * DAY + hour * 3600 + minute * 60 + second.min(&59));
+                Vec::new()
+            }
+        } else {
+            self.by_second.clone()
+        };
+        let days: Vec<i64> = period
+            .clone()
+            .filter(|day| self.keeps_day(*day, &period))
+            .collect();
+        let candidates = [days.len(), hours.len(), minutes.len(), seconds.len()]
+            .into_iter()
+            .try_fold(1_u64, |product, length| {
+                product.checked_mul(u64::try_from(length).ok()?)
+            })
+            .unwrap_or(u64::MAX)
+            .max(1);
+        *work = work.checked_sub(candidates)?;
+        // Days, hours, minutes and seconds each in order and each once: the candidates are made
+        // in time order, with no repeat.
+        let mut found = Vec::with_capacity(usize::try_from(candidates).unwrap_or(0));
+        for day in &days {
+            for hour in hours {
+                for minute in minutes {
+                    for second in seconds {
+                        found.push(day * DAY + hour * 3600 + minute * 60 + second);
                     }
                 }
             }
         }
-        found.sort_unstable();
-        found.dedup();
         if self.by_set_pos.is_empty() {
-            return found;
+            return Some(found);
         }
         let length = i64::try_from(found.len()).unwrap_or(i64::MAX);
         let mut chosen: Vec<i64> = self
@@ -1033,22 +1079,24 @@ impl RecurrenceRule {
             .collect();
         chosen.sort_unstable();
         chosen.dedup();
-        chosen
+        Some(chosen)
     }
 
     /// **The rule's starts, in wall-clock seconds, from `start` (always the first, §3.8.5.3)
     /// up to `last` inclusive**, the earliest kept at or after `first` — unless the rule counts
-    /// (`COUNT`), when every start from `start` is walked so the count is right. Bounded by
-    /// [`PERIOD_CEILING`].
+    /// (`COUNT`), when every start from `start` is walked so the count is right. A candidate
+    /// the `clock` does not have is skipped and not counted. Bounded by [`PERIOD_CEILING`]
+    /// periods, [`CANDIDATE_CEILING`] candidates and [`OCCURRENCE_CEILING`] starts kept.
     fn expand_starts(
         &self,
         start: i64,
         first: i64,
         last: i64,
-        until: &dyn UntilBound,
+        clock: &dyn RuleClock,
     ) -> RuleStarts {
         let rule = self.completed(start);
         let mut expanded = RuleStarts::default();
+        let mut work = CANDIDATE_CEILING;
         let mut taken: u64 = 1;
         if start >= first && start <= last {
             expanded.starts.push(start);
@@ -1070,12 +1118,19 @@ impl RecurrenceRule {
             if rule.period_start(start, index) > last {
                 return expanded;
             }
-            for candidate in rule.period_starts(start, index) {
+            let Some(candidates) = rule.period_starts(start, index, &mut work) else {
+                expanded.cut = true;
+                return expanded;
+            };
+            for candidate in candidates {
                 if candidate <= start {
                     continue;
                 }
-                if candidate > last || until.is_past(candidate) {
+                if candidate > last || clock.is_past(candidate) {
                     return expanded;
+                }
+                if !clock.exists(candidate) {
+                    continue;
                 }
                 taken += 1;
                 if candidate >= first {
@@ -1129,22 +1184,38 @@ fn parse_offset(text: &str) -> Option<i32> {
     Some(sign * (hours * 3600 + minutes * 60 + seconds))
 }
 
-/// Never past: an observance's own rules end at their `UNTIL`, written in UTC.
-struct ObservanceUntil<'a> {
+/// **An observance's clock**: its onsets are wall-clock times in the offset before them
+/// (`TZOFFSETFROM`), a fixed offset in which every time exists; its rules end at their `UNTIL`,
+/// written in UTC.
+struct ObservanceClock<'a> {
     until: Option<&'a IcsTime>,
     from: i32,
 }
 
-impl UntilBound for ObservanceUntil<'_> {
-    fn is_past(&self, local: i64) -> bool {
-        match self.until {
-            Some(IcsTime::Utc(until)) => local - i64::from(self.from) > *until,
-            Some(IcsTime::Local { seconds, .. }) => local > *seconds,
-            Some(IcsTime::Date(days)) => local.div_euclid(DAY) > *days,
-            None => false,
-        }
+impl ObservanceClock<'_> {
+    /// The last wall-clock second the rule's `UNTIL` allows, if it has one.
+    fn until_local(&self) -> Option<i64> {
+        Some(match self.until? {
+            IcsTime::Utc(until) => until + i64::from(self.from),
+            IcsTime::Local { seconds, .. } => *seconds,
+            IcsTime::Date(days) => days * DAY + DAY - 1,
+        })
     }
 }
+
+impl RuleClock for ObservanceClock<'_> {
+    fn is_past(&self, local: i64) -> bool {
+        self.until_local().is_some_and(|until| local > until)
+    }
+
+    fn exists(&self, _local: i64) -> bool {
+        true
+    }
+}
+
+/// How far back one look for an observance's latest onset reaches, at first; each look that
+/// finds none looks twice as far.
+const ONSET_LOOK: i64 = 2 * 366 * DAY;
 
 impl ZoneRules {
     fn from_vtimezone(component: &IcsComponent) -> Option<Self> {
@@ -1180,6 +1251,32 @@ impl ZoneRules {
         (!observances.is_empty()).then_some(Self { observances })
     }
 
+    /// **The latest onset of `rule` at or before wall-clock `bound`** (in the observance's
+    /// offset before it), wherever it is: in the years just before `bound`, or at the rule's
+    /// last onset when its `UNTIL` or `COUNT` ended it long before (§3.6.5: a rule that has
+    /// ended still placed its last transition, which holds until another observance's).
+    fn latest_onset(observance: &Observance, rule: &RecurrenceRule, bound: i64) -> Option<i64> {
+        let clock = ObservanceClock {
+            until: rule.until.as_ref(),
+            from: observance.from,
+        };
+        let mut high = clock.until_local().map_or(bound, |until| until.min(bound));
+        let mut look = ONSET_LOOK;
+        while high >= observance.start {
+            let low = high.saturating_sub(look).max(observance.start);
+            let found = rule.expand_starts(observance.start, low, high, &clock);
+            if let Some(latest) = found.starts.last() {
+                return Some(*latest);
+            }
+            if low <= observance.start || found.cut {
+                return None;
+            }
+            high = low - 1;
+            look = look.saturating_mul(2);
+        }
+        None
+    }
+
     /// The offset in force at the instant `utc`: the latest onset at or before it, or, before
     /// every onset, the earliest observance's offset before its own.
     fn zone_offset_at(&self, utc: i64) -> i32 {
@@ -1192,17 +1289,7 @@ impl ZoneRules {
                 .chain(observance.dates.iter().copied())
                 .collect();
             for rule in &observance.rules {
-                let until = ObservanceUntil {
-                    until: rule.until.as_ref(),
-                    from: observance.from,
-                };
-                let found = rule.expand_starts(
-                    observance.start,
-                    local_bound - 2 * 366 * DAY,
-                    local_bound,
-                    &until,
-                );
-                onsets.extend(found.starts);
+                onsets.extend(Self::latest_onset(observance, rule, local_bound));
             }
             for onset in onsets {
                 let onset_utc = onset - i64::from(observance.from);
@@ -1322,6 +1409,32 @@ impl<'a> Zones<'a> {
     /// An instant as a wall-clock time in `zone`.
     fn to_local(&self, zone: &ZoneRef<'_>, utc: i64) -> i64 {
         utc + self.offset_in(zone, utc)
+    }
+
+    /// Whether wall-clock `local` exists in `zone`: not in a gap its clocks skip.
+    fn exists(&self, zone: &ZoneRef<'_>, local: i64) -> bool {
+        matches!(zone, ZoneRef::Utc) || self.to_local(zone, self.to_utc(zone, local)) == local
+    }
+
+    /// **The earliest wall-clock time in `zone` of any instant at or after `utc`**: the instant
+    /// in the least offset in force a day either side (a zone changes its offset at most once
+    /// in two days, and never back by a day).
+    fn wall_from(&self, zone: &ZoneRef<'_>, utc: i64) -> i64 {
+        utc + [utc - DAY, utc, utc + DAY]
+            .into_iter()
+            .map(|at| self.offset_in(zone, at))
+            .min()
+            .unwrap_or(0)
+    }
+
+    /// **The latest wall-clock time in `zone` of any instant at or before `utc`**: the instant
+    /// in the greatest offset in force a day either side.
+    fn wall_until(&self, zone: &ZoneRef<'_>, utc: i64) -> i64 {
+        utc + [utc - DAY, utc, utc + DAY]
+            .into_iter()
+            .map(|at| self.offset_in(zone, at))
+            .max()
+            .unwrap_or(0)
     }
 }
 
@@ -1567,21 +1680,24 @@ pub(crate) struct EventsBetween {
     /// The occurrences that overlap the window, by start.
     pub occurrences: Vec<CalendarOccurrence>,
     /// A bound was reached: the window was narrowed to [`WINDOW_CEILING`], a rule walked
-    /// [`PERIOD_CEILING`] periods, or [`OCCURRENCE_CEILING`] occurrences were found. What is
-    /// listed is right; what is past the bound is not listed.
+    /// [`PERIOD_CEILING`] periods or would have made more than [`CANDIDATE_CEILING`] candidates,
+    /// or [`OCCURRENCE_CEILING`] occurrences were found. What is listed is right; what is past
+    /// the bound is not listed.
     pub cut: bool,
     /// The periods the rules walked, all told: what a window costs.
     pub periods: u64,
 }
 
-/// A rule's end against a candidate in the series' own zone.
-struct SeriesUntil<'z, 'a> {
+/// **A series' clock**: its rule's end, and the times that exist, in the series' own zone. A
+/// date-only series' candidates are days, and every day exists.
+struct SeriesClock<'z, 'a> {
     until: Option<&'z IcsTime>,
     zone: &'z ZoneRef<'a>,
     zones: &'z Zones<'a>,
+    date_only: bool,
 }
 
-impl UntilBound for SeriesUntil<'_, '_> {
+impl RuleClock for SeriesClock<'_, '_> {
     fn is_past(&self, local: i64) -> bool {
         match self.until {
             Some(IcsTime::Utc(until)) => self.zones.to_utc(self.zone, local) > *until,
@@ -1590,6 +1706,21 @@ impl UntilBound for SeriesUntil<'_, '_> {
             None => false,
         }
     }
+
+    fn exists(&self, local: i64) -> bool {
+        self.date_only || self.zones.exists(self.zone, local)
+    }
+}
+
+/// **One start of a series**, before its exceptions and overrides: its wall-clock time in the
+/// series' zone, its identity, the instant it names when it was stated as one (an `RDATE` in
+/// UTC or in a zone of its own — kept, so an hour a zone repeats does not move it), and its
+/// own length when it states one (an `RDATE` period).
+struct SeriesStart {
+    local: i64,
+    id: OccurrenceId,
+    at: Option<i64>,
+    length: Option<EventLength>,
 }
 
 /// An occurrence's identity for `EXDATE` and `RECURRENCE-ID`: the instant it starts, or its
@@ -1690,57 +1821,95 @@ impl IcsCalendar {
             })
             .collect();
         overrides.sort_by_key(|(instance, _, _)| *instance);
-        // An override may move an occurrence by any amount; the window the master is expanded
-        // in is widened by the largest move, and by the series' longest length.
-        let longest = std::iter::once(length_seconds(master, zones, &zone, start_local))
-            .chain(overrides.iter().map(|(_, _, event)| {
-                let (zone, _) = zone_of(&event.start, zones);
-                length_seconds(event, zones, &zone, local_of(&event.start, zones, &zone))
-            }))
-            .max()
-            .unwrap_or(0)
-            .max(DAY);
-        let moved = overrides
+        // **Where the starts are looked for**: an occurrence overlaps `[from, to)` when it starts
+        // before `to` and ends after `from`, so a start is looked for from `from` less the
+        // longest an occurrence lasts, and an override may move an occurrence by its own move
+        // — the start it overrides is looked for that much further either side. The bounds are
+        // instants, read as wall-clock times in the series' zone at their least and greatest
+        // offset.
+        let master_length = length_bound(master, &master.length, &master.start, zones, date_only);
+        let move_of = |id: &OccurrenceId, event: &IcsEvent| {
+            let (zone, _) = zone_of(&event.start, zones);
+            let new = utc_of(&event.start, zones, &zone);
+            match id {
+                OccurrenceId::At(at) => (new - at).abs(),
+                OccurrenceId::Day(day) => (new - day * DAY).abs(),
+            }
+        };
+        let before = overrides
             .iter()
             .map(|(id, _, event)| {
-                let (zone, _) = zone_of(&event.start, zones);
-                let new = utc_of(&event.start, zones, &zone);
-                match id {
-                    OccurrenceId::At(at) => (new - at).abs(),
-                    OccurrenceId::Day(day) => (new - day * DAY).abs(),
-                }
+                let event_date_only = matches!(event.start, IcsTime::Date(_));
+                length_bound(event, &event.length, &event.start, zones, event_date_only)
+                    + move_of(id, event)
             })
+            .chain(std::iter::once(master_length))
+            .max()
+            .unwrap_or(master_length);
+        let after = overrides
+            .iter()
+            .map(|(id, _, event)| move_of(id, event))
             .max()
             .unwrap_or(0);
-        // Wall-clock bounds: a zone is at most fourteen hours from UTC.
-        let margin = 14 * 3600 + longest + moved;
-        let first = from - margin;
-        let last = to + margin;
-        let mut starts: Vec<(i64, Option<EventLength>)> = Vec::new();
+        let (utc_first, utc_last) = (from - before, to + after);
+        let first = zones.wall_from(&zone, utc_first);
+        let last = zones.wall_until(&zone, utc_last);
+        let mut starts: Vec<SeriesStart> = Vec::new();
         for rule in &master.rules {
-            let until = SeriesUntil {
+            let clock = SeriesClock {
                 until: rule.until.as_ref(),
                 zone: &zone,
                 zones,
+                date_only,
             };
-            let found = rule.expand_starts(start_local, first, last, &until);
+            let found = rule.expand_starts(start_local, first, last, &clock);
             answer.periods += found.periods;
             answer.cut |= found.cut;
-            starts.extend(found.starts.into_iter().map(|start| (start, None)));
+            starts.extend(found.starts.into_iter().map(|local| SeriesStart {
+                local,
+                id: instance_of(local),
+                at: None,
+                length: None,
+            }));
         }
         if master.rules.is_empty() && start_local >= first && start_local <= last {
-            starts.push((start_local, None));
+            starts.push(SeriesStart {
+                local: start_local,
+                id: instance_of(start_local),
+                at: None,
+                length: None,
+            });
         }
+        // An `RDATE` is looked for on its own span: a period that began long before the window
+        // and runs into it is in it.
         for (date, length) in &master.dates {
-            let local = local_of(date, zones, &zone);
-            if local >= first && local <= last {
-                starts.push((local, length.clone()));
+            let id = instance_of_time(date);
+            let (local, at, starts_at) = match id {
+                OccurrenceId::At(instant) => {
+                    (zones.to_local(&zone, instant), Some(instant), instant)
+                }
+                OccurrenceId::Day(day) => {
+                    (day * DAY, None, zones.to_utc(&ZoneRef::Local, day * DAY))
+                }
+            };
+            let own = length.as_ref().map_or(master_length, |length| {
+                length_bound(master, length, date, zones, date_only)
+            });
+            if starts_at >= from - own.max(before) && starts_at <= utc_last {
+                starts.push(SeriesStart {
+                    local,
+                    id,
+                    at,
+                    length: length.clone(),
+                });
             }
         }
-        starts.sort_by_key(|(start, _)| *start);
-        starts.dedup_by_key(|(start, _)| *start);
-        for (local, length) in starts {
-            let instance = instance_of(local);
+        // One start per occurrence: an `RDATE` that names a start a rule makes is that start,
+        // with the period's own length when it states one.
+        starts.sort_by_key(|start| (start.id, start.length.is_none()));
+        starts.dedup_by_key(|start| start.id);
+        for start in starts {
+            let instance = start.id;
             if exceptions.contains(&instance) {
                 continue;
             }
@@ -1760,20 +1929,29 @@ impl IcsCalendar {
                     if event.cancelled {
                         continue;
                     }
-                    // Moved by the override's move, and given its length and its words.
+                    // Moved as the override moved, on the override's own clock (§3.8.4.4): this
+                    // occurrence's instant read in the override's zone, then shifted by the
+                    // override's move in that zone's wall-clock time; given its length and
+                    // its words.
                     let (event_zone, event_use) = zone_of(&event.start, zones);
-                    let shift = match id {
-                        OccurrenceId::At(at) => utc_of(&event.start, zones, &event_zone) - at,
+                    let event_local = match id {
+                        OccurrenceId::At(at) => {
+                            let shift = local_of(&event.start, zones, &event_zone)
+                                - zones.to_local(&event_zone, *at);
+                            let instant =
+                                start.at.unwrap_or_else(|| zones.to_utc(&zone, start.local));
+                            zones.to_local(&event_zone, instant) + shift
+                        }
                         OccurrenceId::Day(day) => {
-                            local_of(&event.start, zones, &event_zone) - day * DAY
+                            start.local + local_of(&event.start, zones, &event_zone) - day * DAY
                         }
                     };
-                    let event_local = local + shift;
                     let length = event.length.clone();
                     push_occurrence(
                         event,
                         &length,
                         event_local,
+                        None,
                         &event_zone,
                         event_use,
                         zones,
@@ -1788,10 +1966,20 @@ impl IcsCalendar {
                     if master.cancelled {
                         continue;
                     }
-                    let length = length.unwrap_or_else(|| master.length.clone());
+                    let length = start.length.unwrap_or_else(|| master.length.clone());
                     push_occurrence(
-                        master, &length, local, &zone, zone_use, zones, from, to, recurring,
-                        date_only, answer,
+                        master,
+                        &length,
+                        start.local,
+                        start.at,
+                        &zone,
+                        zone_use,
+                        zones,
+                        from,
+                        to,
+                        recurring,
+                        date_only,
+                        answer,
                     );
                 }
             }
@@ -1832,19 +2020,45 @@ fn utc_of(time: &IcsTime, zones: &Zones<'_>, zone: &ZoneRef<'_>) -> i64 {
     }
 }
 
-/// An event's length in seconds, for widening a window: an over-estimate is harmless.
-fn length_seconds(
+/// **How long one occurrence of `event` lasts at most, in seconds**, when `length` ends it and
+/// it starts at `start` (the event's own start, or an `RDATE` period's): exact where the length
+/// is stated as instants, as [`push_occurrence`] places the end; a day over where it is stated
+/// in days, whose length moves with the zone's offset (and for an all-day one, whose days are
+/// this machine's).
+fn length_bound(
     event: &IcsEvent,
+    length: &EventLength,
+    start: &IcsTime,
     zones: &Zones<'_>,
-    zone: &ZoneRef<'_>,
-    start_local: i64,
+    date_only: bool,
 ) -> i64 {
-    match &event.length {
-        EventLength::Until(end) | EventLength::PeriodEnd(end) => {
-            (local_of(end, zones, zone) - start_local).abs() + DAY
+    let instant = |time: &IcsTime| {
+        let (zone, _) = zone_of(time, zones);
+        utc_of(time, zones, &zone)
+    };
+    if date_only {
+        let start_day = match start {
+            IcsTime::Date(days) => *days,
+            IcsTime::Utc(seconds) | IcsTime::Local { seconds, .. } => seconds.div_euclid(DAY),
+        };
+        let days = match length {
+            EventLength::Until(IcsTime::Date(end)) => (end - event_start_day(event)).max(1),
+            EventLength::PeriodEnd(IcsTime::Date(end)) => (end - start_day).max(1),
+            EventLength::Lasting(duration) => {
+                (duration.days + duration.seconds.div_euclid(DAY)).max(1)
+            }
+            EventLength::Until(_) | EventLength::PeriodEnd(_) | EventLength::Default => 1,
+        };
+        return days * DAY + DAY;
+    }
+    match length {
+        EventLength::Until(end) => (instant(end) - instant(&event.start)).max(0),
+        EventLength::PeriodEnd(end) => (instant(end) - instant(start)).max(0),
+        EventLength::Lasting(duration) => {
+            let slack = if duration.days == 0 { 0 } else { DAY };
+            (duration.days * DAY + duration.seconds).max(0) + slack
         }
-        EventLength::Lasting(duration) => (duration.days * DAY + duration.seconds).abs() + DAY,
-        EventLength::Default => DAY,
+        EventLength::Default => 0,
     }
 }
 
@@ -1864,6 +2078,7 @@ fn push_single(
         event,
         &event.length,
         local,
+        None,
         &zone,
         zone_use,
         zones,
@@ -1875,8 +2090,9 @@ fn push_single(
     );
 }
 
-/// **One occurrence starting at wall-clock `local` in `zone`**, ended by `length`, kept if it
-/// overlaps `[from, to)` (one with no length, if it starts inside).
+/// **One occurrence starting at wall-clock `local` in `zone`** — at the instant `at` when the
+/// start was stated as one — ended by `length`, kept if it overlaps `[from, to)` (one with no
+/// length, if it starts inside).
 #[allow(
     clippy::too_many_arguments,
     reason = "one occurrence's facts, each from a different place in the series"
@@ -1885,6 +2101,7 @@ fn push_occurrence(
     event: &IcsEvent,
     length: &EventLength,
     local: i64,
+    at: Option<i64>,
     zone: &ZoneRef<'_>,
     zone_use: ZoneUse,
     zones: &Zones<'_>,
@@ -1933,7 +2150,7 @@ fn push_occurrence(
         }
         return;
     }
-    let start = zones.to_utc(zone, local);
+    let start = at.unwrap_or_else(|| zones.to_utc(zone, local));
     let end = match length {
         // The same exact length for every occurrence (§3.8.5.3): the stated end less the
         // stated start.
