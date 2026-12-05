@@ -306,7 +306,10 @@ fn the_panes_left_on_an_environment_hear_its_exit_and_version_after_one_closes()
     raise_exit(&environment, 1);
 
     assert_eq!(
-        left.drain(),
+        left.drain()
+            .into_iter()
+            .map(|heard| heard.event)
+            .collect::<Vec<_>>(),
         vec![
             WebEvent::NewBrowserVersionAvailable,
             WebEvent::BrowserProcessExited { kind: 1 },

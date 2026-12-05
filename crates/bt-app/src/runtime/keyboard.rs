@@ -1808,6 +1808,13 @@ impl<B: Backend> Runtime<'_, B> {
         {
             return Ok(());
         }
+        // **The ⌄ menu's browser profile list is the keyboard's too** (Codex review of
+        // T-05-BROWSER-PROFILES, P2): `→` puts it out, `↓`/`↑` and `Enter` move in it and
+        // choose, `←`/`Esc` take it in — asked before the rung below, so the first `Esc` takes
+        // the list in and the second the menu. Every other key goes on down the ladder.
+        if self.preview_profiles_key(&event.logical_key)? {
+            return Ok(());
+        }
         // A popup is not a modal, so it owns exactly one key: the one that puts
         // it away. Everything else is still the terminal's.
         // The preview's switcher is asked **before** the file menu's own rung

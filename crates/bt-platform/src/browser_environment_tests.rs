@@ -642,6 +642,54 @@ fn a_profile_is_never_removed_while_in_use_or_running() {
     assert_eq!(map.environment(&profile), Some((1, lifetime)));
 }
 
+/// RED (Codex review of T-05-BROWSER-PROFILES, P1) — **a named profile's environment
+/// is retired for its removal only when it may be removed, and then in the same
+/// step**: refused, and nothing changed, while a pane uses it or its browser runs;
+/// once it may go, its entry is erased and its id answered, so the folder has no
+/// environment over it and a later ask makes a new entry. A profile never opened
+/// has nothing to retire.
+///
+/// MUTATION: erase without asking `may_remove` — the entry of a profile a pane uses
+/// is let go of under the pane.
+///
+/// Run on macOS too: `cargo test -p bt-platform browser_environment::tests::a_named_profiles_environment_is_retired_only_when_it_may_be_removed`.
+#[test]
+fn a_named_profiles_environment_is_retired_only_when_it_may_be_removed() {
+    let mut map = EnvironmentMap::<u32>::new(BLANK_ENVIRONMENT_CAP);
+    let profile = BrowserProfile::Named("n".into());
+    assert_eq!(map.retire_for_removal(&profile), Ok(None), "never opened");
+    let lifetime = live(&mut map, &named("n"), 1);
+    assert!(map.attach_pane(&profile, lifetime));
+    let entry = map.entry_id(&profile).expect("an entry");
+    map.controller_asked(&profile, entry);
+    map.controller_answered(&profile, entry, Some(lifetime));
+    assert_eq!(
+        map.retire_for_removal(&profile),
+        Err(RemovalRefusal::InUse { panes: 1 })
+    );
+    assert_eq!(map.entry_id(&profile), Some(entry), "nothing changed");
+    map.detach_pane(&profile, entry);
+    assert_eq!(
+        map.retire_for_removal(&profile),
+        Err(RemovalRefusal::BrowserRunning)
+    );
+    assert_eq!(map.entry_id(&profile), Some(entry), "nothing changed");
+    map.exited(&profile, entry, Some(lifetime));
+    assert_eq!(map.retire_for_removal(&profile), Ok(Some(entry)));
+    assert_eq!(map.entry_id(&profile), None, "the entry is gone");
+    assert_eq!(map.environment(&profile), None, "and its environment");
+    let again = live(&mut map, &named("n"), 2);
+    assert_ne!(
+        map.entry_id(&profile),
+        Some(entry),
+        "a later ask is a new entry ({again})"
+    );
+    assert_eq!(
+        map.retire_for_removal(&BrowserProfile::Own),
+        Err(RemovalRefusal::FolioOwn)
+    );
+}
+
 /// RED (plant 15) — Codex second review of the branch, item 6: **a Blank whose
 /// environment arrived and which a runtime update let go of before any controller
 /// was asked for has nothing to wait for when it closes.** No controller can answer

@@ -1628,6 +1628,16 @@ pub(crate) struct HeadlessCompositor {
     ledger: Ledger,
 }
 
+impl HeadlessCompositor {
+    /// A composition tree recording to a ledger of its own — a seat's test that needs one and no
+    /// window.
+    pub(crate) fn recording_alone() -> Self {
+        Self {
+            ledger: Ledger::default(),
+        }
+    }
+}
+
 impl CompositorDoor for HeadlessCompositor {
     fn set_window_size(
         &self,
@@ -2015,6 +2025,8 @@ pub(crate) struct HeadlessFolio {
     pub(crate) app: App<Headless>,
     pub(crate) window: WindowRuntime<Headless>,
     pub(crate) ledger: Ledger,
+    /// The browser profile folders the application asked to remove, held for the test to answer.
+    pub(crate) removals: crate::browser_profiles::HeldRemovals,
     /// The scratch folder the application's stores write under, removed with it.
     pub(crate) scratch: Scratch,
 }
@@ -2038,10 +2050,12 @@ impl HeadlessFolio {
         let root = bt_testpath::temp_path(tag);
         std::fs::create_dir_all(&root).expect("the headless application's scratch folder");
         let ledger = Ledger::default();
+        let removals = crate::browser_profiles::HeldRemovals::default();
         let app = headless_app(
             HeadlessDevice::new(14.0),
             LoopEvents::default().proxy(),
             &root,
+            removals.clone(),
         );
         let mut app = app;
         // **The panes a test placed are sessions of this application** (C1), as panes its own
@@ -2062,6 +2076,7 @@ impl HeadlessFolio {
             app,
             window,
             ledger,
+            removals,
             scratch: Scratch(root),
         };
         // As a window the product opens does once it holds its tabs: the seat set's layout,
@@ -2200,6 +2215,8 @@ impl HeadlessFolio {
 pub(crate) struct HeadlessApplication {
     pub(crate) folio: crate::FolioApp<Headless>,
     pub(crate) id: WindowId,
+    /// The browser profile folders the application asked to remove, held for the test to answer.
+    pub(crate) removals: crate::browser_profiles::HeldRemovals,
     /// The loop the application's turns run in, recording to the window's ledger.
     pub(crate) event_loop: HeadlessLoop,
     _scratch: Scratch,
@@ -2212,6 +2229,7 @@ impl HeadlessApplication {
             app,
             window,
             ledger,
+            removals,
             scratch,
         } = folio;
         let id = window.window.id;
@@ -2235,6 +2253,7 @@ impl HeadlessApplication {
         Self {
             folio: application,
             id,
+            removals,
             event_loop: HeadlessLoop::recording_to(ledger),
             _scratch: scratch,
         }
@@ -2364,9 +2383,15 @@ impl App<Headless> {
 /// one storage lane with a worker of its own, the session store's, woken as the product's wakes
 /// the loop (`AppEvent::DocumentsAnswered`), and the other six askers on it
 /// ([`StorageAskers::on`]). What its documents' stores write lands in `root`, the test's scratch
-/// folder; a test that needs the lane served otherwise puts a session store in through
+/// folder, and its browser profiles' folders are under it, removed only by `removals`' answers; a
+/// test that needs the lane served otherwise puts a session store in through
 /// [`App::storage_on`].
-pub(crate) fn headless_app(gpu: HeadlessDevice, proxy: LoopProxy, root: &Path) -> App<Headless> {
+pub(crate) fn headless_app(
+    gpu: HeadlessDevice,
+    proxy: LoopProxy,
+    root: &Path,
+    removals: crate::browser_profiles::HeldRemovals,
+) -> App<Headless> {
     use crate::*;
     let wake = |event: fn() -> AppEvent| {
         let proxy = proxy.clone();
@@ -2455,6 +2480,15 @@ pub(crate) fn headless_app(gpu: HeadlessDevice, proxy: LoopProxy, root: &Path) -
         recent_folders: recent_folders::RecentFolders::default(),
         window_pictures: Vec::new(),
         update_job: update_job::Job::default(),
+        // **The browser profiles' folders in the test's scratch folder, removed by the test's
+        // hand** (T-05-BROWSER-PROFILES, Codex review P1): Folio's own web folder is `web` under
+        // the root, so every named profile's folder is under it too, and nothing of this machine's
+        // own is named; a removal waits until the test answers it.
+        profile_folders: browser_profiles::ProfileFolders::new(
+            Some(root.join("web")),
+            Box::new(removals),
+            wake(|| AppEvent::BrowserProfilesAnswered),
+        ),
     })
 }
 

@@ -398,6 +398,15 @@ pub enum Capability {
     /// 13). Another Unix has no build and no way back. **No first-run row**: the switch ships on,
     /// and the card asks about writes into other people's files.
     KeepRunningWhenClosed,
+    /// Opening a web page on a browser profile other than Folio's own: a Blank one, or one the
+    /// person named (0.5.0 T-05-BROWSER-PROFILES).
+    ///
+    /// **Windows only until ticket 14**: there each profile is a WebView2 environment over a
+    /// folder of its own (ticket 6); a Mac keeps a data store per profile, its host refuses every
+    /// profile but Folio's own until that ticket, and so a Mac has no ⌄ item and no Settings block
+    /// for them. Another Unix has no build. **No first-run row**: nothing is written outside
+    /// Folio's own folder.
+    BrowserProfiles,
 }
 
 impl Capability {
@@ -416,7 +425,8 @@ impl Capability {
             Self::ExplorerMenu
             | Self::AgentDiscovery
             | Self::WindowBackdrop
-            | Self::SignInStart => matches!(platform, HostPlatform::Windows),
+            | Self::SignInStart
+            | Self::BrowserProfiles => matches!(platform, HostPlatform::Windows),
             Self::KeepRunningWhenClosed => platform.a_put_away_run_has_a_way_back(),
             Self::AgentResume => matches!(platform, HostPlatform::Windows | HostPlatform::MacOs),
             Self::OptionKey => matches!(platform, HostPlatform::MacOs),

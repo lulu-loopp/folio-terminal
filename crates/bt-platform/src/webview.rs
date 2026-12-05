@@ -409,6 +409,45 @@ pub enum WebEvent {
     BlankBrowser(crate::BlankBrowserEvent),
 }
 
+impl WebEvent {
+    /// **An answer to something the host asked for** — an environment, a controller — or a
+    /// Blank keeper's word: what the caller's machine reads by its generation, and never by the
+    /// controller that happened to be up when it arrived.
+    #[must_use]
+    pub fn is_an_answer(&self) -> bool {
+        matches!(
+            self,
+            Self::Environment { .. } | Self::Controller { .. } | Self::BlankBrowser(_)
+        )
+    }
+}
+
+/// **One thing the engine said, with the controller it was said under** (Codex review of
+/// T-05-BROWSER-PROFILES, second pass, item 2).
+///
+/// A host closes its controller and moves to its next epoch whenever a page is rebuilt, moved to
+/// another browser profile or let go of. What a drained batch holds was said before any of that,
+/// and the batch is read one event at a time while the reader's own effects close and rebuild
+/// the host: so the epoch travels with each event, and the reader asks
+/// [`Self::said_under`] of each one when it comes to it — not once, when the batch was drained.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HeardWebEvent {
+    /// The host's epoch its controller's handlers were put on under, or `None` for an answer
+    /// ([`WebEvent::is_an_answer`]).
+    pub epoch: Option<u64>,
+    /// What was said.
+    pub event: WebEvent,
+}
+
+impl HeardWebEvent {
+    /// **Whether this was said by the controller of the host's `epoch`** — always, for an
+    /// answer, which its generation judges.
+    #[must_use]
+    pub fn said_under(&self, epoch: u64) -> bool {
+        self.epoch.is_none_or(|said| said == epoch)
+    }
+}
+
 /// **An engine's HTTP status code, as the answer of a server or as none** — `0` (and anything
 /// that is not a status) is "no HTTP response", which is how both engines spell it. One reading
 /// for the two arms (T-WEB-404-SAYS-UNKNOWN).
@@ -895,7 +934,7 @@ struct ExitWatch {
 struct Environments {
     map: EnvironmentMap<ICoreWebView2Environment>,
     blanks: std::collections::BTreeMap<BrowserProfile, BlankOwner>,
-    watches: crate::ExitWatches<ExitWatch, std::rc::Weak<Shared>>,
+    watches: crate::ExitWatches<ExitWatch, (std::rc::Weak<Shared>, u64)>,
 }
 
 #[cfg(windows)]
@@ -961,6 +1000,25 @@ pub fn web_environment_epoch() -> u64 {
 #[cfg(windows)]
 pub fn may_remove_browser_profile(profile: &BrowserProfile) -> Result<(), RemovalRefusal> {
     ENVIRONMENTS.with(|cell| cell.borrow().map.may_remove(profile))
+}
+
+/// **Retire `profile`'s environment for the profile's removal** (Codex review of
+/// T-05-BROWSER-PROFILES, P1): refused while a pane of this process uses it or a
+/// browser of it runs ([`EnvironmentMap::retire_for_removal`]); otherwise its entry is
+/// erased in the same step and the entry's exit watches taken off, so nothing of this
+/// process holds the folder that is about to be removed. A process that never opens
+/// the profile is not asked: what this answers is this window thread's map.
+///
+/// # Errors
+///
+/// The refusal, with its reason; nothing is changed.
+#[cfg(windows)]
+pub fn retire_browser_profile(profile: &BrowserProfile) -> Result<(), RemovalRefusal> {
+    let erased = ENVIRONMENTS.with(|cell| cell.borrow_mut().map.retire_for_removal(profile))?;
+    if let Some(entry) = erased {
+        unwatch_entry(profile, entry);
+    }
+    Ok(())
 }
 
 /// **Carry out what the Blank keepers reported** — on the window thread, from the
@@ -1943,17 +2001,22 @@ fn watch_exits(environment: &ICoreWebView2Environment) -> Result<(u64, ExitWatch
 
 /// **The live panes watch `id` tells**, the dead ones dropped from it.
 #[cfg(windows)]
-fn panes_told_by(id: u64) -> Vec<Rc<Shared>> {
+fn panes_told_by(id: u64) -> Vec<PageEvents> {
     ENVIRONMENTS.with(|cell| {
         let mut environments = cell.borrow_mut();
         environments
             .watches
-            .drop_pane_listener(id, |listener| listener.strong_count() == 0);
+            .drop_pane_listener(id, |listener| listener.0.strong_count() == 0);
         environments
             .watches
             .pane_listeners(id)
             .iter()
-            .filter_map(std::rc::Weak::upgrade)
+            .filter_map(|(host, epoch)| {
+                host.upgrade().map(|host_shared| PageEvents {
+                    host_shared,
+                    epoch: *epoch,
+                })
+            })
             .collect()
     })
 }
@@ -1974,8 +2037,8 @@ fn exit_heard(id: u64, kind: i32) {
         unwatch(watch);
     }
     browser_exited(&profile, entry, Some(lifetime));
-    for shared in panes {
-        shared.push(WebEvent::BrowserProcessExited { kind });
+    for pane in panes {
+        pane.queue_page_event(WebEvent::BrowserProcessExited { kind });
     }
 }
 
@@ -1983,8 +2046,8 @@ fn exit_heard(id: u64, kind: i32) {
 /// environment as [`WebEvent::NewBrowserVersionAvailable`].
 #[cfg(windows)]
 fn version_heard(id: u64) {
-    for shared in panes_told_by(id) {
-        shared.push(WebEvent::NewBrowserVersionAvailable);
+    for pane in panes_told_by(id) {
+        pane.queue_page_event(WebEvent::NewBrowserVersionAvailable);
     }
 }
 
@@ -2524,7 +2587,17 @@ pub enum WebColorScheme {
 /// event loop to come and read what it wrote.
 #[cfg(windows)]
 struct Shared {
-    events: RefCell<VecDeque<WebEvent>>,
+    /// What the engine said, each event with the controller it came from: `None` for the
+    /// answers to this host's asks for an environment and a controller, and for a Blank
+    /// keeper's word — the caller's machine answers those by their generation — and the
+    /// [`Self::epoch`] it was raised under for everything the handlers put on a controller
+    /// and its environment said.
+    events: RefCell<VecDeque<(Option<u64>, WebEvent)>>,
+    /// **Which controller this host's page events are taken from** (Codex review of
+    /// T-05-BROWSER-PROFILES, P2): raised by [`WebHost::close`], so whatever the controller
+    /// before said — queued and not yet read, or said after it was closed — is never read as
+    /// the next one's ([`PageEvents`]).
+    epoch: std::cell::Cell<u64>,
     chords: RefCell<Vec<WebChord>>,
     /// The caller's navigation policy, asked synchronously inside
     /// `NavigationStarting` because `SetCancel` cannot be decided later.
@@ -2563,8 +2636,34 @@ struct Shared {
 #[cfg(windows)]
 impl Shared {
     fn push(&self, event: WebEvent) {
-        self.events.borrow_mut().push_back(event);
+        self.events.borrow_mut().push_back((None, event));
         (self.wake)();
+    }
+}
+
+/// **A controller's way into its host's queue** (Codex review of T-05-BROWSER-PROFILES, P2):
+/// the queue, and the epoch the controller's handlers were put on under. What it pushes after
+/// the host moved to another epoch is dropped where it arrives: a page moved to another browser
+/// profile, or a browser rebuilt, is never told what the controller before it said. It has no
+/// road to the host's unstamped [`Shared::push`]: a handler reads the host's other fields through
+/// `host_shared` by name.
+#[cfg(windows)]
+struct PageEvents {
+    host_shared: Rc<Shared>,
+    epoch: u64,
+}
+
+#[cfg(windows)]
+impl PageEvents {
+    fn queue_page_event(&self, event: WebEvent) {
+        if self.host_shared.epoch.get() != self.epoch {
+            return;
+        }
+        self.host_shared
+            .events
+            .borrow_mut()
+            .push_back((Some(self.epoch), event));
+        (self.host_shared.wake)();
     }
 }
 
@@ -2699,6 +2798,7 @@ impl WebHost {
         Self {
             shared: Rc::new(Shared {
                 events: RefCell::new(VecDeque::new()),
+                epoch: std::cell::Cell::new(0),
                 chords: RefCell::new(Vec::new()),
                 gate,
                 request_gate,
@@ -2720,9 +2820,32 @@ impl WebHost {
         }
     }
 
-    /// Everything the engine has said since the last time it was asked.
-    pub fn drain(&self) -> Vec<WebEvent> {
-        self.shared.events.borrow_mut().drain(..).collect()
+    /// **The queue as this host's current controller's handlers push into it** — stamped with
+    /// the epoch they are put on under ([`PageEvents`]).
+    fn page_events(&self) -> PageEvents {
+        PageEvents {
+            host_shared: Rc::clone(&self.shared),
+            epoch: self.shared.epoch.get(),
+        }
+    }
+
+    /// **Everything the engine has said since the last time it was asked**, each event with the
+    /// epoch it was said under ([`HeardWebEvent`]): the reader judges each one against
+    /// [`Self::page_epoch`] when it comes to it.
+    pub fn drain(&self) -> Vec<HeardWebEvent> {
+        self.shared
+            .events
+            .borrow_mut()
+            .drain(..)
+            .map(|(epoch, event)| HeardWebEvent { epoch, event })
+            .collect()
+    }
+
+    /// **The epoch this host's current controller's events are said under**, raised by every
+    /// [`Self::close`].
+    #[must_use]
+    pub fn page_epoch(&self) -> u64 {
+        self.shared.epoch.get()
     }
 
     /// **Which colour scheme this seat's pages prefer** (0.4.4 ticket 09).
@@ -3451,7 +3574,7 @@ impl WebHost {
         let mut token = 0i64;
         unsafe {
             // ── navigation ────────────────────────────────────────────────
-            let shared = Rc::clone(&self.shared);
+            let shared = self.page_events();
             webview
                 .add_NavigationStarting(
                     &NavigationStartingEventHandler::create(Box::new(move |view, args| {
@@ -3462,24 +3585,25 @@ impl WebHost {
                         // second time: normalisation is idempotent, so a second
                         // answer could only be the same one, and asking anyway
                         // is what a loop looks like from the inside.
-                        let in_flight =
-                            shared.rewriting_to.borrow().as_deref() == Some(uri.as_str());
+                        let in_flight = shared.host_shared.rewriting_to.borrow().as_deref()
+                            == Some(uri.as_str());
                         let verdict = if in_flight {
-                            *shared.rewriting_to.borrow_mut() = None;
+                            *shared.host_shared.rewriting_to.borrow_mut() = None;
                             WebNavigationVerdict::Proceed
                         } else {
-                            (shared.gate)(&uri)
+                            (shared.host_shared.gate)(&uri)
                         };
                         let cancelled = match &verdict {
                             WebNavigationVerdict::Proceed => false,
                             WebNavigationVerdict::Cancel => {
                                 args.SetCancel(true)?;
-                                *shared.rewriting_to.borrow_mut() = None;
+                                *shared.host_shared.rewriting_to.borrow_mut() = None;
                                 true
                             }
                             WebNavigationVerdict::CancelAndNavigateTo(target) => {
                                 args.SetCancel(true)?;
-                                *shared.rewriting_to.borrow_mut() = Some(target.clone());
+                                *shared.host_shared.rewriting_to.borrow_mut() =
+                                    Some(target.clone());
                                 if let Some(view) = view.as_ref() {
                                     view.Navigate(&HSTRING::from(target.as_str()))?;
                                 }
@@ -3487,9 +3611,9 @@ impl WebHost {
                             }
                         };
                         if !cancelled {
-                            *shared.navigating_to.borrow_mut() = Some(uri.clone());
+                            *shared.host_shared.navigating_to.borrow_mut() = Some(uri.clone());
                         }
-                        shared.push(WebEvent::NavigationStarting { uri, cancelled });
+                        shared.queue_page_event(WebEvent::NavigationStarting { uri, cancelled });
                         Ok(())
                     })),
                     &mut token,
@@ -3506,19 +3630,22 @@ impl WebHost {
             // are two of them, and both run the caller's `request_gate` — the
             // same rule, asked about the same seat, in the two shapes the
             // engine offers.
-            let shared = Rc::clone(&self.shared);
+            let shared = self.page_events();
             webview
                 .add_FrameNavigationStarting(
                     &NavigationStartingEventHandler::create(Box::new(move |_, args| {
                         let Some(args) = args else { return Ok(()) };
                         let uri = read_string(|out| args.Uri(out));
-                        if matches!((shared.request_gate)(&uri), WebRequestVerdict::Allow) {
+                        if matches!(
+                            (shared.host_shared.request_gate)(&uri),
+                            WebRequestVerdict::Allow
+                        ) {
                             return Ok(());
                         }
                         // `SetCancel` cannot be decided later, exactly as it
                         // cannot in the main frame's handler above.
                         args.SetCancel(true)?;
-                        shared.push(WebEvent::RequestRefused { uri });
+                        shared.queue_page_event(WebEvent::RequestRefused { uri });
                         Ok(())
                     })),
                     &mut token,
@@ -3536,7 +3663,7 @@ impl WebHost {
                 .environment
                 .clone()
                 .ok_or_else(|| String::from("no environment to answer a refused request with"))?;
-            let shared = Rc::clone(&self.shared);
+            let shared = self.page_events();
             webview
                 .add_WebResourceRequested(
                     &WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
@@ -3548,7 +3675,10 @@ impl WebHost {
                             // empty string is refused by every arm of the rule.
                             Err(_) => String::new(),
                         };
-                        if matches!((shared.request_gate)(&uri), WebRequestVerdict::Allow) {
+                        if matches!(
+                            (shared.host_shared.request_gate)(&uri),
+                            WebRequestVerdict::Allow
+                        ) {
                             return Ok(());
                         }
                         // **Answered, not merely dropped.** A handler that
@@ -3565,7 +3695,7 @@ impl WebHost {
                             &HSTRING::from(""),
                         )?;
                         args.SetResponse(&response)?;
-                        shared.push(WebEvent::RequestRefused { uri });
+                        shared.queue_page_event(WebEvent::RequestRefused { uri });
                         Ok(())
                     })),
                     &mut token,
@@ -3611,13 +3741,13 @@ impl WebHost {
             // back on the spot every time and never holds the seat; what the
             // reader gets is one line on the pane's foot saying a message was
             // turned away, which is the seat's own band and costs no press.
-            let shared = Rc::clone(&self.shared);
+            let shared = self.page_events();
             webview
                 .add_ScriptDialogOpening(
                     &ScriptDialogOpeningEventHandler::create(Box::new(move |_, args| {
                         let Some(args) = args else { return Ok(()) };
                         let kind = read::<COREWEBVIEW2_SCRIPT_DIALOG_KIND>(|out| args.Kind(out)).0;
-                        shared.push(WebEvent::ScriptDialogDismissed { kind });
+                        shared.queue_page_event(WebEvent::ScriptDialogDismissed { kind });
                         Ok(())
                     })),
                     &mut token,
@@ -3625,7 +3755,7 @@ impl WebHost {
                 .map_err(|error| failure("add_ScriptDialogOpening", &error))?;
             guards.script_dialogs = true;
 
-            let shared = Rc::clone(&self.shared);
+            let shared = self.page_events();
             webview
                 .add_NavigationCompleted(
                     &NavigationCompletedEventHandler::create(Box::new(move |view, args| {
@@ -3644,7 +3774,7 @@ impl WebHost {
                         let uri = view
                             .map(|view| read_string(|out| view.Source(out)))
                             .unwrap_or_default();
-                        shared.push(WebEvent::NavigationCompleted {
+                        shared.queue_page_event(WebEvent::NavigationCompleted {
                             uri,
                             success,
                             status,
@@ -3663,12 +3793,12 @@ impl WebHost {
             // called on the window's clock would be asking the engine a question
             // it has already answered — and, for the two history flags, asking
             // it at a moment when the answer is explicitly not settled.
-            let shared = Rc::clone(&self.shared);
+            let shared = self.page_events();
             webview
                 .add_HistoryChanged(
                     &HistoryChangedEventHandler::create(Box::new(move |view, _| {
                         if let Some(view) = view.as_ref() {
-                            shared.push(WebEvent::HistoryChanged {
+                            shared.queue_page_event(WebEvent::HistoryChanged {
                                 can_go_back: read_bool(|out| view.CanGoBack(out)),
                                 can_go_forward: read_bool(|out| view.CanGoForward(out)),
                             });
@@ -3679,12 +3809,12 @@ impl WebHost {
                 )
                 .map_err(|error| failure("add_HistoryChanged", &error))?;
 
-            let shared = Rc::clone(&self.shared);
+            let shared = self.page_events();
             webview
                 .add_DocumentTitleChanged(
                     &DocumentTitleChangedEventHandler::create(Box::new(move |view, _| {
                         if let Some(view) = view.as_ref() {
-                            shared.push(WebEvent::DocumentTitleChanged {
+                            shared.queue_page_event(WebEvent::DocumentTitleChanged {
                                 title: read_string(|out| view.DocumentTitle(out)),
                             });
                         }
@@ -3694,12 +3824,12 @@ impl WebHost {
                 )
                 .map_err(|error| failure("add_DocumentTitleChanged", &error))?;
 
-            let shared = Rc::clone(&self.shared);
+            let shared = self.page_events();
             webview
                 .add_SourceChanged(
                     &SourceChangedEventHandler::create(Box::new(move |view, _| {
                         if let Some(view) = view.as_ref() {
-                            shared.push(WebEvent::SourceChanged {
+                            shared.queue_page_event(WebEvent::SourceChanged {
                                 uri: read_string(|out| view.Source(out)),
                             });
                         }
@@ -3715,7 +3845,7 @@ impl WebHost {
             // ([`serves_the_navigation`]) is read further: its `Content-Type` decides
             // whether the seat holds a PDF, which `SourceChanged`'s address alone
             // cannot tell for a server's `/download?id=7`.
-            let shared = Rc::clone(&self.shared);
+            let shared = self.page_events();
             let responses: ICoreWebView2_2 = webview
                 .cast()
                 .map_err(|error| failure("ICoreWebView2_2", &error))?;
@@ -3733,7 +3863,7 @@ impl WebHost {
                         let status = read::<i32>(|out| response.StatusCode(out));
                         let served = serves_the_navigation(
                             &uri,
-                            shared.navigating_to.borrow().as_deref(),
+                            shared.host_shared.navigating_to.borrow().as_deref(),
                             status,
                         );
                         if !served {
@@ -3750,7 +3880,7 @@ impl WebHost {
                             return Ok(());
                         }
                         let content_type = take_pwstr(value);
-                        shared.push(WebEvent::DocumentServed { uri, content_type });
+                        shared.queue_page_event(WebEvent::DocumentServed { uri, content_type });
                         Ok(())
                     })),
                     &mut token,
@@ -3761,7 +3891,7 @@ impl WebHost {
             // off above: the preview's foot is already a band that says where
             // this seat's content lives, and §7.7 ③ makes it the same band that
             // says where a link goes.
-            let shared = Rc::clone(&self.shared);
+            let shared = self.page_events();
             let status: ICoreWebView2_12 = webview
                 .cast()
                 .map_err(|error| failure("ICoreWebView2_12", &error))?;
@@ -3775,7 +3905,7 @@ impl WebHost {
                             }
                             None => String::new(),
                         };
-                        shared.push(WebEvent::StatusBarTextChanged { text });
+                        shared.queue_page_event(WebEvent::StatusBarTextChanged { text });
                         Ok(())
                     })),
                     &mut token,
@@ -3795,7 +3925,7 @@ impl WebHost {
             // Cast rather than assumed: `ICoreWebView2_8` has been in the
             // runtime since 1.0.1072.54, and a machine older than that gets a
             // window with no speaker on its tabs rather than no window at all.
-            let shared = Rc::clone(&self.shared);
+            let shared = self.page_events();
             if let Ok(audio) = webview.cast::<ICoreWebView2_8>() {
                 audio
                     .add_IsDocumentPlayingAudioChanged(
@@ -3816,7 +3946,7 @@ impl WebHost {
                                     }
                                     None => false,
                                 };
-                                shared.push(WebEvent::PlayingAudioChanged { playing });
+                                shared.queue_page_event(WebEvent::PlayingAudioChanged { playing });
                                 Ok(())
                             },
                         )),
@@ -3835,7 +3965,7 @@ impl WebHost {
             // **A window a page asks for is the host's to answer** (F-SWEEP-048, #27): handled
             // here, so WebView2 opens no window of its own, and the address and the engine's
             // gesture reading go to the caller, which opens it as a new pane or says the refusal.
-            let shared = Rc::clone(&self.shared);
+            let shared = self.page_events();
             webview
                 .add_NewWindowRequested(
                     &NewWindowRequestedEventHandler::create(Box::new(move |_, args| {
@@ -3845,7 +3975,7 @@ impl WebHost {
                             read_bool(|out| args.IsUserInitiated(out)),
                         );
                         args.SetHandled(answer.handled)?;
-                        shared.push(answer.event);
+                        shared.queue_page_event(answer.event);
                         Ok(())
                     })),
                     &mut token,
@@ -3857,7 +3987,7 @@ impl WebHost {
             // 下载」). `SetCancel` cannot be decided later, so the refusal is
             // unconditional and the *answer* — hand the address to the machine's
             // browser, or raise the sheet — is the caller's, on its own turn.
-            let shared = Rc::clone(&self.shared);
+            let shared = self.page_events();
             let downloads: ICoreWebView2_4 = webview
                 .cast()
                 .map_err(|error| failure("ICoreWebView2_4", &error))?;
@@ -3873,7 +4003,7 @@ impl WebHost {
                             ),
                             Err(_) => (String::new(), String::new()),
                         };
-                        shared.push(WebEvent::DownloadStarting { uri, file_name });
+                        shared.queue_page_event(WebEvent::DownloadStarting { uri, file_name });
                         Ok(())
                     })),
                     &mut token,
@@ -3902,7 +4032,7 @@ impl WebHost {
             // is too old to answer this must fail while the handlers are being
             // installed — before the first navigation — and not silently draw
             // globes for ever.
-            let shared = Rc::clone(&self.shared);
+            let shared = self.page_events();
             let icons: ICoreWebView2_15 = webview
                 .cast()
                 .map_err(|error| failure("ICoreWebView2_15", &error))?;
@@ -3919,7 +4049,7 @@ impl WebHost {
                             }
                             None => String::new(),
                         };
-                        shared.push(WebEvent::FaviconChanged { uri });
+                        shared.queue_page_event(WebEvent::FaviconChanged { uri });
                         Ok(())
                     })),
                     &mut token,
@@ -3941,7 +4071,7 @@ impl WebHost {
                 .map_err(|error| failure("add_LaunchingExternalUriScheme", &error))?;
 
             // ── process lifetime ──────────────────────────────────────────
-            let shared = Rc::clone(&self.shared);
+            let shared = self.page_events();
             webview
                 .add_ProcessFailed(
                     &ProcessFailedEventHandler::create(Box::new(move |_, args| {
@@ -3955,7 +4085,7 @@ impl WebHost {
                             Ok(args2) => read_string(|out| args2.ProcessDescription(out)),
                             Err(_) => String::new(),
                         };
-                        shared.push(WebEvent::ProcessFailed { kind, description });
+                        shared.queue_page_event(WebEvent::ProcessFailed { kind, description });
                         Ok(())
                     })),
                     &mut token,
@@ -3963,7 +4093,7 @@ impl WebHost {
                 .map_err(|error| failure("add_ProcessFailed", &error))?;
 
             // ── keyboard and focus ────────────────────────────────────────
-            let shared = Rc::clone(&self.shared);
+            let shared = self.page_events();
             controller
                 .add_AcceleratorKeyPressed(
                     &AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
@@ -3985,13 +4115,13 @@ impl WebHost {
                         // window's thread *before* the page sees the key, so a
                         // chord this window owns can be taken back here — and
                         // only here, synchronously.
-                        let handled = shared.chords.borrow().contains(&chord);
+                        let handled = shared.host_shared.chords.borrow().contains(&chord);
                         if handled {
                             args.SetHandled(true)?;
                         }
                         // 0 = KEY_DOWN, 2 = SYSTEM_KEY_DOWN.
                         let down = kind == 0 || kind == 2;
-                        shared.push(WebEvent::AcceleratorKey {
+                        shared.queue_page_event(WebEvent::AcceleratorKey {
                             key: WebKey { chord, down },
                             handled,
                         });
@@ -4001,7 +4131,7 @@ impl WebHost {
                 )
                 .map_err(|error| failure("add_AcceleratorKeyPressed", &error))?;
 
-            let shared = Rc::clone(&self.shared);
+            let shared = self.page_events();
             controller
                 .add_MoveFocusRequested(
                     &MoveFocusRequestedEventHandler::create(Box::new(move |_, args| {
@@ -4011,29 +4141,29 @@ impl WebHost {
                         // The Tab contract: the page walked off its own last
                         // control, and the window takes the keyboard back.
                         args.SetHandled(true)?;
-                        shared.push(WebEvent::MoveFocusRequested { reason });
+                        shared.queue_page_event(WebEvent::MoveFocusRequested { reason });
                         Ok(())
                     })),
                     &mut token,
                 )
                 .map_err(|error| failure("add_MoveFocusRequested", &error))?;
 
-            let shared = Rc::clone(&self.shared);
+            let shared = self.page_events();
             controller
                 .add_GotFocus(
                     &FocusChangedEventHandler::create(Box::new(move |_, _| {
-                        shared.push(WebEvent::GotFocus);
+                        shared.queue_page_event(WebEvent::GotFocus);
                         Ok(())
                     })),
                     &mut token,
                 )
                 .map_err(|error| failure("add_GotFocus", &error))?;
 
-            let shared = Rc::clone(&self.shared);
+            let shared = self.page_events();
             controller
                 .add_LostFocus(
                     &FocusChangedEventHandler::create(Box::new(move |_, _| {
-                        shared.push(WebEvent::LostFocus);
+                        shared.queue_page_event(WebEvent::LostFocus);
                         Ok(())
                     })),
                     &mut token,
@@ -4041,14 +4171,14 @@ impl WebHost {
                 .map_err(|error| failure("add_LostFocus", &error))?;
 
             // ── cursor ────────────────────────────────────────────────────
-            let shared = Rc::clone(&self.shared);
+            let shared = self.page_events();
             composition
                 .add_CursorChanged(
                     &CursorChangedEventHandler::create(Box::new(move |controller, _| {
                         if let Some(controller) = controller {
                             let mut id = 0u32;
                             let _ = controller.SystemCursorId(&mut id);
-                            shared.push(WebEvent::CursorChanged {
+                            shared.queue_page_event(WebEvent::CursorChanged {
                                 system_cursor_id: id,
                             });
                         }
@@ -4070,7 +4200,7 @@ impl WebHost {
             .environment_lifetime
             .clone()
             .ok_or_else(|| String::from("no environment to attach to"))?;
-        let listener = Rc::downgrade(&self.shared);
+        let listener = (Rc::downgrade(&self.shared), self.shared.epoch.get());
         let id = ENVIRONMENTS
             .with(|cell| {
                 cell.borrow_mut()
@@ -4096,7 +4226,7 @@ impl WebHost {
         ENVIRONMENTS.with(|cell| {
             cell.borrow_mut()
                 .watches
-                .drop_pane_listener(id, |listener| listener.ptr_eq(&me));
+                .drop_pane_listener(id, |listener| listener.0.ptr_eq(&me));
         });
     }
 
@@ -4333,12 +4463,12 @@ impl WebHost {
             options
                 .SetSuppressDefaultFindDialog(true)
                 .map_err(|error| failure("SetSuppressDefaultFindDialog", &error))?;
-            let shared = Rc::clone(&self.shared);
+            let shared = self.page_events();
             let session = find.clone();
             find.Start(
                 &options,
                 &FindStartCompletedHandler::create(Box::new(move |_| {
-                    shared.push(WebEvent::FindMatches {
+                    shared.queue_page_event(WebEvent::FindMatches {
                         count: read::<i32>(|out| session.MatchCount(out)),
                         active: read::<i32>(|out| session.ActiveMatchIndex(out)),
                     });
@@ -4395,11 +4525,11 @@ impl WebHost {
         }
         let mut token = 0i64;
         unsafe {
-            let shared = Rc::clone(&self.shared);
+            let shared = self.page_events();
             find.add_MatchCountChanged(
                 &FindMatchCountChangedEventHandler::create(Box::new(move |session, _| {
                     if let Some(session) = session.as_ref() {
-                        shared.push(WebEvent::FindMatches {
+                        shared.queue_page_event(WebEvent::FindMatches {
                             count: read::<i32>(|out| session.MatchCount(out)),
                             active: read::<i32>(|out| session.ActiveMatchIndex(out)),
                         });
@@ -4409,11 +4539,11 @@ impl WebHost {
                 &mut token,
             )
             .map_err(|error| failure("add_MatchCountChanged", &error))?;
-            let shared = Rc::clone(&self.shared);
+            let shared = self.page_events();
             find.add_ActiveMatchIndexChanged(
                 &FindActiveMatchIndexChangedEventHandler::create(Box::new(move |session, _| {
                     if let Some(session) = session.as_ref() {
-                        shared.push(WebEvent::FindMatches {
+                        shared.queue_page_event(WebEvent::FindMatches {
                             count: read::<i32>(|out| session.MatchCount(out)),
                             active: read::<i32>(|out| session.ActiveMatchIndex(out)),
                         });
@@ -4508,7 +4638,7 @@ impl WebHost {
         };
         let stream = unsafe { CreateStreamOnHGlobal(HGLOBAL::default(), true) }
             .map_err(|error| failure("CreateStreamOnHGlobal", &error))?;
-        let shared = Rc::clone(&self.shared);
+        let shared = self.page_events();
         // The stream is moved into the handler rather than kept here: the only
         // moment its bytes are wanted is the moment the engine says it has
         // finished writing them, and a stream held on `self` would be a second
@@ -4517,7 +4647,7 @@ impl WebHost {
         let handler = CapturePreviewCompletedHandler::create(Box::new(
             move |result: windows::core::Result<()>| {
                 let png = result.ok().and_then(|()| read_stream(&sink));
-                shared.push(WebEvent::Captured { png });
+                shared.queue_page_event(WebEvent::Captured { png });
                 Ok(())
             },
         ));
@@ -4560,14 +4690,14 @@ impl WebHost {
         let icons: ICoreWebView2_15 = webview
             .cast()
             .map_err(|error| failure("ICoreWebView2_15", &error))?;
-        let shared = Rc::clone(&self.shared);
+        let shared = self.page_events();
         let handler = GetFaviconCompletedHandler::create(Box::new(
             move |result: windows::core::Result<()>,
                   stream: Option<windows::Win32::System::Com::IStream>| {
                 let png = result
                     .ok()
                     .and_then(|()| stream.as_ref().and_then(read_stream));
-                shared.push(WebEvent::Favicon { png });
+                shared.queue_page_event(WebEvent::Favicon { png });
                 Ok(())
             },
         ));
@@ -4588,6 +4718,14 @@ impl WebHost {
     /// whatever it delivers is closed here the next time anybody closes.
     pub fn close_pending_controller(&mut self) {
         self.controllers.close_pending(close_orphan);
+    }
+
+    /// **Close what generation `generation`'s controller creation call delivered** (Codex review
+    /// of T-05-BROWSER-PROFILES, second pass, item 1): its slot, if it is still the pending one,
+    /// becomes an orphan, and every orphan that has answered is closed. A later generation's
+    /// pending slot is not this answer's to touch.
+    pub fn close_orphan_controller(&mut self, generation: u64) {
+        self.controllers.close_orphan_of(generation, close_orphan);
     }
 
     /// **Whether a creation call nobody will adopt has still not answered**
@@ -4614,7 +4752,19 @@ impl WebHost {
     /// is three of the seven things a live seat holds; the other four were each
     /// a defect of their own, and each of them is a row of that table now
     /// rather than a line somebody has to remember to write.
+    ///
+    /// **And what the controller said is let go of with it** (Codex review of
+    /// T-05-BROWSER-PROFILES, P2): the host moves to the next epoch first, so a page event
+    /// the closed controller queued and nobody read yet, or raises while it closes or after,
+    /// is never read as the next controller's. The answers to this host's asks for an
+    /// environment and a controller stay: the caller's machine answers those by their
+    /// generation, and an orphan controller's answer is what closes it.
     pub fn close(&mut self) {
+        self.shared.epoch.set(self.shared.epoch.get() + 1);
+        self.shared
+            .events
+            .borrow_mut()
+            .retain(|(epoch, _)| epoch.is_none());
         for step in WEB_CLOSE_STEPS {
             match step {
                 CloseStep::Controller => self.close_the_controller(),
@@ -5289,7 +5439,7 @@ mod webview2_runtime_probe {
         let deadline = Instant::now() + STEP;
         loop {
             turn_the_pump();
-            seen.extend(host.drain());
+            seen.extend(host.drain().into_iter().map(|heard| heard.event));
             if done(seen) {
                 return;
             }
@@ -5308,7 +5458,7 @@ mod webview2_runtime_probe {
         let until = Instant::now() + span;
         while Instant::now() < until {
             turn_the_pump();
-            seen.extend(host.drain());
+            seen.extend(host.drain().into_iter().map(|heard| heard.event));
             std::thread::sleep(Duration::from_millis(5));
         }
     }
@@ -5862,7 +6012,8 @@ mod webview2_runtime_probe {
     impl OpenBlank {
         /// Read what the host has said since.
         fn heard(&mut self) -> &[WebEvent] {
-            self.seen.extend(self.host.drain());
+            self.seen
+                .extend(self.host.drain().into_iter().map(|heard| heard.event));
             &self.seen
         }
     }
@@ -5888,7 +6039,7 @@ mod webview2_runtime_probe {
             .expect("admitted on the window thread")
             .expect("the Blank environment was asked for");
         wait_on_messages(|| {
-            seen.extend(host.drain());
+            seen.extend(host.drain().into_iter().map(|heard| heard.event));
             seen.iter()
                 .any(|event| matches!(event, WebEvent::Environment { error: None, .. }))
         });
@@ -5902,7 +6053,7 @@ mod webview2_runtime_probe {
         .expect("admitted on the window thread")
         .expect("the controller was asked for");
         wait_on_messages(|| {
-            seen.extend(host.drain());
+            seen.extend(host.drain().into_iter().map(|heard| heard.event));
             seen.iter()
                 .any(|event| matches!(event, WebEvent::Controller { .. }))
         });
@@ -5916,7 +6067,7 @@ mod webview2_runtime_probe {
             .expect("the controller was taken into service");
         host.navigate("about:blank").expect("a navigation");
         wait_on_messages(|| {
-            seen.extend(host.drain());
+            seen.extend(host.drain().into_iter().map(|heard| heard.event));
             seen.iter()
                 .any(|event| matches!(event, WebEvent::NavigationCompleted { .. }))
         });
@@ -5925,7 +6076,7 @@ mod webview2_runtime_probe {
         let watched = crate::KeptBrowser::opened(pid).expect("the browser opens to be watched");
         let told = if endpoint {
             wait_on_messages(|| {
-                seen.extend(host.drain());
+                seen.extend(host.drain().into_iter().map(|heard| heard.event));
                 host.debugging_endpoint().is_some()
             });
             host.debugging_endpoint()
@@ -5933,7 +6084,7 @@ mod webview2_runtime_probe {
             // The keeper of a Blank with no endpoint asked for does nothing past
             // keeping its browser: once that is reported, nothing more could tell one.
             wait_on_messages(|| {
-                seen.extend(host.drain());
+                seen.extend(host.drain().into_iter().map(|heard| heard.event));
                 browser_kept(&profile)
             });
             assert_eq!(host.debugging_endpoint(), None, "no endpoint was asked for");
@@ -6185,7 +6336,7 @@ mod webview2_runtime_probe {
         .expect("admitted on the window thread");
         if asked.is_ok() {
             wait_on_messages(|| {
-                seen.extend(host.drain());
+                seen.extend(host.drain().into_iter().map(|heard| heard.event));
                 seen.iter()
                     .any(|event| matches!(event, WebEvent::Environment { .. }))
             });
@@ -6602,6 +6753,399 @@ mod webview2_runtime_probe {
         assert!(failed.is_empty(), "failed cases: {failed:?}");
     }
 
+    /// **A loopback server of the probe's own for cookies**: `GET /set/<n>/<who>` answers a page
+    /// titled `<n>:cookie=<what the request carried>` and sets the cookie `who=<who>` for an hour;
+    /// `GET /read/<n>` answers the same title and sets nothing. Each connection is answered on a
+    /// worker of its own, so a connection the engine opens and sends nothing on holds nobody up.
+    /// Let go of by its drop: the listener is woken by one connection of its own and ends.
+    struct CookieServer {
+        port: u16,
+        stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        listener: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl CookieServer {
+        fn start() -> Self {
+            use std::sync::atomic::{AtomicBool, Ordering};
+            let listener =
+                std::net::TcpListener::bind("127.0.0.1:0").expect("a loopback port for the probe");
+            let port = listener.local_addr().expect("the port it was given").port();
+            let stop = std::sync::Arc::new(AtomicBool::new(false));
+            let stopped = std::sync::Arc::clone(&stop);
+            let listener = crate::spawn_at_priority(
+                "profile-probe-server",
+                crate::ThreadPriority::BelowNormal,
+                move |_| {
+                    for stream in listener.incoming() {
+                        if stopped.load(Ordering::SeqCst) {
+                            return;
+                        }
+                        let Ok(stream) = stream else { continue };
+                        let _ = crate::spawn_at_priority(
+                            "profile-probe-reply",
+                            crate::ThreadPriority::BelowNormal,
+                            move |_| answer_a_cookie_request(stream),
+                        );
+                    }
+                },
+            )
+            .expect("the probe's server");
+            Self {
+                port,
+                stop,
+                listener: Some(listener),
+            }
+        }
+
+        fn url(&self, path: &str) -> String {
+            format!("http://127.0.0.1:{}/{path}", self.port)
+        }
+    }
+
+    impl Drop for CookieServer {
+        fn drop(&mut self) {
+            self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+            let _ = std::net::TcpStream::connect(("127.0.0.1", self.port));
+            if let Some(listener) = self.listener.take() {
+                let _ = listener.join();
+            }
+        }
+    }
+
+    /// One request read to its blank line, and its page written.
+    fn answer_a_cookie_request(mut stream: std::net::TcpStream) {
+        use std::io::{Read as _, Write as _};
+        let mut request = Vec::new();
+        let mut chunk = [0u8; 1024];
+        while !request.windows(4).any(|end| end == b"\r\n\r\n") {
+            match stream.read(&mut chunk) {
+                Ok(0) | Err(_) => return,
+                Ok(read) => request.extend_from_slice(&chunk[..read]),
+            }
+        }
+        let request = String::from_utf8_lossy(&request);
+        let path = request
+            .lines()
+            .next()
+            .and_then(|line| line.split(' ').nth(1))
+            .unwrap_or("/");
+        let carried = request
+            .lines()
+            .find_map(|line| {
+                let (name, value) = line.split_once(':')?;
+                name.eq_ignore_ascii_case("cookie")
+                    .then(|| value.trim().to_owned())
+            })
+            .unwrap_or_else(|| "none".to_owned());
+        let mut parts = path.trim_start_matches('/').split('/');
+        let (verb, number, who) = (parts.next(), parts.next(), parts.next());
+        let set = match (verb, who) {
+            (Some("set"), Some(who)) => format!("Set-Cookie: who={who}; Path=/; Max-Age=3600\r\n"),
+            _ => String::new(),
+        };
+        let body = format!(
+            "<!doctype html><title>{}:cookie={carried}</title>",
+            number.unwrap_or("0")
+        );
+        let _ = stream.write_all(
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nCache-Control: no-store\r\n\
+                 Connection: close\r\n{set}Content-Length: {}\r\n\r\n{body}",
+                body.len()
+            )
+            .as_bytes(),
+        );
+    }
+
+    /// **A page open on `request`'s profile**: its host, what it has said, and the compositor
+    /// and window it is on. Dropped in field order: the host before the compositor and the
+    /// window.
+    struct OpenPage {
+        host: ClosingHost,
+        seen: Vec<WebEvent>,
+        compositor: Compositor,
+        window: HiddenWindow,
+        /// The probe's count of the pages it asked for, so every title it waits for is new.
+        asked: u32,
+    }
+
+    impl OpenPage {
+        /// **The page at `server`'s `path`, asked for and loaded**: answers the cookie it says
+        /// its request carried.
+        fn cookie_at(&mut self, server: &CookieServer, path: &str) -> String {
+            self.asked += 1;
+            let number = self.asked;
+            let url = server.url(&path.replacen("{n}", &number.to_string(), 1));
+            self.seen.clear();
+            self.host.navigate(&url).expect("a navigation");
+            let prefix = format!("{number}:cookie=");
+            let host = &self.host;
+            let seen = &mut self.seen;
+            // A navigation that failed ends the wait too, and is the probe's failure, said.
+            wait_on_messages(|| {
+                seen.extend(host.drain().into_iter().map(|heard| heard.event));
+                let failed = seen.iter().any(|event| {
+                    matches!(event, WebEvent::NavigationCompleted { success: false, .. })
+                });
+                failed
+                    || (seen
+                        .iter()
+                        .any(|event| matches!(event, WebEvent::NavigationCompleted { .. }))
+                        && title(seen).starts_with(&prefix))
+            });
+            let answer = title(&self.seen).trim_start_matches(&prefix).to_owned();
+            assert!(
+                title(&self.seen).starts_with(&prefix),
+                "{url} did not load: {:?}",
+                self.seen
+            );
+            answer
+        }
+    }
+
+    /// One page opened on `request`'s profile on the real engine.
+    fn open_a_page_on(request: &crate::EnvironmentRequest) -> OpenPage {
+        use crate::admission::{admitted, doors};
+        let window = HiddenWindow::open();
+        let mut host = ClosingHost(WebHost::new(
+            Box::new(|_| WebNavigationVerdict::Proceed),
+            Box::new(|_| WebRequestVerdict::Allow),
+            wake_this_thread(),
+        ));
+        let mut seen = Vec::new();
+        admitted::<doors::WebEnvironment, _>(|token| host.request_environment(token, request, 1))
+            .expect("admitted on the window thread")
+            .expect("the environment was asked for");
+        // Either answer ends the wait: a refusal is the probe's failure, said, not a wait for
+        // ever.
+        wait_on_messages(|| {
+            seen.extend(host.drain().into_iter().map(|heard| heard.event));
+            seen.iter()
+                .any(|event| matches!(event, WebEvent::Environment { .. }))
+        });
+        if let Some(WebEvent::Environment {
+            error: Some(error), ..
+        }) = seen
+            .iter()
+            .find(|event| matches!(event, WebEvent::Environment { .. }))
+        {
+            panic!("the environment of {request:?} was refused: {error}");
+        }
+        admitted::<doors::WebController, _>(|token| {
+            host.request_controller(token, window.key(), 1)
+        })
+        .expect("admitted on the window thread")
+        .expect("the controller was asked for");
+        wait_on_messages(|| {
+            seen.extend(host.drain().into_iter().map(|heard| heard.event));
+            seen.iter()
+                .any(|event| matches!(event, WebEvent::Controller { .. }))
+        });
+        if let Some(WebEvent::Controller {
+            error: Some(error), ..
+        }) = seen
+            .iter()
+            .find(|event| matches!(event, WebEvent::Controller { .. }))
+        {
+            panic!("the controller on {request:?} was refused: {error}");
+        }
+        let compositor =
+            admitted::<doors::CompositorBirth, _>(|token| Compositor::new(token, window.key()))
+                .expect("admitted on the window thread")
+                .expect("a composition tree");
+        let page = PageVisual { tab: 1, seat: 1 };
+        compositor.attach_web_visual(page).expect("a web visual");
+        host.install(&compositor, page, 1)
+            .expect("the controller was taken into service");
+        OpenPage {
+            host,
+            seen,
+            compositor,
+            window,
+            asked: 0,
+        }
+    }
+
+    /// A page closed: its host, then its compositor and window.
+    fn close_the_probe_page(page: OpenPage) {
+        let OpenPage {
+            host,
+            compositor,
+            window,
+            ..
+        } = page;
+        drop(host);
+        drop(compositor);
+        drop(window);
+        turn_the_pump();
+    }
+
+    /// RED (Codex review of T-05-BROWSER-PROFILES, P2 acceptance) — **two named profiles keep
+    /// their cookies apart on the real engine, and a named profile's folder is removed only once
+    /// its browser has gone**: a cookie set on profile A is carried by A's pages — a second page
+    /// on A while the first is open, too — and not by B's; B's own is not A's; then A may not be
+    /// removed while its pages are open, and, A's and B's pages closed, each profile may be
+    /// removed once its browser has exited, its environment is retired, and its folder goes.
+    ///
+    /// A Blank is not opened here: [`a_blank_carries_no_named_profiles_cookie_and_leaves_nothing`]
+    /// is the Blank's half, kept apart so that its close (ticket 6's keeper) cannot stand in the
+    /// way of this one's retirement and folder checks.
+    ///
+    /// The cookies are a loopback server's of the probe's own ([`CookieServer`]); the profiles'
+    /// folders are a scratch folder of the probe's own, so nothing of the person's is read or
+    /// written. It needs a WebView2 runtime, a window and a message pump, which session 0 (the
+    /// build box over ssh) does not have: it skips there with a named reason, and is run in a
+    /// desktop session (the clean Windows 11 guest) by hand.
+    #[test]
+    #[ignore = "needs a WebView2 runtime, a window and a message pump: run it with --ignored"]
+    fn named_profiles_keep_their_cookies_apart_and_a_retired_one_leaves_no_folder() {
+        use crate::admission::{Role, enter_window_thread, loop_running, role};
+        let Some(engine) = EngineThread::enter() else {
+            return;
+        };
+        if role() != Role::Window {
+            assert!(enter_window_thread());
+            assert!(loop_running());
+        }
+        let root = Scratch::make("named-profiles");
+        let server = CookieServer::start();
+        let profile_a = BrowserProfile::Named("p1".to_owned());
+        let profile_b = BrowserProfile::Named("p2".to_owned());
+        let folder_a = root.0.join("Named").join("p1");
+        let folder_b = root.0.join("Named").join("p2");
+        let a = crate::EnvironmentRequest::named("p1".to_owned(), folder_a.clone());
+        let b = crate::EnvironmentRequest::named("p2".to_owned(), folder_b.clone());
+
+        let mut on_a = open_a_page_on(&a);
+        assert_eq!(on_a.cookie_at(&server, "read/{n}"), "none");
+        let _ = on_a.cookie_at(&server, "set/{n}/a");
+        assert_eq!(
+            on_a.cookie_at(&server, "read/{n}"),
+            "who=a",
+            "A keeps its own"
+        );
+        eprintln!("probe: A's page set and read its own cookie");
+        let mut again_on_a = open_a_page_on(&a);
+        assert_eq!(
+            again_on_a.cookie_at(&server, "read/{n}"),
+            "who=a",
+            "a second page on A carries A's"
+        );
+        eprintln!("probe: a second page on A carries A's cookie");
+
+        let mut on_b = open_a_page_on(&b);
+        assert_eq!(
+            on_b.cookie_at(&server, "read/{n}"),
+            "none",
+            "B carries nothing of A's"
+        );
+        let _ = on_b.cookie_at(&server, "set/{n}/b");
+        assert_eq!(on_b.cookie_at(&server, "read/{n}"), "who=b");
+        assert_eq!(
+            on_a.cookie_at(&server, "read/{n}"),
+            "who=a",
+            "and A nothing of B's"
+        );
+
+        eprintln!("probe: A and B keep their cookies apart");
+
+        assert!(
+            crate::may_remove_browser_profile(&profile_a).is_err(),
+            "A may not be removed while its pages are open"
+        );
+        eprintln!("probe: A may not be removed while its pages are open");
+        close_the_probe_page(again_on_a);
+        close_the_probe_page(on_a);
+        close_the_probe_page(on_b);
+        eprintln!("probe: A's two pages and B's are closed; each waits for its browser's exit");
+        for (profile, folder) in [(&profile_a, &folder_a), (&profile_b, &folder_b)] {
+            // Ends on the owner's watch hearing the browser's `BrowserProcessExited`, the one
+            // event that makes a profile removable; a runtime that never raises it hangs here,
+            // after the line above (evidence 8- to 11-, T-05-10 report, round 3).
+            wait_on_messages(|| crate::may_remove_browser_profile(profile).is_ok());
+            eprintln!("probe: {profile} may be removed: its browser's exit was heard");
+            crate::retire_browser_profile(profile).expect("the environment is retired");
+            assert!(
+                ENVIRONMENTS.with(|cell| cell.borrow().map.entry_id(profile).is_none()),
+                "nothing of this process holds {profile}'s environment"
+            );
+            std::fs::remove_dir_all(folder).expect("the folder of a retired profile goes");
+            eprintln!("probe: {profile} retired once its browser exited, and its folder removed");
+        }
+        drop(server);
+        drop(engine);
+        turn_the_pump();
+    }
+
+    /// RED (Codex review of T-05-BROWSER-PROFILES, P2 acceptance; the Blank's half) — **a Blank
+    /// carries no named profile's cookie, and its folder and record are gone after its close**:
+    /// a cookie set on a named profile A is not carried by a Blank's page, and closing the Blank
+    /// ends its browser and removes its folder.
+    ///
+    /// Kept apart from [`named_profiles_keep_their_cookies_apart_and_a_retired_one_leaves_no_folder`]
+    /// because the Blank's close waits on ticket 6's keeper hearing the browser's exit, which the
+    /// clean Windows 11 guest's WebView2 158 has been seen not to deliver (on main as well): this
+    /// one stays the evidence for that, and does not hold up the named profiles' checks. It needs
+    /// a WebView2 runtime, a window and a message pump; it skips in session 0 with a named reason.
+    #[test]
+    #[ignore = "needs a WebView2 runtime, a window and a message pump: run it with --ignored"]
+    fn a_blank_carries_no_named_profiles_cookie_and_leaves_nothing() {
+        use crate::admission::{Role, enter_window_thread, loop_running, role};
+        let Some(engine) = EngineThread::enter() else {
+            return;
+        };
+        if role() != Role::Window {
+            assert!(enter_window_thread());
+            assert!(loop_running());
+        }
+        let root = Scratch::make("blank-beside-named");
+        let server = CookieServer::start();
+        let profile_a = BrowserProfile::Named("p1".to_owned());
+        let folder_a = root.0.join("Named").join("p1");
+        let a = crate::EnvironmentRequest::named("p1".to_owned(), folder_a);
+
+        let mut on_a = open_a_page_on(&a);
+        let _ = on_a.cookie_at(&server, "set/{n}/a");
+        assert_eq!(
+            on_a.cookie_at(&server, "read/{n}"),
+            "who=a",
+            "A keeps its own"
+        );
+        eprintln!("probe: A's page set and read its own cookie");
+        let blank_root = root.0.join("Blank");
+        let mut blank = open_a_blank_pane(&blank_root, "cookies", false);
+        eprintln!("probe: a Blank is open");
+        let blank_url = server.url("read/1");
+        blank.seen.clear();
+        blank.host.navigate(&blank_url).expect("a navigation");
+        wait_on_messages(|| {
+            let heard = blank.heard();
+            heard
+                .iter()
+                .any(|event| matches!(event, WebEvent::NavigationCompleted { .. }))
+                && title(heard).starts_with("1:cookie=")
+        });
+        assert_eq!(
+            title(&blank.seen),
+            "1:cookie=none",
+            "a Blank carries none of A's"
+        );
+        eprintln!("probe: the Blank carried no cookie; it closes");
+        let browser = close_and_clean(blank, |_| {});
+        assert!(
+            has_exited(browser),
+            "the Blank's browser went with its folder"
+        );
+        eprintln!("probe: the Blank's browser and folder are gone");
+
+        close_the_probe_page(on_a);
+        wait_on_messages(|| crate::may_remove_browser_profile(&profile_a).is_ok());
+        crate::retire_browser_profile(&profile_a).expect("the environment is retired");
+        drop(server);
+        drop(engine);
+        turn_the_pump();
+    }
+
     /// RED — **an `<img>` and an `<iframe>` in a previewed local page reach the
     /// gate, and what they reach outside the page's folder does not load**
     /// (R1-10).
@@ -6826,6 +7370,71 @@ mod install_and_close_contract_tests {
             !host.find_attached.get(),
             "the next controller has a find session of its own and nothing subscribed to it"
         );
+    }
+
+    /// RED (Codex review of T-05-BROWSER-PROFILES, P2) — **a closed controller's page events
+    /// are never read as the next one's**: what it queued and nobody read is let go of at the
+    /// close, and what it says after the close is dropped where it arrives; the next
+    /// controller's are read, and the answers to the host's asks for an environment and a
+    /// controller stay whatever epoch it is — the caller's machine answers those by their
+    /// generation.
+    ///
+    /// MUTATION: leave `close` without raising the epoch — the old controller's history and
+    /// title are read after the page moved to another profile.
+    #[test]
+    fn a_closed_controllers_page_events_are_never_read_as_the_next_ones() {
+        let mut host = a_host();
+        let before = host.page_events();
+        before.queue_page_event(WebEvent::HistoryChanged {
+            can_go_back: true,
+            can_go_forward: false,
+        });
+        host.shared.push(WebEvent::Environment {
+            generation: 3,
+            error: None,
+        });
+        before.queue_page_event(WebEvent::DocumentTitleChanged {
+            title: "the page before".to_owned(),
+        });
+        assert!(host.has_events());
+        host.close();
+        before.queue_page_event(WebEvent::SourceChanged {
+            uri: "https://before.example/".to_owned(),
+        });
+        let after = host.page_events();
+        after.queue_page_event(WebEvent::DocumentTitleChanged {
+            title: "the page now".to_owned(),
+        });
+        let heard = host.drain();
+        let now = host.page_epoch();
+        assert!(
+            matches!(
+                heard.as_slice(),
+                [
+                    HeardWebEvent {
+                        epoch: None,
+                        event: WebEvent::Environment { generation: 3, .. },
+                    },
+                    HeardWebEvent {
+                        epoch: Some(epoch),
+                        event: WebEvent::DocumentTitleChanged { title },
+                    },
+                ] if title == "the page now" && *epoch == now
+            ),
+            "only the ask's answer and the next controller's word, stamped: {heard:?}"
+        );
+        // **A batch already drained is judged when it is read** (second pass, item 2): the host
+        // closes between the drain and the read — a rebuild an earlier event in the batch
+        // asked for — and the page's word in it is no longer the page's that is up; the answer
+        // still is, for its generation to judge.
+        host.close();
+        assert!(heard[0].said_under(host.page_epoch()), "the answer stays");
+        assert!(
+            !heard[1].said_under(host.page_epoch()),
+            "the closed controller's word, drained before the close, is not the next one's"
+        );
+        after.queue_page_event(WebEvent::GotFocus);
+        assert!(host.drain().is_empty(), "every closed controller alike");
     }
 
     /// RED — **a closed seat leaves no slot for a controller to arrive into**
@@ -7101,8 +7710,8 @@ mod macos;
 #[cfg(target_os = "macos")]
 pub use macos::{
     SpareParent, WebHost, forget_web_environment, may_remove_browser_profile,
-    pump_web_environments, spare_parent, warm_web_environment, web_environment_epoch,
-    webview2_runtime_version,
+    pump_web_environments, retire_browser_profile, spare_parent, warm_web_environment,
+    web_environment_epoch, webview2_runtime_version,
 };
 
 /// **The page host, on a platform whose engine has not been written yet.**
@@ -7121,8 +7730,8 @@ mod portable;
 #[cfg(all(not(windows), not(target_os = "macos")))]
 pub use portable::{
     SpareParent, WebHost, forget_web_environment, may_remove_browser_profile,
-    pump_web_environments, spare_parent, warm_web_environment, web_environment_epoch,
-    webview2_runtime_version,
+    pump_web_environments, retire_browser_profile, spare_parent, warm_web_environment,
+    web_environment_epoch, webview2_runtime_version,
 };
 
 /// A controller's own visibility where that is a platform fact.

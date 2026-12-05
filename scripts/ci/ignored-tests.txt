@@ -56,6 +56,13 @@
 #     cannot be hosted -- no runtime, or a session DirectComposition refuses a
 #     device (session 0: a service, an ssh login; the build box's G6 run) -- each
 #     prints `SKIPPED <name>: <reason>` and does nothing (0.4.11 plan row 8).
+#     Three more open real browsers on profiles: an agent's Blank browser case by
+#     case (0.5.0 ticket 6); two named profiles' cookies kept apart on a loopback
+#     server of the probe's own, and a named profile's folder removed once its
+#     browser has gone; and, apart so that a Blank's close cannot hold up those
+#     checks, a Blank carrying none of a named profile's cookies and leaving nothing
+#     (both T-05-BROWSER-PROFILES, Codex review P2). All three skip in session 0 the
+#     same way and are run in a desktop session (the clean Windows 11 guest).
 #
 # One is neither a probe nor a regression: it is a **writer**, like
 # the symbol sheet above it. `highlight::tests::regenerate_the_powershell_packdump`
@@ -131,9 +138,11 @@ tests::resize_burst_composed_frame_probe	run=serial
 tests::system_conpty_resize_cursor_outcome_matches_the_sidecar_contract	run=serial
 tests::typed_input_gate_blank_window_probe	run=serial
 tests::typed_input_resize_deferral_probe	run=serial
+webview::webview2_runtime_probe::a_blank_carries_no_named_profiles_cookie_and_leaves_nothing
 webview::webview2_runtime_probe::a_local_page_reaches_only_its_own_folder
 webview::webview2_runtime_probe::a_parked_spare_is_hidden_and_warms_off_every_monitor
 webview::webview2_runtime_probe::an_agents_blank_browser_tells_its_endpoint_and_goes_whole_with_its_pane
+webview::webview2_runtime_probe::named_profiles_keep_their_cookies_apart_and_a_retired_one_leaves_no_folder
 
 # T-PASTE-1: defined MSVC wmain argv consumer must be compiled separately; native acceptance
 # runs it directly with CREATE_NO_WINDOW, no clipboard, shell, keys or Folio. Pure literals run normally.

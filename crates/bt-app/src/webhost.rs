@@ -80,7 +80,12 @@ pub(crate) enum WebEffect {
     Navigate(String),
     /// A controller from an abandoned generation arrived: close it, do not keep
     /// it. Leaking it would leave a live browser process nobody points at.
-    CloseOrphanController,
+    ///
+    /// **Named by the generation that answered** (Codex review of
+    /// T-05-BROWSER-PROFILES, second pass, item 1): what is closed is that
+    /// generation's call, never the pending call of the generation that
+    /// replaced it.
+    CloseOrphanController(u64),
     /// The browser process is gone; build the whole thing again.
     RebuildFromScratch,
     /// Only the renderer died; the controller is still good.
@@ -339,7 +344,7 @@ impl WebMachine {
         if generation != self.generation || self.state != WebState::ControllerPending {
             // The controller is real and running even though nobody wants it.
             return if ok {
-                WebEffect::CloseOrphanController
+                WebEffect::CloseOrphanController(generation)
             } else {
                 WebEffect::Ignore
             };
@@ -547,6 +552,27 @@ impl WebMachine {
             .clone()
             .or_else(|| self.desired_url.clone());
         WebEffect::AwaitBrowserExitBeforeRebuild
+    }
+
+    /// **The page moves to another browser profile** (0.5.0 T-05-BROWSER-PROFILES): its engine is
+    /// built again on the other profile's environment, at the page it was showing. The same new
+    /// generation as a crash's, and the same address — the last one that loaded, or the one still
+    /// on its way — but nothing has failed, so the caller neither reports the old environment
+    /// lost nor waits for its browser: that browser stays for the profile's other panes, or ends
+    /// with a Blank's last one (ticket 6). Answers whether the seat moves: not while it closes.
+    pub(crate) fn move_to_another_profile(&mut self) -> bool {
+        if self.state == WebState::Closing {
+            return false;
+        }
+        self.generation += 1;
+        self.state = WebState::EnvironmentPending;
+        self.events_installed = false;
+        self.awaiting_bounds = false;
+        self.desired_url = self
+            .recoverable_url
+            .clone()
+            .or_else(|| self.desired_url.clone());
+        true
     }
 }
 
@@ -2876,6 +2902,105 @@ impl WebSeat {
         outcomes
     }
 
+    /// **The browser profile this seat's pages are on** (0.5.0 T-05-BROWSER-PROFILES).
+    pub(crate) fn pane_profile(&self) -> crate::browser_profiles::PaneProfile {
+        crate::browser_profiles::PaneProfile::of(&self.environment)
+    }
+
+    /// **A person's Blank comes back as a new Blank** (0.5.0 T-05-BROWSER-PROFILES): a Blank's
+    /// environment is not made again in place — its lost browser starts its close, folder and all
+    /// (ticket 6, `Invalidated::Closing`), and a runtime update's let-go starts the same close
+    /// (Codex review of the branch, P2) — so the rebuild asks for a fresh one, under the same Blank
+    /// root, while the old one's cleanup may still be running. An agent's Blank (it carries an
+    /// endpoint, ticket 20) is the agent's to ask for again, and every other profile is made again
+    /// over its own folder.
+    fn a_fresh_blank_for_the_person(&mut self) {
+        if !self.environment.profile().is_blank() || self.environment.endpoint() {
+            return;
+        }
+        let fresh = self.environment.folder().parent().map(|root| {
+            bt_platform::EnvironmentRequest::blank(
+                root,
+                &crate::browser_profiles::mint_blank_id(),
+                false,
+            )
+        });
+        if let Some(Ok(request)) = fresh {
+            self.environment = request;
+        }
+    }
+
+    /// **Move this page to another browser profile** (0.5.0 T-05-BROWSER-PROFILES): the controller
+    /// on the profile it was on is closed — which leaves that environment, so a Blank's browser
+    /// and folder go with it (ticket 6) — and an environment of `request`'s profile is asked for
+    /// ([`WebMachine::move_to_another_profile`]). Nothing while the seat closes, or waits for an
+    /// old browser to go before a rebuild: the move would race that wait's own environment.
+    ///
+    /// **What a move keeps and what it does not** (Codex review of the branch, P2):
+    ///
+    /// - **The address** is kept: the new profile opens the page the seat was showing — the last
+    ///   one that loaded, or the one still on its way — and the head goes on naming it.
+    /// - **The history** starts again: the new profile's browser has none of the old one's, so
+    ///   back and forward are off at once, not when the new controller first says so.
+    /// - **The zoom** is the new controller's own, 100 %: a magnification is a controller's, and
+    ///   the foot's flash of the old one goes.
+    /// - **Everything else the old controller said** goes at once ([`Self::the_page_left_its_controller`]):
+    ///   the title, the loading spinner, the hover line, a find session, the document kind,
+    ///   a refused dialog's band, a fault's card, an icon or a capture asked for. What the old
+    ///   controller still had queued, or says while it closes, is never read as the new one's —
+    ///   its host's page events are of the epoch the close ended (`bt_platform::WebHost::close`) —
+    ///   and an answer to the old generation's asks is the machine's to turn away.
+    ///
+    /// A replacement that is slow to come up wears the seat's own clocks
+    /// ([`ENGINE_START_DEADLINE`]); one refused where it stands wears the card that says no engine
+    /// came up, with its `Restart`, as every other engine that did not start.
+    pub(crate) fn move_to_profile(
+        &mut self,
+        request: bt_platform::EnvironmentRequest,
+    ) -> Vec<WebOutcome> {
+        let mut outcomes = Vec::new();
+        if request == self.environment
+            || self.waiting.is_some()
+            || !self.machine.move_to_another_profile()
+        {
+            return outcomes;
+        }
+        self.host.close();
+        self.the_page_left_its_controller();
+        self.environment = request;
+        self.start_environment(&mut outcomes);
+        outcomes
+    }
+
+    /// **Everything the seat kept of what its controller said, let go of** — a move to another
+    /// profile's ([`Self::move_to_profile`]): what the controller was told and what it said
+    /// ([`Self::the_controller_has_been_told_nothing`]), and the page's facts but its address,
+    /// which the new controller opens again.
+    fn the_page_left_its_controller(&mut self) {
+        self.the_controller_has_been_told_nothing();
+        self.page = PageFacts {
+            url: std::mem::take(&mut self.page.url),
+            ..PageFacts::default()
+        };
+        self.zoom_said = None;
+        self.dialog_said = None;
+        self.fault = None;
+        self.refusal.borrow_mut().take();
+        self.finding = false;
+        self.found.clear();
+        self.capturing = false;
+        self.fetching_favicon = None;
+        self.favicon_changed_again = false;
+        self.document = WebDocument::Page;
+        self.served = None;
+        self.buttons = bt_platform::web_mouse_buttons::NONE;
+        self.last_left_press = None;
+        self.engine_owes_an_answer = None;
+        self.landed_blank = None;
+        self.made_under = None;
+        self.owed.clear();
+    }
+
     /// **Read the page again** - the file behind it was saved (W2 slice 5).
     ///
     /// [`WebMachine::reload`] is the sentence; this is that plus the compositor
@@ -2947,8 +3072,31 @@ impl WebSeat {
 
     /// Read everything the engine has said and act on it.
     pub(crate) fn drive(&mut self, compositor: &impl CompositorDoor) -> Vec<WebOutcome> {
+        let batch = self.host.drain();
+        self.drive_batch(batch, compositor)
+    }
+
+    /// **One drained batch, each event judged when it is read** (Codex review of
+    /// T-05-BROWSER-PROFILES, second pass, item 2).
+    ///
+    /// The batch was said before anything in it was acted on, and acting on it closes and
+    /// rebuilds the host: an old browser's `ProcessFailed` starts a recovery, and the same
+    /// browser's `BrowserProcessExited` behind it in the batch — read as news about the page
+    /// that is up — started a second one, whose generation made the first recovery's answer
+    /// stale. So each event's epoch is asked against the host's as the event comes up: what the
+    /// controller before the current one said is let go of, as [`bt_platform::WebHost::close`]
+    /// lets go of what is still queued; an answer is its generation's to judge.
+    fn drive_batch(
+        &mut self,
+        batch: Vec<bt_platform::HeardWebEvent>,
+        compositor: &impl CompositorDoor,
+    ) -> Vec<WebOutcome> {
         let mut outcomes = std::mem::take(&mut self.owed);
-        for event in self.host.drain() {
+        for heard in batch {
+            if !heard.said_under(self.host.page_epoch()) {
+                continue;
+            }
+            let event = heard.event;
             let failed_before = self.machine.state() == WebState::Failed;
             let effect = self.digest(&event, &mut outcomes);
             let fell_into_failure = !failed_before && self.machine.state() == WebState::Failed;
@@ -3622,8 +3770,8 @@ impl WebSeat {
                 self.host.reload()?;
                 Ok(None)
             }
-            WebEffect::CloseOrphanController => {
-                self.host.close_pending_controller();
+            WebEffect::CloseOrphanController(generation) => {
+                self.host.close_orphan_controller(*generation);
                 Ok(None)
             }
             WebEffect::RebuildFromScratch => {
@@ -3635,6 +3783,7 @@ impl WebSeat {
                 // Its environment, once for every pane on it (ticket 6): a sibling that
                 // reports the same crash finds it already invalidated.
                 self.host.invalidate_environment();
+                self.a_fresh_blank_for_the_person();
                 self.start_environment(outcomes);
                 Ok(None)
             }
@@ -3649,6 +3798,7 @@ impl WebSeat {
                     return Ok(None);
                 }
                 self.host.invalidate_environment_for_update();
+                self.a_fresh_blank_for_the_person();
                 self.start_environment(outcomes);
                 Ok(None)
             }
@@ -4482,6 +4632,18 @@ impl WebSeat {
         seat
     }
 
+    /// **The same seat, on `environment`'s browser profile** — a test's page that another window
+    /// holds on a named profile, with no engine behind it.
+    #[cfg(test)]
+    pub(crate) fn shown_on_profile(
+        bounds: WebBounds,
+        environment: bt_platform::EnvironmentRequest,
+    ) -> Self {
+        let mut seat = Self::shown_without_an_engine(bounds);
+        seat.environment = environment;
+        seat
+    }
+
     /// **The same seat, wearing the card of an engine that would not come up** — a test's pane
     /// that holds a seat but no page, without a machine that has to fail to start one.
     #[cfg(test)]
@@ -4987,7 +5149,7 @@ mod machine_tests {
         assert_ne!(preview.generation(), stale);
         assert_eq!(
             preview.on_controller(stale, true),
-            WebEffect::CloseOrphanController
+            WebEffect::CloseOrphanController(stale)
         );
         let current = preview.generation();
         assert_eq!(
@@ -5249,7 +5411,7 @@ mod machine_tests {
         );
         assert_eq!(
             preview.on_controller(stale, true),
-            WebEffect::CloseOrphanController
+            WebEffect::CloseOrphanController(stale)
         );
     }
 
@@ -7859,7 +8021,7 @@ mod rebuild_for_a_new_version_tests {
         );
         assert_eq!(
             effect,
-            WebEffect::CloseOrphanController,
+            WebEffect::CloseOrphanController(stale),
             "a stale controller is a live browser somebody still has to close"
         );
         assert_eq!(
@@ -8106,6 +8268,311 @@ mod rebuild_for_a_new_version_tests {
 /// placeholder and the address row was blank. All three take the same arm of
 /// [`crate::webnav::known_scheme`]'s classification; what differed was the
 /// *door*. Browserless, because what is under test is which door answers.
+/// **A page moved to another browser profile, and a person's Blank across a runtime update**
+/// (0.5.0 T-05-BROWSER-PROFILES; Codex review of the branch, P2 switch and runtime update): what a
+/// move keeps and what it lets go of at once, what the old browser still says after it, and the
+/// Blank a rebuild asks for. No engine is asked for here: off the window thread the replacement
+/// is refused where it stands, which is the refused replacement; the delayed one is the seat with
+/// its start asked and unanswered, as [`WebSeat::start_environment`] leaves it.
+#[cfg(test)]
+mod profile_move_tests {
+    use super::rebuild_for_a_new_version_tests::ready_seat;
+    use super::*;
+    use bt_platform::{BrowserProfile, EnvironmentRequest, WebEvent};
+
+    const MOVED_ADDRESS: &str = "https://example.com/a";
+
+    fn named_profile_request(id: &str) -> EnvironmentRequest {
+        EnvironmentRequest::named(
+            id.to_owned(),
+            bt_testpath::temp_path(&format!("profile-move-{id}")),
+        )
+    }
+
+    /// A seat whose page loaded [`MOVED_ADDRESS`] and said what it is, with history behind it, a
+    /// magnification, a hover line and a navigation on its way.
+    fn a_page_that_said_things() -> WebSeat {
+        let mut web = ready_seat();
+        let mut outcomes = Vec::new();
+        for event in [
+            WebEvent::NavigationStarting {
+                uri: MOVED_ADDRESS.to_owned(),
+                cancelled: false,
+            },
+            WebEvent::SourceChanged {
+                uri: MOVED_ADDRESS.to_owned(),
+            },
+            WebEvent::NavigationCompleted {
+                uri: MOVED_ADDRESS.to_owned(),
+                success: true,
+                status: 0,
+                http_status: Some(200),
+            },
+            WebEvent::DocumentTitleChanged {
+                title: "A page".to_owned(),
+            },
+            WebEvent::HistoryChanged {
+                can_go_back: true,
+                can_go_forward: true,
+            },
+            WebEvent::NavigationStarting {
+                uri: "https://example.com/b".to_owned(),
+                cancelled: false,
+            },
+        ] {
+            let _ = web.digest(&event, &mut outcomes);
+        }
+        web.page.hover = "https://example.com/c".to_owned();
+        web.zoom_said = Some((1.5, Instant::now()));
+        web.finding = true;
+        web.found = "found".to_owned();
+        assert_eq!(web.machine.recoverable_url(), Some(MOVED_ADDRESS));
+        assert!(web.page.loading && web.page.can_go_back);
+        web
+    }
+
+    /// RED (Codex review of the branch, P2) — **a moved page keeps its address and lets go of
+    /// everything else the old browser said, at once; a replacement refused where it stands
+    /// wears the engine card**: the address stays, and is what the new profile opens; the title,
+    /// the history, the spinner, the hover line, the magnification and a find session are gone
+    /// before the new browser says anything; the move is a new generation; and a refused start is
+    /// the card whose `Restart` asks for the engine again.
+    ///
+    /// MUTATION: drop `the_page_left_its_controller` from `move_to_profile` — the old page's title
+    /// and history stand over a page that has neither.
+    #[test]
+    fn a_moved_page_keeps_its_address_and_nothing_else_the_old_browser_said() {
+        let mut web = a_page_that_said_things();
+        let before = web.machine.generation();
+        let _ = web.move_to_profile(named_profile_request("p1"));
+        assert_eq!(
+            web.pane_profile(),
+            crate::browser_profiles::PaneProfile::Named("p1".to_owned())
+        );
+        assert_eq!(web.machine.generation(), before + 1, "a new generation");
+        assert_eq!(web.page.url, MOVED_ADDRESS, "the address is kept");
+        assert_eq!(
+            web.identity(),
+            Some(MOVED_ADDRESS),
+            "and is the one asked for again"
+        );
+        assert_eq!(web.page.title, "", "the title is the old page's");
+        assert!(
+            !web.page.can_go_back && !web.page.can_go_forward,
+            "the history starts again"
+        );
+        assert!(!web.page.loading && web.page.hover.is_empty());
+        assert_eq!(web.zoom_said, None, "the zoom is the new controller's");
+        assert!(!web.finding && web.found.is_empty());
+        assert!(
+            matches!(
+                web.fault(),
+                Some(WebFault::EngineDidNotStart { .. } | WebFault::RuntimeMissing { .. })
+            ),
+            "a refused replacement is the engine card: {:?}",
+            web.fault()
+        );
+        assert_eq!(web.machine.state(), WebState::Failed);
+        assert_eq!(
+            web.machine.restart(),
+            WebEffect::RebuildFromScratch,
+            "whose verb asks for the engine again"
+        );
+    }
+
+    /// RED (Codex review of the branch, P2) — **what the old browser answers after a move is not
+    /// the new one's**: while the new profile's environment is asked for and not yet answered,
+    /// the old generation's environment and controller answers — a failure, then a controller
+    /// that came up late — draw no card, take no clock down and move nothing; the new
+    /// generation's answer is heard. (The old controller's page events are the platform's to turn
+    /// away: `bt_platform::WebHost::close` ends their epoch.)
+    ///
+    /// MUTATION: drop the generation check from `digest`'s `Environment` arm — the old browser's
+    /// failure draws its card over the page on its way to the new profile.
+    #[test]
+    fn the_old_browsers_answers_after_a_move_are_not_the_new_ones() {
+        let mut web = a_page_that_said_things();
+        let old = web.machine.generation();
+        // The move as `move_to_profile` makes it, its start asked and not yet answered.
+        web.host.close();
+        web.the_page_left_its_controller();
+        web.environment = named_profile_request("p2");
+        assert!(web.machine.move_to_another_profile());
+        let asked = Instant::now();
+        web.engine_owes_an_answer = Some(asked + ENGINE_START_DEADLINE);
+        let new = web.machine.generation();
+        assert_eq!(new, old + 1);
+
+        let mut outcomes = Vec::new();
+        let late_failure = web.digest(
+            &WebEvent::Environment {
+                generation: old,
+                error: Some("the old browser's environment failed".to_owned()),
+            },
+            &mut outcomes,
+        );
+        let late_controller = web.digest(
+            &WebEvent::Controller {
+                generation: old,
+                error: None,
+            },
+            &mut outcomes,
+        );
+        assert_eq!(late_failure, WebEffect::Ignore);
+        assert_eq!(
+            late_controller,
+            WebEffect::CloseOrphanController(old),
+            "a controller nobody wants is closed"
+        );
+        assert_eq!(web.fault(), None, "no card from the old browser");
+        assert!(outcomes.is_empty(), "nothing said: {outcomes:?}");
+        assert_eq!(
+            web.engine_owes_an_answer,
+            Some(asked + ENGINE_START_DEADLINE),
+            "the new start's clock still stands"
+        );
+        assert_eq!(web.machine.state(), WebState::EnvironmentPending);
+
+        let heard = web.digest(
+            &WebEvent::Environment {
+                generation: new,
+                error: None,
+            },
+            &mut outcomes,
+        );
+        assert_eq!(heard, WebEffect::CreateController, "the new one is heard");
+        assert_eq!(web.engine_owes_an_answer, None);
+    }
+
+    /// RED (Codex review of the branch, second pass, item 2) — **a dead browser's two notices in
+    /// one batch are one recovery, and the recovery's answer behind them is heard**: the old
+    /// browser's `ProcessFailed` starts the rebuild (the host closes and moves to its next epoch);
+    /// the same browser's `BrowserProcessExited` and a title its page said, drained in the same
+    /// batch, are the closed controller's and are let go of; the replacement's answer, an
+    /// answer to the rebuild's own ask, is read as the current generation's. (The answer carries
+    /// an error because this process's start is refused where it stands; the card it draws is
+    /// how the test sees that it was heard and not judged stale.)
+    ///
+    /// MUTATION: drop the `said_under` check from `drive_batch` — the exit starts a second
+    /// recovery, the generation moves twice, and the replacement's answer is stale.
+    #[test]
+    fn a_dead_browsers_two_notices_in_one_batch_are_one_recovery_and_its_answer_is_heard() {
+        let mut web = ready_seat();
+        let before = web.machine.generation();
+        let old = web.host.page_epoch();
+        let replacement = before + 1;
+        let said = |event| bt_platform::HeardWebEvent {
+            epoch: Some(old),
+            event,
+        };
+        let batch = vec![
+            said(WebEvent::ProcessFailed {
+                kind: 0,
+                description: String::new(),
+            }),
+            said(WebEvent::BrowserProcessExited { kind: 0 }),
+            said(WebEvent::DocumentTitleChanged {
+                title: "the dead browser's page".to_owned(),
+            }),
+            bt_platform::HeardWebEvent {
+                epoch: None,
+                event: WebEvent::Environment {
+                    generation: replacement,
+                    error: Some("the replacement's answer".to_owned()),
+                },
+            },
+        ];
+        let _ = web.drive_batch(
+            batch,
+            &crate::headless::HeadlessCompositor::recording_alone(),
+        );
+        assert_eq!(
+            web.machine.generation(),
+            replacement,
+            "one recovery, not one per notice"
+        );
+        assert_ne!(
+            web.host.page_epoch(),
+            old,
+            "the rebuild closed the old controller"
+        );
+        assert_eq!(
+            web.page.title, "",
+            "the dead browser's title is not the page's"
+        );
+        assert!(
+            matches!(
+                web.fault(),
+                Some(
+                    WebFault::EngineDidNotStart { detail } | WebFault::RuntimeMissing { detail }
+                ) if detail == "the replacement's answer"
+            ),
+            "the replacement's answer is the current generation's: {:?}",
+            web.fault()
+        );
+    }
+
+    /// The seat through a runtime update: the notice, the old browser gone, and the rebuild.
+    fn through_a_runtime_update(web: &mut WebSeat) {
+        let mut outcomes = Vec::new();
+        assert_eq!(
+            web.digest(&WebEvent::NewBrowserVersionAvailable, &mut outcomes),
+            WebEffect::AwaitBrowserExitBeforeRebuild
+        );
+        web.ask_the_browser_to_go_before_a_rebuild();
+        let effect = web.digest(&WebEvent::BrowserProcessExited { kind: 0 }, &mut outcomes);
+        assert_eq!(effect, WebEffect::RebuildForNewVersion);
+        web.apply(
+            effect,
+            &crate::headless::HeadlessCompositor::recording_alone(),
+            &mut outcomes,
+        );
+    }
+
+    /// RED (Codex review of the branch, P2) — **a runtime update gives a person's Blank a new
+    /// Blank, under the same root, while the old one's cleanup is still to come; an agent's
+    /// Blank is the agent's**: the old Blank's folder is untouched by the rebuild (its cleanup is
+    /// its own close's, held here), and the seat asks for a Blank of a new id beside it; a Blank
+    /// with an endpoint keeps its request.
+    ///
+    /// MUTATION: drop `a_fresh_blank_for_the_person` from the `RebuildForNewVersion` arm — the
+    /// rebuild asks for the folder the old Blank's cleanup is about to delete.
+    #[test]
+    fn a_runtime_update_gives_a_persons_blank_a_new_one_and_leaves_an_agents() {
+        let root = bt_testpath::temp_path("profile-move-blank-root");
+        let old_id = crate::browser_profiles::mint_blank_id();
+        let old = EnvironmentRequest::blank(&root, &old_id, false).expect("a Blank");
+        std::fs::create_dir_all(old.folder()).expect("the old Blank's folder");
+
+        let mut web = ready_seat();
+        web.environment = old.clone();
+        through_a_runtime_update(&mut web);
+        let BrowserProfile::Blank(new_id) = web.environment.profile().clone() else {
+            panic!("still a Blank: {:?}", web.environment.profile());
+        };
+        assert_ne!(new_id, old_id, "a new Blank");
+        assert_eq!(web.environment.folder().parent(), Some(root.as_path()));
+        assert!(!web.environment.endpoint());
+        assert!(
+            old.folder().exists(),
+            "the old Blank's folder is its cleanup's, still held"
+        );
+
+        let agents =
+            EnvironmentRequest::blank(&root, &crate::browser_profiles::mint_blank_id(), true)
+                .expect("an agent's Blank");
+        let mut web = ready_seat();
+        web.environment = agents.clone();
+        through_a_runtime_update(&mut web);
+        assert_eq!(
+            web.environment, agents,
+            "an agent's Blank is the agent's to ask for"
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
 #[cfg(test)]
 mod refusal_card_tests {
     use super::rehost_address_tests::{detached, page, window};

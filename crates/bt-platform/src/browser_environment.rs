@@ -1083,6 +1083,32 @@ impl<E: Clone> EnvironmentMap<E> {
         }
     }
 
+    /// **Retire `profile`'s environment for the profile's removal** (Codex review of
+    /// T-05-BROWSER-PROFILES, P1): refused as [`Self::may_remove`] refuses, and otherwise
+    /// its entry, if it has one, erased in the same step — its environment let go of and
+    /// its place under the cap free — so nothing is left holding the folder that is
+    /// about to go. Answers the erased entry's id, for the caller to take its exit
+    /// watches off.
+    ///
+    /// **What this proves is this map's, and only this map's**: a pane of another
+    /// process over the same folder is not in it. The caller keeps such a process from
+    /// opening the profile at all.
+    ///
+    /// # Errors
+    ///
+    /// The refusal, with its reason; nothing is changed.
+    pub fn retire_for_removal(
+        &mut self,
+        profile: &BrowserProfile,
+    ) -> Result<Option<u64>, RemovalRefusal> {
+        self.may_remove(profile)?;
+        let Some(entry) = self.entry_id(profile) else {
+            return Ok(None);
+        };
+        self.erase(profile, entry);
+        Ok(Some(entry))
+    }
+
     /// **How many Blank environments count against the cap**: every Blank entry,
     /// being created, live, closing or exited-but-not-cleaned.
     #[must_use]

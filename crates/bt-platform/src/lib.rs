@@ -10360,13 +10360,14 @@ pub use web_environment::{
     SparePhase, SpareSlot, WebEnvironmentPhase, WebWarmUp,
 };
 pub use webview::{
-    INSTALL_SEQUENCE, InstallRollback, InstallStep, REHOST_SEQUENCE, RehostCompensation,
-    RehostOutcome, RehostSide, RehostStep, SpareParent, WEB_CLOSE_STEPS, WEB_SETTINGS, WebChord,
-    WebColorScheme, WebDpiOwnership, WebEvent, WebGuards, WebHost, WebInstallReport, WebKey,
-    WebMouseEvent, WebNavigationVerdict, WebRequestVerdict, WebSetting, WebSettingRule,
-    forget_web_environment, install_rollback, may_remove_browser_profile, pump_web_environments,
-    rehost_compensation, same_resource, serves_the_navigation, spare_parent, warm_web_environment,
-    web_controller_visibility, web_environment_epoch, web_mouse_buttons, webview2_runtime_version,
+    HeardWebEvent, INSTALL_SEQUENCE, InstallRollback, InstallStep, REHOST_SEQUENCE,
+    RehostCompensation, RehostOutcome, RehostSide, RehostStep, SpareParent, WEB_CLOSE_STEPS,
+    WEB_SETTINGS, WebChord, WebColorScheme, WebDpiOwnership, WebEvent, WebGuards, WebHost,
+    WebInstallReport, WebKey, WebMouseEvent, WebNavigationVerdict, WebRequestVerdict, WebSetting,
+    WebSettingRule, forget_web_environment, install_rollback, may_remove_browser_profile,
+    pump_web_environments, rehost_compensation, retire_browser_profile, same_resource,
+    serves_the_navigation, spare_parent, warm_web_environment, web_controller_visibility,
+    web_environment_epoch, web_mouse_buttons, webview2_runtime_version,
 };
 
 #[cfg(windows)]
