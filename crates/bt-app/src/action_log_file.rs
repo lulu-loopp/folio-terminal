@@ -21,10 +21,12 @@
 //!   line needs nothing the disk has not granted. When one more line's room could take the file
 //!   past its budget, the room of every line out is first written into the next file
 //!   ([`ACTION_LOG_NEXT_NAME`]), and only then does the current file become the older one and the
-//!   next the current. When it cannot — the folder held by another writer, the folder or a file
-//!   not writable, the disk full, more lines out than [`PENDING_LINES_LIMIT`] or than one file's
-//!   budget has room for, more reservations waiting for the writer than [`ACTION_LOG_ORDERS`] —
-//!   the reservation is refused, and the transport hands the face the refusal (`ToolFace::call`):
+//!   next the current — that rename is the rotation's last step; refused, the writer goes on in
+//!   the next file and names it before its next reservation. When it cannot — the folder held by
+//!   another writer, the folder or a file not writable, the disk full, more lines out than
+//!   [`PENDING_LINES_LIMIT`] or than one file's budget has room for (the lower: 2,335 at the
+//!   product's budget), more reservations waiting for the writer than [`ACTION_LOG_ORDERS`] — the
+//!   reservation is refused, and the transport hands the face the refusal (`ToolFace::call`):
 //!   nothing runs. "Logged" means accepted into the file, not durable across a power loss. The
 //!   room of the lines out shows as empty lines at the end of the file while they are out.
 //! - **Completed once, by the face's guard** — the one reservation's one settlement: the slot this
@@ -42,12 +44,26 @@
 //!   record that could not be completed after its effect), once — a notice that went down whole
 //!   before its record failed has said them.
 //! - **A writer that ends without its lines** — its thread gone while slots were out, the process
-//!   ended with them — leaves their room at the end of the file: the folder's next writer, holding
-//!   the folder, reads the end of the file, gives that room back, counts each line's room it finds
-//!   as a record lost (a call that may have run is never left out; a room a failed shrink left
-//!   behind can count one more), and begins its first line on a line of its own when the file ends
-//!   in a fragment. A writer that ends normally gives every room back first, so it leaves nothing
-//!   to count.
+//!   ended with them — leaves their room at the end of the file. The folder's next writer, holding
+//!   the folder and before it reserves anything ([`ActionLogWriter::take_the_log_over`]):
+//!   finishes or undoes a rotation that was left part way, so exactly one file holds the room of
+//!   the lines that were out (the next one when the current name is missing, the current one when
+//!   both are there); gives the older file's room back uncounted; and counts each line's room it
+//!   finds in the current file as a record lost (a call that may have run is never left out),
+//!   **writing the `lost=<n>` line there and then**, over that room, synced, before it gives the
+//!   room back — so the count stands in the log even if that writer never writes a line; not
+//!   written, nothing is changed and the next reservation tries again. A file ending in a fragment
+//!   begins the next line on a line of its own. A writer that ends normally gives every room back
+//!   first, so it leaves nothing to count. **The count is exact** but for two cases: a writer gone
+//!   in the middle of a line's write, whose record is counted with the rest (it was not written
+//!   whole); and room the disk would neither shrink nor overwrite with slack, at most one record
+//!   per such double failure. Room a line did not use, when the file will not shrink, is made
+//!   [`ROOM_SLACK`], which no later writer counts.
+//! - **The reader's contract** (Settings ▸ Agents, ticket 26): a line is a record or a `lost=`
+//!   notice; lines that are empty or only spaces are room and slack, to be skipped; and records
+//!   are written over room, **in place, before the file's physical end** — a reader that follows
+//!   the file must read again from the end of the last whole line it read, not from the end of
+//!   the file.
 //! - **Bounded, the oldest evicted first** ([`ACTION_LOG_FILE_BYTES`]): each file stays within its
 //!   budget — its lines and the room of the lines out — the full one becoming
 //!   [`ACTION_LOG_OLDER_NAME`] and replacing the one before it, so the log never holds more than
@@ -99,8 +115,10 @@ pub(crate) const ACTION_LOG_NEXT_NAME: &str = "agent-actions.next.log";
 pub(crate) const ACTION_LOG_FILE_BYTES: u64 = 1024 * 1024;
 
 /// **The most lines reserved and not yet completed** — calls waiting on a person or a server. Past
-/// it, or past the lines one file's budget has room for, a reservation is refused: the bound
-/// reached with nothing evictable (MCN §3).
+/// it, or past the lines one file's budget has room for — [`ACTION_LOG_FILE_BYTES`] /
+/// [`ROOM_PER_LINE`], 2,335, since the room of every line out stays in the current file; the lower
+/// of the two is the bound — a reservation is refused: the bound reached with nothing evictable
+/// (MCN §3).
 pub(crate) const PENDING_LINES_LIMIT: usize = 4_096;
 
 /// **How many reservations may wait for the writer** before the next is refused: the writer
@@ -118,6 +136,11 @@ pub(crate) const ROOM_PER_LINE: u64 = (ACTION_RECORD_BOUND + LOST_NOTICE_BOUND +
 /// **What a line's room is made of** until the line takes it: line breaks, so a reader sees empty
 /// lines, and the end of the last line is the last byte that is not one.
 pub(crate) const ROOM_FILLER: u8 = b'\n';
+
+/// **What room no line holds any more is made of** when the file will not shrink — after the room
+/// of the lines out, at the file's very end: spaces, so a reader sees a line of spaces, and a
+/// writer taking the folder over tells it from room that was out and does not count it.
+pub(crate) const ROOM_SLACK: u8 = b' ';
 
 /// **A slot's life**: held by the slot until its line is handed over, then by the order that hands
 /// it — so the writer, holding only its weak half, tells a slot still out or whose line is on its
@@ -266,6 +289,10 @@ trait ActionLogDisk: Send + 'static {
     /// **The file at `path`**, created if missing, opened to read and write: the writer reads the
     /// end of a log it takes over, and writes lines into room it made before.
     fn open_log_file(&mut self, path: &Path) -> io::Result<Self::File>;
+
+    /// **`from` given the name `to`**, replacing a file of that name — a rotation's step, a wait
+    /// for the disk, so a worker's.
+    fn rename_file(&mut self, worker: &WorkerCtx, from: &Path, to: &Path) -> io::Result<()>;
 }
 
 /// **One of the writer's files, as the writer writes it.**
@@ -303,6 +330,10 @@ impl ActionLogDisk for SystemDisk {
             .write(true)
             .truncate(false)
             .open(path)
+    }
+
+    fn rename_file(&mut self, _worker: &WorkerCtx, from: &Path, to: &Path) -> io::Result<()> {
+        std::fs::rename(from, to)
     }
 }
 
@@ -371,23 +402,12 @@ fn read_all_at(file: &mut impl ActionLogFileOps, offset: u64, into: &mut [u8]) -
     Ok(())
 }
 
-/// **`room` bytes of room at `offset` of `file`**, written and synced — the bytes the file's lines
-/// will take, granted by the disk before anyone is told they are there. A write that fails is cut
-/// back to `offset`.
-fn make_room(
-    ctx: &WorkerCtx,
-    file: &mut impl ActionLogFileOps,
-    offset: u64,
-    room: u64,
-) -> io::Result<()> {
-    let filler = vec![ROOM_FILLER; usize::try_from(room).map_err(io::Error::other)?];
-    let made = write_all_at(file, offset, &filler)
-        .map_err(|(_, error)| error)
-        .and_then(|()| file.sync_to_disk(ctx));
-    if made.is_err() {
-        let _ = file.cut_back_to(offset);
-    }
-    made
+/// `length` bytes of `byte`.
+fn run_of(byte: u8, length: u64) -> io::Result<Vec<u8>> {
+    Ok(vec![
+        byte;
+        usize::try_from(length).map_err(io::Error::other)?
+    ])
 }
 
 /// **A line that did not go down whole**: why, and what of it stands in the file — its first
@@ -455,36 +475,49 @@ fn write_line_whole(
     }
 }
 
-/// **The end of a log a writer takes over**: where its last line ends, whether the file ends in a
-/// fragment instead, and how many bytes of room were left after the last line.
+/// **The end of a log as a writer finds it**: where its last line ends, whether the file ends in
+/// a fragment instead, how many bytes of room — lines that were out — follow the last line, and
+/// how many bytes of slack follow those.
 struct LogTail {
     end: u64,
     torn: bool,
-    room_left: u64,
+    room: u64,
 }
 
-/// **Read the end of `file`**, back from its last byte, to the last byte that is not room.
+/// **Read the end of `file`**, back from its last byte: past the slack, past the room, to the
+/// last byte that is neither.
 fn log_tail(file: &mut impl ActionLogFileOps) -> io::Result<LogTail> {
     let length = file.bytes_now()?;
     let mut chunk = [0_u8; 4096];
     let mut before = length;
+    // The slack first (`None` until the first byte that is not slack), then the room.
+    let mut room_from: Option<u64> = None;
     while before > 0 {
         let from = before.saturating_sub(chunk.len() as u64);
         let read = &mut chunk[..usize::try_from(before - from).map_err(io::Error::other)?];
         read_all_at(file, from, read)?;
-        if let Some(at) = read.iter().rposition(|byte| *byte != ROOM_FILLER) {
-            let last = from + at as u64;
-            return Ok(if last + 1 == length {
+        for (at, byte) in read.iter().enumerate().rev() {
+            let at = from + at as u64;
+            let room_end = match room_from {
+                Some(room_end) => room_end,
+                None if *byte == ROOM_SLACK => continue,
+                None => *room_from.insert(at + 1),
+            };
+            if *byte == ROOM_FILLER {
+                continue;
+            }
+            // `at` is the last byte of the last line, or of a fragment.
+            return Ok(if at + 1 == room_end {
                 LogTail {
-                    end: length,
+                    end: room_end,
                     torn: true,
-                    room_left: 0,
+                    room: 0,
                 }
             } else {
                 LogTail {
-                    end: last + 2,
+                    end: at + 2,
                     torn: false,
-                    room_left: length - last - 2,
+                    room: room_end - at - 2,
                 }
             });
         }
@@ -493,18 +526,22 @@ fn log_tail(file: &mut impl ActionLogFileOps) -> io::Result<LogTail> {
     Ok(LogTail {
         end: 0,
         torn: false,
-        room_left: length,
+        room: room_from.unwrap_or(0),
     })
 }
 
 /// **The folder, held**: the lock file this writer holds it by — kept open, never read, since the
-/// hold ends when it closes — and the current log, its lines ending at `end`, with the room of
-/// `room_lines` lines after them.
+/// hold ends when it closes — and the current log: its lines end at `end`, the room of the
+/// `room_lines` lines out follows them up to `room_end`, and slack up to the file's end.
+/// `next_unnamed`: the file is the next one a rotation made, which has not taken the log's name
+/// yet.
 struct HeldFolder<F> {
     _lock: F,
     log: F,
     end: u64,
+    room_end: u64,
     room_lines: usize,
+    next_unnamed: bool,
 }
 
 /// **The writer**, on its own thread: the folder it holds, the slots it handed out and when, and
@@ -517,8 +554,7 @@ struct ActionLogWriter<D: ActionLogDisk> {
     issued: u64,
     /// Each slot out: when it was reserved, and its life's weak half.
     pending: HashMap<u64, (Instant, Weak<()>)>,
-    /// Records not written whole and not yet said: this writer's, and the ones the writer before
-    /// it left room for.
+    /// Records this writer could not write whole and has not said yet.
     unwritten: u64,
     /// The current file may end in a fragment: the next line begins on a line of its own.
     tail_torn: bool,
@@ -562,6 +598,7 @@ impl<D: ActionLogDisk> ActionLogWriter<D> {
         }
         match self
             .hold_folder(ctx)
+            .and_then(|()| self.name_the_next(ctx))
             .and_then(|()| self.room_for(ctx, lines))
         {
             Ok(()) => {
@@ -619,17 +656,13 @@ impl<D: ActionLogDisk> ActionLogWriter<D> {
                 self.failed(&fault.error);
             }
         }
-        // A file that will not shrink keeps more room than is out, which the next change of room
-        // puts right.
         let _ = self.hold_room(ctx, self.pending.len());
     }
 
     /// **The folder held by this writer**: made, its lock file held exclusively — refused while
-    /// another writer holds it — a next file a rotation left removed, and the log's end read: the
-    /// room a writer that ended without its lines left there given back and counted lost, and a
-    /// fragment it ended in noted. Held once, for the writer's life.
+    /// another writer holds it — then taken over ([`Self::take_the_log_over`]). Held once, for the
+    /// writer's life.
     fn hold_folder(&mut self, ctx: &WorkerCtx) -> io::Result<()> {
-        let _ = ctx;
         if self.held.is_some() {
             return Ok(());
         }
@@ -643,24 +676,81 @@ impl<D: ActionLogDisk> ActionLogWriter<D> {
                 "another writer holds the agent action log's folder",
             ));
         }
-        match std::fs::remove_file(self.folder.join(ACTION_LOG_NEXT_NAME)) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
-            _ => {}
-        }
-        let mut log = self
-            .disk
-            .open_log_file(&self.folder.join(ACTION_LOG_FILE_NAME))?;
-        let tail = log_tail(&mut log)?;
-        log.cut_back_to(tail.end)?;
-        self.unwritten += tail.room_left.div_ceil(ROOM_PER_LINE);
+        let (log, tail) = self.take_the_log_over(ctx)?;
         self.tail_torn = tail.torn;
         self.held = Some(HeldFolder {
             _lock: lock,
             log,
             end: tail.end,
+            room_end: tail.end,
             room_lines: 0,
+            next_unnamed: false,
         });
         self.say_where();
+        Ok(())
+    }
+
+    /// **The log as the writer before left it, made this writer's** — under the folder's lock,
+    /// before any line is reserved:
+    ///
+    /// 1. **A rotation it left part way is finished or undone**: with no current file and a next
+    ///    one, the next one — the room of every line that was out — takes the current name; with
+    ///    both, the next one was never the log, and is removed. So exactly one file holds the
+    ///    room of the lines that were out.
+    /// 2. **The older file's room and slack go back to the disk**, never counted: its lines were
+    ///    out in the next file too.
+    /// 3. **The room the lines out left in the current file is said**: each line's room counted
+    ///    as a record lost, in a `lost=<n>` line written over that room and synced, the rest of
+    ///    the room made slack — and only then cut back. Not written, nothing is changed, and the
+    ///    folder is not held: the next reservation tries again, so the count is never dropped.
+    fn take_the_log_over(&mut self, ctx: &WorkerCtx) -> io::Result<(D::File, LogTail)> {
+        let current = self.folder.join(ACTION_LOG_FILE_NAME);
+        let next = self.folder.join(ACTION_LOG_NEXT_NAME);
+        if next.exists() {
+            if current.exists() {
+                std::fs::remove_file(&next)?;
+            } else {
+                self.disk.rename_file(ctx, &next, &current)?;
+            }
+        }
+        let older = self.folder.join(ACTION_LOG_OLDER_NAME);
+        if older.exists()
+            && let Ok(mut older) = self.disk.open_log_file(&older)
+            && let Ok(tail) = log_tail(&mut older)
+        {
+            let _ = older.cut_back_to(tail.end);
+        }
+        let mut log = self.disk.open_log_file(&current)?;
+        let mut tail = log_tail(&mut log)?;
+        if tail.room > 0 {
+            let lost = tail.room.div_ceil(ROOM_PER_LINE);
+            let mut said = lost_records_line(lost).into_bytes();
+            said.push(b'\n');
+            let spoken = said.len() as u64;
+            said.extend(run_of(ROOM_SLACK, tail.room.saturating_sub(spoken))?);
+            write_line_whole(&mut log, tail.end, &said).map_err(|fault| fault.error)?;
+            log.sync_to_disk(ctx)?;
+            tail.end += spoken;
+            tail.room = 0;
+        }
+        let _ = log.cut_back_to(tail.end);
+        Ok((log, tail))
+    }
+
+    /// **The next file a rotation made given the log's name**, if a rename refused before has
+    /// left it unnamed: until it has the name, no line is reserved.
+    fn name_the_next(&mut self, ctx: &WorkerCtx) -> io::Result<()> {
+        let Some(held) = self.held.as_mut() else {
+            return Ok(());
+        };
+        if held.next_unnamed {
+            self.disk.rename_file(
+                ctx,
+                &self.folder.join(ACTION_LOG_NEXT_NAME),
+                &self.folder.join(ACTION_LOG_FILE_NAME),
+            )?;
+            held.next_unnamed = false;
+        }
         Ok(())
     }
 
@@ -675,20 +765,46 @@ impl<D: ActionLogDisk> ActionLogWriter<D> {
         }
     }
 
-    /// **The room of `lines` lines out held in the log**: the file after its last line lengthened
-    /// by room written and synced — so the bytes are the file's before a slot is issued — or cut
-    /// back when fewer are out. A lengthening that fails is cut back to what was there. Nothing to
-    /// do before the folder is held: no line is out then.
+    /// **The room of `lines` lines out held in the log**, right after its last line:
+    ///
+    /// - **more**: room written over the slack and past the file's end, and synced — so the bytes
+    ///   are the file's before a slot is issued; refused, the slack is put back and the file cut
+    ///   back to what it was;
+    /// - **fewer**: the file cut back to the room still out — or, when it will not shrink, the
+    ///   room no line holds any more made slack, in place, so no later writer takes it for a line
+    ///   that was out.
+    ///
+    /// Nothing to do before the folder is held: no line is out then.
     fn hold_room(&mut self, ctx: &WorkerCtx, lines: usize) -> io::Result<()> {
         let Some(held) = self.held.as_mut() else {
             return Ok(());
         };
         let target = held.end + lines as u64 * ROOM_PER_LINE;
-        let now = held.log.bytes_now()?;
-        if target <= now {
-            held.log.cut_back_to(target)?;
+        let from = held.room_end.max(held.end);
+        if target > from {
+            let now = held.log.bytes_now()?;
+            let made = write_all_at(&mut held.log, from, &run_of(ROOM_FILLER, target - from)?)
+                .map_err(|(_, error)| error)
+                .and_then(|()| held.log.sync_to_disk(ctx));
+            if let Err(error) = made {
+                if now > from {
+                    let _ = write_all_at(&mut held.log, from, &run_of(ROOM_SLACK, now - from)?);
+                }
+                let _ = held.log.cut_back_to(now.max(from));
+                held.room_end = from;
+                return Err(error);
+            }
+            held.room_end = target;
+        } else if target < from {
+            if held.log.cut_back_to(target).is_ok()
+                || write_all_at(&mut held.log, target, &run_of(ROOM_SLACK, from - target)?).is_ok()
+            {
+                held.room_end = target;
+            } else {
+                held.room_end = from;
+            }
         } else {
-            make_room(ctx, &mut held.log, now, target - now)?;
+            held.room_end = target;
         }
         held.room_lines = lines;
         Ok(())
@@ -696,25 +812,35 @@ impl<D: ActionLogDisk> ActionLogWriter<D> {
 
     /// **A new current file, with the room of `lines` lines out in it**: the room is written and
     /// synced in the next file first — refused, nothing has moved — then the current file becomes
-    /// the older one, replacing the one before it, and the next one the current; the room the old
-    /// file held for the lines out goes back to the disk.
+    /// the older one, replacing the one before it; from that rename on, the next file is the one
+    /// that holds the room of the lines out, and its own rename to the log's name is the last
+    /// step — refused, the writer goes on in it, unnamed, and names it before the next reservation
+    /// ([`Self::name_the_next`]). The room the old file held goes back to the disk.
     fn rotate_with_room(&mut self, ctx: &WorkerCtx, lines: usize) -> io::Result<()> {
         let next_path = self.folder.join(ACTION_LOG_NEXT_NAME);
+        let current = self.folder.join(ACTION_LOG_FILE_NAME);
         let mut next = self.disk.open_log_file(&next_path)?;
-        let made = next
+        let moved = next
             .cut_back_to(0)
-            .and_then(|()| make_room(ctx, &mut next, 0, lines as u64 * ROOM_PER_LINE))
-            .and_then(|()| rotate_action_log(ctx, &self.folder));
-        if let Err(error) = made {
+            .and_then(|()| {
+                let room = run_of(ROOM_FILLER, lines as u64 * ROOM_PER_LINE)?;
+                write_all_at(&mut next, 0, &room).map_err(|(_, error)| error)
+            })
+            .and_then(|()| next.sync_to_disk(ctx))
+            .and_then(|()| rotate_action_log(ctx, &mut self.disk, &self.folder));
+        if let Err(error) = moved {
             drop(next);
             let _ = std::fs::remove_file(&next_path);
             return Err(error);
         }
+        let named = self.disk.rename_file(ctx, &next_path, &current).is_ok();
         if let Some(held) = self.held.as_mut() {
             let mut older = std::mem::replace(&mut held.log, next);
             let _ = older.cut_back_to(held.end);
             held.end = 0;
+            held.room_end = lines as u64 * ROOM_PER_LINE;
             held.room_lines = lines;
+            held.next_unnamed = !named;
         }
         self.tail_torn = false;
         Ok(())
@@ -736,6 +862,7 @@ impl<D: ActionLogDisk> ActionLogWriter<D> {
             Ok(()) => text.len() as u64,
             Err(fault) => fault.standing(),
         };
+        held.room_end = held.room_end.max(held.end);
         written
     }
 
@@ -769,25 +896,23 @@ impl<D: ActionLogDisk> ActionLogWriter<D> {
     }
 }
 
-/// **The next file becomes the current one, and the current one the older** — the older one it
-/// replaces is the log's oldest complete lines, evicted first. Only this folder's one writer moves
-/// them (it holds the folder), so a file that is not there is one that was never begun. A next
-/// file that cannot take the current name puts the current one back.
-fn rotate_action_log(ctx: &WorkerCtx, folder: &Path) -> io::Result<()> {
-    let _ = ctx;
-    let current = folder.join(ACTION_LOG_FILE_NAME);
+/// **The current file becomes the older one** — the older one it replaces is the log's oldest
+/// complete lines, evicted first. Only this folder's one writer moves them (it holds the folder),
+/// so a file that is not there is one that was never begun.
+fn rotate_action_log<D: ActionLogDisk>(
+    ctx: &WorkerCtx,
+    disk: &mut D,
+    folder: &Path,
+) -> io::Result<()> {
     let older = folder.join(ACTION_LOG_OLDER_NAME);
     match std::fs::remove_file(&older) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
         _ => {}
     }
-    match std::fs::rename(&current, &older) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
-        _ => {}
+    match disk.rename_file(ctx, &folder.join(ACTION_LOG_FILE_NAME), &older) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
     }
-    std::fs::rename(folder.join(ACTION_LOG_NEXT_NAME), &current).inspect_err(|_| {
-        let _ = std::fs::rename(&older, &current);
-    })
 }
 
 /// The line that says how many records before it could not be written.

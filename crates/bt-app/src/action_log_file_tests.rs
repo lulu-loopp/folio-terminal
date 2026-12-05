@@ -55,15 +55,32 @@ fn reserved(log: &ActionLogFile) -> Result<LogSlot, LogUnavailable> {
         .expect("the writer answers every reservation")
 }
 
-/// Every line of the folder's file `name` that is not empty: the room of the lines out reads as
-/// empty lines at the file's end.
+/// Every line of the folder's file `name` as the reader's contract reads it: lines that are empty
+/// or only spaces — the room of the lines out, and slack — skipped.
 fn lines_in(folder: &Path, name: &str) -> Vec<String> {
     std::fs::read_to_string(folder.join(name))
         .unwrap_or_default()
         .lines()
-        .filter(|line| !line.is_empty())
+        .filter(|line| !line.trim_matches(' ').is_empty())
         .map(str::to_owned)
         .collect()
+}
+
+/// The lines of the current file and the older one together, oldest first.
+fn all_lines(folder: &Path) -> Vec<String> {
+    let mut lines = lines_in(folder, ACTION_LOG_OLDER_NAME);
+    lines.extend(lines_in(folder, ACTION_LOG_FILE_NAME));
+    lines
+}
+
+/// A log as a writer that ended with `out` lines out left it: `lines` whole, then their room.
+fn left_with_room(lines: &str, out: u64) -> Vec<u8> {
+    let mut text = lines.as_bytes().to_vec();
+    text.extend(std::iter::repeat_n(
+        ROOM_FILLER,
+        usize::try_from(out * ROOM_PER_LINE).expect("room"),
+    ));
+    text
 }
 
 /// The length of the folder's file `name`, `0` when it is not there.
@@ -101,12 +118,15 @@ const BLOCK: u64 = 4096;
 
 /// **What the test disk does wrong**: files whose writes it refuses; the one write it lets only
 /// `through` bytes of go down, refusing the `then` writes of that file after it; a write that
-/// panics, as a writer's thread can; and, when counted, how many free blocks the volume has left —
-/// a write is granted while it stays inside the blocks its file already has, and refused at the
-/// first new block it would need past the free ones.
+/// panics, as a writer's thread can; files it will not shrink; names a rename may not give; and,
+/// when counted, how many free blocks the volume has left — a write is granted while it stays
+/// inside the blocks its file already has, and refused at the first new block it would need past
+/// the free ones.
 #[derive(Default)]
 struct DiskPlan {
     refused: HashSet<&'static str>,
+    unshrinkable: HashSet<&'static str>,
+    rename_refused_to: HashSet<&'static str>,
     short_once: Option<(&'static str, usize, usize)>,
     refusing: Option<(&'static str, usize)>,
     panic_next_write: bool,
@@ -161,6 +181,18 @@ impl ActionLogDisk for FaultyDisk {
             name,
             plan: self.clone(),
         })
+    }
+
+    fn rename_file(&mut self, worker: &WorkerCtx, from: &Path, to: &Path) -> io::Result<()> {
+        let refused = self
+            .plan()
+            .rename_refused_to
+            .iter()
+            .any(|name| to.ends_with(name));
+        if refused {
+            return Err(io::Error::from(io::ErrorKind::PermissionDenied));
+        }
+        SystemDisk.rename_file(worker, from, to)
     }
 }
 
@@ -218,6 +250,9 @@ impl ActionLogFileOps for FaultyFile {
     }
 
     fn cut_back_to(&mut self, length: u64) -> io::Result<()> {
+        if self.plan.plan().unshrinkable.contains(self.role()) {
+            return Err(io::Error::from(io::ErrorKind::PermissionDenied));
+        }
         let before = self.file.bytes_now()?;
         self.file.cut_back_to(length)?;
         let mut plan = self.plan.plan();
@@ -428,6 +463,205 @@ fn a_log_taken_over_after_a_fragment_begins_its_next_line_on_its_own() {
         assert!(lines[expected.len()].starts_with(&record(3)), "{lines:?}");
         finished(log, writer);
     }
+}
+
+/// **A rotation left part way is finished or undone by the next writer** (the review's P2, round
+/// 3; plant 12's witness): a writer gone with two lines out at each point of a rotation — the next
+/// file's room made, the current file not yet moved; the current file moved to the older name,
+/// the next not yet named; both moved, the older file's room not yet given back — and the next
+/// writer finds exactly one file's room and says the two lines once: the next file removed when
+/// the current one is there, named the current one when it is not; the older file's room given
+/// back and never counted.
+#[test]
+fn a_rotation_left_part_way_is_finished_or_undone_by_the_next_writer() {
+    let whole = format!("{} ms=1\n", record(1));
+    let older_before = format!("{} ms=1\n", record(0));
+    /// The current, next and older files as the writer that ended left them; `None`: no such file.
+    type LeftFiles = (Option<Vec<u8>>, Option<Vec<u8>>, Vec<u8>);
+    let states: [LeftFiles; 3] = [
+        (
+            Some(left_with_room(&whole, 2)),
+            Some(left_with_room("", 2)),
+            older_before.clone().into_bytes(),
+        ),
+        (None, Some(left_with_room("", 2)), left_with_room(&whole, 2)),
+        (Some(left_with_room("", 2)), None, left_with_room(&whole, 2)),
+    ];
+    for (current, next, older) in states {
+        let folder = scratch("rotation-left");
+        for (name, text) in [
+            (ACTION_LOG_FILE_NAME, &current),
+            (ACTION_LOG_NEXT_NAME, &next),
+            (ACTION_LOG_OLDER_NAME, &Some(older.clone())),
+        ] {
+            if let Some(text) = text {
+                std::fs::write(folder.join(name), text).expect("a file left");
+            }
+        }
+        let (log, writer) = started(&folder, PRODUCT_BOUNDS);
+        reserved(&log)
+            .expect("the folder taken over")
+            .complete(record(2));
+        let _ = reserved(&log).expect("a fence");
+        finished(log, writer);
+        let lines = all_lines(&folder);
+        let lost: Vec<&String> = lines
+            .iter()
+            .filter(|line| line.contains(" lost="))
+            .collect();
+        assert_eq!(lost.len(), 1, "said once: {lines:?}");
+        assert!(lost[0].ends_with(" lost=2"), "{lines:?}");
+        assert!(ops(&lines).ends_with(&[1, 2]), "{lines:?}");
+        assert!(!folder.join(ACTION_LOG_NEXT_NAME).exists(), "{lines:?}");
+        let older = std::fs::read(folder.join(ACTION_LOG_OLDER_NAME)).expect("the older file");
+        assert!(
+            !older.ends_with(b"\n\n"),
+            "the older file's room given back"
+        );
+    }
+}
+
+/// **A rotation whose last rename is refused goes on in the next file** (the review's P2, round
+/// 3): the current file moved to the older name, the next one cannot take the current name — the
+/// writer keeps writing its lines into the next file, refuses reservations until the name is
+/// taken, and then goes on; or, ended in that state, leaves the next file to its successor, which
+/// names it the log. No line is lost or counted lost.
+#[test]
+fn a_rotation_whose_last_rename_is_refused_goes_on_in_the_next_file() {
+    for ended_there in [false, true] {
+        let folder = scratch("rename-refused");
+        let disk = FaultyDisk::default();
+        let bounds = LogBounds {
+            file_bytes: 3 * ROOM_PER_LINE,
+            pending_lines: PENDING_LINES_LIMIT,
+        };
+        let (log, writer) = started_on(&folder, bounds, &disk);
+        disk.plan().rename_refused_to.insert(ACTION_LOG_FILE_NAME);
+        let mut n = 1;
+        loop {
+            match reserved(&log) {
+                Ok(slot) => slot.complete(record(n)),
+                Err(LogUnavailable) => break,
+            }
+            n += 1;
+            assert!(n < 20, "a rotation came and its rename was refused");
+        }
+        assert!(folder.join(ACTION_LOG_NEXT_NAME).exists());
+        assert!(!folder.join(ACTION_LOG_FILE_NAME).exists());
+        let (log, writer) = if ended_there {
+            finished(log, writer);
+            started(&folder, bounds)
+        } else {
+            disk.plan().rename_refused_to.clear();
+            (log, writer)
+        };
+        reserved(&log).expect("named now").complete(record(n));
+        let _ = reserved(&log).expect("a fence");
+        finished(log, writer);
+        let lines = all_lines(&folder);
+        assert!(
+            lines.iter().all(|line| !line.contains(" lost=")),
+            "{lines:?}"
+        );
+        let kept = ops(&lines);
+        let first = kept[0];
+        assert_eq!(kept, (first..=n).collect::<Vec<_>>(), "{lines:?}");
+        assert!(!folder.join(ACTION_LOG_NEXT_NAME).exists());
+    }
+}
+
+/// **Room a line did not use is never counted lost** (the review's P2, round 3; plant 14's
+/// witness): a log that will not shrink, six lines reserved and written whole — each leaves the
+/// room it did not use, made slack; the writer ends, the room of its fence made slack too; the
+/// next writer counts nothing, and the slack is skipped by the reader.
+#[test]
+fn room_a_line_did_not_use_is_slack_and_never_counted() {
+    let folder = scratch("slack");
+    let disk = FaultyDisk::default();
+    let (log, writer) = started_on(&folder, PRODUCT_BOUNDS, &disk);
+    let slots: Vec<LogSlot> = (0..6).map(|_| reserved(&log).expect("a slot")).collect();
+    disk.plan().unshrinkable.insert(ACTION_LOG_FILE_NAME);
+    for (n, slot) in (1..).zip(slots) {
+        slot.complete(record(n));
+    }
+    let _ = reserved(&log).expect("a fence");
+    finished(log, writer);
+    let left = std::fs::read(folder.join(ACTION_LOG_FILE_NAME)).expect("the log");
+    assert!(left.ends_with(&[ROOM_SLACK]), "slack, not room, at the end");
+
+    let (log, writer) = started(&folder, PRODUCT_BOUNDS);
+    reserved(&log)
+        .expect("the folder taken over")
+        .complete(record(7));
+    let _ = reserved(&log).expect("a fence");
+    finished(log, writer);
+    let lines = lines_in(&folder, ACTION_LOG_FILE_NAME);
+    assert_eq!(ops(&lines), (1..=7).collect::<Vec<_>>(), "{lines:?}");
+    assert!(
+        lines.iter().all(|line| !line.contains(" lost=")),
+        "{lines:?}"
+    );
+}
+
+/// **The count a takeover finds stands in the log before anything else** (the review's P2, round
+/// 3; plant 13's witness): a writer that left two lines out; the next writer takes the folder over
+/// and writes no line — its one slot let go, or its reservation refused by a disk that takes no
+/// write — and ends; the writer after it still finds the two said, once.
+#[test]
+fn a_takeovers_count_stands_though_its_writer_writes_no_line() {
+    let whole = format!("{} ms=1\n", record(1));
+    for refused in [false, true] {
+        let folder = scratch("count-stands");
+        std::fs::write(folder.join(ACTION_LOG_FILE_NAME), left_with_room(&whole, 2))
+            .expect("a log left with two lines out");
+        let disk = FaultyDisk::default();
+        if refused {
+            disk.plan().refused.insert(ACTION_LOG_FILE_NAME);
+        }
+        let (log, writer) = started_on(&folder, PRODUCT_BOUNDS, &disk);
+        let answer = reserved(&log);
+        assert_eq!(answer.is_err(), refused);
+        drop(answer);
+        finished(log, writer);
+
+        let (log, writer) = started(&folder, PRODUCT_BOUNDS);
+        reserved(&log).expect("a slot").complete(record(3));
+        let _ = reserved(&log).expect("a fence");
+        finished(log, writer);
+        let lines = lines_in(&folder, ACTION_LOG_FILE_NAME);
+        assert_eq!(lines.len(), 3, "{lines:?}");
+        assert_eq!(lines[0], whole.trim_end(), "{lines:?}");
+        assert!(lines[1].ends_with(" lost=2"), "{lines:?}");
+        assert!(lines[2].starts_with(&record(3)), "{lines:?}");
+    }
+}
+
+/// **The room of the lines out is bounded by one file's budget too** (the review's doc item): at
+/// a budget with room for three lines, a fourth reservation is refused though fewer than
+/// [`PENDING_LINES_LIMIT`] are out, and granted once one is let go; at the product's budget the
+/// lower bound is 2,335 lines.
+#[test]
+fn the_lines_out_are_bounded_by_one_files_budget() {
+    assert_eq!(
+        (ACTION_LOG_FILE_BYTES / ROOM_PER_LINE).min(PENDING_LINES_LIMIT as u64),
+        2_335
+    );
+    let folder = scratch("budget-bound");
+    let bounds = LogBounds {
+        file_bytes: 3 * ROOM_PER_LINE,
+        pending_lines: PENDING_LINES_LIMIT,
+    };
+    let (log, writer) = started(&folder, bounds);
+    let mut open: Vec<LogSlot> = (0..3).map(|_| reserved(&log).expect("a slot")).collect();
+    assert_eq!(
+        reserved(&log).err(),
+        Some(LogUnavailable),
+        "a fourth's room"
+    );
+    drop(open.pop());
+    open.push(reserved(&log).expect("room again"));
+    drop(open);
+    finished(log, writer);
 }
 
 /// **A write that fails part way leaves no fragment** (the review's P2): the record's first bytes
