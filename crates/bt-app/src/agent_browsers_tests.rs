@@ -419,6 +419,8 @@ fn an_agents_page_is_neither_saved_nor_listed() {
             .profile_folders
             .web_folder()
             .expect("a web folder"),
+        browser_profiles::ProfileKeeping::Folders,
+        None,
     )
     .expect("a person's Blank");
     runtime
@@ -742,8 +744,13 @@ fn a_persons_blank_has_no_endpoint() {
         PaneProfile::Own,
         PaneProfile::Named("p1".to_owned()),
     ] {
-        let request = browser_profiles::environment_request(&profile, &folder)
-            .expect("a person's profile is asked for");
+        let request = browser_profiles::environment_request(
+            &profile,
+            &folder,
+            browser_profiles::ProfileKeeping::Folders,
+            None,
+        )
+        .expect("a person's profile is asked for");
         assert!(!request.endpoint(), "{profile:?} asks for no endpoint");
     }
     assert!(agents_request(&runtime, &caller.opener()).endpoint());
