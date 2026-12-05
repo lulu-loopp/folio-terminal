@@ -405,13 +405,39 @@ struct HeldFeed {
     calendar: Arc<IcsCalendar>,
 }
 
+/// **The feeds held, and each calendar's address epoch.** A keep or a forget of a calendar's
+/// address drops its copy and moves its epoch on, as it begins and again as it ends; a fetch
+/// notes the epoch before it reads the address and holds what it read only when the epoch is
+/// still that one. So a fetch that was out while the address was replaced or forgotten answers
+/// its own requester and leaves no copy behind (0.5.0 T-05-ICS-READER review, P2-8).
+#[derive(Default)]
+struct HeldFeeds {
+    feeds: BTreeMap<String, HeldFeed>,
+    epochs: BTreeMap<String, u64>,
+}
+
+impl HeldFeeds {
+    /// The address epoch of calendar `id`.
+    fn epoch(&self, id: &str) -> u64 {
+        self.epochs.get(id).copied().unwrap_or(0)
+    }
+
+    /// Drop calendar `id`'s copy and move its epoch on: its address is being replaced or
+    /// forgotten, or just was.
+    fn address_moved(&mut self, id: &str) {
+        self.feeds.remove(id);
+        let epoch = self.epochs.entry(id.to_owned()).or_insert(0);
+        *epoch = epoch.wrapping_add(1);
+    }
+}
+
 /// **The door**: the secret store the addresses are kept in, the fetch, the diagnostics line's
 /// sink, the feeds read, and the count of errands out.
 pub(crate) struct CalendarErrands {
     secrets: Arc<SecretStore>,
     fetch: CalendarFetch,
     note: CalendarNote,
-    held: Arc<Mutex<BTreeMap<String, HeldFeed>>>,
+    held: Arc<Mutex<HeldFeeds>>,
     out: Arc<AtomicUsize>,
 }
 
@@ -442,7 +468,7 @@ impl CalendarErrands {
             secrets: Arc::new(secrets),
             fetch,
             note,
-            held: Arc::new(Mutex::new(BTreeMap::new())),
+            held: Arc::new(Mutex::new(HeldFeeds::default())),
             out: Arc::new(AtomicUsize::new(0)),
         }
     }
@@ -522,10 +548,9 @@ impl CalendarErrands {
     }
 }
 
-/// The held feeds, a poisoned lock read through: the map holds no invariant a panic could break.
-fn held_feeds(
-    held: &Mutex<BTreeMap<String, HeldFeed>>,
-) -> std::sync::MutexGuard<'_, BTreeMap<String, HeldFeed>> {
+/// The held feeds, a poisoned lock read through: no change to them spans a panic (each is one
+/// insert, one remove or one count).
+fn held_feeds(held: &Mutex<HeldFeeds>) -> std::sync::MutexGuard<'_, HeldFeeds> {
     held.lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
@@ -535,25 +560,30 @@ fn run_calendar_errand(
     worker: &WorkerCtx,
     secrets: &SecretStore,
     fetch: &(dyn Fn(FeedPlace<'_>) -> Result<Vec<u8>, HttpsRefusal> + Send + Sync),
-    held: &Mutex<BTreeMap<String, HeldFeed>>,
+    held: &Mutex<HeldFeeds>,
     account: &CalendarAccount,
     errand: CalendarErrand,
 ) -> Result<CalendarAnswer, CalendarError> {
     match errand {
         CalendarErrand::KeepAddress { address } => {
-            // A copy read under the address being replaced is not this address's.
-            held_feeds(held).remove(&account.id);
-            secrets
+            // A copy read under the address being replaced is not this address's, nor is one a
+            // fetch that is out now would hold: the epoch moves before the store and after it.
+            held_feeds(held).address_moved(&account.id);
+            let kept = secrets
                 .store_secret(worker, &account.address_key, &address.to_kept())
                 .map(|()| CalendarAnswer::AddressKept)
-                .map_err(CalendarError::SecretStore)
+                .map_err(CalendarError::SecretStore);
+            held_feeds(held).address_moved(&account.id);
+            kept
         }
         CalendarErrand::ForgetAddress => {
-            held_feeds(held).remove(&account.id);
-            secrets
+            held_feeds(held).address_moved(&account.id);
+            let forgotten = secrets
                 .delete_secret(worker, &account.address_key)
                 .map(CalendarAnswer::AddressForgotten)
-                .map_err(CalendarError::SecretStore)
+                .map_err(CalendarError::SecretStore);
+            held_feeds(held).address_moved(&account.id);
+            forgotten
         }
         CalendarErrand::HasAddress => secrets
             .secret_keys(worker)
@@ -567,6 +597,7 @@ fn run_calendar_errand(
         }
         CalendarErrand::Events { from, to } => {
             let copy = held_feeds(held)
+                .feeds
                 .get(&account.id)
                 .filter(|feed| {
                     feed.generation == account.generation
@@ -595,16 +626,18 @@ struct FreshFeed {
     fetched_at: SystemTime,
 }
 
-/// **The calendar's feed, fetched and read now**, and held for its refresh. The address is
-/// fetched from the store, the request made from slices of it, and the address overwritten when
-/// this returns.
+/// **The calendar's feed, fetched and read now**, and held for its refresh — unless the
+/// calendar's address was replaced or forgotten while this was out ([`HeldFeeds`]). The address
+/// is fetched from the store, the request made from slices of it, and the address overwritten
+/// when this returns.
 fn read_feed(
     worker: &WorkerCtx,
     secrets: &SecretStore,
     fetch: &(dyn Fn(FeedPlace<'_>) -> Result<Vec<u8>, HttpsRefusal> + Send + Sync),
-    held: &Mutex<BTreeMap<String, HeldFeed>>,
+    held: &Mutex<HeldFeeds>,
     account: &CalendarAccount,
 ) -> Result<FreshFeed, CalendarError> {
+    let epoch = held_feeds(held).epoch(&account.id);
     let kept = secrets
         .fetch_secret(worker, &account.address_key)
         .map_err(CalendarError::SecretStore)?
@@ -623,15 +656,19 @@ fn read_feed(
     let fetched_at = SystemTime::now();
     let calendar =
         Arc::new(crate::ics_reader::read_calendar(&body).map_err(CalendarError::NotACalendar)?);
-    held_feeds(held).insert(
-        account.id.clone(),
-        HeldFeed {
-            generation: account.generation,
-            fetched,
-            fetched_at,
-            calendar: Arc::clone(&calendar),
-        },
-    );
+    let mut feeds = held_feeds(held);
+    if feeds.epoch(&account.id) == epoch {
+        feeds.feeds.insert(
+            account.id.clone(),
+            HeldFeed {
+                generation: account.generation,
+                fetched,
+                fetched_at,
+                calendar: Arc::clone(&calendar),
+            },
+        );
+    }
+    drop(feeds);
     Ok(FreshFeed {
         calendar,
         fetched_at,

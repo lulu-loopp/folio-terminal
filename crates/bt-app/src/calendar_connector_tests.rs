@@ -406,3 +406,71 @@ fn the_door_refuses_past_its_ceiling() {
     );
     calendars.door.out.store(0, Ordering::SeqCst);
 }
+
+/// RED (review P2-8) — **a fetch that was out when the address was forgotten leaves no copy**:
+/// the fetch is held until the forget has finished, then let go; it answers its own requester,
+/// and the next read finds no address rather than the copy that fetch would have held.
+///
+/// MUTATION: hold what a fetch read whatever the epoch — the next read is answered from the
+/// copy of a calendar whose address is gone.
+#[test]
+fn a_fetch_out_while_the_address_is_forgotten_leaves_no_copy() {
+    let folder = crate::test_support::ScratchFolder::create(
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/tb-tests")
+            .join(bt_testpath::unique_name("calendar-race")),
+    );
+    let (started, fetch_started) = mpsc::channel::<()>();
+    let (let_go, released) = mpsc::channel::<()>();
+    let started = Mutex::new(started);
+    let released = Mutex::new(released);
+    let fetch: CalendarFetch = Arc::new(move |_place: FeedPlace<'_>| {
+        started.lock().unwrap().send(()).unwrap();
+        released.lock().unwrap().recv().unwrap();
+        Ok(GOOGLE.to_vec())
+    });
+    let door = CalendarErrands::over(
+        fetch,
+        SecretStore::throwaway(&folder),
+        Arc::new(|_line: &str| {}),
+    );
+    let account = TestCalendars::account(Duration::from_secs(1800));
+    let run = |errand: CalendarErrand| {
+        let (sent, answer) = mpsc::channel();
+        door.begin_calendar_errand(account.clone(), errand, move |outcome| {
+            let _ = sent.send(outcome);
+        })
+        .expect("the door starts the errand");
+        answer
+    };
+    assert!(matches!(
+        run(CalendarErrand::KeepAddress {
+            address: CalendarAddress::from_pasted(ADDRESS.to_owned()),
+        })
+        .recv()
+        .unwrap(),
+        Ok(CalendarAnswer::AddressKept)
+    ));
+    let (from, to) = (1_772_323_200, 1_775_001_600);
+    let out = run(CalendarErrand::Events { from, to });
+    fetch_started.recv().unwrap();
+    assert!(matches!(
+        run(CalendarErrand::ForgetAddress).recv().unwrap(),
+        Ok(CalendarAnswer::AddressForgotten(true))
+    ));
+    let_go.send(()).unwrap();
+    assert!(
+        matches!(out.recv().unwrap(), Ok(CalendarAnswer::Events(events)) if !events.from_copy),
+        "the fetch that was out answers its own requester"
+    );
+    assert_eq!(
+        run(CalendarErrand::Events { from, to })
+            .recv()
+            .unwrap()
+            .err(),
+        Some(CalendarError::NoAddress),
+        "no copy of a forgotten calendar is held"
+    );
+    drop(door);
+    drop(folder);
+}
