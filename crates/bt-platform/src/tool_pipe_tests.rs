@@ -566,6 +566,150 @@ fn a_connection_the_listener_cannot_take_comes_back_within_the_bound() {
     });
 }
 
+/// **A test's clock that moves only when told**: a test spends it, and each wait that finds the
+/// socket not ready moves it by the whole bound the link asked for. Every bound asked for is kept.
+#[cfg(unix)]
+struct Spent {
+    began: std::time::Instant,
+    moved: Mutex<std::time::Duration>,
+    bounds: Mutex<Vec<std::time::Duration>>,
+}
+
+#[cfg(unix)]
+impl Spent {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            began: std::time::Instant::now(),
+            moved: Mutex::new(std::time::Duration::ZERO),
+            bounds: Mutex::new(Vec::new()),
+        })
+    }
+
+    fn spend(&self, span: std::time::Duration) {
+        *self.moved.lock().expect("the clock") += span;
+    }
+}
+
+#[cfg(unix)]
+impl crate::launch_clock::LaunchClock for Spent {
+    fn now(&self) -> std::time::Instant {
+        self.began + *self.moved.lock().expect("the clock")
+    }
+
+    fn wait(
+        &self,
+        bound: std::time::Duration,
+        ready: &mut dyn FnMut(std::time::Duration) -> bool,
+    ) -> bool {
+        self.bounds.lock().expect("the bounds").push(bound);
+        let acted = ready(std::time::Duration::ZERO);
+        if !acted {
+            self.spend(bound);
+        }
+        acted
+    }
+}
+
+/// RED (T-05-MCP-SERVER fix round 3, review finding) — **a hello is not written once the
+/// handshake has spent its allowance.** The check of who answered takes the whole of
+/// [`HELLO_WITHIN`] on the client's clock (once the server holds the connection, so it hears the
+/// end): the client gives up as not answered, and the server hears the connection end without a
+/// byte of the hello.
+///
+/// MUTATION: write the hello under a frame's own fresh bound and the server hears it.
+#[cfg(unix)]
+#[test]
+fn a_hello_is_not_written_once_the_handshake_has_spent_its_allowance() {
+    on_a_worker(|ctx| {
+        let (pipe, links) = endpoint(ctx, "spent");
+        let name = pipe.name().to_owned();
+        let clock = Spent::new();
+        let spender = Arc::clone(&clock);
+        let on_clock: Arc<dyn crate::launch_clock::LaunchClock> = clock;
+        let (held, accepted) = channel::<()>();
+        let client = worker(move |ctx| {
+            ToolLink::connect_on(
+                ctx,
+                &name,
+                b"credential",
+                move |_| {
+                    accepted.recv().expect("the server holds the connection");
+                    spender.spend(HELLO_WITHIN);
+                    Ok(())
+                },
+                on_clock,
+            )
+            .map(drop)
+        });
+        let server = links.recv().expect("the server got the link");
+        held.send(()).expect("the client is told");
+        let heard = read_all(Arc::clone(&server));
+        let answered = client.join().expect("the client returns");
+        assert!(
+            matches!(answered, Err(ToolLinkFault::NoAnswer)),
+            "the handshake ran out: {answered:?}"
+        );
+        assert!(
+            heard.recv().expect("the server hears the end").is_none(),
+            "no hello was written"
+        );
+        server.close(ctx);
+        assert!(pipe.retire_within(ctx, crate::door_skipped::PATIENCE));
+    });
+}
+
+/// RED (T-05-MCP-SERVER fix round 3, review finding) — **a hello the peer takes slowly has only
+/// what is left of the handshake's allowance.** The check of who answered leaves one second of
+/// [`HELLO_WITHIN`]; the hello is bigger than the socket holds and the server reads none of it.
+/// Every wait the write makes asks for no more than that second, and the client gives up as not
+/// answered when it is gone — not after a frame's own ten seconds.
+///
+/// MUTATION: write the hello under a frame's own fresh bound and its first wait asks for ten
+/// seconds.
+#[cfg(unix)]
+#[test]
+fn a_hello_the_peer_takes_slowly_has_only_what_is_left_of_the_allowance() {
+    on_a_worker(|ctx| {
+        let (pipe, links) = endpoint(ctx, "slow-hello");
+        let name = pipe.name().to_owned();
+        let clock = Spent::new();
+        let spender = Arc::clone(&clock);
+        let on_clock: Arc<dyn crate::launch_clock::LaunchClock> = clock.clone();
+        let (held, accepted) = channel::<()>();
+        let left = std::time::Duration::from_secs(1);
+        let client = worker(move |ctx| {
+            let hello = vec![b'x'; 3 * 1024 * 1024];
+            ToolLink::connect_on(
+                ctx,
+                &name,
+                &hello,
+                move |_| {
+                    accepted.recv().expect("the server holds the connection");
+                    spender.spend(HELLO_WITHIN - left);
+                    Ok(())
+                },
+                on_clock,
+            )
+            .map(drop)
+        });
+        let server = links.recv().expect("the server got the link");
+        held.send(()).expect("the client is told");
+        let answered = client.join().expect("the client returns");
+        assert!(
+            matches!(answered, Err(ToolLinkFault::NoAnswer)),
+            "the handshake ran out: {answered:?}"
+        );
+        let bounds = clock.bounds.lock().expect("the bounds").clone();
+        assert!(!bounds.is_empty(), "the hello waited for room");
+        assert!(
+            bounds.iter().all(|bound| *bound <= left),
+            "each wait asked for no more than what was left: {bounds:?}"
+        );
+        server.close(ctx);
+        assert!(pipe.retire_within(ctx, crate::door_skipped::PATIENCE));
+    });
+}
+
 /// **A frame past the bound is answered by its head and the link goes on**: the receiver throws its
 /// body away, hears whose it was, and reads the next frame whole.
 #[test]

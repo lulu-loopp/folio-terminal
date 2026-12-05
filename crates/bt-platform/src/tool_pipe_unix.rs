@@ -292,8 +292,18 @@ impl ToolLink {
         if vet(&link).is_err() {
             return Err(ToolLinkFault::NotFolio);
         }
-        link.send(worker, &ToolFrame::new(ToolFrameKind::Hello, 0, hello))
-            .map_err(|fault| ToolLinkFault::Failed(fault.into_error()))?;
+        // The hello is written by the handshake's deadline, not a frame's own: none of it once
+        // the connect and the check have spent the allowance, and only what is left of it for a
+        // peer that takes it slowly.
+        let hello = encode_tool_frame(&ToolFrame::new(ToolFrameKind::Hello, 0, hello))
+            .map_err(|_| ToolLinkFault::Failed(ToolSendFault::TooLong.into_error()))?;
+        match link.send_bytes_by(worker, &hello, Some(deadline)) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::TimedOut => {
+                return Err(ToolLinkFault::NoAnswer);
+            }
+            Err(error) => return Err(ToolLinkFault::Failed(error)),
+        }
         match link.receive_by(worker, Some(deadline)) {
             Ok(ToolHeard::Frame(frame)) if frame.kind == ToolFrameKind::Welcome => Ok(link),
             Ok(ToolHeard::Frame(frame)) if frame.kind == ToolFrameKind::Refused => Err(
@@ -327,6 +337,18 @@ impl ToolLink {
     }
 
     fn send_bytes(&self, worker: &WorkerCtx, bytes: &[u8]) -> io::Result<()> {
+        self.send_bytes_by(worker, bytes, None)
+    }
+
+    /// **One frame's bytes out, length first, by `deadline`** — or, with none given, within the
+    /// link's own send bound of when this sender's turn comes. A deadline already reached writes
+    /// nothing ([`Self::ready_by`]).
+    fn send_bytes_by(
+        &self,
+        worker: &WorkerCtx,
+        bytes: &[u8],
+        deadline: Option<Instant>,
+    ) -> io::Result<()> {
         let Ok(length) = u32::try_from(bytes.len()) else {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -334,7 +356,7 @@ impl ToolLink {
             ));
         };
         let _turn = self.sending.lock().unwrap_or_else(PoisonError::into_inner);
-        let deadline = self.clock.now() + self.send_within;
+        let deadline = deadline.unwrap_or_else(|| self.clock.now() + self.send_within);
         self.write_all_by(worker, &length.to_be_bytes(), deadline)?;
         self.write_all_by(worker, bytes, deadline)
     }
