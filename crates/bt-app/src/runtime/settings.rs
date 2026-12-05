@@ -762,7 +762,11 @@ impl<B: Backend> Runtime<'_, B> {
             | Row::MailIncomingTls
             | Row::MailOutgoing
             | Row::MailOutgoingTls
-            | Row::MailPassword => {}
+            | Row::MailPassword
+            // And the calendars' (T-05-ICS-READER), on the same terms.
+            | Row::Calendars
+            | Row::CalendarName
+            | Row::CalendarAddress => {}
         }
         Ok(())
     }
@@ -832,7 +836,92 @@ impl<B: Backend> Runtime<'_, B> {
             Target::MailAdd => self.add_mail_account(),
             Target::MailTest(index) => self.test_mail_account(index),
             Target::MailRemove(index) => self.remove_mail_account(index),
+            // The calendars (0.5.0 T-05-ICS-READER), on the same terms.
+            Target::Link(Row::Calendars) => {
+                self.app.connector_rows.forget_add_refusal();
+                self.window.settings.open_calendar_form();
+                self.window.settings_scroll = 0.0;
+            }
+            Target::CalendarBack => {
+                self.window.settings.close_calendar_form();
+                self.window.settings_scroll = 0.0;
+            }
+            Target::CalendarAdd => self.add_calendar(),
+            Target::CalendarTest(index) => self.test_calendar(index),
+            Target::CalendarRemove(index) => self.remove_calendar(index),
             _ => {}
+        }
+    }
+
+    /// **`Add` on the calendar form** (0.5.0 T-05-ICS-READER), on [`Self::add_mail_account`]'s
+    /// terms: the address checked and its host taken, or the refusal said on its row; then the
+    /// record stored as `Keeping` with the address moved out of its field to wait for the file to
+    /// hold it.
+    fn add_calendar(&mut self) {
+        if self.app.connector_rows.add_is_out() {
+            return;
+        }
+        let window = self.window_id();
+        let mut settings = self.app.settings_store.loaded().clone();
+        let writes = self.app.settings_store.writes_the_file();
+        let rows = &mut self.app.connector_rows;
+        let Some(number) = settings.connectors.next_number() else {
+            rows.refuse_calendar_add(connector_accounts::AddRefusal::NoNumber);
+            return;
+        };
+        let Some(form) = self.window.settings.calendar_form_mut() else {
+            return;
+        };
+        let record = match form.draft(number) {
+            Ok(record) => record,
+            Err(refusal) => {
+                form.refusal = Some(refusal);
+                return;
+            }
+        };
+        form.refusal = None;
+        if connector_accounts::connector_door().is_none() {
+            return;
+        }
+        if !writes {
+            rows.refuse_calendar_add(connector_accounts::AddRefusal::NotWritten);
+            return;
+        }
+        let address = form.take_address();
+        rows.begin_calendar_add(&mut settings.connectors, record, address, window);
+        self.app.settings_store.store(settings);
+    }
+
+    /// **`Test`** on the calendar at `index`: its feed fetched and read on a worker, the row
+    /// saying `Testing…` until the word comes back.
+    fn test_calendar(&mut self, index: usize) {
+        let Some(door) = connector_accounts::connector_door() else {
+            return;
+        };
+        if let Some(record) = self
+            .app
+            .settings_store
+            .loaded()
+            .connectors
+            .calendar
+            .get(index)
+        {
+            self.app.connector_rows.press_calendar_test(door, record);
+        }
+    }
+
+    /// **`Remove`** on the calendar at `index`, on [`Self::remove_mail_account`]'s terms.
+    fn remove_calendar(&mut self, index: usize) {
+        let id = self
+            .app
+            .settings_store
+            .loaded()
+            .connectors
+            .calendar
+            .get(index)
+            .map(|record| record.id.clone());
+        if let Some(id) = id {
+            self.remove_connector_record(&id);
         }
     }
 
@@ -890,30 +979,34 @@ impl<B: Backend> Runtime<'_, B> {
     /// **`Remove`** on the account at `index`: its record stored as `Removing`; the password is
     /// deleted once the file holds that, and the record taken once the delete has answered.
     fn remove_mail_account(&mut self, index: usize) {
+        let id = self
+            .app
+            .settings_store
+            .loaded()
+            .connectors
+            .mail
+            .get(index)
+            .map(|record| record.id.clone());
+        if let Some(id) = id {
+            self.remove_connector_record(&id);
+        }
+    }
+
+    /// **`Remove` on the record `id`**, a mail account's or a calendar's: stored as `Removing`;
+    /// a record already `Removing` with no errand out asks for a turn, which begins its delete.
+    fn remove_connector_record(&mut self, id: &str) {
         if connector_accounts::connector_door().is_none() {
             return;
         }
         let mut settings = self.app.settings_store.loaded().clone();
-        let Some(id) = settings
-            .connectors
-            .mail
-            .get(index)
-            .map(|record| record.id.clone())
-        else {
-            return;
-        };
         let rows = &mut self.app.connector_rows;
         if !self.app.settings_store.writes_the_file() {
-            rows.refuse_remove(&id);
+            rows.refuse_remove(id);
             return;
         }
-        if rows.press_remove(&mut settings.connectors, &id) {
+        if rows.press_remove(&mut settings.connectors, id) {
             self.app.settings_store.store(settings);
-        } else if settings
-            .connectors
-            .mail
-            .get(index)
-            .is_some_and(|record| record.state == bt_persist::MailAccountStateV1::Removing)
+        } else if connector_accounts::is_removing(&settings.connectors, id)
             && let Some(door) = connector_accounts::connector_door()
         {
             door.ask_for_a_turn();
@@ -949,6 +1042,30 @@ impl<B: Backend> Runtime<'_, B> {
                 .settings
                 .mail_form()
                 .map(|form| form.facts(rows.add_is_out(), rows.add_refused())),
+            calendars: self
+                .app
+                .settings_store
+                .loaded()
+                .connectors
+                .calendar
+                .iter()
+                .map(|record| {
+                    let (said, busy) = rows.calendar_line_of(record);
+                    settings::MailAccountLine {
+                        name: record.name.clone(),
+                        detail: said.map_or_else(
+                            || record.host.clone(),
+                            |said| format!("{} \u{b7} {said}", record.host),
+                        ),
+                        busy,
+                    }
+                })
+                .collect(),
+            calendar_form: self
+                .window
+                .settings
+                .calendar_form()
+                .map(|form| form.facts(rows.add_is_out(), rows.calendar_add_refused())),
         }
     }
 
@@ -1295,6 +1412,17 @@ impl<B: Backend> Runtime<'_, B> {
                 form.refusal = None;
             }
             if target == settings::SettingsTarget::Field(settings::SettingsRow::MailPassword) {
+                self.app.connector_rows.forget_add_refusal();
+            }
+            return Ok(());
+        }
+        // And the calendar form's (0.5.0 T-05-ICS-READER): an address being typed again answers
+        // its refusal, and is a new one.
+        if let Some(form) = self.window.settings.calendar_form_mut()
+            && form.field_of(target).is_some()
+        {
+            if target == settings::SettingsTarget::Field(settings::SettingsRow::CalendarAddress) {
+                form.refusal = None;
                 self.app.connector_rows.forget_add_refusal();
             }
             return Ok(());

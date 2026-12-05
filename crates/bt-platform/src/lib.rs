@@ -10106,6 +10106,10 @@ pub mod tls;
 /// `cfg`: it is the same on every platform, and its tests run on all three.
 pub mod https_download;
 
+/// **Why one `GET` brought back no body** (0.5.0 T-05-ICS-READER): the three kinds every arm of
+/// [`http::https_get`] answers in — the server's status, a body not taken, no answer. No `cfg`.
+pub mod https_refusal;
+
 /// **Folio's package identity** — the strings `packaging/msix/AppxManifest.xml`
 /// declares, and the deployment calls that register them (DESIGN §7.4a).
 ///
@@ -25052,26 +25056,34 @@ mod update_check_transport_tests {
 
     /// RED — **the two arms that really fetch refuse in the same words.**
     ///
-    /// Four of the refusals are statements about the *answer* rather than about
-    /// the stack that fetched it — a status, a length, a deadline, a body that
-    /// is not text — so they are the same sentence on both machines or the
-    /// product has two behaviours wearing one name. The rest deliberately name
+    /// Three of the refusals are statements about the *answer* rather than about
+    /// the stack that fetched it — a status, a length, a deadline — so they are
+    /// the same sentence on both machines or the product has two behaviours
+    /// wearing one name (a body that is not text was the fourth until 0.5.0
+    /// T-05-ICS-READER made the door hand back bytes: the update check refuses
+    /// one in its own words now, `bt_app::update`). The rest deliberately name
     /// their stack (`WinHttpSendRequest: …` against `NSURLSession: …`), which
     /// is a log line and not a contract.
     ///
-    /// MUTATION: rephrase any one of the four in either file.
+    /// The status is a kind of its own since 0.5.0 T-05-ICS-READER
+    /// ([`crate::https_refusal::HttpsRefusal::Status`]), whose one `Display` says
+    /// the sentence for both arms: each arm now has to hand back the kind.
+    ///
+    /// MUTATION: rephrase any one of the three in either file, or let an arm
+    /// answer a status as a sentence again.
     #[test]
     fn the_two_real_arms_refuse_in_the_same_words() {
+        // The Windows arm's exchange is `get_from` (0.5.0 T-05-ICS-READER review r2: `https_get`
+        // hands it its target, so its tests can send it to a loopback port), declared there alone.
         let windows = source_test::body_in_reaching_variant(
-            &ItemQuery::function("https_get").in_module("crate::http"),
-            3,
+            &ItemQuery::function("get_from").in_module("crate::http"),
+            1,
             "windows",
         );
         for sentence in [
-            "the server answered {status}",
+            "HttpsRefusal::Status(status)",
             "the body is longer than {} bytes",
             "the body did not arrive inside its budget",
-            "the body is not text",
         ] {
             assert_eq!(
                 windows.matches(sentence).count(),
@@ -25081,18 +25093,13 @@ mod update_check_transport_tests {
         }
         assert!(
             source_test::body(&ItemQuery::function("outcome").in_module("crate::http"))
-                .contains("the server answered {status}"),
+                .contains("HttpsRefusal::Status("),
             "the macOS arm no longer carries the server's status"
         );
         assert!(
             source_test::body(&ItemQuery::method("Exchange", "wait").in_module("crate::http"))
                 .contains("the body did not arrive inside its budget"),
             "the macOS arm no longer carries the body's deadline"
-        );
-        assert!(
-            source_test::body(&ItemQuery::function("fetch").in_module("crate::http"))
-                .contains("the body is not text"),
-            "the macOS arm no longer refuses a non-text body"
         );
         let cap = source_test::found(
             Needle::new(Pattern::text("the body is longer than {} bytes")),
@@ -30697,3 +30704,8 @@ mod full_screen_failure_notice_tests {
 /// mail model's one charset the workspace has no table for, read by `MultiByteToWideChar` on
 /// Windows and `NSString` on macOS, strictly, and refused elsewhere.
 pub mod legacy_charsets;
+
+/// **A time zone's offset from UTC, from the system's own zone data** (0.5.0 T-05-ICS-READER):
+/// the registry's time zones on Windows, the TZ database through `NSTimeZone` on macOS, nothing
+/// elsewhere. The calendar reader's road for a time its calendar carries no zone rules for.
+pub mod system_zones;
