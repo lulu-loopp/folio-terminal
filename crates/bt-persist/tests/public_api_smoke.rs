@@ -120,6 +120,7 @@ fn settings_write_then_read_round_trips_a_non_default_value() {
                 store: Some("6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b".into()),
             }],
             minted: 1,
+            retired_stores: vec!["0b6e8f2a-1c3d-4e5f-9a8b-7c6d5e4f3a2b".into()],
         },
         launch_opens: bt_persist::LaunchOpensV1::TabInLastWindow,
         option_sends_alt: true,

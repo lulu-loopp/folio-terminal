@@ -2065,7 +2065,18 @@ pub struct BrowserV1 {
     /// later one.
     #[serde(default)]
     pub minted: u64,
+    /// **The WebKit stores of deleted named profiles** (v46, 0.5.0 T-05-BROWSER-PROFILES-MACOS,
+    /// Codex review item 5): written in the same file write that takes a deleted profile's record
+    /// out, the last [`BROWSER_RETIRED_STORES_KEPT`] of them, so that a record naming one — a
+    /// stale or restored copy of the file — is never opened again by a later Folio: WebKit would
+    /// make a new, empty store under the identifier it removed. Written only where there is one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub retired_stores: Vec<String>,
 }
+
+/// **How many retired stores [`BrowserV1::retired_stores`] keeps**: the newest, by the order they
+/// were retired.
+pub const BROWSER_RETIRED_STORES_KEPT: usize = 64;
 
 /// [`BrowserV1`] as a file says it, before [`BrowserV1::accepted`].
 #[derive(Deserialize)]
@@ -2074,6 +2085,8 @@ struct BrowserRead {
     profiles: Vec<BrowserProfileV1>,
     #[serde(default)]
     minted: u64,
+    #[serde(default)]
+    retired_stores: Vec<String>,
 }
 
 impl From<BrowserRead> for BrowserV1 {
@@ -2081,6 +2094,7 @@ impl From<BrowserRead> for BrowserV1 {
         Self {
             profiles: read.profiles,
             minted: read.minted,
+            retired_stores: read.retired_stores,
         }
         .accepted()
     }
@@ -2111,7 +2125,34 @@ impl BrowserV1 {
                     .as_ref()
                     .is_none_or(|store| stores.insert(store.clone()))
         });
+        let mut retired = std::collections::BTreeSet::new();
+        self.retired_stores
+            .retain(|store| is_browser_store(store) && retired.insert(store.clone()));
+        let over = self
+            .retired_stores
+            .len()
+            .saturating_sub(BROWSER_RETIRED_STORES_KEPT);
+        self.retired_stores.drain(..over);
         self
+    }
+
+    /// **Retire a deleted profile's store**: kept with the others, the oldest let go of past
+    /// [`BROWSER_RETIRED_STORES_KEPT`]; a store already retired is not kept twice.
+    pub fn retire_store(&mut self, store: String) {
+        if !self.retired_stores.contains(&store) {
+            self.retired_stores.push(store);
+        }
+        let over = self
+            .retired_stores
+            .len()
+            .saturating_sub(BROWSER_RETIRED_STORES_KEPT);
+        self.retired_stores.drain(..over);
+    }
+
+    /// **Whether `store` was a deleted profile's**: a record naming it is never opened.
+    #[must_use]
+    pub fn is_retired(&self, store: &str) -> bool {
+        self.retired_stores.iter().any(|retired| retired == store)
     }
 
     /// **The number the next profile takes**: one past every number handed out, or `None` once
@@ -2916,6 +2957,7 @@ mod tests {
         let exhausted = BrowserV1 {
             profiles: Vec::new(),
             minted: u64::MAX,
+            retired_stores: Vec::new(),
         };
         assert_eq!(exhausted.next_number(), None);
     }
@@ -2940,6 +2982,7 @@ mod tests {
             browser: BrowserV1 {
                 profiles: vec![with("p1", "work", uuid), browser_profile("p2", "home")],
                 minted: 2,
+                retired_stores: vec![String::from("0b6e8f2a-1c3d-4e5f-9a8b-7c6d5e4f3a2b")],
             },
             ..SettingsV1::default()
         };
@@ -2975,6 +3018,43 @@ mod tests {
         assert!(!is_browser_store(""));
     }
 
+    /// RED (0.5.0 T-05-BROWSER-PROFILES-MACOS, Codex review item 5) — **a deleted profile's store
+    /// is kept retired in the file, the newest 64, each once and only as a real UUID**: the list
+    /// survives a write and a read, a malformed or repeated entry is dropped where it is read, and
+    /// past the bound the oldest goes first.
+    ///
+    /// MUTATION: `#[serde(skip)]` on `retired_stores` — a later Folio forgets every retirement.
+    #[test]
+    fn a_deleted_profiles_store_stays_retired_in_the_file_within_its_bound() {
+        let uuid = |n: usize| format!("6f1c2a3b-4d5e-4f60-8a7b-{n:012x}");
+        let mut browser = BrowserV1::default();
+        browser.retire_store(uuid(1));
+        browser.retire_store(uuid(1));
+        assert_eq!(browser.retired_stores, [uuid(1)]);
+        let settings = SettingsV1 {
+            browser: browser.clone(),
+            ..SettingsV1::default()
+        };
+        let read: SettingsV1 =
+            serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
+        assert!(read.browser.is_retired(&uuid(1)));
+        assert!(!read.browser.is_retired(&uuid(2)));
+        let mut value = serde_json::to_value(SettingsV1::default()).unwrap();
+        value["browser"] = serde_json::json!({
+            "profiles": [],
+            "minted": 0,
+            "retired_stores": [uuid(1), "not a store", uuid(1), uuid(2)],
+        });
+        let read: SettingsV1 = serde_json::from_value(value).unwrap();
+        assert_eq!(read.browser.retired_stores, [uuid(1), uuid(2)]);
+        for n in 3..=BROWSER_RETIRED_STORES_KEPT + 5 {
+            browser.retire_store(uuid(n));
+        }
+        assert_eq!(browser.retired_stores.len(), BROWSER_RETIRED_STORES_KEPT);
+        assert!(!browser.is_retired(&uuid(1)), "the oldest goes first");
+        assert!(browser.is_retired(&uuid(BROWSER_RETIRED_STORES_KEPT + 5)));
+    }
+
     /// RED (0.5.0 T-05-BROWSER-PROFILES) — **both of a profile's flags survive the file**: *Ask
     /// before acting* and *Social sites* are what the grant door and the browser tools read, so a
     /// flag the file forgot would be an agent acting freely on a profile the person marked.
@@ -2990,6 +3070,7 @@ mod tests {
             browser: BrowserV1 {
                 profiles: vec![marked.clone(), browser_profile("p4", "school Canvas")],
                 minted: 4,
+                retired_stores: Vec::new(),
             },
             ..SettingsV1::default()
         };

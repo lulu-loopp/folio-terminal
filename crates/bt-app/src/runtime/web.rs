@@ -1135,23 +1135,46 @@ impl<B: Backend> Runtime<'_, B> {
             return Ok(());
         };
         // A named profile's store is its record's (0.5.0 T-05-BROWSER-PROFILES-MACOS): read where
-        // profiles are stores, and handed over whatever this machine keeps them in.
+        // profiles are stores, and handed over whatever this machine keeps them in. A record naming
+        // a deleted profile's store is never opened; one with no store yet — carried from before
+        // v46 — is given one through `settings.json`, and the page moves when the file holds it
+        // (`FolioApp::answer_browser_profiles`), never before.
+        let keeping = self.app.profile_folders.profile_keeping();
         let store = match profile {
-            browser_profiles::PaneProfile::Named(id) => self
-                .app
-                .settings_store
-                .loaded()
-                .browser
-                .profiles
-                .iter()
-                .find(|record| record.id == *id)
-                .and_then(|record| record.store.clone()),
+            browser_profiles::PaneProfile::Named(id) => {
+                let browser = &self.app.settings_store.loaded().browser;
+                match browser_profiles::named_store_of(browser, id) {
+                    Ok(store) => store.map(str::to_owned),
+                    Err(error) => {
+                        crate::diagnostics::stderr_line(format!("BT_WEB {error}"));
+                        return Ok(());
+                    }
+                }
+            }
             browser_profiles::PaneProfile::Own | browser_profiles::PaneProfile::Blank => None,
         };
+        if let (
+            browser_profiles::PaneProfile::Named(id),
+            None,
+            browser_profiles::ProfileKeeping::Stores { .. },
+        ) = (profile, &store, keeping)
+        {
+            let asker = (self.window_id(), leaf);
+            let mut settings = self.app.settings_store.loaded().clone();
+            if self.app.browser_profile_rows.begin_store_allocation(
+                &mut settings.browser,
+                id,
+                asker,
+                keeping,
+            ) {
+                self.app.settings_store.store(settings);
+            }
+            return Ok(());
+        }
         let request = match browser_profiles::environment_request(
             profile,
             &web_folder,
-            self.app.profile_folders.profile_keeping(),
+            keeping,
             store.as_deref(),
         ) {
             Ok(request) => request,

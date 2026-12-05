@@ -50712,6 +50712,14 @@ impl<B: Backend> FolioApp<B> {
             {
                 form.refusal = Some(refusal);
             }
+            for (window, page, id) in &turned.allocated {
+                if *window == here {
+                    runtime.move_web_page_to_profile(
+                        *page,
+                        &browser_profiles::PaneProfile::Named(id.clone()),
+                    )?;
+                }
+            }
             if let Some((window, page, id)) = &turned.added
                 && *window == here
             {

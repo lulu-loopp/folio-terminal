@@ -279,6 +279,7 @@ fn names_are_trimmed_unique_and_ids_never_reused() {
     let full = &mut BrowserV1 {
         profiles: Vec::new(),
         minted: u64::MAX,
+        retired_stores: Vec::new(),
     };
     assert_eq!(
         add_profile(full, "late", 5, None),
@@ -978,4 +979,149 @@ fn a_deleted_profiles_folder_is_removed_and_a_missing_one_is_no_error() {
     .expect("no panic");
     assert_eq!(removed, (true, true));
     assert!(!folder.exists());
+}
+
+// ── A Mac's stores through `settings.json` (0.5.0 T-05-BROWSER-PROFILES-MACOS, Codex review) ──
+
+const STORE_A: &str = "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b";
+
+/// The mint a test's stores take: always the same UUID, so the file can be held to it.
+fn mint_a() -> Option<String> {
+    Some(STORE_A.to_owned())
+}
+
+const STORES: ProfileKeeping = ProfileKeeping::Stores { mint: mint_a };
+
+/// A rig whose profiles are stores, removed by the test's hand.
+fn store_rig(tag: &str) -> Rig {
+    let root = bt_testpath::temp_path(tag);
+    let removals = HeldRemovals::default();
+    let woken = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let folders = ProfileFolders::new(
+        Some(root.join("Folio").join("WebKit")),
+        STORES,
+        Box::new(removals.clone()),
+        || {},
+    );
+    Rig {
+        folders,
+        removals,
+        woken,
+        root,
+    }
+}
+
+/// RED (Codex review of ticket 14, item 6) — **a Mac's add carries its store in the first write**:
+/// the reservation the file is asked to hold already names the profile's minted store, so the
+/// profile never exists on disk without one.
+///
+/// MUTATION: mint the store only once the file holds the reservation — the first persisted
+/// reservation has none.
+#[test]
+fn a_macs_add_carries_its_store_in_the_first_reservation() {
+    let mut browser = BrowserV1::default();
+    let mut rows = ProfileRows::default();
+    assert_eq!(
+        rows.begin_add(&mut browser, "work", 1, (window(), None), true, STORES),
+        Ok(true)
+    );
+    let record = &browser.profiles[0];
+    assert_eq!(record.state, BrowserProfileStateV1::Reserving);
+    assert_eq!(record.store.as_deref(), Some(STORE_A));
+}
+
+/// RED (Codex review of ticket 14, item 6) — **a profile carried without a store opens through
+/// the store it is given in the file**: the page's ask gives the record a minted store and moves
+/// nothing; a turn whose file does not hold it yet moves nothing; the turn the file holds it moves
+/// the page, and the profile then asks for that store. A refused write takes the store back out
+/// and the line says so.
+///
+/// MUTATION: move the page at the ask — it opens on a store the file never held.
+#[test]
+fn a_profile_without_a_store_opens_through_the_store_the_file_holds() {
+    let rig = store_rig("bt-app-profile-allocation");
+    let mut browser = browser_with(&["school Canvas"]);
+    browser.profiles[0].state = BrowserProfileStateV1::Ready;
+    let on_disk_before = browser.clone();
+    let mut rows = ProfileRows::default();
+    assert_eq!(named_store_of(&browser, "p1"), Ok(None));
+    assert!(rows.begin_store_allocation(&mut browser, "p1", (window(), page()), STORES));
+    assert_eq!(browser.profiles[0].store.as_deref(), Some(STORE_A));
+    let waiting = rig.turn(&mut browser, &on_disk_before, false, &mut rows, &FREE);
+    assert!(
+        waiting.allocated.is_empty(),
+        "the file does not hold it yet"
+    );
+    assert!(rows.allocation_is_out("p1"));
+    let on_disk = browser.clone();
+    let moved = rig.turn(&mut browser, &on_disk, false, &mut rows, &FREE);
+    assert_eq!(moved.allocated, [(window(), page(), String::from("p1"))]);
+    assert!(!rows.allocation_is_out("p1"));
+    let request = environment_request(
+        &PaneProfile::Named("p1".into()),
+        &web_folder(),
+        STORES,
+        named_store_of(&browser, "p1").expect("not retired"),
+    )
+    .expect("the profile asks for its store");
+    assert_eq!(request.store(), Some(STORE_A));
+
+    let mut refused = browser_with(&["home"]);
+    refused.profiles[0].state = BrowserProfileStateV1::Ready;
+    let file = refused.clone();
+    let mut rows = ProfileRows::default();
+    assert!(rows.begin_store_allocation(&mut refused, "p1", (window(), page()), STORES));
+    let moved = rig.turn(&mut refused, &file, true, &mut rows, &FREE);
+    assert!(moved.allocated.is_empty());
+    assert_eq!(refused.profiles[0].store, None, "the store goes back out");
+    assert_eq!(rows.line_note("p1"), Some(ProfileNote::NotWritten));
+}
+
+/// RED (Codex review of ticket 14, item 5) — **a deleted profile's store is retired in the write
+/// that takes its record out, and a stale record naming it is never opened**: the deletion's
+/// answer takes the record and retires its store; a restored copy of the file that still has the
+/// record `Ready` is refused before any store is asked for, offered in no ⌄ list, and its line
+/// says its store could not be found.
+///
+/// MUTATION: drop the retirement from the deletion's answer — the restored record opens, and
+/// WebKit makes a new, empty store under the removed identifier.
+#[test]
+fn a_restored_record_naming_a_retired_store_is_refused_and_no_store_is_made() {
+    let rig = store_rig("bt-app-profile-retired");
+    let mut browser = browser_with(&["school Canvas"]);
+    browser.profiles[0].state = BrowserProfileStateV1::Ready;
+    browser.profiles[0].store = Some(STORE_A.to_owned());
+    let stale = browser.clone();
+    let mut rows = ProfileRows::default();
+    rows.ask_delete("p1", true);
+    let on_disk = browser.clone();
+    rig.turn(&mut browser, &on_disk, false, &mut rows, &FREE);
+    let marked = browser.clone();
+    rig.turn(&mut browser, &marked, false, &mut rows, &FREE);
+    assert_eq!(
+        rig.removals.held_remains(),
+        [ProfileRemains::Store(STORE_A.to_owned())]
+    );
+    rig.removals.finish(None);
+    let moved = rig.turn(&mut browser, &marked, false, &mut rows, &FREE);
+    assert!(moved.records_changed);
+    assert!(browser.profiles.is_empty());
+    assert!(browser.is_retired(STORE_A), "retired in the same write");
+
+    let mut restored = BrowserV1 {
+        retired_stores: browser.retired_stores.clone(),
+        ..stale
+    };
+    assert!(named_store_of(&restored, "p1").is_err(), "never opened");
+    assert!(
+        !profile_list(&restored, true)
+            .iter()
+            .any(|(item, _)| *item == ProfileListItem::Open(PaneProfile::Named("p1".into()))),
+        "offered in no list"
+    );
+    let mut rows = ProfileRows::default();
+    let file = restored.clone();
+    rig.turn(&mut restored, &file, false, &mut rows, &FREE);
+    assert_eq!(rows.line_note("p1"), Some(ProfileNote::FolderNotFound));
+    let _ = &rig.woken;
 }

@@ -215,6 +215,42 @@ pub(crate) fn environment_request(
     }
 }
 
+/// **The store a page on the named profile `id` asks for** (0.5.0 T-05-BROWSER-PROFILES-MACOS):
+/// its record's, if it has one — `None` for no record, or one with no store yet (a profile
+/// carried from before v46, which opens through the store it is given first,
+/// [`ProfileRows::begin_store_allocation`]).
+///
+/// # Errors
+///
+/// **A record naming a retired store** (Codex review item 5): a deleted profile's store, which a
+/// stale or restored copy of the file can still name. It is never opened — WebKit would make a
+/// new, empty store under the identifier it removed — and the record's line says its folder could
+/// not be found; `Delete` takes it out.
+pub(crate) fn named_store_of<'a>(
+    browser: &'a BrowserV1,
+    id: &str,
+) -> Result<Option<&'a str>, String> {
+    let store = browser
+        .profiles
+        .iter()
+        .find(|record| record.id == id)
+        .and_then(|record| record.store.as_deref());
+    match store {
+        Some(store) if browser.is_retired(store) => Err(format!(
+            "{id:?} names a deleted profile's store, which is not opened again"
+        )),
+        other => Ok(other),
+    }
+}
+
+/// Whether the record names a deleted profile's store ([`named_store_of`]).
+fn names_a_retired_store(browser: &BrowserV1, record: &BrowserProfileV1) -> bool {
+    record
+        .store
+        .as_deref()
+        .is_some_and(|store| browser.is_retired(store))
+}
+
 // ── A page's ⌄ list ───────────────────────────────────────────────────────────
 
 /// **What an item of a page's browser profile list does** (`Open in profile ▸`).
@@ -233,10 +269,11 @@ pub(crate) enum ProfileListItem {
 /// what a delete proves, below).
 pub(crate) fn profile_list(browser: &BrowserV1, named: bool) -> Vec<(ProfileListItem, String)> {
     use crate::i18n::Text;
-    let ready = browser
-        .profiles
-        .iter()
-        .filter(move |record| named && record.state == BrowserProfileStateV1::Ready);
+    let ready = browser.profiles.iter().filter(move |record| {
+        named
+            && record.state == BrowserProfileStateV1::Ready
+            && !names_a_retired_store(browser, record)
+    });
     [
         (
             ProfileListItem::Open(PaneProfile::Own),
@@ -545,6 +582,18 @@ pub(crate) struct ProfileRows {
     deletes: Vec<String>,
     /// The profiles whose folder's removal is out.
     out: BTreeSet<String>,
+    /// **The stores on their way to the file** (Codex review of ticket 14, item 6): a profile
+    /// carried from before v46 has no store on a Mac; the page that asks for it first gives it
+    /// one, and moves there once the file holds it.
+    allocations: Vec<AllocationUnderWay>,
+}
+
+/// **A store given to a profile that had none, on its way to the file**: the profile, and the
+/// page that asked, by its window.
+struct AllocationUnderWay {
+    id: String,
+    window: winit::window::WindowId,
+    page: crate::LeafId,
 }
 
 impl ProfileRows {
@@ -598,6 +647,46 @@ impl ProfileRows {
         Ok(true)
     }
 
+    /// **A page asks for the named profile `id`, which has no store yet** (0.5.0
+    /// T-05-BROWSER-PROFILES-MACOS, Codex review item 6): where profiles are stores, the record is
+    /// given one — minted here, written through `settings.json` like an add's reservation — and the
+    /// page `asker` moves there at the turn the file holds it ([`advance_browser_profiles`]), never
+    /// before. Answers whether a record changed, for the caller to store; a page asking while the
+    /// store is on its way waits for the same write.
+    pub(crate) fn begin_store_allocation(
+        &mut self,
+        browser: &mut BrowserV1,
+        id: &str,
+        asker: (winit::window::WindowId, crate::LeafId),
+        keeping: ProfileKeeping,
+    ) -> bool {
+        let Some(record) = browser.profiles.iter_mut().find(|record| record.id == id) else {
+            return false;
+        };
+        let (window, page) = asker;
+        let under_way = AllocationUnderWay {
+            id: id.to_owned(),
+            window,
+            page,
+        };
+        if record.store.is_some() {
+            if self
+                .allocations
+                .iter()
+                .any(|allocation| allocation.id == id)
+            {
+                self.allocations.push(under_way);
+            }
+            return false;
+        }
+        let Some(store) = keeping.mint_store() else {
+            return false;
+        };
+        record.store = Some(store);
+        self.allocations.push(under_way);
+        true
+    }
+
     /// **`Delete` on `id`'s line**: decided at the next turn, which can ask every window
     /// ([`advance_browser_profiles`]). Nothing while its folder's removal is out; nothing but the
     /// line saying why from a Folio that does not write `settings.json`.
@@ -619,6 +708,14 @@ impl ProfileRows {
     /// What every line says and whether an add is out: a turn that changes it redraws.
     fn shown(&self) -> (BTreeMap<String, ProfileNote>, bool) {
         (self.notes.clone(), self.add.is_some())
+    }
+
+    /// Whether a store given to `id` is on its way to the file — a test's look.
+    #[cfg(test)]
+    pub(crate) fn allocation_is_out(&self, id: &str) -> bool {
+        self.allocations
+            .iter()
+            .any(|allocation| allocation.id == id)
     }
 }
 
@@ -940,6 +1037,8 @@ pub(crate) struct ProfilesMoved {
     pub(crate) records_changed: bool,
     pub(crate) added: Option<(winit::window::WindowId, Option<crate::LeafId>, String)>,
     pub(crate) add_refused: Option<(winit::window::WindowId, AddProfileRefusal)>,
+    /// The pages whose profile's new store the file now holds: each moves there.
+    pub(crate) allocated: Vec<(winit::window::WindowId, crate::LeafId, String)>,
 }
 
 /// The state `settings.json` is known to hold for `id`, if it holds the record.
@@ -972,9 +1071,21 @@ pub(crate) fn advance_browser_profiles(
         match answer.outcome {
             Ok(()) => {
                 let before = browser.profiles.len();
+                let gone_store = browser
+                    .profiles
+                    .iter()
+                    .find(|record| {
+                        record.id == answer.id && record.state == BrowserProfileStateV1::Removing
+                    })
+                    .and_then(|record| record.store.clone());
                 browser.profiles.retain(|record| {
                     record.id != answer.id || record.state != BrowserProfileStateV1::Removing
                 });
+                // **Its store retired in the same write** (Codex review of ticket 14, item 5): a
+                // stale or restored record naming it is never opened again.
+                if let Some(store) = gone_store {
+                    browser.retire_store(store);
+                }
                 moved.records_changed |= browser.profiles.len() != before;
                 rows.notes.remove(&answer.id);
             }
@@ -997,6 +1108,50 @@ pub(crate) fn advance_browser_profiles(
             moved.add_refused = Some((add.window, AddProfileRefusal::NotWritten));
         } else {
             rows.add = Some(add);
+        }
+    }
+    // The stores given to profiles that had none: a page moves once the file holds its
+    // profile's store; a refused write takes the store back out, and the line says so.
+    for allocation in std::mem::take(&mut rows.allocations) {
+        let here = browser
+            .profiles
+            .iter()
+            .find(|record| record.id == allocation.id)
+            .and_then(|record| record.store.clone());
+        let on_file = on_disk
+            .profiles
+            .iter()
+            .find(|record| record.id == allocation.id)
+            .and_then(|record| record.store.clone());
+        match (here, on_file) {
+            (Some(here), Some(on_file)) if here == on_file => {
+                moved
+                    .allocated
+                    .push((allocation.window, allocation.page, allocation.id));
+            }
+            (None, _) => {}
+            (Some(_), on_file) if write_refused => {
+                if let Some(record) = browser
+                    .profiles
+                    .iter_mut()
+                    .find(|record| record.id == allocation.id)
+                {
+                    record.store = on_file;
+                    moved.records_changed = true;
+                }
+                rows.notes
+                    .insert(allocation.id.clone(), ProfileNote::NotWritten);
+            }
+            (Some(_), _) => rows.allocations.push(allocation),
+        }
+    }
+    // A record naming a retired store is shown as one whose store could not be found, and is
+    // never opened ([`named_store_of`]); `Delete` takes it out.
+    for record in &browser.profiles {
+        if record.state == BrowserProfileStateV1::Ready && names_a_retired_store(browser, record) {
+            rows.notes
+                .entry(record.id.clone())
+                .or_insert(ProfileNote::FolderNotFound);
         }
     }
     // The deletes pressed: refused while a page or a browser of the profile is open, and
@@ -1089,6 +1244,7 @@ pub(crate) struct ProfilesTurned {
     pub(crate) redraw: bool,
     pub(crate) added: Option<(winit::window::WindowId, Option<crate::LeafId>, String)>,
     pub(crate) add_refused: Option<(winit::window::WindowId, AddProfileRefusal)>,
+    pub(crate) allocated: Vec<(winit::window::WindowId, crate::LeafId, String)>,
 }
 
 /// **The profiles' whole turn over the application's settings**: every profile moved on from what
@@ -1125,9 +1281,11 @@ pub(crate) fn browser_profiles_turn(
         redraw: moved.records_changed
             || moved.added.is_some()
             || moved.add_refused.is_some()
+            || !moved.allocated.is_empty()
             || shown != rows.shown(),
         added: moved.added,
         add_refused: moved.add_refused,
+        allocated: moved.allocated,
     }
 }
 
