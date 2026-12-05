@@ -316,15 +316,20 @@ structured error saying Folio is not running; `folio mcp` never starts Folio.
   (T-05-ROUTE-ENVELOPE-LOG), which builds it so: the transport reserves each
   call's line from the log's writer before it hands the call to the tool
   face, and the face takes no call without one; the writer reserves only
-  after it has opened `agent-actions.log` in the data folder for appending,
-  room made; a refused reservation answers the call `not_executed`,
-  `log_unavailable`. The line is completed once, with the call's duration:
+  after it holds the data folder's log (`agent-actions.lock`, held
+  exclusively for the writer's life, so one writer per data folder), has
+  opened `agent-actions.log` with room in its budget, and has written and
+  synced the line's room in `agent-actions.room` (so a full disk refuses the
+  reservation, not the line after the effect); a refused reservation answers
+  the call `not_executed`, `log_unavailable`, and nothing runs. The line is completed once, with the call's duration:
   the face holds the slot in its settlement guard from the moment it takes
   the call, and the slot's completion is the writer's sink, so an unwind
   settles it too (`outcome_unknown:abandoned` once admitted) and a slot let
   go before it reached the face is released, writing nothing. A line the
-  writer could not write is counted by the next line it does write
-  (`lost=<n>`). The named constants: a record's maximum size
+  writer could not write — or whose completion never reached the writer —
+  is counted by the next line it does write (`lost=<n>`); a write that fails
+  part way is cut back to the last whole line, and when it cannot be, the
+  next line starts on a line of its own. The named constants: a record's maximum size
   (`ACTION_RECORD_BOUND`, 384 bytes), one file's budget
   (`ACTION_LOG_FILE_BYTES`, 1 MiB, the full file becoming
   `agent-actions.1.log` and replacing the one before), and the most lines
@@ -889,7 +894,12 @@ after Codex's review of the ticket:
   asked every time, trusted or not, whatever its hint or a class edit says:
   §5's precedence puts that rule above both (revision (l), C5 finding 4). A
   class or trust change made between discovery and a call is applied at the
-  call's admission (§3). The annotations Folio exports for a hosted tool are
+  call's admission (§3): ticket 19 carries each hosted route's server, tool,
+  class and server generation into the call and checks them against the
+  list standing at admission — a call whose tool was republished with
+  another class or generation, renamed or removed is refused `tool_changed`
+  and never redirected — and the grant it is admitted under is asked for that
+  caller, server, class and generation. The annotations Folio exports for a hosted tool are
   Folio's own effective policy, never the server's forwarded.
 - **Writes and revocation.** A hosted write's card freezes the server, its
   instance, the tool and the outgoing arguments, and says that Folio checks no

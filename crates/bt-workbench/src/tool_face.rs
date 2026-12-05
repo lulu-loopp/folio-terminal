@@ -37,7 +37,7 @@
 //!
 //! **The action log** ([`action_log`]): one line per call, reserved before the call reaches the
 //! face — a call whose line cannot be reserved is refused and nothing runs
-//! ([`ToolFace::unlogged_refusal`]) — and completed once, with its outcome.
+//! ([`ToolFace::call`], given no slot) — and completed once, with its outcome.
 //!
 //! **Routing** (C6; MCN §3, "one namespace"; T-05-ROUTE-ENVELOPE-LOG): a call names a tool by its
 //! exported name, and the face's one list ([`tool_names::ToolNamespace`]) routes it — to one of
@@ -77,7 +77,7 @@ pub mod tool_names;
 use std::collections::HashMap;
 use std::fmt;
 
-use action_log::{ActionOutcome, ActionRecord, ActionWho, LogSlot, ReservedAction};
+use action_log::{ActionOutcome, ActionRecord, ActionWho, LogSlot, LogUnavailable, ReservedAction};
 use grant_door::{
     AdmittedBy, DoorAsk, DoorDecision, DoorFacts, DoorRefusal, DoorRevoked, GrantAnswer, GrantDoor,
     READ_OTHER_TIER, TIER_GENERATION,
@@ -89,8 +89,8 @@ use source_envelope::{
 use tool_names::{NotExported, ServerId, ToolNamespace, ToolRoute};
 
 use crate::grant::{
-    ConfigRoot, ExecutionRecord, GrantKey, GrantRequest, Operation, OperationClass, ProgramName,
-    Requester, Resource, ResourceId, ResourceKind,
+    ConfigRoot, ExecutionRecord, Generation, GrantKey, GrantRequest, Operation, OperationClass,
+    ProgramName, Requester, Resource, ResourceId, ResourceKind,
 };
 use crate::session::{
     AgentEpoch, ChildPhase, ConnectionId, ConnectionStanding, Incarnation, Registry, SessionId,
@@ -202,13 +202,15 @@ pub struct HostedToolPolicy {
     pub read_only_hint: bool,
 }
 
-/// **One hosted tool to export**: its server, the name the server gave it, and the class Folio
-/// gave it ([`ToolClass::of_hosted_tool`]).
+/// **One hosted tool to export**: its server, the name the server gave it, the class Folio gave
+/// it ([`ToolClass::of_hosted_tool`]), and the generation of what stands behind its server now —
+/// its command, its account (MCN §5): a grant holds for one generation and no other.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct HostedTool {
     pub server: ServerId,
     pub tool: String,
     pub class: ToolClass,
+    pub generation: Generation,
 }
 
 /// **What the face declares about one verb**: its plain name, its class, the kind of resource and
@@ -426,6 +428,10 @@ pub enum CallRefusal {
     /// The grant door refused it ([`grant_door`]): the person's Deny, a stale generation, a root
     /// that moved, a revoke, a record that changed, a hosted write 0.5.0 does not offer.
     Door(DoorRefusal),
+    /// At admission: the hosted tool the call arrived for is no longer exported as it was — removed,
+    /// renamed, given another class, or its server's generation moved since. The call is refused,
+    /// never sent on under a policy it did not arrive under, nor to another route.
+    ToolChanged,
 }
 
 impl CallRefusal {
@@ -450,6 +456,7 @@ impl CallRefusal {
             Self::LogUnavailable => "log_unavailable",
             Self::GrantRequired => "grant_required",
             Self::Door(refusal) => refusal.word(),
+            Self::ToolChanged => "tool_changed",
         }
     }
 }
@@ -660,11 +667,13 @@ enum ReadCall {
     },
     RecentFiles,
     CardAsk(CardQuestion),
-    /// A hosted tool, under its exported name, with the class Folio gave it.
+    /// A hosted tool, under its exported name, with the class Folio gave it and its server's
+    /// generation, as published when the call arrived.
     Hosted {
         exported: String,
         call: HostedCall,
         class: ToolClass,
+        generation: Generation,
     },
 }
 
@@ -762,12 +771,18 @@ impl ToolFace {
     /// and then `tools`, in the order given, replaces the old whole. A tool whose exported name
     /// breaks the client-facing rules or repeats one already in the list without case is not
     /// exported, and never takes an earlier route; each is answered. A call already waiting keeps
-    /// the route it was admitted under.
+    /// the route it was admitted under; one that arrived and is not yet admitted is checked against
+    /// the new list at its admission ([`CallRefusal::ToolChanged`]).
     pub fn publish_hosted(&mut self, tools: &[HostedTool]) -> Vec<Unexported> {
         let mut namespace = ToolNamespace::new();
         let mut unexported = Vec::new();
         for hosted in tools {
-            if let Err(why) = namespace.add_hosted(&hosted.server, &hosted.tool, hosted.class) {
+            if let Err(why) = namespace.add_hosted(
+                &hosted.server,
+                &hosted.tool,
+                hosted.class,
+                hosted.generation,
+            ) {
                 unexported.push(Unexported {
                     server: hosted.server.clone(),
                     tool: hosted.tool.clone(),
@@ -783,13 +798,6 @@ impl ToolFace {
     #[must_use]
     pub fn route_of(&self, name: &str) -> Option<&ToolRoute> {
         self.namespace.route(name)
-    }
-
-    /// **What a call is answered when its line could not be reserved** (Q11's default, assumed):
-    /// `not_executed`, `log_unavailable` — the face never saw it, so it names no operation.
-    #[must_use]
-    pub fn unlogged_refusal() -> ToolReply {
-        status_line_reply(None, "not_executed", CallRefusal::LogUnavailable.word())
     }
 
     /// **`tools/list`**: every verb, with Folio's own annotation.
@@ -828,14 +836,23 @@ impl ToolFace {
     }
 
     /// **One call, from arrival to its answer** — [`Self::arrive`], then [`Self::admit`] — with
-    /// the log line the transport reserved for it.
+    /// the answer the log gave the transport's reservation of its line. A line that could not be
+    /// reserved (Q11's default, assumed) refuses the call `not_executed`, `log_unavailable`, before
+    /// anything is asked of the host or the registry: no operation is minted, nothing runs.
     pub fn call<L, H: ToolHost>(
         &mut self,
         registry: &Registry<L>,
         host: &mut H,
         request: ToolRequest<'_>,
-        slot: LogSlot,
+        reservation: Result<LogSlot, LogUnavailable>,
     ) -> CallProgress {
+        let Ok(slot) = reservation else {
+            return CallProgress::Replied(status_line_reply(
+                None,
+                "not_executed",
+                CallRefusal::LogUnavailable.word(),
+            ));
+        };
         match self.arrive(registry, host, request, slot) {
             Ok(arrival) => self.admit(registry, host, arrival),
             Err(reply) => CallProgress::Replied(reply),
@@ -855,7 +872,7 @@ impl ToolFace {
         self.last_operation += 1;
         let operation = OperationId(self.last_operation);
         let record = ActionRecord {
-            when: host.now_seconds(),
+            when: None,
             boot: registry.boot(),
             who: None,
             program: None,
@@ -864,8 +881,10 @@ impl ToolFace {
             class: None,
             grant: None,
         };
-        // From here the slot is the guard's: a refusal settles it, and so does an unwind.
+        // From here the slot is the guard's, before any host callback: a refusal settles it, and
+        // so does an unwind — the clock's included.
         let mut reserved = ReservedAction::new(record, slot);
+        reserved.record_mut().when = Some(host.now_seconds());
         let caller = match identify(registry, request.connection, request.credential) {
             Ok(caller) => caller,
             Err(refusal) => return Err(settle_refused(reserved, refusal)),
@@ -885,6 +904,7 @@ impl ToolFace {
                 server,
                 tool,
                 class,
+                generation,
             }) => {
                 record.tool = Some(request.tool.to_owned());
                 record.class = Some(*class);
@@ -897,6 +917,7 @@ impl ToolFace {
                         arguments: request.arguments.clone(),
                     },
                     class: *class,
+                    generation: *generation,
                 })
             }
         };
@@ -934,7 +955,9 @@ impl ToolFace {
             call,
             reserved,
         } = arrival;
-        if let Err(refusal) = still_admitted(registry, &caller, credential) {
+        if let Err(refusal) =
+            still_admitted(registry, &caller, credential).and_then(|()| self.route_stands(&call))
+        {
             return CallProgress::Replied(settle_refused(reserved, refusal));
         }
         let granted = match door_ask_of(registry, host, &caller, operation, &call) {
@@ -1075,7 +1098,9 @@ impl ToolFace {
             call,
             mut ask,
         } = *wait;
-        if let Err(refusal) = still_admitted(registry, &caller, credential) {
+        if let Err(refusal) =
+            still_admitted(registry, &caller, credential).and_then(|()| self.route_stands(&call))
+        {
             return Some(CallProgress::Replied(settle_refused(reserved, refusal)));
         }
         ask.root_now = host.config_root(&caller);
@@ -1128,6 +1153,49 @@ impl ToolFace {
         }
         host.end_granted_access(&revoked);
         ended
+    }
+
+    /// **Whether `call`'s route still stands as it arrived** — a hosted call's, through
+    /// [`Self::hosted_route_stands`]; Folio's own verbs do not move. Asked at admission and again
+    /// when a grant card the call waited on is answered, so a republish during the wait refuses it.
+    fn route_stands(&self, call: &ReadCall) -> Result<(), CallRefusal> {
+        match call {
+            ReadCall::Hosted {
+                exported,
+                call: hosted,
+                class,
+                generation,
+            } => self.hosted_route_stands(exported, hosted, *class, *generation),
+            _ => Ok(()),
+        }
+    }
+
+    /// **Whether a hosted call's route still stands as it arrived**: the exported name routes now
+    /// to the same server's same tool, with the same class, under the same generation — any
+    /// republish that changed one of them, or took the name away, refuses the call `tool_changed`;
+    /// it is never redirected to what the name routes to now.
+    fn hosted_route_stands(
+        &self,
+        exported: &str,
+        hosted: &HostedCall,
+        class: ToolClass,
+        generation: Generation,
+    ) -> Result<(), CallRefusal> {
+        match self.namespace.route(exported) {
+            Some(ToolRoute::Hosted {
+                server,
+                tool,
+                class: now_class,
+                generation: now_generation,
+            }) if *server == hosted.server
+                && *tool == hosted.tool
+                && *now_class == class
+                && *now_generation == generation =>
+            {
+                Ok(())
+            }
+            _ => Err(CallRefusal::ToolChanged),
+        }
     }
 
     /// **A call cancelled before it was admitted** (a card of the door between arrival and
@@ -1328,8 +1396,8 @@ fn requester_of<L, H: ToolHost>(
 }
 
 /// **What the grant door must decide for `call`, if anything** (C5; T3a): a hosted tool — the
-/// server at its generation now, the tool's class Folio's, a write as the record of what is sent
-/// to it — or a pane of another tab, under *read other*. `None` for a call that needs no grant;
+/// server at the generation the call arrived under (the door refuses it once the server's is
+/// another), the tool's class Folio's, a write as the record of what is sent to it — or a pane of another tab, under *read other*. `None` for a call that needs no grant;
 /// refused for a program in the pane, which holds no run's grants and is asked no card, and for a
 /// pane no tab shows.
 fn door_ask_of<L, H: ToolHost>(
@@ -1339,11 +1407,12 @@ fn door_ask_of<L, H: ToolHost>(
     operation: OperationId,
     call: &ReadCall,
 ) -> Result<Option<DoorAsk>, CallRefusal> {
-    let (resource, label, operation_asked, class) = match call {
+    let (resource, label, operation_asked, class, generation) = match call {
         ReadCall::Hosted {
             exported,
             call,
             class,
+            generation,
         } => {
             let server = ResourceId::new(ResourceKind::Server, call.server.as_str())
                 .ok_or(CallRefusal::UnknownTool)?;
@@ -1359,6 +1428,9 @@ fn door_ask_of<L, H: ToolHost>(
                 call.server.as_str().to_owned(),
                 operation_asked,
                 *class,
+                // The server's generation as the call arrived under it: the door refuses it when
+                // the server's generation now is another (a stale generation).
+                *generation,
             )
         }
         ReadCall::PaneRead { pane: Some(target) } => {
@@ -1372,18 +1444,18 @@ fn door_ask_of<L, H: ToolHost>(
             let tier = ResourceId::new(ResourceKind::Tier, READ_OTHER_TIER)
                 .ok_or(CallRefusal::NotInYourTab)?;
             let (title, _) = bounded_text(&facts.title, PANE_TITLE_BOUND, false);
-            (tier, title, Operation::Read, ToolClass::Read)
+            (
+                tier,
+                title,
+                Operation::Read,
+                ToolClass::Read,
+                TIER_GENERATION,
+            )
         }
         _ => return Ok(None),
     };
     let ToolPrincipal::Run(run) = caller.principal else {
         return Err(CallRefusal::GrantRequired);
-    };
-    let generation = if resource.kind() == ResourceKind::Tier {
-        TIER_GENERATION
-    } else {
-        host.generation_now(&resource)
-            .ok_or(CallRefusal::Door(DoorRefusal::ResourceGone))?
     };
     let request = class.grant_request(
         requester_of(registry, host, caller, run),

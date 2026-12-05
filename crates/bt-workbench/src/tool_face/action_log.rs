@@ -8,7 +8,7 @@
 //! transport asks the store for a [`LogSlot`] and hands it in with the call, so the face cannot
 //! take a call without one; when the store refuses — the disk full, the file held, the bound
 //! reached with nothing evictable, the writer stalled — the call is refused `log_unavailable`
-//! ([`super::ToolFace::unlogged_refusal`]) and nothing runs. The slot is **completed once**, with
+//! ([`super::ToolFace::call`], given no slot) and nothing runs. The slot is **completed once**, with
 //! the outcome the call came to: `ok`, `tool_error`, `server_error`, `refused:<reason>`, or
 //! `outcome_unknown:<cause>` for a call admitted and then timed out, cancelled, disconnected or
 //! abandoned. A refusal before admission — the caller unknown, the session gone — completes its
@@ -64,8 +64,9 @@ pub struct ActionWho {
 /// **One call's record, before its outcome.**
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ActionRecord {
-    /// Seconds since 1970, the host's clock.
-    pub when: u64,
+    /// Seconds since 1970, the host's clock; `None` for a call whose clock was never read (the
+    /// host's clock callback unwound before it answered).
+    pub when: Option<u64>,
     pub boot: Boot,
     /// `None` for a call refused before its caller was authenticated.
     pub who: Option<ActionWho>,
@@ -129,7 +130,8 @@ impl ActionRecord {
         format!(
             "{} boot={} session={session} child={incarnation} run={run} program={} op={} tool={} \
              class={} outcome={outcome} grant={}",
-            self.when,
+            self.when
+                .map_or_else(|| "-".to_owned(), |when| when.to_string()),
             self.boot,
             self.program.as_ref().map_or("-", program_word),
             self.operation,

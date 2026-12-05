@@ -124,6 +124,27 @@ enum PanicIn {
     RaiseCard,
     WithdrawCard,
     DispatchHosted,
+    Clock,
+}
+
+/// **A grant the fake host holds**: for one caller's session, one server, one class, under one
+/// generation of the server — a grant for any other is no grant.
+#[derive(Clone, Debug)]
+struct FakeGrant {
+    session: SessionId,
+    server: &'static str,
+    class: ToolClass,
+    generation: Generation,
+}
+
+/// A grant for `pane` to call `server`'s `class` tools under the server's first generation.
+fn grant(pane: Pane, server: &'static str, class: ToolClass) -> FakeGrant {
+    FakeGrant {
+        session: pane.session,
+        server,
+        class,
+        generation: Generation::new(1),
+    }
 }
 
 /// A host that answers from fixed facts and records every effect and every log line.
@@ -137,8 +158,8 @@ struct FakeHost {
     cards: Vec<(OperationId, CardQuestion)>,
     withdrawn: Vec<OperationId>,
     panic_in: PanicIn,
-    /// The servers a row of `grants.json` stands for, read class, generation 1, by id.
-    granted_servers: Vec<String>,
+    /// The grants that stand, each for one caller, server, class and generation.
+    grants: Vec<FakeGrant>,
     dispatched: Vec<(OperationId, HostedCall)>,
     cancelled: Vec<OperationId>,
     /// Resources whose generation is not 1, and those gone (`None`).
@@ -193,6 +214,7 @@ fn reserve(host: &FakeHost) -> LogSlot {
 
 impl ToolHost for FakeHost {
     fn now_seconds(&self) -> u64 {
+        assert_ne!(self.panic_in, PanicIn::Clock, "now_seconds panics");
         1_764_800_000
     }
 
@@ -282,14 +304,16 @@ impl grant_door::DoorFacts for FakeHost {
         grant_door::ProfileMarks::default()
     }
 
+    /// A row stands for a request of its caller's, to its server, of its class's operation
+    /// class, under its generation — and only where a grant may stand at all.
     fn always_allowed(&self, request: &GrantRequest) -> bool {
         request.grant_key_of().is_some_and(|key| {
-            key.class == OperationClass::Read
-                && self
-                    .granted_servers
-                    .iter()
-                    .any(|server| server == key.resource.id())
-                && request.may_use_a_grant(&key, Generation::new(1))
+            self.grants.iter().any(|grant| {
+                grant.session == request.requester().session()
+                    && grant.server == key.resource.id()
+                    && grant.class.operation_class() == key.class
+                    && request.may_use_a_grant(&key, grant.generation)
+            })
         })
     }
 
@@ -298,7 +322,7 @@ impl grant_door::DoorFacts for FakeHost {
     }
 }
 
-use action_log::LogSlot;
+use action_log::{LogSlot, LogUnavailable};
 
 /// A terminal of a tab, at `/work`, with an agent in it.
 fn terminal(pane: SessionId, title: &str) -> PaneFacts {
@@ -331,7 +355,7 @@ fn call(
             tool,
             arguments,
         },
-        slot,
+        Ok(slot),
     )
 }
 
@@ -1056,20 +1080,59 @@ fn a_call_cancelled_before_admission_is_not_executed() {
     assert!(scene.host.lines()[0].ends_with("outcome=refused:cancelled_before_admission grant=-"));
 }
 
-/// **The line is reserved before the effect** (Q11's default): the face takes no call without a
-/// reserved line — the slot is an argument of every road in — and a call whose line could not be
-/// reserved is answered `not_executed`, `log_unavailable`, naming no operation, by the face that
-/// never saw it.
+/// **The line is reserved before the effect** (Q11's default; the review's P1, end to end): a
+/// call whose line the log could not reserve is answered `not_executed`, `log_unavailable`, naming
+/// no operation — and nothing runs: no card raised, no host asked, no line written, no operation
+/// minted (the next call is the first).
 #[test]
 fn a_call_whose_line_cannot_be_reserved_is_refused_before_its_effect() {
-    let line = ToolFace::unlogged_refusal()
-        .first_line()
-        .expect("a line")
-        .to_owned();
-    assert_eq!(
-        line,
-        "{\"folio_status\":1,\"outcome\":\"not_executed\",\"reason\":\"log_unavailable\"}"
+    let mut scene = scene();
+    scene.host.panic_in = PanicIn::Clock;
+    let progress = scene.face.call(
+        &scene.registry,
+        &mut scene.host,
+        ToolRequest {
+            connection: scene.connection,
+            credential: scene.pane.credential,
+            tool: "card_ask",
+            arguments: &card_arguments(),
+        },
+        Err(LogUnavailable),
     );
+    assert_eq!(
+        reply_of(progress).first_line(),
+        Some("{\"folio_status\":1,\"outcome\":\"not_executed\",\"reason\":\"log_unavailable\"}")
+    );
+    assert!(scene.host.cards.is_empty(), "nothing ran");
+    assert!(scene.host.lines().is_empty(), "no line");
+    assert_eq!(scene.face.waiting_calls(), 0);
+    scene.host.panic_in = PanicIn::Nowhere;
+    let _ = scene.call("pane_list", &no_arguments());
+    assert!(
+        scene.host.lines()[0].contains(" op=1 "),
+        "{:?}",
+        scene.host.lines()
+    );
+}
+
+/// **A host clock that unwinds leaves its line settled once** (the review's P2): the slot is the
+/// guard's before the clock is asked, so the call's one line is `refused:cancelled_before_admission`
+/// — nothing ran — with no time, and no slot is left out.
+#[test]
+fn a_clock_that_panics_at_arrival_settles_its_line_once() {
+    let mut scene = scene();
+    scene.host.panic_in = PanicIn::Clock;
+    unwinds(|| {
+        let _ = scene.call("pane_list", &no_arguments());
+    });
+    let lines = scene.host.lines();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].starts_with("- boot="), "{lines:?}");
+    assert!(
+        lines[0].ends_with(" tool=- class=- outcome=refused:cancelled_before_admission grant=-"),
+        "{lines:?}"
+    );
+    assert!(scene.host.open_slots().is_empty());
 }
 
 /// One line per call, refusals included, each settled once; the line holds typed fields only —
@@ -1346,10 +1409,16 @@ fn a_typed_card_answer_is_enveloped_escaped_and_says_when_it_was_cut() {
 use source_envelope::ServerContent;
 
 fn hosted(server: &str, tool: &str, class: ToolClass) -> HostedTool {
+    hosted_at(server, tool, class, 1)
+}
+
+/// [`hosted`], its server at `generation`.
+fn hosted_at(server: &str, tool: &str, class: ToolClass, generation: u64) -> HostedTool {
     HostedTool {
         server: ServerId::parse(server).expect("an id"),
         tool: tool.to_owned(),
         class,
+        generation: Generation::new(generation),
     }
 }
 
@@ -1377,7 +1446,10 @@ fn hosted_scene() -> Scene {
         hosted("beta", "search", ToolClass::Read),
     ]);
     assert!(unexported.is_empty(), "{unexported:?}");
-    scene.host.granted_servers = vec!["alpha".to_owned(), "beta".to_owned()];
+    scene.host.grants = vec![
+        grant(scene.pane, "alpha", ToolClass::Read),
+        grant(scene.pane, "beta", ToolClass::Read),
+    ];
     scene
 }
 
@@ -1455,6 +1527,7 @@ fn a_published_list_never_lets_a_later_tool_take_a_route() {
             server: ServerId::parse("srv").expect("an id"),
             tool: "Search".to_owned(),
             class: ToolClass::Write,
+            generation: Generation::new(1),
         })
     );
     assert_eq!(scene.face.route_of("srv__search"), None);
@@ -1531,7 +1604,10 @@ fn a_hosted_call_runs_only_through_the_grant_door_at_its_admission() {
     let waiting = waiting_on(scene.call("plain__look", &no_arguments()));
     assert_eq!(scene.host.grant_cards[0].0, waiting);
     assert!(scene.host.dispatched.is_empty(), "nothing was started");
-    scene.host.granted_servers = vec!["plain".to_owned(), "social".to_owned()];
+    scene.host.grants = vec![
+        grant(scene.pane, "plain", ToolClass::Write),
+        grant(scene.pane, "social", ToolClass::SocialWrite),
+    ];
     for tool in ["plain__go", "social__post"] {
         let line = refused_with(scene.call(tool, &no_arguments()));
         assert!(
@@ -1550,7 +1626,7 @@ fn a_hosted_call_runs_only_through_the_grant_door_at_its_admission() {
     let pane = agent_pane(&mut registry, 3);
     let connection = ToolFace::initialize(&mut registry, pane.credential).expect("connected");
     let mut host = FakeHost {
-        granted_servers: vec!["plain".to_owned()],
+        grants: vec![grant(pane, "plain", ToolClass::Write)],
         ..FakeHost::default()
     };
     let mut face = ToolFace::new();
@@ -1576,6 +1652,105 @@ fn a_hosted_call_runs_only_through_the_grant_door_at_its_admission() {
         "{:?}",
         host.lines()
     );
+}
+
+/// [`hosted_scene`]'s `alpha__search` arrived — its line reserved, the caller checked — and not
+/// yet admitted.
+fn arrived_at_alpha(scene: &mut Scene) -> CallArrival {
+    let arguments = no_arguments();
+    let slot = reserve(&scene.host);
+    scene
+        .face
+        .arrive(
+            &scene.registry,
+            &mut scene.host,
+            ToolRequest {
+                connection: scene.connection,
+                credential: scene.pane.credential,
+                tool: "alpha__search",
+                arguments: &arguments,
+            },
+            slot,
+        )
+        .expect("arrived")
+}
+
+/// **A hosted call is admitted under the policy its tool has at admission** (MCN §6.3; the
+/// review's P1, plant 7's witness): the call arrived when `alpha__search` was a read under a
+/// standing grant; republished between arrival and admission as a social write, a write, under
+/// a new generation, as another server's tool, or not at all, the call is refused `tool_changed`
+/// — before the grant door, never redirected — and nothing is dispatched. Published again
+/// unchanged, it runs.
+#[test]
+fn a_hosted_call_whose_tool_changed_after_arrival_is_refused_at_admission() {
+    let republished: [&[HostedTool]; 5] = [
+        &[hosted("alpha", "search", ToolClass::SocialWrite)],
+        &[hosted("alpha", "search", ToolClass::Write)],
+        &[hosted_at("alpha", "search", ToolClass::Read, 2)],
+        &[],
+        &[hosted("alpha", "find", ToolClass::Read)],
+    ];
+    for tools in republished {
+        let mut scene = hosted_scene();
+        scene.host.grants.extend([
+            grant(scene.pane, "alpha", ToolClass::Write),
+            grant(scene.pane, "alpha", ToolClass::SocialWrite),
+            FakeGrant {
+                generation: Generation::new(2),
+                ..grant(scene.pane, "alpha", ToolClass::Read)
+            },
+        ]);
+        let arrival = arrived_at_alpha(&mut scene);
+        let _ = scene.face.publish_hosted(tools);
+        let line = refused_with(scene.face.admit(&scene.registry, &mut scene.host, arrival));
+        assert!(
+            line.contains("\"reason\":\"tool_changed\""),
+            "{tools:?}: {line}"
+        );
+        assert!(
+            scene.host.dispatched.is_empty(),
+            "{tools:?}: nothing dispatched"
+        );
+        assert!(
+            scene.host.lines()[0].ends_with(" outcome=refused:tool_changed grant=-"),
+            "{:?}",
+            scene.host.lines()
+        );
+        assert_eq!(scene.face.waiting_calls(), 0);
+    }
+    let mut scene = hosted_scene();
+    let arrival = arrived_at_alpha(&mut scene);
+    let _ = scene.face.publish_hosted(&[
+        hosted("alpha", "search", ToolClass::Read),
+        hosted("beta", "search", ToolClass::Read),
+    ]);
+    let _ = waiting_on(scene.face.admit(&scene.registry, &mut scene.host, arrival));
+    assert_eq!(scene.host.dispatched.len(), 1);
+}
+
+/// **A grant stands for its caller, class and generation only**: a grant for another pane, for
+/// another class of the same server, for the server's next generation, or for another server is
+/// no grant — the call waits on its grant card and nothing is dispatched.
+#[test]
+fn a_grant_for_another_caller_class_or_generation_is_no_grant() {
+    let mut other = scene();
+    let elsewhere = agent_pane(&mut other.registry, 9);
+    let wrong = [
+        grant(elsewhere, "alpha", ToolClass::Read),
+        grant(other.pane, "alpha", ToolClass::Operate),
+        FakeGrant {
+            generation: Generation::new(2),
+            ..grant(other.pane, "alpha", ToolClass::Read)
+        },
+        grant(other.pane, "beta", ToolClass::Read),
+    ];
+    for held in wrong {
+        let mut scene = hosted_scene();
+        scene.host.grants = vec![held.clone()];
+        let waiting = waiting_on(scene.call("alpha__search", &no_arguments()));
+        assert_eq!(scene.host.grant_cards[0].0, waiting, "{held:?}");
+        assert!(scene.host.dispatched.is_empty(), "{held:?}");
+    }
 }
 
 /// **A replaced pane's hosted call is refused before its server is started** (C6 finding 1: a
@@ -1793,7 +1968,7 @@ fn an_answer_reaches_only_the_kind_of_call_it_answers() {
 #[test]
 fn the_widest_record_line_fits_its_bound() {
     let record = ActionRecord {
-        when: u64::MAX,
+        when: Some(u64::MAX),
         boot: Boot::from_bits(u128::MAX),
         who: Some(ActionWho {
             session: SessionId::parse(&"f".repeat(32)).expect("an id"),
@@ -2099,7 +2274,7 @@ fn revoke_ends_the_calls_running_under_the_grant_and_says_so() {
         scene.host.lines()
     );
     // The row is gone from grants.json (its owner's), and nothing else admits the next call.
-    scene.host.granted_servers = vec!["beta".to_owned()];
+    scene.host.grants = vec![grant(scene.pane, "beta", ToolClass::Read)];
     let _ = waiting_on(scene.call("alpha__search", &no_arguments()));
     assert_eq!(scene.host.grant_cards.len(), 1, "the next call is asked");
     assert!(
