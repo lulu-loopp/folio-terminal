@@ -53,6 +53,10 @@ impl ToolLink {
         self
     }
 
+    /// Nothing: the link never writes.
+    #[cfg(any(test, feature = "trust-harness"))]
+    pub fn stop_sending(&self, _worker: &WorkerCtx) {}
+
     /// # Errors
     ///
     /// Always [`ToolSendFault::Broken`], `Unsupported`.

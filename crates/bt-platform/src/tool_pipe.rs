@@ -414,6 +414,14 @@ impl ToolLink {
         }
     }
 
+    /// **Stop talking**, as a test's peer that has stopped may: a pipe has no writing half of its
+    /// own to shut, so this end is closed ([`Self::close`]) — its peer hears the end once the link
+    /// is dropped. The socket arm shuts only its writing half and goes on reading.
+    #[cfg(any(test, feature = "trust-harness"))]
+    pub fn stop_sending(&self, worker: &WorkerCtx) {
+        self.close(worker);
+    }
+
     /// **End the link from this end**: a receive waiting anywhere returns, and every later send
     /// and receive fails. The handle itself closes when the link is dropped.
     pub fn close(&self, _worker: &WorkerCtx) {

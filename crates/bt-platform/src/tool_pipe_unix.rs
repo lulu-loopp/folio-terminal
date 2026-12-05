@@ -512,7 +512,7 @@ impl ToolLink {
     /// **Stop writing and go on reading**: the connection's writing half shut, as a peer that has
     /// stopped talking may — a test's way to be one.
     #[cfg(any(test, feature = "trust-harness"))]
-    pub fn stop_sending(&self) {
+    pub fn stop_sending(&self, _worker: &WorkerCtx) {
         let _ = self.stream.shutdown(Shutdown::Write);
     }
 
