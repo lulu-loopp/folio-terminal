@@ -284,8 +284,15 @@ impl ToolHost for FakeHost {
         asked
     }
 
-    fn withdraw_grant_card(&mut self, operation: OperationId) {
+    /// The card is withdrawn from the fake desk's own queue, which alone knows whether the person
+    /// answered it first.
+    fn withdraw_grant_card(&mut self, operation: OperationId) -> GrantCardWithdrawal {
         self.grant_withdrawn.push(operation);
+        if self.asks.withdraw_ask(raised_card_of(self, operation)) {
+            GrantCardWithdrawal::Withdrawn
+        } else {
+            GrantCardWithdrawal::AlreadyAnswered
+        }
     }
 
     fn end_granted_access(&mut self, revoked: &grant_door::DoorRevoked) {
@@ -2333,16 +2340,16 @@ fn revoke_ends_the_calls_running_under_the_grant_and_says_so() {
 // ---------------------------------------------------------------------------
 
 /// **Two reads waiting before either is answered are asked once** (Q9; the review's item 5): A
-/// and B arrive, each on its card; A's Allow holds for the run, and B is admitted through that
-/// hold on its own — its card taken away, A's consent not spent again — and B's own answer, had
-/// it come, answers nothing.
+/// and B arrive, each on its card; A's Allow holds for the run, and B — its card still
+/// unanswered — is admitted through that hold on its own, its card taken away first and A's
+/// consent not spent again. A press on B's card after that is not taken (the second review's
+/// mid-press case: the withdrawal came first).
 #[test]
 fn two_hosted_reads_waiting_run_on_the_first_allow() {
     let mut scene = ungranted_scene();
     let first = waiting_on(scene.call("files__search", &no_arguments()));
     let second = waiting_on(scene.call("files__search", &no_arguments()));
     assert_eq!(scene.host.grant_cards.len(), 2);
-    let late = grant_card_answer(&mut scene.host, second, GrantChoice::Allow);
     let whole = scene.answer_grant_card_whole(first, GrantChoice::Allow);
     assert_eq!(waiting_on(whole.answered), first);
     assert_eq!(whole.resumed.len(), 1);
@@ -2350,12 +2357,14 @@ fn two_hosted_reads_waiting_run_on_the_first_allow() {
     assert!(matches!(whole.resumed[0].1, CallProgress::Waiting(op) if op == second));
     assert_eq!(scene.host.dispatched.len(), 2);
     assert_eq!(scene.host.grant_withdrawn, [second], "B's card taken away");
+    let b_card = raised_card_of(&scene.host, second);
     assert!(
         scene
-            .face
-            .grant_answered(&scene.registry, &mut scene.host, second, late)
-            .is_none(),
-        "B's own answer answers nothing now"
+            .host
+            .asks
+            .answer_grant(b_card, GrantChoice::Deny)
+            .is_err(),
+        "a press on B's card after its withdrawal is not taken"
     );
     let _ = scene.face.hosted_answered(first, &text_answer("a"));
     let _ = scene.face.hosted_answered(second, &text_answer("b"));
@@ -2402,7 +2411,7 @@ fn two_reads_of_another_tab_waiting_run_on_the_first_allow() {
 /// **An answer is applied only to the call whose card it answers** (the review's item 4): of two
 /// calls waiting on cards for the same request, A's Deny or A's Allow handed in for B answers
 /// nothing — B keeps waiting, nothing is refused, dispatched or held; B's own answer then admits
-/// B, and A runs on the Allow B's answer holds.
+/// B, and A — its card answered at the desk — is not run through B's Allow.
 #[test]
 fn an_answer_for_one_card_is_not_applied_to_another_call() {
     let mut scene = ungranted_scene();
@@ -2429,15 +2438,92 @@ fn an_answer_for_one_card_is_not_applied_to_another_call() {
     assert!(scene.host.lines().is_empty(), "no line settled");
     let whole = scene.answer_grant_card_whole(second, GrantChoice::Allow);
     assert_eq!(waiting_on(whole.answered), second);
-    assert_eq!(whole.resumed.len(), 1);
-    assert_eq!(whole.resumed[0].0, first);
+    assert!(
+        whole.resumed.is_empty(),
+        "A's card was answered at the desk: A is not resumed through B's Allow"
+    );
+    assert_eq!(scene.host.dispatched.len(), 1);
+    assert_eq!(scene.face.waiting_calls(), 2, "A waits, B runs");
+}
+
+/// RED (plant 9) — **A Deny the person already gave on a card stands, whatever Allow is
+/// processed first** (the second review's P1): A and B wait on matching reads; the desk takes
+/// A's Allow and then B's Deny, both replies on their way; the face processes A's first. A's
+/// Allow holds for the run, but B's card is no longer the desk's to withdraw — the person
+/// answered it — so B is not run through the hold; B's Deny then refuses it, and B never
+/// dispatches. An Allow already given on B's card is likewise B's own: B runs on its card.
+#[test]
+fn a_deny_already_given_on_a_covered_card_stands() {
+    let mut scene = ungranted_scene();
+    let first = waiting_on(scene.call("files__search", &no_arguments()));
+    let second = waiting_on(scene.call("files__search", &no_arguments()));
+    let allow_first = grant_card_answer(&mut scene.host, first, GrantChoice::Allow);
+    let deny_second = grant_card_answer(&mut scene.host, second, GrantChoice::Deny);
+    let whole = scene
+        .face
+        .grant_answered(&scene.registry, &mut scene.host, first, allow_first)
+        .expect("A waits on its card");
+    assert_eq!(waiting_on(whole.answered), first);
+    assert!(whole.resumed.is_empty(), "B is not run through A's Allow");
+    assert_eq!(
+        scene.face.waiting_calls(),
+        2,
+        "A runs; B waits for its own answer"
+    );
+    let line = refused_with(
+        scene
+            .face
+            .grant_answered(&scene.registry, &mut scene.host, second, deny_second)
+            .expect("B still waits on its card")
+            .answered,
+    );
+    assert!(line.contains("\"reason\":\"denied\""), "{line}");
+    assert_eq!(
+        scene
+            .host
+            .dispatched
+            .iter()
+            .map(|(op, _)| *op)
+            .collect::<Vec<_>>(),
+        [first],
+        "B never dispatches"
+    );
+    assert!(
+        scene
+            .host
+            .lines()
+            .iter()
+            .any(|line| line.ends_with("outcome=refused:denied grant=-")),
+        "{:?}",
+        scene.host.lines()
+    );
+
+    // An Allow already given on the other card is that call's own.
+    let mut scene = ungranted_scene();
+    let first = waiting_on(scene.call("files__search", &no_arguments()));
+    let second = waiting_on(scene.call("files__search", &no_arguments()));
+    let allow_first = grant_card_answer(&mut scene.host, first, GrantChoice::Allow);
+    let allow_second = grant_card_answer(&mut scene.host, second, GrantChoice::Allow);
+    let whole = scene
+        .face
+        .grant_answered(&scene.registry, &mut scene.host, first, allow_first)
+        .expect("A waits on its card");
+    assert!(whole.resumed.is_empty());
+    let whole = scene
+        .face
+        .grant_answered(&scene.registry, &mut scene.host, second, allow_second)
+        .expect("B still waits on its card");
+    assert_eq!(waiting_on(whole.answered), second);
     assert_eq!(scene.host.dispatched.len(), 2);
+    let _ = scene.face.hosted_answered(first, &text_answer("a"));
+    let _ = scene.face.hosted_answered(second, &text_answer("b"));
+    let lines = scene.host.lines();
+    assert!(lines[1].ends_with("outcome=ok grant=card"), "{lines:?}");
 }
 
 /// RED (plant 7) — **A revoke reaches the cards still asked, and the answers on their way** (T3b;
-/// the review's item 2): two reads wait; B's answer is produced and not yet delivered; A is
-/// answered *Always allow* and B runs on its hold; the row is revoked: both running calls end
-/// `outcome_unknown:revoked`, and B's old answer answers nothing. A call waiting on its card when
+/// the review's item 2): two reads wait; A is answered *Always allow* and B runs on its hold; the
+/// row is revoked: both running calls end `outcome_unknown:revoked`. A call waiting on its card when
 /// the grant is revoked is refused `revoked` — never run, so `not_executed` — its card taken away
 /// and its answer void; the next call is asked afresh.
 #[test]
@@ -2445,7 +2531,6 @@ fn a_revoke_reaches_waiting_cards_and_answers_on_their_way() {
     let mut scene = ungranted_scene();
     let first = waiting_on(scene.call("files__search", &no_arguments()));
     let second = waiting_on(scene.call("files__search", &no_arguments()));
-    let late = grant_card_answer(&mut scene.host, second, GrantChoice::Allow);
     let whole = scene.answer_grant_card_whole(first, GrantChoice::AlwaysAllow);
     assert_eq!(whole.resumed.len(), 1);
     let key = GrantKey {
@@ -2466,12 +2551,6 @@ fn a_revoke_reaches_waiting_cards_and_answers_on_their_way() {
             "{line}"
         );
     }
-    assert!(
-        scene
-            .face
-            .grant_answered(&scene.registry, &mut scene.host, second, late)
-            .is_none()
-    );
 
     // A call waiting on its card when the grant goes.
     let waiting = waiting_on(scene.call("files__search", &no_arguments()));

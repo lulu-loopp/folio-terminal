@@ -555,15 +555,18 @@ impl GrantDoor {
     }
 
     /// **What stands for a call still waiting on its card, now** (the run's Allow another card
-    /// just gave, a row just recorded): the call admitted by it, its card superseded — or `None`,
-    /// and it keeps waiting. Deny and never-always are asked first, exactly as at
-    /// [`Self::door_decides`]; nothing of another call's consent is spent.
-    pub fn stands_now(
-        &mut self,
+    /// just gave, a row just recorded): the request as shaped now and what would admit it — or
+    /// `None`, and it keeps waiting. Deny and never-always are asked first, exactly as at
+    /// [`Self::door_decides`]; nothing of another call's consent is spent. Nothing is admitted
+    /// here: the call's own card is claimed first — an answer the person already gave on it is
+    /// that call's, and stands ([`Self::admit_covered`]).
+    #[must_use]
+    pub fn covered_now(
+        &self,
         operation: OperationId,
         ask: &DoorAsk,
         facts: &impl DoorFacts,
-    ) -> Option<AdmittedBy> {
+    ) -> Option<(GrantRequest, AdmittedBy)> {
         if !self.asking.contains_key(&operation) {
             return None;
         }
@@ -577,9 +580,20 @@ impl GrantDoor {
             return None;
         }
         let by = self.standing(&request, ask.pane, facts)?;
+        Some((request, by))
+    }
+
+    /// **A call [`Self::covered_now`] found covered, admitted** — once its card was taken away
+    /// unanswered: its ask is no longer pending, and it is the door's until its effect.
+    pub fn admit_covered(
+        &mut self,
+        operation: OperationId,
+        request: GrantRequest,
+        by: AdmittedBy,
+        facts: &impl DoorFacts,
+    ) {
         self.asking.remove(&operation);
         self.admit(operation, request, by, facts);
-        Some(by)
     }
 
     /// **The card's answer, applied once** to the call `operation` it was asked for. Deny and a

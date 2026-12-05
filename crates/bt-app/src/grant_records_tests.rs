@@ -633,7 +633,24 @@ impl ToolHost for RevokeHost {
         asked
     }
 
-    fn withdraw_grant_card(&mut self, _: OperationId) {}
+    /// The card is withdrawn at the desk, whose answer says whether the person answered it first.
+    fn withdraw_grant_card(
+        &mut self,
+        operation: OperationId,
+    ) -> bt_workbench::tool_face::GrantCardWithdrawal {
+        let asked = self
+            .asked
+            .iter()
+            .rev()
+            .find(|(raised, _, _)| *raised == operation)
+            .map(|(_, asked, _)| *asked)
+            .expect("a grant card was raised");
+        if self.desk.withdraw_grant_ask(asked) {
+            bt_workbench::tool_face::GrantCardWithdrawal::Withdrawn
+        } else {
+            bt_workbench::tool_face::GrantCardWithdrawal::AlreadyAnswered
+        }
+    }
 
     fn end_granted_access(&mut self, revoked: &bt_workbench::tool_face::grant_door::DoorRevoked) {
         self.ended.push(revoked.clone());
@@ -678,6 +695,148 @@ fn a_revoke_from_the_table_reaches_the_tool_face() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// **An agent with a tool connection, a face publishing `files__search` (a read), and the
+/// process's grant desk behind the face's host** — the chain a hosted read takes in the
+/// application, transport and host wiring aside (tickets 23, 24).
+struct DeskScene {
+    registry: crate::SessionRegistry,
+    connection: bt_workbench::session::ConnectionId,
+    credential: bt_workbench::session::ToolVerifier,
+    face: ToolFace,
+    host: RevokeHost,
+    lines: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    reserved: u64,
+}
+
+impl DeskScene {
+    fn new() -> Self {
+        use bt_workbench::session::{ChildLanding, ChildProgram, ChildPurpose, FreshCredentials};
+        use bt_workbench::tool_face::{HostedTool, ToolClass};
+
+        let mut registry = crate::test_support::fixture_registry();
+        let session = registry
+            .create(bt_platform::attention_pipe::unguessable_bits())
+            .expect("fresh bits are no issued id");
+        let credential = bt_workbench::session::ToolVerifier::from_digest([0x22; 32]);
+        let token = registry
+            .reserve_child(
+                session,
+                ChildPurpose::Spawn,
+                FreshCredentials {
+                    attention: bt_platform::attention_pipe::unguessable_bits(),
+                    tool: Some(credential),
+                },
+                ChildProgram::Agent {
+                    vendor: crate::attention_map::CLAUDE_CODE.to_owned(),
+                },
+                None,
+            )
+            .expect("a live session takes its next child");
+        let incarnation = registry
+            .commit_child(token, ChildLanding::Running)
+            .expect("the token is the reservation")
+            .incarnation;
+        let _ = crate::grant_card::grant_card_tests::started(&mut registry, session, incarnation);
+        let connection = ToolFace::initialize(&mut registry, credential).expect("connected");
+        let mut face = ToolFace::new();
+        let unexported = face.publish_hosted(&[HostedTool {
+            server: bt_workbench::tool_face::tool_names::ServerId::parse("files").expect("an id"),
+            tool: "search".to_owned(),
+            class: ToolClass::Read,
+            generation: Generation::new(1),
+        }]);
+        assert!(unexported.is_empty(), "{unexported:?}");
+        Self {
+            registry,
+            connection,
+            credential,
+            face,
+            host: RevokeHost::default(),
+            lines: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+            reserved: 0,
+        }
+    }
+
+    /// One `files__search` call, its line reserved first; the operation it waits as.
+    fn call(&mut self) -> OperationId {
+        use bt_workbench::tool_face::source_envelope::WireValue;
+        use bt_workbench::tool_face::{CallProgress, ToolRequest};
+
+        self.reserved += 1;
+        let lines = std::sync::Arc::clone(&self.lines);
+        let progress = self.face.call(
+            &self.registry,
+            &mut self.host,
+            ToolRequest {
+                connection: self.connection,
+                credential: self.credential,
+                tool: "files__search",
+                arguments: &WireValue::Object(Vec::new()),
+            },
+            Ok(bt_workbench::tool_face::action_log::LogSlot::new(
+                self.reserved,
+                move |line| lines.lock().expect("the lines").push(line),
+            )),
+        );
+        match progress {
+            CallProgress::Waiting(operation) => operation,
+            CallProgress::Replied(reply) => panic!("answered at once: {reply:?}"),
+        }
+    }
+
+    /// The card raised for `operation`: its ask and the request it shows.
+    fn card(&self, operation: OperationId) -> (AskId, GrantRequest) {
+        self.host
+            .asked
+            .iter()
+            .rev()
+            .find(|(raised, _, _)| *raised == operation)
+            .map(|(_, asked, request)| (*asked, request.clone()))
+            .expect("a grant card was raised")
+    }
+
+    /// A press of `verb` on `operation`'s card at the desk; whether the desk took it.
+    fn press(
+        &mut self,
+        operation: OperationId,
+        verb: crate::grant_card::GrantVerb,
+        store: &mut GrantStore,
+    ) -> bool {
+        let (asked, _) = self.card(operation);
+        let registry = &self.registry;
+        self.host.desk.press_grant_verb(
+            asked,
+            verb,
+            |requester| crate::grant_card::asker_is_live(registry, requester),
+            store,
+            1_764_800_000,
+        )
+    }
+
+    /// The reply the desk sent down `operation`'s card's road, taken off the road.
+    fn reply_to(&mut self, operation: OperationId) -> crate::grant_card::GrantReply {
+        let (asked, _) = self.card(operation);
+        let mut answered = self.host.answered.borrow_mut();
+        let at = answered
+            .iter()
+            .position(|reply| reply.answers() == asked)
+            .expect("the card's road was taken");
+        answered.remove(at)
+    }
+
+    /// The reply on `operation`'s road, handed to the face.
+    fn deliver(&mut self, operation: OperationId) -> bt_workbench::tool_face::GrantAnswered {
+        let reply = self.reply_to(operation);
+        self.face
+            .grant_answered(&self.registry, &mut self.host, operation, reply)
+            .expect("the call waits on its card")
+    }
+
+    fn lines(&self) -> Vec<String> {
+        self.lines.lock().expect("the lines").clone()
+    }
+}
+
 /// **A call in flight, from the store's revoke to its agent** (T-05-GRANT-DOOR, T3b; the review's
 /// evidence list): an agent's hosted read waits on its card at the process's grant desk; the
 /// person answers *Always allow* there, the row reaches `grants.json` and the consent the face; the
@@ -686,96 +845,29 @@ fn a_revoke_from_the_table_reaches_the_tool_face() {
 /// read is asked afresh.
 #[test]
 fn a_revoke_from_the_table_ends_the_call_its_card_admitted() {
-    use bt_workbench::session::{ChildLanding, ChildProgram, ChildPurpose, FreshCredentials};
-    use bt_workbench::tool_face::source_envelope::WireValue;
-    use bt_workbench::tool_face::{CallProgress, HostedTool, ToolClass, ToolRequest};
+    use bt_workbench::tool_face::CallProgress;
 
     let (dir, path) = scratch("folio-grant-records-revoke-in-flight");
-    let mut registry = crate::test_support::fixture_registry();
-    let session = registry
-        .create(bt_platform::attention_pipe::unguessable_bits())
-        .expect("fresh bits are no issued id");
-    let credential = bt_workbench::session::ToolVerifier::from_digest([0x22; 32]);
-    let token = registry
-        .reserve_child(
-            session,
-            ChildPurpose::Spawn,
-            FreshCredentials {
-                attention: bt_platform::attention_pipe::unguessable_bits(),
-                tool: Some(credential),
-            },
-            ChildProgram::Agent {
-                vendor: crate::attention_map::CLAUDE_CODE.to_owned(),
-            },
-            None,
-        )
-        .expect("a live session takes its next child");
-    let incarnation = registry
-        .commit_child(token, ChildLanding::Running)
-        .expect("the token is the reservation")
-        .incarnation;
-    let _ = crate::grant_card::grant_card_tests::started(&mut registry, session, incarnation);
-    let connection = ToolFace::initialize(&mut registry, credential).expect("connected");
-    let mut face = ToolFace::new();
-    let unexported = face.publish_hosted(&[HostedTool {
-        server: bt_workbench::tool_face::tool_names::ServerId::parse("files").expect("an id"),
-        tool: "search".to_owned(),
-        class: ToolClass::Read,
-        generation: Generation::new(1),
-    }]);
-    assert!(unexported.is_empty(), "{unexported:?}");
-    let mut host = RevokeHost::default();
-    let lines = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-    let arguments = WireValue::Object(Vec::new());
-    let call = |face: &mut ToolFace, host: &mut RevokeHost, number: u64| {
-        let lines = std::sync::Arc::clone(&lines);
-        face.call(
-            &registry,
-            host,
-            ToolRequest {
-                connection,
-                credential,
-                tool: "files__search",
-                arguments: &arguments,
-            },
-            Ok(bt_workbench::tool_face::action_log::LogSlot::new(
-                number,
-                move |line| lines.lock().expect("the lines").push(line),
-            )),
-        )
-    };
-    let CallProgress::Waiting(operation) = call(&mut face, &mut host, 1) else {
-        panic!("a read with no row waits on its card");
-    };
-    let (raised, asked, request) = host.asked[0].clone();
-    assert_eq!(raised, operation);
-
+    let mut scene = DeskScene::new();
+    let operation = scene.call();
+    let (_, request) = scene.card(operation);
     let mut store = GrantStore::at(path);
-    assert!(host.desk.press_grant_verb(
-        asked,
+    assert!(scene.press(
+        operation,
         crate::grant_card::GrantVerb::AlwaysAllow,
-        |requester| crate::grant_card::asker_is_live(&registry, requester),
-        &mut store,
-        1_764_800_000,
+        &mut store
     ));
     let key = request
         .grant_key_of()
         .expect("a hosted read may be always allowed");
     assert!(store.grant_matches(&request), "the row is in the table");
-    let reply = host
-        .answered
-        .borrow_mut()
-        .pop()
-        .expect("the card's road was taken");
-    let answered = face
-        .grant_answered(&registry, &mut host, operation, reply)
-        .expect("the call waits on its card");
+    let answered = scene.deliver(operation);
     assert!(matches!(answered.answered, CallProgress::Waiting(waiting) if waiting == operation));
-    assert_eq!(host.dispatched, [operation]);
+    assert_eq!(scene.host.dispatched, [operation]);
 
     let mut reach = RevokeAtFace {
-        face: &mut face,
-        host: &mut host,
+        face: &mut scene.face,
+        host: &mut scene.host,
         ended: Vec::new(),
     };
     assert!(store.revoke_grant(&key, &mut reach));
@@ -787,19 +879,103 @@ fn a_revoke_from_the_table_ends_the_call_its_card_admitted() {
         line.contains("\"outcome\":\"outcome_unknown\",\"reason\":\"revoked\""),
         "{line}"
     );
-    assert_eq!(host.cancelled, [operation]);
-    assert_eq!(host.ended.len(), 1);
+    assert_eq!(scene.host.cancelled, [operation]);
+    assert_eq!(scene.host.ended.len(), 1);
     assert!(!store.grant_matches(&request));
-    assert!(
-        matches!(call(&mut face, &mut host, 2), CallProgress::Waiting(_)),
+    let _ = scene.call();
+    assert_eq!(
+        scene.host.asked.len(),
+        2,
         "the run's next read is asked afresh"
     );
-    assert_eq!(host.asked.len(), 2);
     assert!(
-        lines.lock().expect("the lines")[0].ends_with("outcome=outcome_unknown:revoked grant=card"),
+        scene.lines()[0].ends_with("outcome=outcome_unknown:revoked grant=card"),
         "{:?}",
-        lines.lock().expect("the lines")
+        scene.lines()
     );
+    let _ = store.document().settle();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// RED (plant 9) — **A Deny the desk took first stands against an Allow processed first** (the
+/// second review's P1, with the real desk): A and B wait on matching reads; the person presses
+/// Allow on A's card and Deny on B's, both replies on their way; the face processes A's first.
+/// A runs and its Allow holds for the run, but B's card is no longer the desk's to withdraw — the
+/// person answered it — so B is not run through the hold; B's own Deny then refuses it, and B
+/// never dispatches.
+#[test]
+fn a_deny_the_desk_took_stands_against_an_allow_processed_first() {
+    use bt_workbench::tool_face::CallProgress;
+
+    let (dir, path) = scratch("folio-grant-records-deny-stands");
+    let mut store = GrantStore::at(path);
+    let mut scene = DeskScene::new();
+    let first = scene.call();
+    let second = scene.call();
+    assert!(scene.press(first, crate::grant_card::GrantVerb::Allow, &mut store));
+    assert!(scene.press(second, crate::grant_card::GrantVerb::Deny, &mut store));
+    let answered = scene.deliver(first);
+    assert!(matches!(answered.answered, CallProgress::Waiting(waiting) if waiting == first));
+    assert!(
+        answered.resumed.is_empty(),
+        "B is not run through A's Allow"
+    );
+    let denied = scene.deliver(second);
+    let CallProgress::Replied(reply) = denied.answered else {
+        panic!("B is refused at once");
+    };
+    let line = reply.first_line().expect("a line").to_owned();
+    assert!(
+        line.contains("\"outcome\":\"not_executed\",\"reason\":\"denied\""),
+        "{line}"
+    );
+    assert_eq!(scene.host.dispatched, [first], "B never dispatches");
+    assert!(
+        scene
+            .lines()
+            .iter()
+            .any(|line| line.ends_with("outcome=refused:denied grant=-")),
+        "{:?}",
+        scene.lines()
+    );
+    let _ = store.document().settle();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// **A press that comes after the withdrawal is not taken** (the second review's mid-press
+/// case): A's Allow holds for the run, and B — its card still unanswered — runs through it, its
+/// card withdrawn at the desk first; the person's *Always allow* on B's card, pressed after, is
+/// not taken: no row is recorded and no second answer reaches the face.
+#[test]
+fn a_press_after_the_withdrawal_records_nothing() {
+    let (dir, path) = scratch("folio-grant-records-press-after-withdrawal");
+    let mut store = GrantStore::at(path);
+    let mut scene = DeskScene::new();
+    let first = scene.call();
+    let second = scene.call();
+    let (_, request) = scene.card(second);
+    assert!(scene.press(first, crate::grant_card::GrantVerb::Allow, &mut store));
+    let answered = scene.deliver(first);
+    assert_eq!(answered.resumed.len(), 1);
+    assert_eq!(answered.resumed[0].0, second);
+    assert_eq!(scene.host.dispatched, [first, second]);
+    assert!(
+        matches!(
+            scene.reply_to(second),
+            crate::grant_card::GrantReply::NoLongerAsked(_)
+        ),
+        "B's road heard its card withdrawn"
+    );
+    assert!(
+        !scene.press(
+            second,
+            crate::grant_card::GrantVerb::AlwaysAllow,
+            &mut store
+        ),
+        "the stale press is not taken"
+    );
+    assert!(!store.grant_matches(&request), "and records no row");
+    assert!(scene.host.answered.borrow().is_empty(), "nor answers again");
     let _ = store.document().settle();
     let _ = std::fs::remove_dir_all(&dir);
 }

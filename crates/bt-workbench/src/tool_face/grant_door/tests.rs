@@ -220,11 +220,13 @@ enum Expect {
 }
 
 /// **What the precedence says**, written out from the note's four steps rather than from the
-/// door's code: the first refusal; then never-always; then what stands — a row, then the master
-/// switch (a named profile's), then a held Allow; then the card.
+/// door's code: the first refusal (a hosted act or write under reads only among them); then
+/// never-always (a hosted act or write is asked every time under the other Q8 setting); then what
+/// stands — a row, then the master switch (a named profile's), then a held Allow; then the card.
 fn expected(
     kind: ResourceKind,
     class: OperationClass,
+    hosted: HostedWrites,
     deny: DenyState,
     never: Never,
     standing: Standing,
@@ -235,26 +237,21 @@ fn expected(
         DenyState::RootMoved => return Expect::Refused(DoorRefusal::RootMoved),
         DenyState::Clear => {}
     }
-    if kind == ResourceKind::Server && class != OperationClass::Read {
+    let hosted_act = kind == ResourceKind::Server && class != OperationClass::Read;
+    if hosted_act && hosted == HostedWrites::ReadsOnly {
         return Expect::Refused(DoorRefusal::HostedReadsOnly);
     }
-    if never.social || never.every_time {
+    if never.social || never.every_time || hosted_act {
         return Expect::Ask {
             always_offered: false,
         };
     }
-    let held = match (kind, class) {
-        (_, OperationClass::Write) => None,
-        (ResourceKind::Profile, _) => Some(AdmittedBy::ForThisPane),
-        (_, OperationClass::Read) => Some(AdmittedBy::ForThisRun),
-        _ => None,
-    };
     let stands = if standing.row {
         Some(AdmittedBy::AlwaysAllow)
     } else if standing.switch && kind == ResourceKind::Profile {
         Some(AdmittedBy::MasterSwitch)
     } else if standing.held {
-        held
+        allow_holds_for(kind, class)
     } else {
         None
     };
@@ -266,21 +263,40 @@ fn expected(
     )
 }
 
-/// **The precedence over every class and every state of the lists, overlaps included** (C5
-/// finding 4; the note's deny > never-always > always-allow > ask): four kinds of resource × read,
-/// operate, write × a clear deny list, a gone resource, a stale generation, a moved root × the
-/// social mark and the every-time mark, each on or off (both at once included) × a row, the master
-/// switch and a held Allow, each there or not (all three at once included) — 4 × 3 × 4 × 4 × 8 =
-/// 1536 states less the 96 of a gone tier (nothing stands behind a tier that could go): 1440
-/// cases, each decided by the door and compared with the four steps written out. Plant 5's
-/// witness (the deny list consulted after the grant) and plant 1's (a social write offered
-/// *Always allow*).
+/// How long an Allow on a card holds for `kind`'s `class` under ordinary policy (Q9): a named
+/// profile's for its pane, a read's for the run, nothing for a write or another act.
+fn allow_holds_for(kind: ResourceKind, class: OperationClass) -> Option<AdmittedBy> {
+    match (kind, class) {
+        (_, OperationClass::Write) => None,
+        (ResourceKind::Profile, _) => Some(AdmittedBy::ForThisPane),
+        (_, OperationClass::Read) => Some(AdmittedBy::ForThisRun),
+        _ => None,
+    }
+}
+
+/// **The precedence over every resource kind, every class and every state of the lists,
+/// overlaps included** (C5 finding 4; the note's deny > never-always > always-allow > ask).
+///
+/// Its scope: the five resource kinds (a tier, a named profile, a mail account, a calendar, a
+/// hosted server) × read, operate, write × both Q8 settings for hosted acts (reads only, asked
+/// every time) × the deny step's four states — clear, the resource gone, its generation stale,
+/// the root moved, **one cause at a time** (the door asks them in that fixed order, and each is
+/// a refusal on its own) × the social mark and the every-time mark, each on or off (both at once
+/// included) × a row, the master switch and a held Allow, each there or not (all three at once
+/// included). A held Allow is obtained first, on a card, under ordinary policy — asserted to
+/// hold wherever Q9 lets an Allow hold — and only then are the marks, the flags and the deny
+/// state applied, so a hold met by a newly applicable never-always rule is decided too.
+/// 5 × 3 × 2 × 4 × 4 × 8 = 3840 states less the 192 of a gone tier (nothing stands behind a
+/// tier that could go): 3648 cases, each decided by the door and compared with the four steps
+/// written out. Plant 5's witness (the deny list consulted after the grant), plant 1's (a social
+/// write offered *Always allow*) and plant 8's (a hosted act under reads only).
 #[test]
 fn the_precedence_holds_for_every_class_and_every_state_of_the_lists() {
     let kinds = [
         ResourceKind::Tier,
         ResourceKind::Profile,
         ResourceKind::Mail,
+        ResourceKind::Calendar,
         ResourceKind::Server,
     ];
     let classes = [
@@ -288,6 +304,7 @@ fn the_precedence_holds_for_every_class_and_every_state_of_the_lists() {
         OperationClass::Operate,
         OperationClass::Write,
     ];
+    let settings = [HostedWrites::ReadsOnly, HostedWrites::AskedEveryTime];
     let denies = [
         DenyState::Clear,
         DenyState::Gone,
@@ -299,20 +316,30 @@ fn the_precedence_holds_for_every_class_and_every_state_of_the_lists() {
     let mut cases = 0;
     for kind in kinds {
         for class in classes {
-            for deny in denies {
-                for social in flags {
-                    for every_time in flags {
-                        for row in flags {
-                            for switch in flags {
-                                for held in flags {
-                                    if kind == ResourceKind::Tier && deny == DenyState::Gone {
-                                        // Nothing stands behind a tier that could go.
-                                        continue;
+            for hosted in settings {
+                for deny in denies {
+                    for social in flags {
+                        for every_time in flags {
+                            for row in flags {
+                                for switch in flags {
+                                    for held in flags {
+                                        if kind == ResourceKind::Tier && deny == DenyState::Gone {
+                                            // Nothing stands behind a tier that could go.
+                                            continue;
+                                        }
+                                        cases += 1;
+                                        precedence_case(
+                                            PrecedenceCase {
+                                                kind,
+                                                class,
+                                                hosted,
+                                                deny,
+                                            },
+                                            Never { social, every_time },
+                                            Standing { row, switch, held },
+                                            pane,
+                                        );
                                     }
-                                    cases += 1;
-                                    let never = Never { social, every_time };
-                                    let standing = Standing { row, switch, held };
-                                    precedence_case(kind, class, deny, never, standing, pane);
                                 }
                             }
                         }
@@ -321,20 +348,28 @@ fn the_precedence_holds_for_every_class_and_every_state_of_the_lists() {
             }
         }
     }
-    assert_eq!(cases, 4 * 3 * 4 * 4 * 8 - 3 * 4 * 8);
-    assert_eq!(cases, 1440);
+    assert_eq!(cases, 5 * 3 * 2 * 4 * 4 * 8 - 3 * 2 * 4 * 8);
+    assert_eq!(cases, 3648);
+}
+
+/// What one case of the matrix asks about.
+#[derive(Clone, Copy, Debug)]
+struct PrecedenceCase {
+    kind: ResourceKind,
+    class: OperationClass,
+    hosted: HostedWrites,
+    deny: DenyState,
 }
 
 /// One case of [`the_precedence_holds_for_every_class_and_every_state_of_the_lists`].
-fn precedence_case(
-    kind: ResourceKind,
-    class: OperationClass,
-    deny: DenyState,
-    never: Never,
-    standing: Standing,
-    pane: SessionId,
-) {
-    let case = format!("{kind:?} {class:?} {deny:?} {never:?} {standing:?}");
+fn precedence_case(at: PrecedenceCase, never: Never, standing: Standing, pane: SessionId) {
+    let PrecedenceCase {
+        kind,
+        class,
+        hosted,
+        deny,
+    } = at;
+    let case = format!("{at:?} {never:?} {standing:?}");
     let name = match kind {
         ResourceKind::Tier => READ_OTHER_TIER,
         _ => "r1",
@@ -345,6 +380,33 @@ fn precedence_case(
         facts.generations.clear();
     }
     let generation = if kind == ResourceKind::Tier { 0 } else { 1 };
+    let plain = GrantRequest::new(caller(1), resource(&resource_id, generation), op_of(class));
+    let mut door = GrantDoor::new(hosted);
+    if standing.held {
+        // An earlier call of the same run, answered Allow on its card under ordinary policy —
+        // no mark, no flag, no row or switch yet — so the card is asked and the Allow holds
+        // wherever Q9 lets it.
+        let earlier = ask(plain.clone(), Some(pane));
+        if let DoorDecision::Ask(card) = door.door_decides(operation(1), &earlier, &facts) {
+            let _ = answered_at(
+                &mut door,
+                operation(1),
+                &earlier,
+                &card,
+                GrantChoice::Allow,
+                &facts,
+            );
+        }
+        door.finish_admitted(operation(1));
+        let holds = allow_holds_for(kind, class).is_some()
+            && !(kind == ResourceKind::Server && class != OperationClass::Read);
+        assert_eq!(
+            door.held_allowances(),
+            usize::from(holds),
+            "the hold is there before the flags: {case}"
+        );
+    }
+    // Now the marks and the flags, the row and the switch, and the deny state.
     let mut shown = resource(&resource_id, generation);
     if never.social {
         if kind == ResourceKind::Profile {
@@ -363,26 +425,9 @@ fn precedence_case(
     if never.every_time {
         request = request.asked_every_time();
     }
-    let mut door = GrantDoor::default();
-    let call = ask(request.clone(), Some(pane));
-    if standing.held {
-        // An earlier call of the same run, answered Allow on its card — before any row or switch,
-        // so the card is asked.
-        if let DoorDecision::Ask(card) = door.door_decides(operation(1), &call, &facts) {
-            let _ = answered_at(
-                &mut door,
-                operation(1),
-                &call,
-                &card,
-                GrantChoice::Allow,
-                &facts,
-            );
-        }
-        door.finish_admitted(operation(1));
-    }
     if standing.row {
         facts.rows.push((
-            request.grant_key_of().unwrap_or(GrantKey {
+            plain.grant_key_of().unwrap_or(GrantKey {
                 program: ProgramName::recognised("codex").expect("a name"),
                 root: ConfigRoot::resolved("/home/someone/.codex").expect("a root"),
                 resource: resource_id.clone(),
@@ -392,7 +437,7 @@ fn precedence_case(
         ));
     }
     facts.switch = standing.switch;
-    let mut call = call;
+    let mut call = ask(request, Some(pane));
     match deny {
         DenyState::Clear => {}
         DenyState::Gone => facts.generations.clear(),
@@ -432,7 +477,11 @@ fn precedence_case(
             }
         }
     };
-    assert_eq!(got, expected(kind, class, deny, never, standing), "{case}");
+    assert_eq!(
+        got,
+        expected(kind, class, hosted, deny, never, standing),
+        "{case}"
+    );
 }
 
 /// **Q8 as 0.5.0 sets it**: a hosted server's write is refused before anything; with the owner's

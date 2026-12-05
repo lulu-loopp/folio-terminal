@@ -617,8 +617,10 @@ pub trait ToolHost: DoorFacts {
         request: GrantRequest,
     ) -> AskId;
 
-    /// **Take the grant card of `operation` away unanswered** (`GrantDesk::withdraw_grant_ask`).
-    fn withdraw_grant_card(&mut self, operation: OperationId);
+    /// **Take the grant card of `operation` away unanswered** (`GrantDesk::withdraw_grant_ask`),
+    /// and say whether it was: a card the person already answered keeps that answer, which is on
+    /// its way to [`ToolFace::grant_answered`].
+    fn withdraw_grant_card(&mut self, operation: OperationId) -> GrantCardWithdrawal;
 
     /// **End what a revoked grant admitted outside the face** (T3b): close the named-profile panes
     /// it opened for that agent, wherever they moved, and stop the hosted instances it admitted for
@@ -742,9 +744,20 @@ struct WaitingCall {
     on: WaitsOn,
 }
 
+/// **Whether a grant card was taken away** ([`ToolHost::withdraw_grant_card`]): the card's own
+/// state at the desk, which alone says whether the person already answered it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum GrantCardWithdrawal {
+    /// It was still asked; it now reads *No longer asked*, and nothing the person presses on it
+    /// is taken.
+    Withdrawn,
+    /// The person answered it first (or it was already no longer asked): that answer stands.
+    AlreadyAnswered,
+}
+
 /// **What a grant card's answer came to** ([`ToolFace::grant_answered`]): its own call's
-/// progress, and every other call waiting on a card that the answer's Allow now covers, each
-/// admitted on its own and its card taken away.
+/// progress, and every other call waiting on a card that the answer's Allow now covers and that
+/// the person had not answered yet, each admitted on its own and its card taken away.
 #[derive(Debug)]
 pub struct GrantAnswered {
     pub answered: CallProgress,
@@ -1110,8 +1123,9 @@ impl ToolFace {
     /// `tool_changed`), the configuration root resolved again, and the door applies the answer
     /// once — the person's Deny, a card no longer asked, a generation or a root that moved each
     /// refuse it `not_executed`; an Allow runs its effect. An Allow that now holds for the run (or
-    /// a row just recorded) admits every other call waiting on a card it covers, each card taken
-    /// away (Q9: asked once) — without spending this consent again. `None` for an operation not
+    /// a row just recorded) admits every other call waiting on a card it covers that is still
+    /// unanswered, each card taken away (Q9: asked once) — without spending this consent again; a
+    /// card already answered keeps its answer. `None` for an operation not
     /// waiting on a grant card.
     pub fn grant_answered<L, H: ToolHost>(
         &mut self,
@@ -1168,8 +1182,10 @@ impl ToolFace {
     }
 
     /// **Every call waiting on a grant card that what stands now covers, admitted** — oldest
-    /// first, each its own admission (the caller, its route and its root checked again), its card
-    /// taken away; a call nothing covers keeps waiting on its card.
+    /// first, each its own admission (the caller, its route and its root checked again), once its
+    /// card is taken away unanswered. A call nothing covers keeps waiting on its card, and so does
+    /// one whose card the person already answered: that answer — a Deny above all — is its own,
+    /// and decides it when it arrives.
     fn admit_what_stands_now<L, H: ToolHost>(
         &mut self,
         registry: &Registry<L>,
@@ -1199,9 +1215,16 @@ impl ToolFace {
             }
             let mut ask = wait.ask.clone();
             ask.root_now = host.config_root(&wait.caller);
-            let Some(by) = self.door.stands_now(operation, &ask, &*host) else {
+            let Some((request, by)) = self.door.covered_now(operation, &ask, &*host) else {
                 continue;
             };
+            // The call's own card is claimed first: an answer the person already gave on it —
+            // a Deny above all — is that call's, on its way here, and stands; the call keeps
+            // waiting for it.
+            if host.withdraw_grant_card(operation) == GrantCardWithdrawal::AlreadyAnswered {
+                continue;
+            }
+            self.door.admit_covered(operation, request, by, &*host);
             let Some(WaitingCall {
                 reserved,
                 on: WaitsOn::Grant(wait),
@@ -1210,7 +1233,6 @@ impl ToolFace {
             else {
                 continue;
             };
-            host.withdraw_grant_card(operation);
             let GrantWait { caller, call, .. } = *wait;
             let progress = self.run_effect(
                 registry,
@@ -1253,7 +1275,7 @@ impl ToolFace {
                 // Never dispatched: nothing ran, and the reply says so.
                 WaitsOn::Grant(_) => {
                     let reply = settle_refused(reserved, CallRefusal::Door(DoorRefusal::Revoked));
-                    host.withdraw_grant_card(operation);
+                    let _ = host.withdraw_grant_card(operation);
                     reply
                 }
                 WaitsOn::Server { .. } => {
@@ -1404,7 +1426,7 @@ impl ToolFace {
         if matches!(on, WaitsOn::Grant(_)) {
             let reply = settle_refused(reserved, CallRefusal::CancelledBeforeAdmission);
             self.door.forget_ask(operation);
-            host.withdraw_grant_card(operation);
+            let _ = host.withdraw_grant_card(operation);
             return Some(reply);
         }
         reserved.settle(ActionOutcome::OutcomeUnknown(cause));
