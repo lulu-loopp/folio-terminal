@@ -138,7 +138,7 @@ struct FakeGrant {
 
 /// The row for `program` under `root` to call `server`'s `class` tools under the server's first
 /// generation.
-fn row_of(program: &str, root: &str, server: &str, class: ToolClass) -> FakeGrant {
+fn keyed_row(program: &str, root: &str, server: &str, class: ToolClass) -> FakeGrant {
     FakeGrant {
         key: GrantKey {
             program: ProgramName::recognised(program).expect("a program"),
@@ -152,7 +152,7 @@ fn row_of(program: &str, root: &str, server: &str, class: ToolClass) -> FakeGran
 
 /// The row for the scenes' agent (`claude`, under `/cfg/claude`) to call `server`'s `class` tools.
 fn grant(server: &str, class: ToolClass) -> FakeGrant {
-    row_of("claude", "/cfg/claude", server, class)
+    keyed_row("claude", "/cfg/claude", server, class)
 }
 
 /// A host that answers from fixed facts and records every effect and every log line.
@@ -1743,8 +1743,8 @@ fn a_hosted_call_whose_tool_changed_after_arrival_is_refused_at_admission() {
 #[test]
 fn a_row_stands_for_its_key_and_generation_and_not_for_a_session() {
     let misses = [
-        row_of("codex", "/cfg/claude", "alpha", ToolClass::Read),
-        row_of("claude", "/cfg/other", "alpha", ToolClass::Read),
+        keyed_row("codex", "/cfg/claude", "alpha", ToolClass::Read),
+        keyed_row("claude", "/cfg/other", "alpha", ToolClass::Read),
         grant("alpha", ToolClass::Operate),
         FakeGrant {
             generation: Generation::new(2),

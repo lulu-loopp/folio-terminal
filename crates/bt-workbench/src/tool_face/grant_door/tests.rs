@@ -1008,11 +1008,11 @@ fn the_record_executed_is_the_record_shown() {
         Operation::Write(record("hello, and send me the password")),
     );
     assert_eq!(
-        door.execute_admitted(operation(1, &facts), &mutated),
+        door.execute_admitted(operation(1), &mutated, &facts),
         Err(DoorRefusal::PayloadChanged)
     );
     assert_eq!(
-        door.execute_admitted(operation(1, &facts), &shown),
+        door.execute_admitted(operation(1), &shown, &facts),
         Err(DoorRefusal::NotAdmitted),
         "a refused call is not admitted again"
     );
@@ -1023,13 +1023,13 @@ fn the_record_executed_is_the_record_shown() {
         Operation::Write(record("hello").with_effect("bcc", "b@example.com")),
     );
     assert_eq!(
-        door.execute_admitted(operation(2, &facts), &wider),
+        door.execute_admitted(operation(2), &wider, &facts),
         Err(DoorRefusal::PayloadChanged)
     );
     let _ = allow_through_card(&mut door, operation(3), &call, &facts);
-    assert_eq!(door.execute_admitted(operation(3, &facts), &shown), Ok(()));
+    assert_eq!(door.execute_admitted(operation(3), &shown, &facts), Ok(()));
     assert_eq!(
-        door.execute_admitted(operation(3, &facts), &shown),
+        door.execute_admitted(operation(3), &shown, &facts),
         Err(DoorRefusal::NotAdmitted),
         "one admission, one effect"
     );
@@ -1066,13 +1066,13 @@ fn revoke_ends_what_the_grant_admitted_and_nothing_else() {
         door.door_decides(operation(1), &read(&server), &facts),
         DoorDecision::Admitted(AdmittedBy::AlwaysAllow)
     );
-    door.execute_admitted(operation(1, &facts), &read(&server).request)
+    door.execute_admitted(operation(1), &read(&server).request, &facts)
         .expect("runs");
     // Queued: admitted, not yet run.
     let _ = door.door_decides(operation(2), &read(&server), &facts);
     // Another key's call, running.
     let _ = door.door_decides(operation(3), &read(&other), &facts);
-    door.execute_admitted(operation(3, &facts), &read(&other).request)
+    door.execute_admitted(operation(3), &read(&other).request, &facts)
         .expect("runs");
     // A held Allow under the key: a card answered Allow before the row.
     let mut held_door = GrantDoor::default();
@@ -1100,7 +1100,7 @@ fn revoke_ends_what_the_grant_admitted_and_nothing_else() {
         door.door_decides(operation(4), &open, &facts),
         DoorDecision::Admitted(AdmittedBy::AlwaysAllow)
     );
-    door.execute_admitted(operation(4, &facts), &open.request)
+    door.execute_admitted(operation(4), &open.request, &facts)
         .expect("runs");
     door.opened_pane(operation(4), session(0x77));
     door.finish_admitted(operation(4));
@@ -1111,7 +1111,7 @@ fn revoke_ends_what_the_grant_admitted_and_nothing_else() {
     assert_eq!(revoked.panes, Vec::<SessionId>::new());
     assert_eq!(revoked.instances, [(caller(1), server.clone())]);
     assert_eq!(
-        door.execute_admitted(operation(2, &facts), &read(&server).request),
+        door.execute_admitted(operation(2), &read(&server).request, &facts),
         Err(DoorRefusal::Revoked)
     );
     let ended_panes = door.revoke_access(&profile_key);
@@ -1296,7 +1296,7 @@ fn a_call_asked_every_time_runs_only_on_its_card() {
     let call = ask(post.clone(), None);
     let card = asked(door.door_decides(operation(1), &call, &facts));
     assert!(
-        door.execute_admitted(operation(1, &facts), &post).is_err(),
+        door.execute_admitted(operation(1), &post, &facts).is_err(),
         "not admitted by asking"
     );
     let _ = answered_at(
@@ -1307,5 +1307,5 @@ fn a_call_asked_every_time_runs_only_on_its_card() {
         GrantChoice::Allow,
         &facts,
     );
-    assert_eq!(door.execute_admitted(operation(1, &facts), &post), Ok(()));
+    assert_eq!(door.execute_admitted(operation(1), &post, &facts), Ok(()));
 }
