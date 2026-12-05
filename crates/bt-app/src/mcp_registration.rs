@@ -1199,8 +1199,8 @@ impl EntryRecord {
         }
     }
 
+    /// Written into `data`, which the integration marks' lock has made ([`note_folder`] holds it).
     fn write(&self, data: &Path) -> io::Result<()> {
-        std::fs::create_dir_all(data)?;
         let bytes = serde_json::to_vec_pretty(self).map_err(io::Error::other)?;
         bt_persist::atomic_write(&data.join(RECORD_FILE), &bytes).map_err(io::Error::other)
     }

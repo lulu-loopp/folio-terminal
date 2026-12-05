@@ -60,8 +60,8 @@ crate	arm	item	entry	count
 bt-app	-	crate::FolioApp::recovered_from_a_lost_device	std::thread::sleep	1
 bt-app	-	crate::animation::AnimationStamp::of	std::fs::metadata	1
 bt-app	-	crate::append_panic_report	std::io::Write::write_fmt	1
-bt-app	-	crate::attention_hooks::Config::land	std::fs::create_dir_all	1
-bt-app	-	crate::attention_hooks::Config::land	std::fs::write	1
+bt-app	-	crate::attention_hooks::Config::land_by	std::fs::create_dir_all	1
+bt-app	-	crate::attention_hooks::Config::land_by	std::fs::write	1
 bt-app	-	crate::attention_hooks::editable_target	std::fs::canonicalize	2
 bt-app	-	crate::attention_ownership::what_stands	std::fs::metadata	1
 bt-app	-	crate::attention_wire::payload_on_stdin	std::sync::mpsc::Receiver::recv_timeout	1

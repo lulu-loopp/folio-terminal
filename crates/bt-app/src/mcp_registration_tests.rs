@@ -695,11 +695,7 @@ fn a_shadowing_project_entry_is_read_at_the_reported_folder_only() {
 /// the home folder itself** — never inside `~/.claude`, where `settings.json` is.
 #[test]
 fn claude_codes_file_is_beside_the_settings_folder_not_in_it() {
-    let home = PathBuf::from(if cfg!(windows) {
-        "C:\\home"
-    } else {
-        "/home/someone"
-    });
+    let home = PathBuf::from("home");
     assert_eq!(
         claude_folder_from(None, Some(home.clone().into_os_string())),
         Some(home.clone())
@@ -871,7 +867,7 @@ fn the_carry_pass_repairs_a_gone_copys_entry_and_never_adds_one() {
 #[test]
 fn a_reported_folder_is_asked_about_once() {
     let mut offers = McpOffers::default();
-    let folder = PathBuf::from(if cfg!(windows) { "C:\\cfg" } else { "/cfg" });
+    let folder = PathBuf::from("cfg");
     assert_eq!(
         offers.hear(McpAgent::Codex, Some(folder.clone()), None, session(1)),
         Heard::Asked

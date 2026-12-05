@@ -180,3 +180,11 @@ expand_release: Directory::open
 # The mail clients' wire (T-05-MAIL-CLIENTS, 0.5.0 plan ticket 12): `TlsStream::read`, a
 # network read on the folio-mail worker through the TLS socket, no file.
 Wire::wire_available: .read
+# Folio's MCP entry (0.5.0 T-05-REGISTRATION): the data folder's record of the folders the entry
+# was written in and the ones answered Not now, read through file_reads::read(Lane::Settings); and
+# one project file at the folder a hook reported, read only through file_reads::read_to_string
+# (Lane::Attention) to report a shadowing entry.
+mcp_registration.rs: note_folder: EntryRecord::read
+mcp_registration.rs: recorded_folders: EntryRecord::read
+mcp_registration.rs: scan_and_repair: EntryRecord::read
+mcp_registration.rs: project_shadow: read
