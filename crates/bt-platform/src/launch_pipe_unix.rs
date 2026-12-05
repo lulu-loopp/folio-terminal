@@ -711,7 +711,7 @@ fn ran_out(error: io::Error) -> io::Error {
 /// than `metadata` is the first of them: a link standing where the endpoint
 /// should be is somebody redirecting this launch, and following it to find out
 /// where would be taking their word for it.
-fn vetted_endpoint(path: &Path) -> io::Result<()> {
+pub(crate) fn vetted_endpoint(path: &Path) -> io::Result<()> {
     let metadata = std::fs::symlink_metadata(path)?;
     let refuse =
         |reason: &'static str| Err(io::Error::new(io::ErrorKind::PermissionDenied, reason));
@@ -737,7 +737,7 @@ fn vetted_endpoint(path: &Path) -> io::Result<()> {
 /// the server's half of the boundary was the DACL. Here the DACL's replacement
 /// is a mode bit on a file, which says who could have *created* the door rather
 /// than who is standing at it — so the server asks too.
-fn vetted_peer(stream: &UnixStream) -> io::Result<u32> {
+pub(crate) fn vetted_peer(stream: &UnixStream) -> io::Result<u32> {
     let peer = crate::peer::credentials(stream)?;
     // SAFETY: `geteuid` reads this process's own credentials and cannot fail.
     if peer.uid != unsafe { libc::geteuid() } {
@@ -842,7 +842,7 @@ fn peer_executable(pid: u32) -> io::Result<PathBuf> {
 /// the listener may be anywhere between two waits when `drop` fires, and a byte
 /// already sitting in a pipe is read whenever the thread next looks. A flag
 /// would be read only by a thread that had already woken up.
-fn self_pipe() -> io::Result<(RawFd, RawFd)> {
+pub(crate) fn self_pipe() -> io::Result<(RawFd, RawFd)> {
     let mut ends = [0 as libc::c_int; 2];
     // SAFETY: `ends` is a live array of exactly the two integers `pipe` writes.
     if unsafe { libc::pipe(ends.as_mut_ptr()) } != 0 {

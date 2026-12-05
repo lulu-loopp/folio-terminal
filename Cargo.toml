@@ -24,6 +24,7 @@ members = [
     "crates/bt-testpath",
     "crates/bt-winres",
     "crates/bt-workbench",
+    "crates/bt-mcp",
     "crates/bt-app",
     "crates/bt-lint-probe",
     "vendor/alacritty_terminal",

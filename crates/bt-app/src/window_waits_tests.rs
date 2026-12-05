@@ -4016,7 +4016,7 @@ const LANDMARKS: [(&str, &[Landmark]); 4] = [
 /// on the held document; nothing is torn down). Plan row 201 adds `exiting` in
 /// `session_end::fence_the_log`, ahead of `diagnostics.log`'s fence at `WM_ENDSESSION(TRUE)` —
 /// after which the system may end the process, so it does not go back.
-const PINS: [Pin; 25] = [
+const PINS: [Pin; 26] = [
     Pin {
         module: "admission",
         writer: "enter_standalone_main",
@@ -4147,6 +4147,12 @@ const PINS: [Pin; 25] = [
         module: "admission",
         writer: "enter_standalone_main",
         owner: "bt-app crate::explorer_menu::removal_waited_on",
+        after: None,
+    },
+    Pin {
+        module: "admission",
+        writer: "enter_standalone_main",
+        owner: "bt-app crate::mcp_server::run_verb",
         after: None,
     },
     Pin {
@@ -12428,10 +12434,11 @@ const ASKED_ON: [&str; 3] = ["window", "main (before the loop)", "door process"]
 /// H2): an `asked on` other than `window` drops a door's every key from the walk, so moving a line
 /// here is a reviewed diff this list names, never a free shrink of the request-door sites. A walked
 /// door that reaches one of these is a `NotWalked` violation in bt-source's guard.
-const NOT_WALKED: [(&str, &str); 5] = [
+const NOT_WALKED: [(&str, &str); 6] = [
     ("<Machine as World>::on_a_worker", "main (before the loop)"),
     ("uninstall::run", "door process"),
     ("uninstall::remover_standalone", "door process"),
+    ("mcp_server::run_verb", "door process"),
     ("main", "main (before the loop)"),
     ("bt_platform::video::prewarm", "main (before the loop)"),
 ];

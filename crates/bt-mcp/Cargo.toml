@@ -1,0 +1,21 @@
+[package]
+name = "bt-mcp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# **MCP's messages and the stdio server loop `folio mcp` runs** (MC1; 0.5.0 T-05-MCP-SERVER;
+# `docs/plans/design/folio-mcp-and-connectors-2026-11-30.md` §2, §10). Portable: no platform crate,
+# no `#[cfg]` arm (`docs/ARCHITECTURE.md` §3.3, layer 1). It starts no thread of its own: the caller
+# hands it a spawner, so the product's threads still come from `bt_platform`'s thread door. 0.5.0
+# adds no package.
+[dependencies]
+# The worker's context (`admission::WorkerCtx`): the loop's reader waits for its writer at the end,
+# and that wait is a worker's door body (the thread-door programme), so the reader takes it.
+bt-effects = { path = "../bt-effects" }
+serde_json = { workspace = true }
+
+[lints]
+workspace = true
