@@ -339,6 +339,17 @@ pub fn attention_socket_path_in(runtime: &Path, tag: &str) -> PathBuf {
     runtime.join(format!("{tag}{ATTENTION_SOCKET_SUFFIX}"))
 }
 
+/// **The tool endpoint's suffix** (MC1; T-05-MCP-SERVER): a third door of the same digest, no
+/// longer than the attention endpoint's suffix, so the length promise above still holds.
+pub const TOOL_SOCKET_SUFFIX: &str = ".tool.sock";
+
+/// The tool endpoint's file name, inside a runtime directory. Pure and not gated, for
+/// [`socket_path_in`]'s reason.
+#[must_use]
+pub fn tool_socket_path_in(runtime: &Path, tag: &str) -> PathBuf {
+    runtime.join(format!("{tag}{TOOL_SOCKET_SUFFIX}"))
+}
+
 /// **Whether a socket path and its terminator fit in `sun_path`.**
 ///
 /// One function rather than the comparison written out at each of the three
@@ -679,6 +690,14 @@ pub fn attention_socket_path(directory: &Path) -> PathBuf {
     attention_socket_path_in(&runtime_directory(), &directory_tag(directory))
 }
 
+/// **The tool endpoint's path for one data directory** — the third door of the same runtime
+/// directory, beside the launch and attention endpoints (MC1; T-05-MCP-SERVER).
+#[cfg(unix)]
+#[must_use]
+pub fn tool_socket_path(directory: &Path) -> PathBuf {
+    tool_socket_path_in(&runtime_directory(), &directory_tag(directory))
+}
+
 /// A claim on one data directory, released when this value is dropped or when
 /// the process ends, whichever comes first — **the Unix arm, where the guarantee
 /// is built rather than preserved** (`docs/plans/port/macos-plan-2026-09-12.md`
@@ -881,8 +900,8 @@ fn try_claim_data_directory_in(
             )));
         }
     };
-    // **Both doors, and for one reason** (M4-7). The launch endpoint and the
-    // attention endpoint are two socket files bound by this one process on the
+    // **Every door, and for one reason** (M4-7; the tool endpoint since T-05-MCP-SERVER). The
+    // launch, attention and tool endpoints are socket files bound by this one process on the
     // strength of this one lock, so they go stale together and they are safe to
     // unlink on exactly the same condition. A cleanup that took only the first
     // would leave a doorbell standing that every hook connects to and no
@@ -891,6 +910,7 @@ fn try_claim_data_directory_in(
     for endpoint in [
         socket_path_in(runtime, &tag),
         attention_socket_path_in(runtime, &tag),
+        tool_socket_path_in(runtime, &tag),
     ] {
         if std::fs::symlink_metadata(&endpoint).is_ok() {
             let _ = std::fs::remove_file(&endpoint);
@@ -1242,6 +1262,7 @@ mod tests {
         for door in [
             "socket_path_in(runtime, &tag)",
             "attention_socket_path_in(runtime, &tag)",
+            "tool_socket_path_in(runtime, &tag)",
         ] {
             assert!(
                 take.contains(door),
