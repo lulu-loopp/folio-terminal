@@ -8003,7 +8003,7 @@ mod macos;
 
 #[cfg(target_os = "macos")]
 pub use macos::{
-    SpareParent, WebHost, forget_web_environment, may_remove_browser_profile,
+    SpareParent, WebHost, agent_blank_admitted, forget_web_environment, may_remove_browser_profile,
     pump_web_environments, retire_browser_profile, spare_parent, warm_web_environment,
     web_environment_epoch, webview2_runtime_version,
 };
@@ -8023,7 +8023,7 @@ mod portable;
 
 #[cfg(all(not(windows), not(target_os = "macos")))]
 pub use portable::{
-    SpareParent, WebHost, forget_web_environment, may_remove_browser_profile,
+    SpareParent, WebHost, agent_blank_admitted, forget_web_environment, may_remove_browser_profile,
     pump_web_environments, retire_browser_profile, spare_parent, warm_web_environment,
     web_environment_epoch, webview2_runtime_version,
 };

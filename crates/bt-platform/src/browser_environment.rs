@@ -1666,11 +1666,19 @@ pub fn runtime_meets_floor(version: &str, floor: [u32; 4]) -> bool {
     }
 }
 
+/// **What `browser_open` is refused with where no agent's Blank browser is opened**
+/// (0.5.0 ticket 20, the coordinator's ruling 7): one sentence, and no promise of when.
+pub const AGENT_BLANK_NOT_ON_THIS_PLATFORM: &str =
+    "Folio does not open a browser pane for an agent on this platform.";
+
 /// **What refuses an agent's Blank browser before its pane exists** (0.5.0 ticket 20,
-/// BMI §2 and §3): the cap, a policy that would defeat it, or a runtime older than
-/// the floor. Each is said as one sentence, the reply's detail.
+/// BMI §2 and §3): the platform, the cap, a policy that would defeat it, or a runtime
+/// older than the floor. Each is said as one sentence, the reply's detail.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum AgentBlankRefusal {
+    /// This platform opens no agent's Blank browser (macOS until 0.5.0 ticket 14,
+    /// and a platform with no web engine).
+    NotOnThisPlatform,
     /// As many Blank browsers as [`BLANK_ENVIRONMENT_CAP`] allows are counted
     /// already: how many. None is closed for this one.
     Cap(usize),
@@ -1684,6 +1692,7 @@ pub enum AgentBlankRefusal {
 impl fmt::Display for AgentBlankRefusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::NotOnThisPlatform => f.write_str(AGENT_BLANK_NOT_ON_THIS_PLATFORM),
             Self::Cap(open) => write!(
                 f,
                 "{open} of {BLANK_ENVIRONMENT_CAP} Blank browsers are open; close one of your \

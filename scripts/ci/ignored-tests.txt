@@ -143,6 +143,7 @@ webview::webview2_runtime_probe::a_local_page_reaches_only_its_own_folder
 webview::webview2_runtime_probe::a_parked_spare_is_hidden_and_warms_off_every_monitor
 webview::webview2_runtime_probe::an_agents_blank_browser_tells_its_endpoint_and_goes_whole_with_its_pane
 webview::webview2_runtime_probe::named_profiles_keep_their_cookies_apart_and_a_retired_one_leaves_no_folder
+webview::webview2_runtime_probe::two_agents_drive_their_own_blank_browsers_with_playwright
 
 # T-PASTE-1: defined MSVC wmain argv consumer must be compiled separately; native acceptance
 # runs it directly with CREATE_NO_WINDOW, no clipboard, shell, keys or Folio. Pure literals run normally.

@@ -115,7 +115,7 @@ fn answer_from_folio(
 
 /// One line on standard error; exit 1.
 fn said(err: &mut impl Write, line: &str) -> i32 {
-    let _ = writeln!(err, "{line}");
+    let _ = err.write_all(format!("{line}\n").as_bytes());
     1
 }
 

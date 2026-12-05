@@ -7978,7 +7978,8 @@ mod engine_absence_tests {
     }
 
     /// RED — **`open` hands back a seat and what the engine said, and never an
-    /// `Err` for an engine that refused.**
+    /// `Err` for an engine that refused** — read in `open_on`, the one body a
+    /// person's page and an agent's browser are opened through (0.5.0 ticket 20).
     ///
     /// This is gate 5's second red in one line of code. On the clean Win10 VM
     /// `CreateCoreWebView2EnvironmentWithOptions` answers `0x80070002` where it
@@ -7996,7 +7997,7 @@ mod engine_absence_tests {
     /// MUTATION: put the `?` back and this says so.
     #[test]
     fn open_answers_a_refusing_engine_with_a_seat_that_wears_the_card() {
-        let open = crate::test_support::squeezed_body("WebSeat", "open");
+        let open = crate::test_support::squeezed_body("WebSeat", "open_on");
         assert!(
             !open.contains(concat!("start_environment", "()")),
             "an engine that refuses to start is an answer about the engine, not \

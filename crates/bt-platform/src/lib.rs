@@ -10363,10 +10363,11 @@ pub use blank_keeping::{
 #[cfg(not(windows))]
 pub use browser_environment::sweep_blank_browsers;
 pub use browser_environment::{
-    AgentBlankRefusal, BLANK_ENVIRONMENT_CAP, BLANK_RUNTIME_FLOOR, BlankRecord, BlankSweepMachine,
-    BrowserEnd, BrowserProfile, ENDPOINT_BROWSER_ARGUMENT, EnvironmentLife, EnvironmentMap,
-    EnvironmentRefusal, EnvironmentRequest, EnvironmentTicket, ExitWatches, FOLDER_DELETION_TRIES,
-    FolderKey, HeldWatch, Invalidated, MapArrival, MapAsk, PaneLeft, PolicyFinding, PolicyFindings,
+    AGENT_BLANK_NOT_ON_THIS_PLATFORM, AgentBlankRefusal, BLANK_ENVIRONMENT_CAP,
+    BLANK_RUNTIME_FLOOR, BlankRecord, BlankSweepMachine, BrowserEnd, BrowserProfile,
+    ENDPOINT_BROWSER_ARGUMENT, EnvironmentLife, EnvironmentMap, EnvironmentRefusal,
+    EnvironmentRequest, EnvironmentTicket, ExitWatches, FOLDER_DELETION_TRIES, FolderKey,
+    HeldWatch, Invalidated, MapArrival, MapAsk, PaneLeft, PolicyFinding, PolicyFindings,
     PolicyRefusal, PolicyRoot, ProcessIdentity, RemovalRefusal, SweepLiveness, SweepReport,
     WEBVIEW2_BROWSER_EXECUTABLE, WEBVIEW2_OVERRIDE_VARIABLES, WEBVIEW2_POLICIES, WebPolicy,
     agent_blank_admission, blank_record_path, clear_webview2_overrides, effective_folder_refusal,
@@ -10383,9 +10384,9 @@ pub use web_environment::{
     ControllerSink, ControllerSlots, EnvironmentAnswer, EnvironmentAsk, EnvironmentSlot,
     SparePhase, SpareSlot, WebEnvironmentPhase, WebWarmUp,
 };
-/// **An agent's Blank browser is asked for on Windows alone** (0.5.0 ticket 20): elsewhere the
-/// open is refused before any request is made (the coordinator's ruling 7).
-#[cfg(windows)]
+/// **Whether an agent's Blank browser may be asked for now** (0.5.0 ticket 20): on Windows the
+/// cap, the policies and the runtime floor; on every other platform, never (the coordinator's
+/// ruling 7).
 pub use webview::agent_blank_admitted;
 pub use webview::{
     HeardWebEvent, INSTALL_SEQUENCE, InstallRollback, InstallStep, REHOST_SEQUENCE,

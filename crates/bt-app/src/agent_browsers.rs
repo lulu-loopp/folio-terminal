@@ -39,8 +39,7 @@ use winit::window::WindowId;
 
 /// **What `browser_open` is refused with outside Windows** (ruling 7): one sentence, and no
 /// promise of when.
-pub(crate) const NOT_ON_THIS_PLATFORM: &str =
-    "Folio does not open a browser pane for an agent on this platform.";
+pub(crate) const NOT_ON_THIS_PLATFORM: &str = bt_platform::AGENT_BLANK_NOT_ON_THIS_PLATFORM;
 
 /// **What `browser_open` is refused with when its caller's pane is in no tab.**
 pub(crate) const NO_CALLERS_TAB: &str = "The pane this call came from is in no tab of this Folio.";
@@ -258,9 +257,9 @@ impl<B: Backend> FolioApp<B> {
                 return Ok(());
             }
         };
-        #[cfg(windows)]
         if let Err(refused) = bt_platform::agent_blank_admitted(&request) {
             let refusal = match refused {
+                bt_platform::AgentBlankRefusal::NotOnThisPlatform => CallRefusal::NotOnThisPlatform,
                 bt_platform::AgentBlankRefusal::Cap(_) => CallRefusal::BlankCap,
                 bt_platform::AgentBlankRefusal::Policy(_) => CallRefusal::PolicyRefuses,
                 bt_platform::AgentBlankRefusal::RuntimeTooOld(_) => CallRefusal::RuntimeTooOld,
