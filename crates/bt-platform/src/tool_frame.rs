@@ -212,7 +212,11 @@ mod tests {
             b"Call 1\n",
             b"call 99999999999999999999999\n",
         ] {
-            assert_eq!(heard_of(bytes.to_vec(), false), ToolHeard::Garbled, "{bytes:?}");
+            assert_eq!(
+                heard_of(bytes.to_vec(), false),
+                ToolHeard::Garbled,
+                "{bytes:?}"
+            );
         }
         assert_eq!(
             heard_of(b"answered 42\nxxxx".to_vec(), true),

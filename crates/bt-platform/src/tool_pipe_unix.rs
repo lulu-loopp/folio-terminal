@@ -184,7 +184,10 @@ impl ToolLink {
     }
 
     fn receive_within(&self, within: Option<Duration>) -> io::Result<ToolHeard> {
-        let _turn = self.receiving.lock().unwrap_or_else(PoisonError::into_inner);
+        let _turn = self
+            .receiving
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         self.stream.set_read_timeout(within)?;
         let heard = self.read_frame();
         if within.is_some() {

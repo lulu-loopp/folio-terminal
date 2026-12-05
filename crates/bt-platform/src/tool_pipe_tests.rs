@@ -26,10 +26,7 @@ fn endpoint(tag: &str) -> (ToolPipe, Receiver<Arc<ToolLink>>) {
     let (to_test, links) = channel::<Arc<ToolLink>>();
     let to_test = Mutex::new(to_test);
     let pipe = ToolPipe::start(&directory(tag), move |link| {
-        let _ = to_test
-            .lock()
-            .expect("the hand-off")
-            .send(Arc::new(link));
+        let _ = to_test.lock().expect("the hand-off").send(Arc::new(link));
     })
     .expect("the tool endpoint opens");
     (pipe, links)
@@ -69,11 +66,17 @@ fn connect_answered(
     links: &Receiver<Arc<ToolLink>>,
     hello: &[u8],
     answer: ToolFrameKind,
-) -> (Result<ToolLink, ToolLinkFault>, Arc<ToolLink>, Receiver<Option<ToolHeard>>) {
+) -> (
+    Result<ToolLink, ToolLinkFault>,
+    Arc<ToolLink>,
+    Receiver<Option<ToolHeard>>,
+) {
     let name = name.to_owned();
     let hello = hello.to_vec();
     let client = std::thread::spawn(move || ToolLink::connect(&name, &hello));
-    let server = links.recv_timeout(PATIENCE).expect("the server got the link");
+    let server = links
+        .recv_timeout(PATIENCE)
+        .expect("the server got the link");
     let heard = read_all(Arc::clone(&server));
     let said = frame(heard.recv_timeout(PATIENCE).expect("the hello arrives"));
     assert_eq!(said.kind, ToolFrameKind::Hello);
@@ -95,8 +98,12 @@ fn connect_answered(
 fn calls_in_flight_are_answered_out_of_order_on_one_connection() {
     let (pipe, links) = endpoint("in-flight");
     let name = pipe.name().to_owned();
-    let (client, server, heard) =
-        connect_answered(&name, &links, b"{\"credential\":\"x\"}", ToolFrameKind::Welcome);
+    let (client, server, heard) = connect_answered(
+        &name,
+        &links,
+        b"{\"credential\":\"x\"}",
+        ToolFrameKind::Welcome,
+    );
     let client = Arc::new(client.expect("welcomed"));
     for request in 1..=3u64 {
         client
@@ -125,7 +132,10 @@ fn calls_in_flight_are_answered_out_of_order_on_one_connection() {
         let answer = frame(Some(client.receive().expect("an answer arrives")));
         assert_eq!(answer.kind, ToolFrameKind::Answered);
         assert_eq!(answer.request, request);
-        assert_eq!(answer.body, format!("answer to {{\"n\":{request}}}").into_bytes());
+        assert_eq!(
+            answer.body,
+            format!("answer to {{\"n\":{request}}}").into_bytes()
+        );
     }
     client
         .send(&ToolFrame::new(ToolFrameKind::Cancel, 4, Vec::new()))
@@ -168,7 +178,11 @@ fn a_refused_hello_gives_no_link_and_says_why() {
 #[test]
 fn a_name_that_is_not_a_tool_endpoints_is_refused_before_any_open() {
     let (pipe, _links) = endpoint("names");
-    assert!(names_a_tool_pipe(pipe.name()), "{} is a tool endpoint's name", pipe.name());
+    assert!(
+        names_a_tool_pipe(pipe.name()),
+        "{} is a tool endpoint's name",
+        pipe.name()
+    );
     for name in [
         "",
         "folio-tool-abc",
@@ -218,7 +232,9 @@ fn a_peer_that_fails_the_check_never_hears_the_credential() {
         })
         .map(drop)
     });
-    let server = links.recv_timeout(PATIENCE).expect("the server got the link");
+    let server = links
+        .recv_timeout(PATIENCE)
+        .expect("the server got the link");
     let heard = read_all(Arc::clone(&server));
     assert!(matches!(
         client.join().expect("the client returns"),
@@ -249,7 +265,9 @@ fn a_frame_past_the_bound_says_whose_it_was_and_the_link_goes_on() {
             .is_err(),
         "the product's sender refuses it whole"
     );
-    client.send_unframed(&big).expect("the raw bytes are written");
+    client
+        .send_unframed(&big)
+        .expect("the raw bytes are written");
     client
         .send(&ToolFrame::new(ToolFrameKind::Call, 6, b"{}".to_vec()))
         .expect("the next call is written");

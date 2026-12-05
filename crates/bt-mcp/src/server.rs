@@ -25,8 +25,8 @@ use serde_json::{Map, Value};
 
 use crate::message::{
     INTERNAL_ERROR, INVALID_PARAMS, INVALID_REQUEST, METHOD_NOT_FOUND, McpError, McpId,
-    McpIncoming, McpLineFault, PARSE_ERROR, mcp_error_line, mcp_notification_line,
-    mcp_result_line, parse_mcp_line,
+    McpIncoming, McpLineFault, PARSE_ERROR, mcp_error_line, mcp_notification_line, mcp_result_line,
+    parse_mcp_line,
 };
 
 /// **The protocol revision Folio speaks**, answered to a client that asks for one it does not.
@@ -244,8 +244,10 @@ impl McpNotifier {
     /// Tell the client the tools changed.
     pub fn tools_list_changed(&self) {
         if self.wire.listening.load(Ordering::Acquire) {
-            self.wire
-                .say(mcp_notification_line("notifications/tools/list_changed", None));
+            self.wire.say(mcp_notification_line(
+                "notifications/tools/list_changed",
+                None,
+            ));
         }
     }
 }

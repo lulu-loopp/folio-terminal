@@ -120,7 +120,9 @@ impl Harness {
 
     fn send(&mut self, line: &str) {
         let input = self.input.as_mut().expect("standard input is open");
-        input.write_all(line.as_bytes()).expect("the line is written");
+        input
+            .write_all(line.as_bytes())
+            .expect("the line is written");
         input.write_all(b"\n").expect("the break is written");
     }
 
@@ -195,9 +197,15 @@ fn initialize_list_and_call_round_trip() {
     let answer = harness.next();
     assert_eq!(answer["id"], 1);
     assert_eq!(answer["result"]["protocolVersion"], "2025-06-18");
-    assert_eq!(answer["result"]["capabilities"]["tools"]["listChanged"], true);
+    assert_eq!(
+        answer["result"]["capabilities"]["tools"]["listChanged"],
+        true
+    );
     assert_eq!(answer["result"]["serverInfo"]["name"], "folio");
-    assert_eq!(answer["result"]["instructions"], "One line of instructions.");
+    assert_eq!(
+        answer["result"]["instructions"],
+        "One line of instructions."
+    );
     harness.send(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#);
     assert!(matches!(harness.heard(), Heard::Attached(_)));
 
@@ -218,7 +226,9 @@ fn initialize_list_and_call_round_trip() {
             arguments: json!({"x": 1})
         }
     );
-    reply.answer(Ok(json!({"content": [{"type": "text", "text": "ok"}], "isError": false})));
+    reply.answer(Ok(
+        json!({"content": [{"type": "text", "text": "ok"}], "isError": false}),
+    ));
     let called = harness.next();
     assert_eq!(called["id"], 2);
     assert_eq!(called["result"]["content"][0]["text"], "ok");
@@ -254,7 +264,10 @@ fn the_protocol_version_is_the_clients_when_spoken_and_folios_otherwise() {
             r#"{{"jsonrpc":"2.0","id":1,"method":"initialize","params":{{"protocolVersion":"{asked}"}}}}"#
         ));
         let answer = harness.next();
-        assert_eq!(answer["result"]["protocolVersion"], answered, "asked {asked}");
+        assert_eq!(
+            answer["result"]["protocolVersion"], answered,
+            "asked {asked}"
+        );
         assert!(answer["result"].get("instructions").is_none());
         harness.finish();
     }
@@ -319,10 +332,18 @@ fn replies_completed_out_of_order_each_carry_their_own_id() {
         let n = arguments_of(&ask);
         reply.answer(Ok(json!({"n": n})));
     }
-    for expected in [(json!(3), json!(3)), (json!(2), json!(2)), (json!("a"), json!(1))] {
+    for expected in [
+        (json!(3), json!(3)),
+        (json!(2), json!(2)),
+        (json!("a"), json!(1)),
+    ] {
         let answer = harness.next();
         assert_eq!(answer["id"], expected.0);
-        assert_eq!(answer["result"]["n"], expected.1, "id {} answered with its own call", expected.0);
+        assert_eq!(
+            answer["result"]["n"], expected.1,
+            "id {} answered with its own call",
+            expected.0
+        );
     }
     harness.finish();
 }
@@ -336,7 +357,11 @@ fn a_slow_call_does_not_block_reading_the_next_line() {
     harness.send(r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"card_ask","arguments":{}}}"#);
     let (_, _, held) = harness.ask();
     harness.send(r#"{"jsonrpc":"2.0","id":2,"method":"ping"}"#);
-    assert_eq!(harness.next()["id"], 2, "ping answered while the call waits");
+    assert_eq!(
+        harness.next()["id"],
+        2,
+        "ping answered while the call waits"
+    );
     harness.send(r#"{"jsonrpc":"2.0","id":3,"method":"tools/list"}"#);
     let (_, _, list) = harness.ask();
     list.answer(Ok(json!({"tools": []})));
@@ -361,11 +386,23 @@ fn a_reused_id_is_refused_and_the_first_request_kept() {
     assert_eq!(reused["id"], 9);
     assert_eq!(reused["error"]["data"]["reason"], "id_reused");
     first.answer(Ok(json!({"first": true})));
-    assert_eq!(harness.next()["result"]["first"], true, "the first is answered");
+    assert_eq!(
+        harness.next()["result"]["first"],
+        true,
+        "the first is answered"
+    );
     harness.send(r#"{"jsonrpc":"2.0","id":9,"method":"ping"}"#);
-    assert_eq!(harness.next()["error"]["data"]["reason"], "id_reused", "after its answer too");
+    assert_eq!(
+        harness.next()["error"]["data"]["reason"],
+        "id_reused",
+        "after its answer too"
+    );
     harness.send(r#"{"jsonrpc":"2.0","id":"9","method":"ping"}"#);
-    assert_eq!(harness.next()["result"], json!({}), "the string \"9\" is another id");
+    assert_eq!(
+        harness.next()["result"],
+        json!({}),
+        "the string \"9\" is another id"
+    );
     harness.send(r#"{"jsonrpc":"2.0","method":"notifications/progress","params":{}}"#);
     harness.send(r#"{"jsonrpc":"2.0","id":10,"method":"ping"}"#);
     assert_eq!(harness.next()["id"], 10, "the notification got no answer");
@@ -378,7 +415,8 @@ fn a_reused_id_is_refused_and_the_first_request_kept() {
 fn a_cancelled_request_is_told_to_the_backend_and_never_answered() {
     let mut harness = Harness::start(None);
     harness.initialize();
-    harness.send(r#"{"jsonrpc":"2.0","id":"c","method":"tools/call","params":{"name":"card_ask"}}"#);
+    harness
+        .send(r#"{"jsonrpc":"2.0","id":"c","method":"tools/call","params":{"name":"card_ask"}}"#);
     let (key, _, reply) = harness.ask();
     harness.send(r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":"c","reason":"user"}}"#);
     match harness.heard() {
@@ -387,7 +425,11 @@ fn a_cancelled_request_is_told_to_the_backend_and_never_answered() {
     }
     reply.answer(Ok(json!({"too": "late"})));
     harness.send(r#"{"jsonrpc":"2.0","id":"d","method":"ping"}"#);
-    assert_eq!(harness.next()["id"], "d", "nothing was written for the cancelled call");
+    assert_eq!(
+        harness.next()["id"],
+        "d",
+        "nothing was written for the cancelled call"
+    );
     assert!(harness.finish().is_empty());
 }
 
@@ -429,10 +471,7 @@ fn an_oversized_line_is_refused_and_the_next_one_read() {
     let mut harness = Harness::start(None);
     harness.initialize();
     let writer = std::thread::spawn({
-        let mut input = harness
-            .input
-            .take()
-            .expect("standard input is open");
+        let mut input = harness.input.take().expect("standard input is open");
         move || {
             let chunk = vec![b'x'; 64 * 1024];
             let mut sent = 0;
@@ -465,7 +504,10 @@ fn the_end_of_input_ends_the_session_and_the_backend_hears_it() {
     drop(harness.input.take());
     assert!(matches!(harness.heard(), Heard::Ended));
     waiting.answer(Ok(json!({"late": true})));
-    assert!(harness.finish().is_empty(), "standard output carried nothing more");
+    assert!(
+        harness.finish().is_empty(),
+        "standard output carried nothing more"
+    );
 }
 
 /// **`notifications/tools/list_changed` reaches the client once it is listening**, as one whole

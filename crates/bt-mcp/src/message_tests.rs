@@ -8,7 +8,10 @@ fn an_id_is_answered_as_the_type_and_spelling_it_came_in() {
         (r#"{"jsonrpc":"2.0","id":7,"method":"ping"}"#, "7"),
         (r#"{"jsonrpc":"2.0","id":"7","method":"ping"}"#, r#""7""#),
         (r#"{"jsonrpc":"2.0","id":-3,"method":"ping"}"#, "-3"),
-        (r#"{"jsonrpc":"2.0","id":"a\"b","method":"ping"}"#, r#""a\"b""#),
+        (
+            r#"{"jsonrpc":"2.0","id":"a\"b","method":"ping"}"#,
+            r#""a\"b""#,
+        ),
     ] {
         let Ok(McpIncoming::Request { id, .. }) = parse_mcp_line(line) else {
             panic!("{line} is a request");
@@ -88,5 +91,8 @@ fn requests_notifications_and_responses_round_trip_on_one_line() {
             outcome: Err(error),
         })
     );
-    assert!(mcp_error_line(None, &McpError::new(PARSE_ERROR, "x", "parse_error")).contains(r#""id":null"#));
+    assert!(
+        mcp_error_line(None, &McpError::new(PARSE_ERROR, "x", "parse_error"))
+            .contains(r#""id":null"#)
+    );
 }

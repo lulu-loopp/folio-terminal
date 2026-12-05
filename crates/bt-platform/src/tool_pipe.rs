@@ -248,8 +248,11 @@ impl ToolLink {
         if !names_a_tool_pipe(endpoint) {
             return Err(ToolLinkFault::NotAnEndpoint);
         }
-        let pipe = match open_client(&wide(endpoint), GENERIC_READ.0 | GENERIC_WRITE.0, &RealClock)
-        {
+        let pipe = match open_client(
+            &wide(endpoint),
+            GENERIC_READ.0 | GENERIC_WRITE.0,
+            &RealClock,
+        ) {
             Ok(pipe) => pipe,
             Err(error) if error.raw_os_error() == Some(ERROR_FILE_NOT_FOUND.0 as i32) => {
                 return Err(ToolLinkFault::Absent);
@@ -296,7 +299,8 @@ impl ToolLink {
         let mut overlapped = Box::new(event.overlapped());
         // SAFETY: `bytes` and the boxed structure outlive the operation, which `settle` collects
         // before this returns.
-        let issued = unsafe { WriteFile(self.pipe.0, Some(bytes), None, Some(&raw mut *overlapped)) };
+        let issued =
+            unsafe { WriteFile(self.pipe.0, Some(bytes), None, Some(&raw mut *overlapped)) };
         match issued {
             Ok(()) => {}
             Err(error) if win32_of(&error) == ERROR_IO_PENDING.0 => {}
@@ -335,7 +339,10 @@ impl ToolLink {
 
     /// [`Self::receive`], giving up after `within` when one is given.
     fn receive_within(&self, within: Option<Duration>) -> io::Result<ToolHeard> {
-        let _turn = self.receiving.lock().unwrap_or_else(PoisonError::into_inner);
+        let _turn = self
+            .receiving
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         let wait = within.map_or(INFINITE, milliseconds);
         let mut kept: Vec<u8> = Vec::new();
         let mut cut = false;
@@ -587,7 +594,8 @@ fn await_a_client(pipe: &OwnedHandle, stop: SendHandle) -> io::Result<bool> {
         // Already attached in the moment between the create and the connect; `ERROR_NO_DATA` is a
         // client that came and already went — its link's first read says so.
         Err(error)
-            if win32_of(&error) == ERROR_PIPE_CONNECTED.0 || win32_of(&error) == ERROR_NO_DATA.0 =>
+            if win32_of(&error) == ERROR_PIPE_CONNECTED.0
+                || win32_of(&error) == ERROR_NO_DATA.0 =>
         {
             return Ok(true);
         }
