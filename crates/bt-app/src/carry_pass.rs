@@ -107,6 +107,9 @@ pub(crate) enum CarryRule {
 pub(crate) enum CarryCheck {
     /// An agent's hooks, by its index in `agent_hooks_step::HOOKS_FAMILIES`.
     AgentHooks(usize),
+    /// Folio's MCP entry in an agent's configuration, by its index in
+    /// `mcp_registration::McpAgent::ALL` (0.5.0 T-05-REGISTRATION).
+    McpEntry(usize),
     /// The Explorer first page's package registration.
     ExplorerPackage,
     /// The Explorer classic verb.
@@ -159,6 +162,15 @@ impl CarryCheck {
                 proved_by: (
                     "crate::agent_hooks_step::tests",
                     "the_window_thread_reads_no_agent_file_at_start",
+                ),
+            },
+            // Born in the pass (0.5.0 T-05-REGISTRATION): no build wrote the entry before.
+            Self::McpEntry(_) => PassMember {
+                call: "crate::mcp_registration::run_mcp_entry_step",
+                retired: &[],
+                proved_by: (
+                    "crate::mcp_registration::tests",
+                    "the_carry_pass_repairs_a_gone_copys_entry_and_never_adds_one",
                 ),
             },
             // Row 68b moved both Explorer checks in: their own worker and the window thread's
@@ -245,6 +257,12 @@ impl CarryCheck {
             Self::AgentHooks(_) => (
                 "crate::agent_hooks_step::tests",
                 "every_historical_shape_of_this_copy_is_brought_to_the_current_one",
+            ),
+            // The shapes it brings forward: a moved copy's program, and this copy's entry with an
+            // argument, a type or an `env` of Folio's variables out of today's form.
+            Self::McpEntry(_) => (
+                "crate::mcp_registration::tests",
+                "a_drifted_entry_is_brought_to_todays_form_keeping_the_persons_keys",
             ),
             Self::ExplorerPackage => (
                 "crate::explorer_menu::tests",
@@ -335,6 +353,9 @@ pub(crate) struct CarryRound {
     pub(crate) rejected_copies: Option<MemberAnswer<CopyBackAnswer>>,
     /// Folio's old `$PROFILE` lines (row 68c): counted in the round's line, nothing for the window.
     pub(crate) profile_lines: Option<MemberAnswer<()>>,
+    /// Folio's MCP entry (0.5.0 T-05-REGISTRATION): counted; the offers it finds stay in its own
+    /// cell (`mcp_registration::MCP_ENTRIES`), which the window takes as it adopts the round.
+    pub(crate) mcp_entries: Option<MemberAnswer<()>>,
 }
 
 /// **What the window adopts**: the newest part of every member, kept until the window takes it.
@@ -519,6 +540,7 @@ impl CarryPublished {
             sign_in,
             rejected_copies,
             profile_lines,
+            mcp_entries,
         } = round;
         let parts = [
             member_tally(hooks.as_ref()),
@@ -529,6 +551,7 @@ impl CarryPublished {
             member_tally(sign_in.as_ref()),
             member_tally(rejected_copies.as_ref()),
             member_tally(profile_lines.as_ref()),
+            member_tally(mcp_entries.as_ref()),
         ];
         if hooks.is_none()
             && package.is_none()
@@ -538,6 +561,7 @@ impl CarryPublished {
             && sign_in.is_none()
             && rejected_copies.is_none()
             && profile_lines.is_none()
+            && mcp_entries.is_none()
         {
             return None;
         }
@@ -672,6 +696,12 @@ pub(crate) fn run_carry_steps(ctx: &WorkerCtx, asked: CarryAsk, behind: &PressBe
         sign_in,
         rejected_copies,
         profile_lines: None,
+        // After the hooks, on the same settled folders (0.5.0 T-05-REGISTRATION).
+        mcp_entries: run_if_asked(asked, CarryAsk::HOOKS, "mcp-entries", || {
+            crate::mcp_registration::run_mcp_entry_step(ctx)
+        })
+        .ok()
+        .flatten(),
     });
     publish_carry_round(CarryRound {
         profile_lines: profile_lines_member(asked, hooks_settled, &CARRY_LATCH, |may_start| {
@@ -956,6 +986,7 @@ mod tests {
                     sign_in: None,
                     rejected_copies: None,
                     profile_lines: None,
+                    mcp_entries: None,
                 })
                 .as_deref(),
             Some("BT_CARRY round checks=1 changed=1"),
