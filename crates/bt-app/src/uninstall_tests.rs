@@ -409,6 +409,51 @@ fn uninstall_purge_removes_the_v2_update_check_file() {
     fs::remove_dir_all(root).unwrap();
 }
 
+/// PIN (L2; 0.5.0 T-05-ROUTE-ENVELOPE-LOG) — **the agent action log goes with `--purge` and with
+/// nothing less** (RS §4; MCN §9): written into the sandbox's data root by the log's own writer,
+/// it is still there after `--uninstall-cleanup`, and gone after `--uninstall-cleanup --purge`.
+#[test]
+fn uninstall_purge_alone_removes_the_agent_action_log() {
+    let (root, scope) = sandbox("purge-action-log");
+    let data = &scope.data[0];
+    let (log, writer) =
+        crate::action_log_file::ActionLogFile::start_joinable(data.clone()).expect("the writer");
+    let (answer, answered) = std::sync::mpsc::channel();
+    log.reserve_line(move |slot| {
+        let _ = answer.send(slot);
+    })
+    .expect("queued");
+    let slot = answered.recv().expect("answered").expect("a slot");
+    slot.complete("1764800000 op=1 tool=pane_list outcome=ok".to_owned());
+    let (fence, fenced) = std::sync::mpsc::channel();
+    log.reserve_line(move |slot| {
+        let _ = fence.send(slot);
+    })
+    .expect("queued");
+    let _ = fenced.recv().expect("answered");
+    drop(log);
+    writer.join().expect("the writer ends");
+    let files = [
+        crate::action_log_file::ACTION_LOG_FILE_NAME,
+        crate::action_log_file::ACTION_LOG_LOCK_NAME,
+    ]
+    .map(|name| data.join(name));
+    let file = &files[0];
+    assert!(file.exists(), "the line was written");
+    assert!(files.iter().all(|file| file.exists()), "{files:?}");
+
+    let report = execute(&scope, false, system_absent);
+    assert_eq!(report.code, 0, "{}", report.stderr());
+    assert!(file.exists(), "an ordinary cleanup keeps the log");
+    let report = execute(&scope, true, system_absent);
+    assert_eq!(report.code, 0, "{}", report.stderr());
+    assert!(
+        files.iter().all(|file| !file.exists()),
+        "the log went with the data root"
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
 #[cfg(windows)]
 #[test]
 fn uninstall_purge_junction_refuses_root_without_touching_target() {
@@ -1310,6 +1355,202 @@ fn uninstall_source_guard_pins_known_writers_and_inventory() {
             app,
             function("crate::persist", "storage_location"),
             "storage_location",
+        ),
+        // The agent action log (0.5.0 T-05-ROUTE-ENVELOPE-LOG): in the data folder, with
+        // `--purge` only.
+        (
+            Remover::Data(HostPlatform::Windows, Base::Roaming, "Folio"),
+            app,
+            ItemQuery::method("ActionLogWriter", "append_action_record")
+                .in_module("crate::action_log_file")
+                .one_per_variant(),
+            "action_log_file.rs:ActionLogWriter::append_action_record",
+        ),
+        (
+            Remover::Data(HostPlatform::Windows, Base::Roaming, "Folio"),
+            app,
+            function("crate::persist", "storage_location"),
+            "storage_location",
+        ),
+        (
+            Remover::Data(HostPlatform::Windows, Base::Roaming, "BetterTerminal"),
+            app,
+            function("crate::persist", "storage_location"),
+            "storage_location",
+        ),
+        (
+            Remover::Data(HostPlatform::Windows, Base::Local, "Folio"),
+            app,
+            function("crate::webhost", "user_data_folder_in"),
+            "user_data_folder_in",
+        ),
+        (
+            Remover::Data(HostPlatform::Windows, Base::Local, "Folio"),
+            app,
+            function("crate::shell_integration", "install_psreadline_module_at"),
+            "install_psreadline_module_at",
+        ),
+        (
+            Remover::Data(
+                HostPlatform::MacOs,
+                Base::Library("Application Support"),
+                "Folio",
+            ),
+            app,
+            function("crate::webhost", "web_engine_folder"),
+            "web_engine_folder",
+        ),
+        // The record of the update homes, in the data folder this row removes (row 68e).
+        (
+            Remover::Data(
+                HostPlatform::MacOs,
+                Base::Library("Application Support"),
+                "Folio",
+            ),
+            app,
+            function("crate::update_homes", "record_update_home"),
+            "update_homes.rs:record_update_home",
+        ),
+        (
+            Remover::Data(HostPlatform::OtherUnix, Base::Xdg, "Folio"),
+            app,
+            function("crate::persist", "storage_location"),
+            "storage_location",
+        ),
+        // The agent action log (0.5.0 T-05-ROUTE-ENVELOPE-LOG): in the data folder, with
+        // `--purge` only.
+        (
+            Remover::Data(HostPlatform::Windows, Base::Roaming, "Folio"),
+            app,
+            ItemQuery::method("ActionLogWriter", "hold_folder")
+                .in_module("crate::action_log_file")
+                .one_per_variant(),
+            "action_log_file.rs:ActionLogWriter::hold_folder",
+        ),
+        (
+            Remover::Data(HostPlatform::Windows, Base::Roaming, "Folio"),
+            app,
+            function("crate::persist", "storage_location"),
+            "storage_location",
+        ),
+        (
+            Remover::Data(HostPlatform::Windows, Base::Roaming, "BetterTerminal"),
+            app,
+            function("crate::persist", "storage_location"),
+            "storage_location",
+        ),
+        (
+            Remover::Data(HostPlatform::Windows, Base::Local, "Folio"),
+            app,
+            function("crate::webhost", "user_data_folder_in"),
+            "user_data_folder_in",
+        ),
+        (
+            Remover::Data(HostPlatform::Windows, Base::Local, "Folio"),
+            app,
+            function("crate::shell_integration", "install_psreadline_module_at"),
+            "install_psreadline_module_at",
+        ),
+        (
+            Remover::Data(
+                HostPlatform::MacOs,
+                Base::Library("Application Support"),
+                "Folio",
+            ),
+            app,
+            function("crate::webhost", "web_engine_folder"),
+            "web_engine_folder",
+        ),
+        // The record of the update homes, in the data folder this row removes (row 68e).
+        (
+            Remover::Data(
+                HostPlatform::MacOs,
+                Base::Library("Application Support"),
+                "Folio",
+            ),
+            app,
+            function("crate::update_homes", "record_update_home"),
+            "update_homes.rs:record_update_home",
+        ),
+        (
+            Remover::Data(HostPlatform::OtherUnix, Base::Xdg, "Folio"),
+            app,
+            function("crate::persist", "storage_location"),
+            "storage_location",
+        ),
+        // The agent action log (0.5.0 T-05-ROUTE-ENVELOPE-LOG): in the data folder, with
+        // `--purge` only.
+        (
+            Remover::Data(HostPlatform::Windows, Base::Roaming, "Folio"),
+            app,
+            ItemQuery::method("ActionLogWriter", "hold_room")
+                .in_module("crate::action_log_file")
+                .one_per_variant(),
+            "action_log_file.rs:ActionLogWriter::hold_room",
+        ),
+        // The agent action log (0.5.0 T-05-ROUTE-ENVELOPE-LOG): in the data folder, with
+        // `--purge` only.
+        (
+            Remover::Data(
+                HostPlatform::MacOs,
+                Base::Library("Application Support"),
+                "Folio",
+            ),
+            app,
+            ItemQuery::method("ActionLogWriter", "append_action_record")
+                .in_module("crate::action_log_file")
+                .one_per_variant(),
+            "action_log_file.rs:ActionLogWriter::append_action_record",
+        ),
+        (
+            Remover::Data(
+                HostPlatform::MacOs,
+                Base::Library("Application Support"),
+                "Folio",
+            ),
+            app,
+            ItemQuery::method("ActionLogWriter", "hold_folder")
+                .in_module("crate::action_log_file")
+                .one_per_variant(),
+            "action_log_file.rs:ActionLogWriter::hold_folder",
+        ),
+        (
+            Remover::Data(
+                HostPlatform::MacOs,
+                Base::Library("Application Support"),
+                "Folio",
+            ),
+            app,
+            ItemQuery::method("ActionLogWriter", "hold_room")
+                .in_module("crate::action_log_file")
+                .one_per_variant(),
+            "action_log_file.rs:ActionLogWriter::hold_room",
+        ),
+        // The agent action log (0.5.0 T-05-ROUTE-ENVELOPE-LOG): in the data folder, with
+        // `--purge` only.
+        (
+            Remover::Data(HostPlatform::OtherUnix, Base::Xdg, "Folio"),
+            app,
+            ItemQuery::method("ActionLogWriter", "append_action_record")
+                .in_module("crate::action_log_file")
+                .one_per_variant(),
+            "action_log_file.rs:ActionLogWriter::append_action_record",
+        ),
+        (
+            Remover::Data(HostPlatform::OtherUnix, Base::Xdg, "Folio"),
+            app,
+            ItemQuery::method("ActionLogWriter", "hold_folder")
+                .in_module("crate::action_log_file")
+                .one_per_variant(),
+            "action_log_file.rs:ActionLogWriter::hold_folder",
+        ),
+        (
+            Remover::Data(HostPlatform::OtherUnix, Base::Xdg, "Folio"),
+            app,
+            ItemQuery::method("ActionLogWriter", "hold_room")
+                .in_module("crate::action_log_file")
+                .one_per_variant(),
+            "action_log_file.rs:ActionLogWriter::hold_room",
         ),
         (
             Remover::Data(HostPlatform::OtherUnix, Base::Temp, "folio/clipboard"),
@@ -4731,6 +4972,7 @@ fn the_connector_secrets_go_on_every_uninstall_purge_or_not() {
                 secret_entries(
                     Lang::English,
                     &[],
+                    &[],
                     Ok(SecretsCleared {
                         items: vec![("mail:m1".to_owned(), Ok(()))],
                         left: Vec::new(),
@@ -4777,6 +5019,7 @@ fn the_secrets_row_says_each_secret_by_its_key() {
     let refused = secret_entries(
         Lang::English,
         &[],
+        &[],
         Ok(SecretsCleared {
             items: vec![(
                 mail.to_string(),
@@ -4803,12 +5046,14 @@ fn the_secrets_row_says_each_secret_by_its_key() {
         lines(secret_entries(
             Lang::English,
             &[],
+            &[],
             Ok(SecretsCleared::default())
         )),
         ["Connector secrets (per-account): not present\n"]
     );
     let unreadable = secret_entries(
         Lang::English,
+        &[],
         &[],
         Err(SecretError::Refused {
             key: None,
@@ -4857,15 +5102,28 @@ fn the_uninstall_names_each_mail_account_to_revoke() {
         account("m1", "someone@example.com", "imap.example.com"),
         account("m2", "other@example.net", "imap.example.net"),
     ];
-    settings.connectors.minted = 2;
+    // And a calendar (0.5.0 T-05-ICS-READER): named by its name and host, never its address.
+    settings.connectors.calendar = vec![bt_persist::CalendarAccountV1 {
+        id: "c3".to_owned(),
+        generation: 1,
+        name: "Team".to_owned(),
+        host: "calendar.example.com".to_owned(),
+        refresh_minutes: bt_persist::DEFAULT_CALENDAR_REFRESH_MINUTES,
+        state: bt_persist::MailAccountStateV1::Kept,
+    }];
+    settings.connectors.minted = 3;
     bt_persist::write_settings_atomic(&scope.data[0].join("settings.json"), &settings).unwrap();
-    let accounts = crate::persist::SettingsStore::peek_mail_accounts(&scope.data[0]);
-    assert_eq!(accounts, settings.connectors.mail);
+    let connectors = crate::persist::SettingsStore::peek_connectors(&scope.data[0]);
+    assert_eq!(connectors, settings.connectors);
     let said: Vec<String> = secret_entries(
         Lang::English,
-        &accounts,
+        &connectors.mail,
+        &connectors.calendar,
         Ok(SecretsCleared {
-            items: vec![("mail:m1".to_owned(), Ok(()))],
+            items: vec![
+                ("mail:m1".to_owned(), Ok(())),
+                ("calendar:c3".to_owned(), Ok(())),
+            ],
             left: Vec::new(),
         }),
     )
@@ -4879,8 +5137,13 @@ fn the_uninstall_names_each_mail_account_to_revoke() {
         said,
         [
             line("mail:m1 someone@example.com (imap.example.com)", "removed"),
+            line("calendar:c3 Team (calendar.example.com)", "removed"),
             line("someone@example.com (imap.example.com)", revoke),
             line("other@example.net (imap.example.net)", revoke),
+            line(
+                "Team (calendar.example.com)",
+                Text::CleanupCalendarReset.in_lang(Lang::English)
+            ),
         ]
     );
     let _ = fs::remove_dir_all(root);

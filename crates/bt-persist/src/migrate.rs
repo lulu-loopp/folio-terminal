@@ -81,6 +81,7 @@ pub const SETTINGS_MIGRATIONS: &[(u32, MigrationStep)] = &[
     (40, migrate_settings_v40_to_v41),
     (41, migrate_settings_v41_to_v42),
     (42, migrate_settings_v42_to_v43),
+    (43, migrate_settings_v43_to_v44),
     (44, migrate_settings_v44_to_v45),
 ];
 
@@ -948,11 +949,35 @@ fn migrate_settings_v41_to_v42(mut value: Value) -> Value {
 fn migrate_settings_v42_to_v43(mut value: Value) -> Value {
     if let Some(object) = value.as_object_mut() {
         object.insert("schema_version".to_owned(), Value::from(43));
+        // v43's empty record, written as v43 wrote it: the record's type has grown since
+        // (v44's `calendar`), and a step writes its own version's shape, not today's.
         object.insert(
             "connectors".to_owned(),
-            serde_json::to_value(crate::ConnectorsV1::default())
-                .expect("an empty record serialises"),
+            serde_json::json!({ "mail": [], "minted": 0 }),
         );
+    }
+    value
+}
+
+/// v43 -> v44: `connectors.calendar`, the calendars read from an ICS address (0.5.0
+/// T-05-ICS-READER), written **empty** into the `connectors` the document holds: no build before
+/// this one read a calendar. One key, [`migrate_settings_v42_to_v43`]'s shape one level down; a
+/// document with no `connectors` (one the v43 step never walked, its key's default in force) is
+/// given the whole empty record, and nothing else of `connectors` is read or rewritten.
+fn migrate_settings_v43_to_v44(mut value: Value) -> Value {
+    if let Some(object) = value.as_object_mut() {
+        object.insert("schema_version".to_owned(), Value::from(44));
+        match object.get_mut("connectors").and_then(Value::as_object_mut) {
+            Some(connectors) => {
+                connectors.insert("calendar".to_owned(), Value::Array(Vec::new()));
+            }
+            None => {
+                object.insert(
+                    "connectors".to_owned(),
+                    serde_json::json!({ "mail": [], "calendar": [], "minted": 0 }),
+                );
+            }
+        }
     }
     value
 }
@@ -3650,6 +3675,69 @@ mod tests {
         let absent: crate::SettingsV1 =
             serde_json::from_value(whole).expect("this key has a default");
         assert!(absent.browser.profiles.is_empty());
+    }
+
+    /// RED (0.5.0 T-05-ICS-READER) — **the v43 -> v44 step writes `connectors.calendar` empty
+    /// and leaves the mail accounts and every sibling exactly as it found them**; a document with
+    /// no `connectors` is given the empty record, and a v44 document without the key reads as no
+    /// calendars.
+    #[test]
+    fn migrate_settings_v43_to_v44_writes_no_calendars_and_leaves_the_mail_alone() {
+        let mail = json!([{
+            "id": "m1",
+            "generation": 1,
+            "name": "Work",
+            "address": "someone@example.com",
+            "login": "someone@example.com",
+            "imap": { "host": "imap.example.com", "port": 993, "security": "Implicit" },
+            "smtp": { "host": "smtp.example.com", "port": 465, "security": "Implicit" },
+            "state": "Kept"
+        }]);
+        let before = json!({
+            "schema_version": 43,
+            "theme_mode": "Dark",
+            "connectors": { "mail": mail.clone(), "minted": 1 }
+        });
+        let migrated = migrate_value(before.clone(), 43, 44, SETTINGS_MIGRATIONS).unwrap();
+        assert_eq!(migrated["schema_version"], json!(44));
+        assert_eq!(
+            migrated["connectors"],
+            json!({ "mail": mail, "calendar": [], "minted": 1 })
+        );
+        assert_eq!(migrated["theme_mode"], before["theme_mode"]);
+        assert_eq!(
+            migrated.as_object().expect("an object").len(),
+            before.as_object().expect("an object").len(),
+            "no top-level key is added beside `connectors`"
+        );
+        // And a whole v43 document the step carries reads at this build's version, its mail
+        // account kept and no calendar.
+        let mut whole = serde_json::to_value(crate::SettingsV1::default())
+            .expect("a settings document serialises");
+        let fields = whole
+            .as_object_mut()
+            .expect("a settings document is an object");
+        fields.insert("schema_version".to_owned(), json!(43));
+        fields.insert(
+            "connectors".to_owned(),
+            json!({ "mail": mail.clone(), "minted": 1 }),
+        );
+        let carried = migrate_value(whole, 43, 44, SETTINGS_MIGRATIONS).unwrap();
+        let read: crate::SettingsV1 =
+            serde_json::from_value(carried).expect("the migrated document reads");
+        assert_eq!(read.connectors.mail.len(), 1);
+        assert!(read.connectors.calendar.is_empty());
+
+        let bare =
+            migrate_value(json!({ "schema_version": 43 }), 43, 44, SETTINGS_MIGRATIONS).unwrap();
+        assert_eq!(
+            bare["connectors"],
+            json!({ "mail": [], "calendar": [], "minted": 0 })
+        );
+
+        let absent: crate::ConnectorsV1 =
+            serde_json::from_value(json!({ "mail": [], "minted": 0 })).expect("a v43 record");
+        assert!(absent.calendar.is_empty());
     }
 
     /// The v15 -> v16 session step takes the number and nothing else: no older key holds an agent.

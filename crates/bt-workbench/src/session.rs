@@ -10,7 +10,7 @@
 //! |---|---|---|
 //! | a [`SessionId`] | [`Registry::create`], [`Registry::restore`] | [`Registry::end`]; never reissued in the boot |
 //! | an [`Incarnation`] | [`Registry::reserve_child`] | [`Registry::abort_child`], [`Registry::child_exited`], the next [`Registry::commit_child`] |
-//! | an [`AttentionCap`], a [`ToolCap`] | [`Registry::reserve_child`], beside the incarnation | with the incarnation |
+//! | an [`AttentionCap`], a [`ToolVerifier`] | [`Registry::reserve_child`], beside the incarnation | with the incarnation |
 //! | an [`AgentEpoch`] (a run) | [`Registry::hear`], [`Registry::observe_commands`], [`Registry::osc_row`] | the run's `Left`, its scope's end, the child's end |
 //! | an [`AgentRecord`] | the run's fold, or the [`ResumeSeed`] the child was reserved with | the run's end, the child's own end ([`ChildEnd`]) |
 //! | a [`ConnectionId`] | [`Registry::connect`] | its run's end, its child's end |
@@ -166,13 +166,21 @@ impl fmt::Display for AttentionCap {
     }
 }
 
-/// **The credential one child's tool connections present** (`FOLIO_TOOL_CAP`, T2): minted with
-/// its incarnation when the adapter supplies the bits, held as a verifier, and looked up only by
-/// [`Registry::by_tool`].
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+/// **The credential one child's tool connections present** (`FOLIO_TOOL_CAP`, T2), as the pane's
+/// environment and the wire spell it: 128 unguessable bits the adapter draws for a tool-enabled
+/// child. The registry never holds it — only its [`ToolVerifier`] — and the adapter keeps it no
+/// longer than it takes to lay it into the child's environment or to verify a call that presents
+/// it (RS §4.7: the raw copies are transient). Its `Debug` names no bit of it.
+#[derive(Clone, Copy, Eq, Hash, PartialEq)]
 pub struct ToolCap(u128);
 
 impl ToolCap {
+    /// The credential made of `bits`, which the adapter drew from the system's unguessable source.
+    #[must_use]
+    pub const fn from_bits(bits: u128) -> Self {
+        Self(bits)
+    }
+
     /// A credential as the wire spells it, or nothing.
     #[must_use]
     pub fn parse(text: &str) -> Option<Self> {
@@ -186,12 +194,117 @@ impl fmt::Display for ToolCap {
     }
 }
 
+impl fmt::Debug for ToolCap {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("ToolCap(..)")
+    }
+}
+
+/// **The only form of a tool credential the registry stores** (T2; MCN §3, "its verifier held
+/// centrally"; RS §4.7): the SHA-256 digest of the credential's wire spelling, which the adapter
+/// computes (this crate hashes nothing — it names no other crate). A call is verified by digesting
+/// what it presents and finding the digest ([`Registry::by_tool`]); nothing here can turn a
+/// verifier back into a credential.
+///
+/// **Compared in constant time** (the T-05-17 review, item 4): two verifiers are equal only by
+/// [`Self::matches`], which folds every byte of both digests whatever the first difference, and
+/// the type is not `Hash`, so no map can key on the whole digest. The registry finds a verifier
+/// by its first eight bytes — an index that is no secret: it is a digest prefix of 128 random
+/// bits, and knowing all of it would not let anyone present the credential — and then matches the
+/// whole digest.
+#[derive(Clone, Copy)]
+pub struct ToolVerifier([u8; 32]);
+
+impl ToolVerifier {
+    /// The verifier whose digest is `digest`.
+    #[must_use]
+    pub const fn from_digest(digest: [u8; 32]) -> Self {
+        Self(digest)
+    }
+
+    /// **Whether `other` is the same digest**, in time that does not depend on where they differ.
+    #[must_use]
+    pub fn matches(&self, other: &Self) -> bool {
+        digest_difference(self.0.iter().zip(other.0.iter())) == 0
+    }
+
+    /// The registry's index for it: the digest's first eight bytes.
+    const fn index(&self) -> u64 {
+        let d = &self.0;
+        u64::from_le_bytes([d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7]])
+    }
+}
+
+/// **The OR of every pair's difference**: zero only when every pair is equal. It reads every pair
+/// it is given — there is no early exit — and the accumulator passes through
+/// [`std::hint::black_box`] at each step, so the optimiser cannot turn it into one.
+fn digest_difference<'a>(pairs: impl Iterator<Item = (&'a u8, &'a u8)>) -> u8 {
+    pairs.fold(0, |difference, (held, presented)| {
+        std::hint::black_box(difference | (held ^ presented))
+    })
+}
+
+impl PartialEq for ToolVerifier {
+    fn eq(&self, other: &Self) -> bool {
+        self.matches(other)
+    }
+}
+
+impl Eq for ToolVerifier {}
+
+impl fmt::Debug for ToolVerifier {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("ToolVerifier(..)")
+    }
+}
+
+/// **The registry's tool verifiers**: each child's, found by its non-secret index and then matched
+/// whole in constant time. A bucket holds every verifier whose index is the same, so two digests
+/// that share eight bytes are both kept and told apart by the match.
+#[derive(Debug, Default)]
+struct ToolVerifiers(HashMap<u64, Vec<HeldVerifier>>);
+
+/// A verifier held, and the child it names.
+type HeldVerifier = (ToolVerifier, (SessionId, Incarnation));
+
+impl ToolVerifiers {
+    /// The child `presented` names. Every verifier of its bucket is matched, the first match kept.
+    fn find(&self, presented: ToolVerifier) -> Option<(SessionId, Incarnation)> {
+        let bucket = self.0.get(&presented.index())?;
+        let mut found = None;
+        for (held, child) in bucket {
+            if held.matches(&presented) && found.is_none() {
+                found = Some(*child);
+            }
+        }
+        found
+    }
+
+    fn insert(&mut self, verifier: ToolVerifier, child: (SessionId, Incarnation)) {
+        self.0
+            .entry(verifier.index())
+            .or_default()
+            .push((verifier, child));
+    }
+
+    fn remove(&mut self, verifier: ToolVerifier) {
+        let index = verifier.index();
+        if let Some(bucket) = self.0.get_mut(&index) {
+            bucket.retain(|(held, _)| !held.matches(&verifier));
+            if bucket.is_empty() {
+                self.0.remove(&index);
+            }
+        }
+    }
+}
+
 /// **The fresh bits one child's credentials are made of**, drawn by the adapter for each
-/// reservation. `tool` is `None` until the tool credential has a reader (T2).
+/// reservation: the attention capability's bits, and the tool credential's verifier for a
+/// tool-enabled child (`None` when the child is given no tools — no tool endpoint is open).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct FreshCredentials {
     pub attention: u128,
-    pub tool: Option<u128>,
+    pub tool: Option<ToolVerifier>,
 }
 
 /// **Why a child is being asked for** (the note's §2.3, §2.4).
@@ -379,7 +492,7 @@ pub struct Registry<L> {
     issued: HashSet<SessionId>,
     live: HashMap<SessionId, LiveSession<L>>,
     attention: HashMap<AttentionCap, (SessionId, Incarnation)>,
-    tools: HashMap<ToolCap, (SessionId, Incarnation)>,
+    tools: ToolVerifiers,
     /// Every tool connection that is not gone; a gone one is forgotten, and an id it had names
     /// nothing again.
     connections: HashMap<ConnectionId, Connection>,
@@ -407,7 +520,7 @@ struct Connection {
 #[derive(Debug)]
 struct Credentials {
     attention: AttentionCap,
-    tool: Option<ToolCap>,
+    tool: Option<ToolVerifier>,
 }
 
 #[derive(Debug)]
@@ -444,7 +557,7 @@ impl<L> Registry<L> {
             issued: HashSet::new(),
             live: HashMap::new(),
             attention: HashMap::new(),
-            tools: HashMap::new(),
+            tools: ToolVerifiers::default(),
             connections: HashMap::new(),
             last_connection: 0,
             attention_lines: Vec::new(),
@@ -513,9 +626,9 @@ impl<L> Registry<L> {
             return Err(ReserveRefusal::Held);
         }
         let attention = AttentionCap(fresh.attention);
-        let tool = fresh.tool.map(ToolCap);
+        let tool = fresh.tool;
         if self.attention.contains_key(&attention)
-            || tool.is_some_and(|tool| self.tools.contains_key(&tool))
+            || tool.is_some_and(|tool| self.tools.find(tool).is_some())
         {
             return Err(ReserveRefusal::CredentialInUse);
         }
@@ -740,12 +853,12 @@ impl<L> Registry<L> {
             .and_then(|&(session, incarnation)| self.resolved(session, incarnation))
     }
 
-    /// **Which child a tool credential names**, by [`Self::by_attention`]'s rule.
+    /// **Which child a tool credential names**, by its verifier and [`Self::by_attention`]'s rule.
     #[must_use]
-    pub fn by_tool(&self, credential: ToolCap) -> Option<Resolved> {
+    pub fn by_tool(&self, credential: ToolVerifier) -> Option<Resolved> {
         self.tools
-            .get(&credential)
-            .and_then(|&(session, incarnation)| self.resolved(session, incarnation))
+            .find(credential)
+            .and_then(|(session, incarnation)| self.resolved(session, incarnation))
     }
 
     /// **Hold a line for a reserved child** until its commit replays it or its abort drops it,
@@ -925,6 +1038,15 @@ impl<L> Registry<L> {
             }) => ConnectionStanding::Run(*epoch),
             Some(Connection { bound: None, .. }) => ConnectionStanding::ProgramInPane,
         }
+    }
+
+    /// **The child a tool connection was made by**, while the connection is not gone: the tool
+    /// face checks that every call on it presents that child's credential (the note's §2.6).
+    #[must_use]
+    pub fn connection_child(&self, id: ConnectionId) -> Option<(SessionId, Incarnation)> {
+        self.connections
+            .get(&id)
+            .map(|connection| (connection.session, connection.incarnation))
     }
 
     /// **The attention of the committed child `at` names** — running or exited, the child its
@@ -1116,12 +1238,12 @@ fn forget_connections(
 
 fn unmap(
     attention: &mut HashMap<AttentionCap, (SessionId, Incarnation)>,
-    tools: &mut HashMap<ToolCap, (SessionId, Incarnation)>,
+    tools: &mut ToolVerifiers,
     credentials: &Credentials,
 ) {
     attention.remove(&credentials.attention);
     if let Some(tool) = credentials.tool {
-        tools.remove(&tool);
+        tools.remove(tool);
     }
 }
 

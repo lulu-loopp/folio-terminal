@@ -128,3 +128,7 @@ vendor/mitex-parser/** -text
 # and `git diff --check` is told this file's lines may (U-SMALL-047 round 2;
 # T-UNINSTALL-UX round 2).
 crates/bt-app/src/window_waits.tsv whitespace=-blank-at-eol
+
+# The calendar reader's fixtures (T-05-ICS-READER) are byte-exact: RFC 5545 lines end in
+# CRLF, and folded.ics holds one bare LF on purpose. No conversion either way.
+crates/bt-app/tests/fixtures/ics/*.ics -text

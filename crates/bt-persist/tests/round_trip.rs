@@ -960,6 +960,9 @@ fn settings_defaults_render_formulas_at_the_current_schema_version() {
          — and the v42-to-v43, one key on its own day: the mail accounts the Connectors page \
          keeps, written empty into every document the step walks, because no earlier build \
          kept any (their passwords live in the secret store, never in this file) \
+         — and the v43-to-v44, one key on its own day: the calendars the Connectors page reads \
+         from an ICS address, written empty into every document the step walks, because no \
+         earlier build read one (their addresses live in the secret store, never in this file) \
          — and the v44-to-v45, one key on its own day: the named browser profiles, written \
          empty into every document the step walks, because no earlier build had one"
     );

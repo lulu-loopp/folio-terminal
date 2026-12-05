@@ -848,6 +848,10 @@ objc2-foundation = { version = "0.3", default-features = false, features = [
     # The notification an accessibility-display change arrives as.
     "NSNotification",
     "NSString",
+    # `NSTimeZone`: the TZ database's zones and the machine's own, the calendar
+    # reader's when a calendar carries none (`src/system_zones.rs`, 0.5.0
+    # T-05-ICS-READER). A feature of a crate already here, with no edge of its own.
+    "NSTimeZone",
     # M2-3: what a panel answers with. `-[NSSavePanel URL]` is an `NSURL`, and
     # the path a chooser hands back is `-[NSURL path]` — asked of a URL that has
     # already said it is a file URL, which is `FOS_FORCEFILESYSTEM`'s twin.
@@ -1178,6 +1182,12 @@ windows = { version = "0.62.2", features = [
     # **feature**, not a package.
     "Win32_System_SystemServices",
     "Win32_System_Threading",
+    # The registry's time zones and the instant converted by one of them
+    # (`EnumDynamicTimeZoneInformation`, `GetDynamicTimeZoneInformation`,
+    # `SystemTimeToTzSpecificLocalTimeEx`): the calendar reader's zones when a
+    # calendar carries none (`src/system_zones.rs`, 0.5.0 T-05-ICS-READER). A
+    # feature, not a package.
+    "Win32_System_Time",
     # `OSVERSIONINFOW`, which is the only thing `RtlGetVersion` below writes
     # into.
     "Win32_System_SystemInformation",

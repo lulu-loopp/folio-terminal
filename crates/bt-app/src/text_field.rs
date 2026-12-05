@@ -144,7 +144,7 @@ impl Clone for TextField {
     /// A masked field's clone is an empty masked field: no copy of a password is ever made.
     fn clone(&self) -> Self {
         if self.masked {
-            return Self::masked();
+            return Self::masked_with_room(self.text.capacity());
         }
         Self {
             text: self.text.clone(),
@@ -190,9 +190,17 @@ impl TextField {
     /// text goes.
     #[must_use]
     pub fn masked() -> Self {
+        Self::masked_with_room(MASKED_CAPACITY)
+    }
+
+    /// **An empty masked field of `room` bytes** (0.5.0 T-05-ICS-READER): a calendar's private
+    /// address is a secret like a password and longer than one, so its field is given more room
+    /// up front. Everything else is [`Self::masked`]'s: the room is taken once and never grown.
+    #[must_use]
+    pub fn masked_with_room(room: usize) -> Self {
         Self {
-            text: String::with_capacity(MASKED_CAPACITY),
-            preedit: String::with_capacity(MASKED_CAPACITY),
+            text: String::with_capacity(room),
+            preedit: String::with_capacity(room),
             masked: true,
             ..Self::default()
         }
@@ -201,10 +209,8 @@ impl TextField {
     /// **Hand the text over and leave the field empty**: the `String` itself moves, so its bytes
     /// are not copied; the composition, if any, is overwritten.
     pub fn take_text(&mut self) -> String {
-        let text = std::mem::replace(
-            &mut self.text,
-            String::with_capacity(if self.masked { MASKED_CAPACITY } else { 0 }),
-        );
+        let room = if self.masked { self.text.capacity() } else { 0 };
+        let text = std::mem::replace(&mut self.text, String::with_capacity(room));
         self.caret = 0;
         self.anchor = 0;
         self.clear_preedit();

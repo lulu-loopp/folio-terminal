@@ -533,7 +533,7 @@ fn answered_in_place_of(registry: &mut crate::SessionRegistry, pane: &mut crate:
                 .reserve_child(
                     pane.identity,
                     bt_workbench::session::ChildPurpose::Spawn,
-                    crate::fresh_child_credentials(),
+                    crate::tool_credential::mint_child_credentials(None).fresh,
                     bt_workbench::session::ChildProgram::Shell,
                     None,
                 )
@@ -736,7 +736,7 @@ fn a_restart_over_a_reserved_birth_supersedes_it() {
             .reserve_child(
                 pane.identity,
                 bt_workbench::session::ChildPurpose::Spawn,
-                crate::fresh_child_credentials(),
+                crate::tool_credential::mint_child_credentials(None).fresh,
                 bt_workbench::session::ChildProgram::Shell,
                 None,
             )
@@ -798,7 +798,7 @@ fn commit_a_child_resuming(
         .reserve_child(
             pane.identity,
             bt_workbench::session::ChildPurpose::Spawn,
-            crate::fresh_child_credentials(),
+            crate::tool_credential::mint_child_credentials(None).fresh,
             pane.session.launch_facts().program.as_deref().map_or(
                 bt_workbench::session::ChildProgram::Shell,
                 crate::agent_resume::child_program,
@@ -865,7 +865,7 @@ fn born_in_place_of_as(
                 .reserve_child(
                     pane.identity,
                     purpose,
-                    crate::fresh_child_credentials(),
+                    crate::tool_credential::mint_child_credentials(None).fresh,
                     bt_workbench::session::ChildProgram::Shell,
                     None,
                 )
@@ -1181,7 +1181,7 @@ fn a_child_dead_at_its_landing_replays_no_start_it_parked() {
             .reserve_child(
                 pane.identity,
                 bt_workbench::session::ChildPurpose::Spawn,
-                crate::fresh_child_credentials(),
+                crate::tool_credential::mint_child_credentials(None).fresh,
                 crate::agent_resume::child_program(std::path::Path::new("claude.exe")),
                 Some(crate::agent_resume::resume_as_seed(&resume)),
             )
@@ -1954,7 +1954,7 @@ fn a_resume_whose_folder_is_gone_lands_and_is_handed_its_shell_with_the_line() {
                 .reserve_child(
                     pane.identity,
                     bt_workbench::session::ChildPurpose::Spawn,
-                    crate::fresh_child_credentials(),
+                    crate::tool_credential::mint_child_credentials(None).fresh,
                     crate::agent_resume::child_program(std::path::Path::new("claude.exe")),
                     Some(crate::agent_resume::resume_as_seed(&resumed_claude(
                         "gitbash",

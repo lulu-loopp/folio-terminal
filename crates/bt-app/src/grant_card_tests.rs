@@ -27,7 +27,7 @@ pub(crate) fn landed_child(
         .reserve_child(
             session,
             ChildPurpose::Spawn,
-            crate::fresh_child_credentials(),
+            crate::tool_credential::mint_child_credentials(None).fresh,
             ChildProgram::Agent {
                 vendor: crate::attention_map::CLAUDE_CODE.to_owned(),
             },

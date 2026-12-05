@@ -10707,7 +10707,7 @@ mod tests {
                         .reserve_child(
                             pane_session,
                             bt_workbench::session::ChildPurpose::Spawn,
-                            crate::fresh_child_credentials(),
+                            crate::tool_credential::mint_child_credentials(None).fresh,
                             crate::agent_resume::child_program(std::path::Path::new(id)),
                             Some(crate::agent_resume::resume_as_seed(resume)),
                         )

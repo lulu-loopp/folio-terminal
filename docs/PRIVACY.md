@@ -7,11 +7,14 @@ vulnerability privately.
 
 ## English
 
-Folio has no telemetry, no analytics and no crash reporting. Two things reach
+Folio has no telemetry, no analytics and no crash reporting. These things reach
 the network: a page you open in the web preview, fetched by the web engine your
-operating system provides — WebView2 on Windows, WebKit on macOS — and the
-update check below. The update check can lead to a third, and only when you
-press it: downloading the newer release (see *Updating* below).
+operating system provides — WebView2 on Windows, WebKit on macOS; the update
+check below, which can lead to downloading the newer release, and only when you
+press it (see *Updating* below); and the mail accounts and calendars you add in
+Settings > Connectors, each of which talks to the servers you named for it (a
+calendar also to a server its own server redirects the request to), and only when
+you press **Test** or a calendar is read (see *Connectors* below).
 
 Everything Folio remembers is on your machine, in two directories. Where those
 two are is the one thing in this document that depends on which machine you are
@@ -88,6 +91,46 @@ releases page.
 | **Where it goes** | A hidden folder beside the application, `.Folio.app.folio-update` (in `/Applications` for a copy installed there): the new `Folio.app`, a copy of the running one to fall back on, the update's journal and its log. The image is attached there while it is read and detached after; the download itself is removed once it is read. |
 | **What is written outside that folder** | The application itself, replaced whole in one step with the new one. While that happens, one file, `~/Library/LaunchAgents/io.github.lulu-loopp.folio.update-<id>.plist`: it finishes or reverses, at your next login, an update cut off by a crash or a power loss. While it exists, macOS may tell you that software from Folio's developer can run in the background. The update removes it when it ends, and `Folio.app/Contents/MacOS/folio --uninstall-cleanup` removes one left behind, together with the hidden folder. |
 | **How to switch it off** | Switch the automatic check off (above): Folio then asks nothing on its own, so no new card comes unless you press **Check**. |
+
+### Connectors
+
+Settings > Connectors holds the mail accounts and calendars you add. Nothing is
+added for you, and an account you have not added is never contacted.
+
+A mail account connects directly to the two servers you typed, through the
+operating system's own TLS (Schannel on Windows, Network.framework on macOS),
+with the certificate store and revocation checking your machine already has. It
+never goes through a proxy: it does not follow the machine's proxy settings, so a
+machine that reaches mail only through a proxy cannot use it.
+
+A calendar is fetched through the operating system's own HTTP stack, the same as
+the update check's (WinHTTP on Windows, `NSURLSession` on macOS), so it follows
+the proxy settings, certificate store and revocation checking your machine
+already has.
+
+| | Mail account | Calendar |
+| --- | --- | --- |
+| **Which servers** | The incoming (IMAP) and outgoing (SMTP) servers you typed, on the ports you typed: TLS from the first byte (IMAP 993, SMTP 465) or `STARTTLS` (IMAP 143, SMTP 587). A server that offers no TLS on the `STARTTLS` road is refused before credentials are sent. | The host the ICS address you pasted names, over HTTPS on port 443 (a `webcal://` address is read as `https://`). Plain `http://`, another port, or a user name in the address is refused when you add it. If that server answers with a redirect, the fetch follows it to the server the redirect names, which the calendar's publisher chooses: over HTTPS only, and at most ten redirects in a row (a redirect to plain `http://` is not followed). |
+| **What is sent** | Your login and the app password you pasted, under TLS, to log in (`AUTHENTICATE PLAIN` or `LOGIN` for IMAP, `AUTH PLAIN` or `AUTH LOGIN` for SMTP, whichever the server offers under TLS); then `LOGOUT` and `QUIT`. | One `GET` of the address, which carries its private token (Google's "secret address", Outlook's published link): anyone holding the address can read the calendar. One header, `User-Agent: Folio`; no cookie (cookies are turned off for the request, so not even one a redirect sets is sent back), no conditional request. |
+| **When** | Only when you press **Test** on the account's line, which logs in to both servers and leaves. Adding an account does not contact it. | When you press **Test** on the calendar's line, and when the calendar's events are read and the copy held in memory is older than its refresh time (30 minutes unless `refresh_minutes` in `settings.json` says otherwise) or was read before its address changed. Adding a calendar does not fetch it, and nothing fetches in the background. |
+| **What is kept** | In `settings.json` (`connectors.mail`): the name, the address, the login, the two servers, ports and TLS choices. The app password is not in that file: it is in the secret store (below). | In `settings.json` (`connectors.calendar`): the name, the host and the refresh time. The address is not in that file: it is in the secret store (below). A read feed is held in memory only and is never written to disk. The refresh time decides when the copy held is used again instead of fetching; the copy stays in memory until a newer fetch replaces it, the calendar is given a new address or removed, or Folio quits. |
+| **What is logged** | One line per errand in `diagnostics.log`: what was done, the server's host and how it ended in Folio's own words. Never the password, the login or what a server said in reply. | One line per errand in `diagnostics.log`: what was done, the host and how it ended (a count of events, or Folio's word for the failure). Never the address, an event's text, or what a server said in reply. |
+
+**The secret store.** On Windows each secret is a file in the `secrets` folder of
+the settings directory below, encrypted with DPAPI for your Windows account (it
+does not decrypt on another machine or under another account; a roaming profile
+carries the account's keys with it). On macOS each is an item in your login
+keychain, filed under the service `io.github.lulu-loopp.folio.secrets` and named by
+Folio's own id for the account (`mail:m1`, `calendar:c2`), never by the address.
+Either way, a program running as your account could ask for it, as it could for
+any secret of yours that your account can read.
+
+**Removing.** **Remove** on an account's or calendar's line deletes its secret
+from the store first and then its entry in `settings.json`; a calendar's copy in
+memory is dropped at once. Uninstalling with Folio's own uninstall lists every
+secret Folio kept and deletes it. Deleting the settings directory by hand
+removes the Windows `secrets` folder with it; on macOS the keychain items stay
+until you delete them in Keychain Access (search for `Folio:`).
 
 ### Settings and session
 
@@ -333,10 +376,12 @@ the whole of it; the download it can lead to happens only when you press
 
 ## 中文
 
-Folio 不向任何地方发送与你有关的数据。没有遥测、没有统计、没有崩溃上报。联网的只有两
-件事：你在网页预览里打开的那个页面，由操作系统自带的网页引擎抓取——Windows 上是
-WebView2，macOS 上是 WebKit；以及下面的更新检查。更新检查还可引出第三件——下载较新的
-版本（见下文「更新」一节），只在你主动按下时发生。
+Folio 不向任何地方发送与你有关的数据。没有遥测、没有统计、没有崩溃上报。联网的只有这
+几件事：你在网页预览里打开的那个页面，由操作系统自带的网页引擎抓取——Windows 上是
+WebView2，macOS 上是 WebKit；下面的更新检查，它还可引出下载较新的版本（见下文「更新」
+一节），只在你主动按下时发生；以及你在设置 > 连接器里添加的邮件账户和日历，每一个连
+你为它填写的服务器（日历还会连它的服务器把请求重定向到的服务器），只在你按下**测试**或
+读取日历时连接（见下文「连接器」一节）。
 
 Folio 记住的一切都在本机，分在两个目录里。
 
@@ -385,6 +430,39 @@ GitHub 收到的信息与任何请求一样：你的 IP 地址和时间。Folio 
 | **存放位置** | 应用旁边的隐藏文件夹 `.Folio.app.folio-update`（安装在 `/Applications` 的副本即在该目录下）：新的 `Folio.app`、用于回退的当前版本副本、更新日志与记录。映像在读取期间挂载于此，读完即卸载；下载文件读完即删除。 |
 | **目录外写入** | 应用本身，以新版本一步整体替换。替换期间写入一个文件：`~/Library/LaunchAgents/io.github.lulu-loopp.folio.update-<id>.plist`——若更新被崩溃或断电中断，下次登录时由它完成或回滚。该文件存在期间，macOS 可能提示你 Folio 开发者的软件可在后台运行。更新结束时删除；`Folio.app/Contents/MacOS/folio --uninstall-cleanup` 可清理残留文件及隐藏文件夹。 |
 | **如何关闭** | 关闭自动检查（上文）：Folio 不再主动询问，因此不会弹出新卡片，除非你按下**检查**。 |
+
+### 连接器
+
+设置 > 连接器里是你添加的邮件账户和日历。Folio 不会替你添加任何账户，你没有添加的账户
+从不连接。
+
+邮件账户直接连接你填写的两台服务器，经由操作系统自带的 TLS（Windows 上是
+Schannel，macOS 上是 Network.framework），使用本机已有的证书存储和吊销检查。它从不经过
+代理：不遵循本机的代理设置，因此只能通过代理收发邮件的机器无法使用。
+
+日历经由操作系统自带的 HTTP 栈抓取，与更新检查相同（Windows 上是 WinHTTP，macOS 上是
+`NSURLSession`），因此遵循本机已有的代理设置、证书存储和吊销检查。
+
+| | 邮件账户 | 日历 |
+| --- | --- | --- |
+| **连接哪些服务器** | 你填写的收信（IMAP）和发信（SMTP）服务器，用你填写的端口：一开始就加密的 TLS（IMAP 993，SMTP 465），或 `STARTTLS`（IMAP 143，SMTP 587）。走 `STARTTLS` 时服务器不提供 TLS，则在发送登录凭据之前拒绝。 | 你粘贴的 ICS 地址所指的主机，经 HTTPS、443 端口（`webcal://` 地址按 `https://` 读取）。明文 `http://`、其他端口，或地址里带用户名，添加时即被拒绝。该服务器若以重定向作答，抓取会跟随到重定向所指的服务器，由日历的发布方决定：只经 HTTPS，连续至多十次重定向（指向明文 `http://` 的重定向不跟随）。 |
+| **发送的内容** | 你的登录名和你粘贴的应用专用密码，在 TLS 下发送，用于登录（IMAP 用 `AUTHENTICATE PLAIN` 或 `LOGIN`，SMTP 用 `AUTH PLAIN` 或 `AUTH LOGIN`，取服务器在 TLS 下提供的那一种）；随后 `LOGOUT` 和 `QUIT`。 | 对该地址的一次 `GET`。地址本身带着私密令牌（Google 的「私密地址」、Outlook 发布的链接）：任何拿到这个地址的人都能读取该日历。一个请求头：`User-Agent: Folio`；不带 cookie（该请求关闭了 cookie，重定向设置的 cookie 也不会发回），不发条件请求。 |
+| **何时连接** | 只在你按下该账户那一行的**测试**时：登录两台服务器后即退出。添加账户时不连接。 | 你按下该日历那一行的**测试**时；以及读取日历事件、而内存里保存的副本已超过刷新时间（默认 30 分钟，可由 `settings.json` 里的 `refresh_minutes` 修改）或读于地址更换之前时。添加日历时不抓取，也没有任何后台抓取。 |
+| **保存什么** | `settings.json`（`connectors.mail`）里：名称、地址、登录名、两台服务器及其端口和 TLS 选择。应用专用密码不在这个文件里，而在密钥存储中（见下文）。 | `settings.json`（`connectors.calendar`）里：名称、主机和刷新时间。地址不在这个文件里，而在密钥存储中（见下文）。读到的日历只保存在内存里，从不写入磁盘。刷新时间决定何时直接使用内存里的副本而不重新抓取；副本一直留在内存里，直到被更新的一次抓取替换、日历换了地址或被移除，或 Folio 退出。 |
+| **日志记录什么** | 每次操作在 `diagnostics.log` 里记一行：做了什么、服务器的主机名、以 Folio 自己的话说的结果。从不记录密码、登录名或服务器的回复。 | 每次操作在 `diagnostics.log` 里记一行：做了什么、主机名、结果（事件数，或以 Folio 自己的话说的失败原因）。从不记录地址、事件内容或服务器的回复。 |
+
+**密钥存储。** 在 Windows 上，每个密钥是下文设置目录中 `secrets` 文件夹里的一个文件，用
+DPAPI 按你的 Windows 账户加密（换一台机器或换一个账户都无法解密；漫游配置文件会随账户带
+走它的密钥）。在 macOS 上，每个密钥是你登录钥匙串里的一个项目，归在服务
+`io.github.lulu-loopp.folio.secrets` 下，以 Folio 自己给账户的编号命名（`mail:m1`、
+`calendar:c2`），从不以地址命名。两种情况下，以你的账户运行的程序都可以请求读取它，正如
+它可以读取你账户能读取的任何其他密钥。
+
+**移除。** 在账户或日历那一行按下**移除**，先从密钥存储里删除它的密钥，再删除
+`settings.json` 里的条目；日历在内存里的副本随即丢弃。用 Folio 自己的卸载功能卸载时，会列
+出 Folio 保存过的每一个密钥并将其删除。手动删除设置目录，Windows 上的 `secrets` 文件夹随
+之删除；在 macOS 上，钥匙串里的项目会保留，直到你在「钥匙串访问」里删除（搜索
+`Folio:`）。
 
 ### 设置与会话
 

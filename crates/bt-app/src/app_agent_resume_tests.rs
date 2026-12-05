@@ -93,7 +93,7 @@ impl RegisteredChild {
             .reserve_child(
                 session,
                 bt_workbench::session::ChildPurpose::Spawn,
-                crate::fresh_child_credentials(),
+                crate::tool_credential::mint_child_credentials(None).fresh,
                 crate::agent_resume::child_program(program),
                 resume,
             )
@@ -283,7 +283,7 @@ fn a_restored_resume_brings_back_its_session_and_no_grant() {
         .reserve_child(
             session,
             bt_workbench::session::ChildPurpose::Spawn,
-            crate::fresh_child_credentials(),
+            crate::tool_credential::mint_child_credentials(None).fresh,
             crate::agent_resume::child_program(Path::new("claude.exe")),
             Some(crate::agent_resume::resume_as_seed(resume)),
         )
