@@ -255,7 +255,7 @@ impl<B: Backend> FolioApp<B> {
         caller: &ToolCaller,
         operation: OperationId,
     ) -> Result<(), BrowserRefused> {
-        if !crate::first_run::Capability::BrowserProfiles.on(self.platform) {
+        if !crate::first_run::Capability::AgentBrowserPanes.on(self.platform) {
             return Err(BrowserRefused {
                 refusal: CallRefusal::NotOnThisPlatform,
                 detail: NOT_ON_THIS_PLATFORM.to_owned(),
