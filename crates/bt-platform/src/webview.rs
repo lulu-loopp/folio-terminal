@@ -6836,7 +6836,6 @@ mod webview2_runtime_probe {
                 "{url} did not load: {:?}",
                 self.seen
             );
-            eprintln!("probe: {url} answered cookie={answer}");
             answer
         }
     }
@@ -6869,7 +6868,6 @@ mod webview2_runtime_probe {
         {
             panic!("the environment of {request:?} was refused: {error}");
         }
-        eprintln!("probe: the environment of {request:?} is up");
         admitted::<doors::WebController, _>(|token| {
             host.request_controller(token, window.key(), 1)
         })
@@ -6896,7 +6894,6 @@ mod webview2_runtime_probe {
         compositor.attach_web_visual(page).expect("a web visual");
         host.install(&compositor, page, 1)
             .expect("the controller was taken into service");
-        eprintln!("probe: a page is open on {request:?}");
         OpenPage {
             host,
             seen,
@@ -6961,12 +6958,14 @@ mod webview2_runtime_probe {
             "who=a",
             "A keeps its own"
         );
+        eprintln!("probe: A's page set and read its own cookie");
         let mut again_on_a = open_a_page_on(&a);
         assert_eq!(
             again_on_a.cookie_at(&server, "read/{n}"),
             "who=a",
             "a second page on A carries A's"
         );
+        eprintln!("probe: a second page on A carries A's cookie");
 
         let mut on_b = open_a_page_on(&b);
         assert_eq!(
@@ -6985,6 +6984,7 @@ mod webview2_runtime_probe {
         eprintln!("probe: A and B keep their cookies apart");
         let blank_root = root.0.join("Blank");
         let mut blank = open_a_blank_pane(&blank_root, "cookies", false);
+        eprintln!("probe: a Blank is open");
         let blank_url = server.url("read/1");
         blank.seen.clear();
         blank.host.navigate(&blank_url).expect("a navigation");
@@ -7000,12 +7000,13 @@ mod webview2_runtime_probe {
             "1:cookie=none",
             "a Blank carries neither profile's"
         );
+        eprintln!("probe: the Blank carried no cookie; it closes");
         let browser = close_and_clean(blank, |_| {});
         assert!(
             has_exited(browser),
             "the Blank's browser went with its folder"
         );
-        eprintln!("probe: the Blank carried no cookie, and its browser and folder are gone");
+        eprintln!("probe: the Blank's browser and folder are gone");
 
         assert!(
             crate::may_remove_browser_profile(&profile_a).is_err(),
