@@ -1045,7 +1045,8 @@ fn a_profile_without_a_store_opens_through_the_store_the_file_holds() {
     let on_disk_before = browser.clone();
     let mut rows = ProfileRows::default();
     assert_eq!(named_store_of(&browser, "p1"), Ok(None));
-    assert!(rows.begin_store_allocation(&mut browser, "p1", (window(), page()), STORES));
+    let choice = rows.note_choice(page());
+    assert!(rows.begin_store_allocation(&mut browser, "p1", (window(), page(), choice), STORES));
     assert_eq!(browser.profiles[0].store.as_deref(), Some(STORE_A));
     let waiting = rig.turn(&mut browser, &on_disk_before, false, &mut rows, &FREE);
     assert!(
@@ -1070,7 +1071,8 @@ fn a_profile_without_a_store_opens_through_the_store_the_file_holds() {
     refused.profiles[0].state = BrowserProfileStateV1::Ready;
     let file = refused.clone();
     let mut rows = ProfileRows::default();
-    assert!(rows.begin_store_allocation(&mut refused, "p1", (window(), page()), STORES));
+    let choice = rows.note_choice(page());
+    assert!(rows.begin_store_allocation(&mut refused, "p1", (window(), page(), choice), STORES));
     let moved = rig.turn(&mut refused, &file, true, &mut rows, &FREE);
     assert!(moved.allocated.is_empty());
     assert_eq!(refused.profiles[0].store, None, "the store goes back out");
@@ -1124,4 +1126,75 @@ fn a_restored_record_naming_a_retired_store_is_refused_and_no_store_is_made() {
     rig.turn(&mut restored, &file, false, &mut rows, &FREE);
     assert_eq!(rows.line_note("p1"), Some(ProfileNote::FolderNotFound));
     let _ = &rig.woken;
+}
+
+/// RED (Codex's second pass on ticket 14, items 1 and 3) — **every page that chooses a profile
+/// whose store is on its way waits for the same write, and only a page's latest choice moves it**:
+/// a second choice — the same page, then another — joins the write; the turn the file holds the
+/// store moves each page whose choice is still its latest, never one that chose again since; a
+/// refused write takes the store back out and moves no page.
+///
+/// MUTATION: open a store the loaded records hold without asking the file (`begin_store_allocation`
+/// answering a store already given with nothing to wait for) — the second choice opens a store a
+/// refused write takes back.
+#[test]
+fn every_choice_of_a_store_on_its_way_waits_for_the_file_and_only_the_latest_moves() {
+    let rig = store_rig("bt-app-profile-allocation-waiters");
+    let other = crate::LeafId {
+        tab: crate::TabId(4),
+        seat: bt_layout::SeatId(1),
+    };
+    let mut browser = browser_with(&["school Canvas"]);
+    browser.profiles[0].state = BrowserProfileStateV1::Ready;
+    let before = browser.clone();
+    let mut rows = ProfileRows::default();
+    let first = rows.note_choice(page());
+    assert!(rows.begin_store_allocation(&mut browser, "p1", (window(), page(), first), STORES));
+    let again = rows.note_choice(page());
+    assert!(!rows.begin_store_allocation(&mut browser, "p1", (window(), page(), again), STORES));
+    let beside = rows.note_choice(other);
+    assert!(!rows.begin_store_allocation(&mut browser, "p1", (window(), other, beside), STORES));
+    let held = rig.turn(&mut browser, &before, false, &mut rows, &FREE);
+    assert!(
+        held.allocated.is_empty(),
+        "nothing moves while the write is held"
+    );
+    let on_disk = browser.clone();
+    let moved = rig.turn(&mut browser, &on_disk, false, &mut rows, &FREE);
+    assert_eq!(
+        moved.allocated,
+        [
+            (window(), page(), String::from("p1")),
+            (window(), other, String::from("p1"))
+        ],
+        "each page once, by its latest choice"
+    );
+
+    let mut later = browser_with(&["home"]);
+    later.profiles[0].state = BrowserProfileStateV1::Ready;
+    let file = later.clone();
+    let mut rows = ProfileRows::default();
+    let chose_a = rows.note_choice(page());
+    assert!(rows.begin_store_allocation(&mut later, "p1", (window(), page(), chose_a), STORES));
+    let _chose_b = rows.note_choice(page());
+    let on_disk = later.clone();
+    let moved = rig.turn(&mut later, &on_disk, false, &mut rows, &FREE);
+    assert!(
+        moved.allocated.is_empty(),
+        "the page chose again: the write moves it nowhere"
+    );
+    let _ = file;
+
+    let mut refused = browser_with(&["work"]);
+    refused.profiles[0].state = BrowserProfileStateV1::Ready;
+    let file = refused.clone();
+    let mut rows = ProfileRows::default();
+    for leaf in [page(), other] {
+        let choice = rows.note_choice(leaf);
+        rows.begin_store_allocation(&mut refused, "p1", (window(), leaf, choice), STORES);
+    }
+    let moved = rig.turn(&mut refused, &file, true, &mut rows, &FREE);
+    assert!(moved.allocated.is_empty(), "a refused write moves no page");
+    assert_eq!(refused.profiles[0].store, None);
+    assert!(!rows.allocation_is_out("p1"));
 }

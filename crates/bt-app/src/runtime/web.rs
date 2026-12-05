@@ -1134,6 +1134,9 @@ impl<B: Backend> Runtime<'_, B> {
         let Some(web_folder) = self.app.profile_folders.web_folder().map(Path::to_path_buf) else {
             return Ok(());
         };
+        // Every choice is the page's latest from here: a store's write still under way for an
+        // earlier one moves it nowhere (Codex's second pass on ticket 14, item 3).
+        let choice = self.note_profile_choice(leaf);
         // A named profile's store is its record's (0.5.0 T-05-BROWSER-PROFILES-MACOS): read where
         // profiles are stores, and handed over whatever this machine keeps them in. A record naming
         // a deleted profile's store is never opened; one with no store yet — carried from before
@@ -1153,14 +1156,28 @@ impl<B: Backend> Runtime<'_, B> {
             }
             browser_profiles::PaneProfile::Own | browser_profiles::PaneProfile::Blank => None,
         };
+        // **A store opens only once the file holds it** (Codex's second pass, item 1): a profile
+        // with no store is given one, and one whose store is still on its way to the file —
+        // given by an earlier choice — is waited for; either way the page moves on the turn the
+        // file holds it, never before.
         if let (
             browser_profiles::PaneProfile::Named(id),
-            None,
             browser_profiles::ProfileKeeping::Stores { .. },
-        ) = (profile, &store, keeping)
+        ) = (profile, keeping)
         {
-            self.give_a_profile_its_store(leaf, id, keeping);
-            return Ok(());
+            let on_file = self
+                .app
+                .settings_store
+                .on_disk()
+                .browser
+                .profiles
+                .iter()
+                .find(|record| record.id == *id)
+                .and_then(|record| record.store.clone());
+            if store.is_none() || store != on_file {
+                self.give_a_profile_its_store(leaf, id, keeping, choice);
+                return Ok(());
+            }
         }
         let request = match browser_profiles::environment_request(
             profile,

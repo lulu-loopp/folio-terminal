@@ -584,16 +584,22 @@ pub(crate) struct ProfileRows {
     out: BTreeSet<String>,
     /// **The stores on their way to the file** (Codex review of ticket 14, item 6): a profile
     /// carried from before v46 has no store on a Mac; the page that asks for it first gives it
-    /// one, and moves there once the file holds it.
+    /// one, and every page that asks for it moves there once the file holds it.
     allocations: Vec<AllocationUnderWay>,
+    /// **Each page's latest profile choice**, by the number it was given (Codex's second pass,
+    /// item 3): a store's write that lands after the page chose again moves it nowhere.
+    choices: Vec<(crate::LeafId, u64)>,
+    /// The number the last choice was given.
+    chosen: u64,
 }
 
-/// **A store given to a profile that had none, on its way to the file**: the profile, and the
-/// page that asked, by its window.
+/// **A store given to a profile that had none, on its way to the file**: the profile, the page
+/// that asked, by its window, and the number its choice was given.
 struct AllocationUnderWay {
     id: String,
     window: winit::window::WindowId,
     page: crate::LeafId,
+    choice: u64,
 }
 
 impl ProfileRows {
@@ -657,26 +663,25 @@ impl ProfileRows {
         &mut self,
         browser: &mut BrowserV1,
         id: &str,
-        asker: (winit::window::WindowId, crate::LeafId),
+        asker: (winit::window::WindowId, crate::LeafId, u64),
         keeping: ProfileKeeping,
     ) -> bool {
         let Some(record) = browser.profiles.iter_mut().find(|record| record.id == id) else {
             return false;
         };
-        let (window, page) = asker;
+        let (window, page, choice) = asker;
         let under_way = AllocationUnderWay {
             id: id.to_owned(),
             window,
             page,
+            choice,
         };
+        // **A store the file does not hold yet is waited for, whoever asks** (Codex's second
+        // pass, item 1): the caller asks here for every profile whose store is not on disk, so a
+        // second choice — this page again, or another — joins the write already under way and
+        // never opens a store a refused write could take back.
         if record.store.is_some() {
-            if self
-                .allocations
-                .iter()
-                .any(|allocation| allocation.id == id)
-            {
-                self.allocations.push(under_way);
-            }
+            self.allocations.push(under_way);
             return false;
         }
         let Some(store) = keeping.mint_store() else {
@@ -703,6 +708,25 @@ impl ProfileRows {
             self.notes.remove(id);
         }
         self.deletes.push(id.to_owned());
+    }
+
+    /// **A page chose a profile**: the choice's number, the page's latest from now on — a store's
+    /// write that lands for an earlier choice of the page moves it nowhere.
+    pub(crate) fn note_choice(&mut self, page: crate::LeafId) -> u64 {
+        self.chosen += 1;
+        let chosen = self.chosen;
+        match self.choices.iter_mut().find(|(leaf, _)| *leaf == page) {
+            Some((_, latest)) => *latest = chosen,
+            None => self.choices.push((page, chosen)),
+        }
+        chosen
+    }
+
+    /// Whether `choice` is still `page`'s latest.
+    fn is_latest_choice(&self, page: crate::LeafId, choice: u64) -> bool {
+        self.choices
+            .iter()
+            .any(|(leaf, latest)| *leaf == page && *latest == choice)
     }
 
     /// What every line says and whether an add is out: a turn that changes it redraws.
@@ -1125,9 +1149,12 @@ pub(crate) fn advance_browser_profiles(
             .and_then(|record| record.store.clone());
         match (here, on_file) {
             (Some(here), Some(on_file)) if here == on_file => {
-                moved
-                    .allocated
-                    .push((allocation.window, allocation.page, allocation.id));
+                // A page that chose again since asks for nothing from this write (item 3).
+                if rows.is_latest_choice(allocation.page, allocation.choice) {
+                    moved
+                        .allocated
+                        .push((allocation.window, allocation.page, allocation.id));
+                }
             }
             (None, _) => {}
             (Some(_), on_file) if write_refused => {

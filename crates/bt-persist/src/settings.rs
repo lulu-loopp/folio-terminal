@@ -2068,8 +2068,14 @@ pub struct BrowserV1 {
     /// **The WebKit stores of deleted named profiles** (v46, 0.5.0 T-05-BROWSER-PROFILES-MACOS,
     /// Codex review item 5): written in the same file write that takes a deleted profile's record
     /// out, the last [`BROWSER_RETIRED_STORES_KEPT`] of them, so that a record naming one — a
-    /// stale or restored copy of the file — is never opened again by a later Folio: WebKit would
+    /// stale or restored copy of the record — is not opened again by a later Folio: WebKit would
     /// make a new, empty store under the identifier it removed. Written only where there is one.
+    ///
+    /// **Within two limits** (Codex's second pass, nit; the coordinator's bound): the 65th
+    /// retirement lets go of the oldest, and a record naming that one opens again, on a new, empty
+    /// store; and a whole older `settings.json` restored brings its own, older list with it, so a
+    /// store retired after that file was written is not on it. Inside a process the store book's
+    /// removed set refuses every removed store regardless.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub retired_stores: Vec<String>,
 }

@@ -1169,6 +1169,12 @@ impl<B: Backend> Runtime<'_, B> {
         Ok(())
     }
 
+    /// **The page `leaf` chose a profile**: the choice's number, the page's latest (Codex's second
+    /// pass on ticket 14, item 3) — a store's write that lands after a newer choice moves nothing.
+    pub(crate) fn note_profile_choice(&mut self, leaf: crate::LeafId) -> u64 {
+        self.app.browser_profile_rows.note_choice(leaf)
+    }
+
     /// **Give the named profile `id` its WebKit store, for the page `leaf` that asked for it**
     /// (0.5.0 T-05-BROWSER-PROFILES-MACOS, Codex review item 6): a profile carried from before
     /// v46 has none on a Mac; the store is minted into its record and stored, and the page moves
@@ -1179,8 +1185,9 @@ impl<B: Backend> Runtime<'_, B> {
         leaf: crate::LeafId,
         id: &str,
         keeping: browser_profiles::ProfileKeeping,
+        choice: u64,
     ) {
-        let asker = (self.window_id(), leaf);
+        let asker = (self.window_id(), leaf, choice);
         let mut settings = self.app.settings_store.loaded().clone();
         if self.app.browser_profile_rows.begin_store_allocation(
             &mut settings.browser,
