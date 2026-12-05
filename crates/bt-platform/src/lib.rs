@@ -24997,9 +24997,11 @@ mod update_check_transport_tests {
     /// answer a status as a sentence again.
     #[test]
     fn the_two_real_arms_refuse_in_the_same_words() {
+        // The Windows arm's exchange is `get_from` (0.5.0 T-05-ICS-READER review r2: `https_get`
+        // hands it its target, so its tests can send it to a loopback port), declared there alone.
         let windows = source_test::body_in_reaching_variant(
-            &ItemQuery::function("https_get").in_module("crate::http"),
-            3,
+            &ItemQuery::function("get_from").in_module("crate::http"),
+            1,
             "windows",
         );
         for sentence in [
