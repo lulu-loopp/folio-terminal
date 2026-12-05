@@ -7006,6 +7006,9 @@ mod webview2_runtime_probe {
         });
         for (driver, who) in drivers.iter_mut().zip(["a", "b"]) {
             let status = driver.ended().expect("ended");
+            // What each driver checked, for the evidence run's record: its own words, which name
+            // no endpoint.
+            eprintln!("agent {who}: {}", driver.result());
             assert!(
                 status.success(),
                 "agent {who}'s driver failed: {}",
