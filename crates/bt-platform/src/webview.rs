@@ -29,6 +29,31 @@
 //! generation token in `bt_app::webhost::WebMachine` is what makes that safe,
 //! because a callback cannot be cancelled and will arrive for a pane that has
 //! already gone.
+//!
+//! # One subscription per environment event
+//!
+//! Measured on 2026-12-05, WebView2 runtime 158.0.4370.61 (0.5.0 ticket 6b):
+//! taking **one** `BrowserProcessExited` handler off an environment silences the
+//! event for **every** handler on that environment, those added before it and
+//! after it alike. A pane that took its own handler off in its close left the
+//! window thread deaf to the browser's exit, so a Blank's folder was never
+//! deleted and a named profile never became removable. So the environment's
+//! owner puts exactly one `BrowserProcessExited` and one
+//! `NewBrowserVersionAvailable` handler on each environment it adopts, and takes
+//! them off only when the owner is done watching that environment; the panes on
+//! it are listeners the owner tells ([`crate::ExitWatches`]), and a pane's close
+//! removes no handler from the environment.
+//!
+//! The owner is done watching, and a handler comes off, at exactly these points,
+//! none of them a pane's and none while a pane listens on that environment:
+//! [`watch_exits`] taking its own exit handler off again when the version handler
+//! cannot be added (the environment is refused, never adopted);
+//! [`environment_arrived`] for an arrival the map does not take; [`exit_heard`]
+//! for a retiring watch once its exit is heard; [`settle_watches`] for a retiring
+//! watch no browser can be heard on any more; [`erase_blank`] for a Blank's entry
+//! once its browser is gone; [`retire_browser_profile`] for a named profile
+//! retired for its removal; and [`forget_web_environment`] when the window thread
+//! lets every environment go. All but the first go through [`unwatch`].
 
 // **The data half of this file is compiled everywhere and the engine half is
 // not** (M1-1). `bt-app`'s `webhost.rs` names thirteen items from this module
@@ -664,9 +689,10 @@ pub struct InstallRollback {
     /// the browser process tree goes on running with nobody pointing at it,
     /// which is the leak the generation token exists to prevent.
     pub controller: bool,
-    /// Handlers were put on the process-wide environment and must come off it,
-    /// or every failed install leaves one more of them alive for the life of
-    /// the process (R2-10).
+    /// The host joined the owner's watch on its environment as a listener and
+    /// must leave it, or every failed install leaves one more listener — and its
+    /// host's event queue — on the watch for the environment's life (R2-10;
+    /// ticket 6b: a listener, no longer a handler of its own).
     pub environment_events: bool,
 }
 
@@ -725,8 +751,10 @@ pub enum CloseStep {
     Composition,
     /// The `ICoreWebView2` read off the controller.
     Webview,
-    /// `remove_BrowserProcessExited` and `remove_NewBrowserVersionAvailable` on
-    /// the environment they were added to (R2-10).
+    /// This host leaves the owner's watch it listened to for the environment's
+    /// two events (R2-10). Nothing is removed from the environment: on runtime
+    /// 158 one removal silences every handler there (ticket 6b; the module's
+    /// *One subscription per environment event*).
     EnvironmentEvents,
     /// The environment this host cached for itself (R2-12). The process-wide
     /// one is not this host's to drop — [`forget_web_environment`] is the
@@ -892,25 +920,32 @@ struct BlankOwner {
     listeners: Vec<std::rc::Weak<Shared>>,
 }
 
-/// **The owner's own `BrowserProcessExited` on one environment** (Codex review of
-/// the branch, item 7): put on every environment the map adopts, whatever its
-/// profile, beside every pane's, and heard after the last pane has gone — and, on
-/// an environment invalidated while its browser runs, until that browser's exit
-/// (second review, item 7; [`crate::ExitWatches`]).
+/// **The owner's own `BrowserProcessExited` and `NewBrowserVersionAvailable` on one
+/// environment** (Codex review of the branch, item 7; ticket 6b): put on every
+/// environment the map adopts, whatever its profile, and the **only** handlers of
+/// those two events on it — the panes on it are told through the watch — heard
+/// after the last pane has gone and, on an environment invalidated while its
+/// browser runs, until that browser's exit (second review, item 7;
+/// [`crate::ExitWatches`]). Taken off only when the environment is let go of: on
+/// runtime 158 one removal silences every handler of the event (see the module's
+/// *One subscription per environment event*).
 #[cfg(windows)]
 struct ExitWatch {
     /// The environment it was added to, held until it is taken off.
     environment: ICoreWebView2Environment,
-    token: i64,
+    /// The `BrowserProcessExited` subscription's token.
+    exit_token: i64,
+    /// The `NewBrowserVersionAvailable` subscription's token.
+    version_token: i64,
 }
 
 /// **The window thread's environments**: the map, the Blank owners beside it, and
-/// the owner's exit watch on each environment.
+/// the owner's watch on each environment with the panes it tells.
 #[cfg(windows)]
 struct Environments {
     map: EnvironmentMap<ICoreWebView2Environment>,
     blanks: std::collections::BTreeMap<BrowserProfile, BlankOwner>,
-    watches: crate::ExitWatches<ExitWatch>,
+    watches: crate::ExitWatches<ExitWatch, (std::rc::Weak<Shared>, u64)>,
 }
 
 #[cfg(windows)]
@@ -1038,12 +1073,21 @@ pub fn pump_web_environments() {
     }
 }
 
-/// Take an exit watch off the environment it was put on.
+/// **Take an owner's watch off the environment it was put on** — both its
+/// handlers, once the owner is done watching that environment. Every removal of
+/// an adopted environment's handler comes through here; the one other removal is
+/// [`watch_exits`] taking its own exit handler off an environment it refuses (the
+/// module doc lists the points it is called from).
 #[cfg(windows)]
 fn unwatch(watch: ExitWatch) {
     if let Ok(environment5) = watch.environment.cast::<ICoreWebView2Environment5>() {
-        let _ = unsafe { environment5.remove_BrowserProcessExited(watch.token) };
+        let _ = unsafe { environment5.remove_BrowserProcessExited(watch.exit_token) };
     }
+    let _ = unsafe {
+        watch
+            .environment
+            .remove_NewBrowserVersionAvailable(watch.version_token)
+    };
 }
 
 /// Take every exit watch of `profile`'s entry `entry` off, current and retiring.
@@ -1868,14 +1912,9 @@ fn environment_arrived(
     let watched = result
         .and_then(|environment| effective_folder_held(request, environment))
         .and_then(|environment| runtime_floor_held(request, environment))
-        .and_then(|environment| {
-            watch_exits(&environment).map(|(id, token)| (environment, id, token))
-        });
+        .and_then(|environment| watch_exits(&environment).map(|watch| (environment, watch)));
     let (result, watch) = match watched {
-        Ok((environment, id, token)) => (
-            Ok(environment.clone()),
-            Some((id, ExitWatch { environment, token })),
-        ),
+        Ok((environment, watch)) => (Ok(environment), Some(watch)),
         Err(error) => (Err(error), None),
     };
     let arrival = ENVIRONMENTS.with(|cell| cell.borrow_mut().map.arrived(ticket, result));
@@ -1955,36 +1994,91 @@ fn runtime_floor_held(
     }
 }
 
-/// **Put the owner's own `BrowserProcessExited` on `environment`**, beside every
-/// pane's: heard even after the last pane has gone (Codex review of the branch,
-/// item 7). Answers the watch's own number — which the subscription carries, so
-/// the exit is told to the profile, entry and environment it is held for once
-/// adopted ([`crate::ExitWatches`]) — and its token.
+/// **Put the owner's own `BrowserProcessExited` and `NewBrowserVersionAvailable` on
+/// `environment`** — the only handlers of those events it will carry (ticket 6b):
+/// heard even after the last pane has gone (Codex review of the branch, item 7),
+/// and told to the panes on it. Answers the watch's own number — which the
+/// subscriptions carry, so what they hear is told to the profile, entry and
+/// environment it is held for once adopted ([`crate::ExitWatches`]) — and the
+/// watch. A version subscription that cannot be made takes the exit's off again.
 #[cfg(windows)]
-fn watch_exits(environment: &ICoreWebView2Environment) -> Result<(u64, i64), String> {
+fn watch_exits(environment: &ICoreWebView2Environment) -> Result<(u64, ExitWatch), String> {
     let environment5: ICoreWebView2Environment5 = environment
         .cast()
         .map_err(|error| failure("ICoreWebView2Environment5", &error))?;
     let id = ENVIRONMENTS.with(|cell| cell.borrow_mut().watches.mint());
-    let mut token = 0i64;
+    let mut exit_token = 0i64;
     unsafe {
         environment5.add_BrowserProcessExited(
-            &BrowserProcessExitedEventHandler::create(Box::new(move |_, _| {
-                exit_heard(id);
+            &BrowserProcessExitedEventHandler::create(Box::new(move |_, args| {
+                let kind = args
+                    .map(|args| {
+                        read::<COREWEBVIEW2_BROWSER_PROCESS_EXIT_KIND>(|out| {
+                            args.BrowserProcessExitKind(out)
+                        })
+                        .0
+                    })
+                    .unwrap_or(-1);
+                exit_heard(id, kind);
                 Ok(())
             })),
-            &mut token,
+            &mut exit_token,
         )
     }
     .map_err(|error| failure("add_BrowserProcessExited", &error))?;
-    Ok((id, token))
+    let mut version_token = 0i64;
+    let version = unsafe {
+        environment.add_NewBrowserVersionAvailable(
+            &NewBrowserVersionAvailableEventHandler::create(Box::new(move |_, _| {
+                version_heard(id);
+                Ok(())
+            })),
+            &mut version_token,
+        )
+    };
+    if let Err(error) = version {
+        let _ = unsafe { environment5.remove_BrowserProcessExited(exit_token) };
+        return Err(failure("add_NewBrowserVersionAvailable", &error));
+    }
+    Ok((
+        id,
+        ExitWatch {
+            environment: environment.clone(),
+            exit_token,
+            version_token,
+        },
+    ))
 }
 
-/// **The owner's exit watch `id` heard its browser exit**: told to the profile,
-/// entry and environment lifetime it was put on; a retiring watch, its work done,
-/// is taken off.
+/// **The live panes watch `id` tells**, the dead ones dropped from it.
 #[cfg(windows)]
-fn exit_heard(id: u64) {
+fn panes_told_by(id: u64) -> Vec<PageEvents> {
+    ENVIRONMENTS.with(|cell| {
+        let mut environments = cell.borrow_mut();
+        environments
+            .watches
+            .drop_pane_listener(id, |listener| listener.0.strong_count() == 0);
+        environments
+            .watches
+            .pane_listeners(id)
+            .iter()
+            .filter_map(|(host, epoch)| {
+                host.upgrade().map(|host_shared| PageEvents {
+                    host_shared,
+                    epoch: *epoch,
+                })
+            })
+            .collect()
+    })
+}
+
+/// **The owner's watch `id` heard its browser exit, of `kind`**: told to the
+/// profile, entry and environment lifetime it was put on, then to every pane on
+/// that environment as [`WebEvent::BrowserProcessExited`]; a retiring watch, its
+/// work done, is taken off.
+#[cfg(windows)]
+fn exit_heard(id: u64, kind: i32) {
+    let panes = panes_told_by(id);
     let Some((profile, entry, lifetime, done)) =
         ENVIRONMENTS.with(|cell| cell.borrow_mut().watches.heard(id))
     else {
@@ -1994,6 +2088,18 @@ fn exit_heard(id: u64) {
         unwatch(watch);
     }
     browser_exited(&profile, entry, Some(lifetime));
+    for pane in panes {
+        pane.queue_page_event(WebEvent::BrowserProcessExited { kind });
+    }
+}
+
+/// **The owner's watch `id` heard of a newer runtime**: told to every pane on its
+/// environment as [`WebEvent::NewBrowserVersionAvailable`].
+#[cfg(windows)]
+fn version_heard(id: u64) {
+    for pane in panes_told_by(id) {
+        pane.queue_page_event(WebEvent::NewBrowserVersionAvailable);
+    }
 }
 
 /// **The options the process-wide environment is created with: the runtime's
@@ -2645,16 +2751,17 @@ pub struct WebHost {
     /// host lets go of is kept as an orphan, and the controller it delivers is closed rather than
     /// dropped — see [`ControllerSlots`].
     controllers: ControllerSlots<ICoreWebView2CompositionController>,
-    /// **The environment these handlers were put on, and their two tokens**
-    /// (R2-10).
+    /// **The owner's watch this host listens to** for the environment's two events
+    /// (R2-10; ticket 6b).
     ///
-    /// Kept rather than discarded because the environment is process-wide and
-    /// the handlers are not: every controller ever installed added two more of
-    /// them, each holding an `Rc<Shared>` of a host that may be long closed, and
-    /// nothing ever took one off. So the environment is held beside the tokens,
-    /// because `remove_` is a call on the object the handler was added to and
-    /// the cached one may have moved on by the time this host closes.
-    environment_events: Option<(ICoreWebView2Environment, i64, i64)>,
+    /// A host puts no handler of its own on the environment: on runtime 158 taking
+    /// one off silences the event for every handler there (the module's *One
+    /// subscription per environment event*). It joins the owner's watch on the
+    /// environment it was adopted on instead, weakly, and leaves it in its close —
+    /// so a closed host is neither kept alive by the environment nor told anything
+    /// more, and the number names the watch even after the cached environment has
+    /// moved on.
+    environment_events: Option<u64>,
     /// Whether the find session's two counter events have been attached.
     ///
     /// `ICoreWebView2::Find` hands back the same session object every time, so
@@ -4136,77 +4243,42 @@ impl WebHost {
     }
 
     /// The two events that belong to the environment rather than to any one
-    /// controller: the browser going away, and a newer one arriving.
+    /// controller: the browser going away, and a newer one arriving — heard
+    /// through the owner's watch on the environment this host was adopted on
+    /// ([`crate::ExitWatches`]), never through a handler of this host's own.
     fn attach_environment_events(&mut self) -> Result<(), String> {
-        let environment = self
-            .environment
+        let (profile, entry, lifetime) = self
+            .environment_lifetime
             .clone()
             .ok_or_else(|| String::from("no environment to attach to"))?;
-        let mut token = 0i64;
-        // **Both tokens are kept** (R2-10). The environment is the process's,
-        // not this host's, and a handler added to it outlives every controller
-        // — so a token that was written into a scratch variable and forgotten
-        // was a subscription nobody could ever take off, holding this host's
-        // whole event queue alive on a shared object for as long as the program
-        // ran.
-        let (browser_exited, new_version);
-        unsafe {
-            let environment5: ICoreWebView2Environment5 = environment
-                .cast()
-                .map_err(|error| failure("ICoreWebView2Environment5", &error))?;
-            let shared = self.page_events();
-            environment5
-                .add_BrowserProcessExited(
-                    &BrowserProcessExitedEventHandler::create(Box::new(move |_, args| {
-                        let kind = args
-                            .map(|args| {
-                                read::<COREWEBVIEW2_BROWSER_PROCESS_EXIT_KIND>(|out| {
-                                    args.BrowserProcessExitKind(out)
-                                })
-                                .0
-                            })
-                            .unwrap_or(-1);
-                        shared.queue_page_event(WebEvent::BrowserProcessExited { kind });
-                        Ok(())
-                    })),
-                    &mut token,
-                )
-                .map_err(|error| failure("add_BrowserProcessExited", &error))?;
-            browser_exited = token;
-
-            let shared = self.page_events();
-            environment
-                .add_NewBrowserVersionAvailable(
-                    &NewBrowserVersionAvailableEventHandler::create(Box::new(move |_, _| {
-                        shared.queue_page_event(WebEvent::NewBrowserVersionAvailable);
-                        Ok(())
-                    })),
-                    &mut token,
-                )
-                .map_err(|error| failure("add_NewBrowserVersionAvailable", &error))?;
-            new_version = token;
-        }
-        self.environment_events = Some((environment, browser_exited, new_version));
+        let listener = (Rc::downgrade(&self.shared), self.shared.epoch.get());
+        let id = ENVIRONMENTS
+            .with(|cell| {
+                cell.borrow_mut()
+                    .watches
+                    .add_pane_listener(&profile, entry, lifetime, listener)
+            })
+            .ok_or_else(|| {
+                format!("the environment of {profile} has no watch for this host to join")
+            })?;
+        self.environment_events = Some(id);
         Ok(())
     }
 
-    /// Take this host's two environment handlers off the environment they were
-    /// put on (R2-10).
-    ///
-    /// The environment they were added to and not the cached one: a rebuild
-    /// replaces the cache, and `remove_` on an object the handler was never
-    /// added to removes nothing.
+    /// **This host leaves the watch it listened to** (R2-10; ticket 6b): it is told
+    /// nothing more, and nothing is taken off the environment — the watch's
+    /// handlers stay for the owner and the other panes until the environment is
+    /// let go of.
     fn take_the_environment_events_off(&mut self) {
-        let Some((environment, browser_exited, new_version)) = self.environment_events.take()
-        else {
+        let Some(id) = self.environment_events.take() else {
             return;
         };
-        unsafe {
-            if let Ok(environment5) = environment.cast::<ICoreWebView2Environment5>() {
-                let _ = environment5.remove_BrowserProcessExited(browser_exited);
-            }
-            let _ = environment.remove_NewBrowserVersionAvailable(new_version);
-        }
+        let me = Rc::downgrade(&self.shared);
+        ENVIRONMENTS.with(|cell| {
+            cell.borrow_mut()
+                .watches
+                .drop_pane_listener(id, |listener| listener.0.ptr_eq(&me));
+        });
     }
 
     /// **The seat's rectangle inside the parent window**, in physical pixels —
@@ -4835,6 +4907,10 @@ fn bounds_rect(x: i32, y: i32, width: u32, height: u32) -> RECT {
 }
 
 /// **The rectangle the engine is given carries the seat's origin.**
+#[cfg(all(test, windows))]
+#[path = "environment_watch_tests.rs"]
+mod environment_watch_tests;
+
 #[cfg(all(test, windows))]
 mod bounds_geometry_tests {
     use super::*;
@@ -7310,8 +7386,9 @@ mod install_and_close_contract_tests {
                 CloseStep::Controller,
                 CloseStep::Composition,
                 CloseStep::Webview,
-                // R2-10: two handlers on the process-wide environment, added by
-                // every install and removed by nothing.
+                // R2-10: the host's listening to the environment's two events,
+                // joined by every install and left by nothing (ticket 6b: through
+                // the owner's watch, not handlers of its own).
                 CloseStep::EnvironmentEvents,
                 // R2-12: the cached environment, which a rebuild adopted — the
                 // very environment the rebuild exists to abandon.
@@ -7506,7 +7583,7 @@ mod install_and_close_contract_tests {
         );
         assert!(
             install_rollback(InstallStep::PointAtVisual).environment_events,
-            "a failure after them leaves two more on the process's environment (R2-10)"
+            "a failure after it leaves one more listener on the environment's watch (R2-10)"
         );
     }
 
