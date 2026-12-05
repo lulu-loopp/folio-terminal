@@ -6916,6 +6916,32 @@ mod webview2_runtime_probe {
         }
     }
 
+    /// **Rule A, as one pane's browser told it** (the coordinator's ruling of 2026-12-05 on the
+    /// guest run): its one download cancelled, or — where a CDP client's own download handling
+    /// let the file land before WebView2's cancel acted — landed, deleted, and then cancelled,
+    /// the same guid, with no file left in the folder it landed in.
+    fn rule_a_held(heard: &[crate::BlankDownload]) -> bool {
+        use crate::BlankDownload::{Cancelled, Landed};
+        match heard {
+            [Cancelled { .. }] => true,
+            [
+                Landed {
+                    guid: landed,
+                    path: Some(path),
+                    deleted: Ok(()),
+                },
+                Cancelled { guid },
+            ] => {
+                landed == guid
+                    && !path.exists()
+                    && path.parent().is_none_or(|folder| {
+                        std::fs::read_dir(folder).map_or(true, |mut left| left.next().is_none())
+                    })
+            }
+            _ => false,
+        }
+    }
+
     /// The window that has the foreground now.
     fn foreground() -> HWND {
         unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() }
@@ -6925,8 +6951,10 @@ mod webview2_runtime_probe {
     /// endpoint each was told, with Playwright**: each sees one context with one page, its own; a
     /// cookie and a `localStorage` entry one sets on a loopback site are not the other's; a
     /// navigation the pane's gate refuses fails `net::ERR_ABORTED`; `bringToFront` and a download
-    /// leave the foreground where it was; the download is cancelled (rule A); and each pane's
-    /// close ends its browser and its port.
+    /// leave the foreground where it was; the download is cancelled, or — where Playwright's own
+    /// download handling over CDP lets the file land before WebView2's cancel acts, measured on
+    /// runtime 158 with Playwright 1.65.2 — landed, deleted and cancelled, leaving no file (rule A,
+    /// [`rule_a_held`]); and each pane's close ends its browser and its port.
     ///
     /// The drivers are a Node script of the evidence run's own (`FOLIO_PROBE_DRIVER`, run by
     /// `FOLIO_PROBE_NODE`) holding `playwright-core` in its own folder: nothing here is shipped.
@@ -7024,7 +7052,22 @@ mod webview2_runtime_probe {
         for ((driver, who), heard) in drivers.iter_mut().zip(["a", "b"]).zip(&downloads) {
             eprintln!("agent {who}: {}", driver.result());
             eprintln!("agent {who}'s pane heard of downloads: {heard:?}");
+            for landed in heard.iter().filter_map(|outcome| match outcome {
+                crate::BlankDownload::Landed {
+                    path: Some(path), ..
+                } => Some(path),
+                _ => None,
+            }) {
+                eprintln!(
+                    "agent {who}'s landed download is still on disk: {}",
+                    landed.exists()
+                );
+            }
         }
+        eprintln!(
+            "the foreground moved {} time(s) while the agents drove their browsers",
+            moved.len()
+        );
         for (driver, who) in drivers.iter_mut().zip(["a", "b"]) {
             let status = driver.ended().expect("ended");
             assert!(
@@ -7040,8 +7083,8 @@ mod webview2_runtime_probe {
         );
         for heard in &downloads {
             assert!(
-                matches!(heard.first(), Some(crate::BlankDownload::Cancelled { .. })),
-                "the agent's download was cancelled: {heard:?}"
+                rule_a_held(heard),
+                "the agent's download was cancelled, or landed first and was deleted: {heard:?}"
             );
         }
         drop(drivers);

@@ -615,6 +615,18 @@ web environments; 20, the agent's Blank endpoint; 25, Folio's browser tools.
   slow round trip, which the spike could not provoke on loopback — Folio sees
   `downloadProgress` `completed` with its `filePath`, deletes that file and
   reports it in the action log.
+- **Measured on a clean guest, 2026-12-05 (ticket 20's evidence run; runtime
+  158.0.4370.61, Playwright 1.65.2 over `connectOverCDP`):** the race is not
+  rare. A CDP client's own `Browser.setDownloadBehavior` — Playwright sets one
+  on every context it attaches to — has the file written before WebView2's
+  cancel acts: in five runs of two agents at once, 6 of 10 anchor downloads
+  landed in Playwright's artifacts folder (ticket 6's `BlankDownload::Landed`)
+  and 4 were cancelled outright; every landed file was deleted by Folio's
+  recovery (`deleted: Ok`) and the download then reported cancelled, and
+  Playwright's own `download.failure()` said it completed. The reply's
+  sentence says this (the coordinator's ruling of 2026-12-05): "Downloads in
+  this pane are cancelled; a file that lands first is deleted." A landed file
+  is not a reason to close the pane while Folio deletes it.
 - **If Folio's connection is lost** while the browser runs, the rule no longer
   holds, so the pane is closed as above (the whole browser ended) and the
   agent is told why. This is the note's choice, for ticket 6's review.
