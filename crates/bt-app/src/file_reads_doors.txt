@@ -45,9 +45,13 @@ append_note: .open
 drain: .read_to_end
 append_healed: .open
 append_panic_report: .open
-# The agent action log (T-05-ROUTE-ENVELOPE-LOG): a write-only open of the log, its lock and its
-# room, on its own worker.
+# The agent action log (T-05-ROUTE-ENVELOPE-LOG): the open of the log, its lock and the next file
+# a rotation makes, to write and to read back the log's end, on its own worker.
 <SystemDisk as ActionLogDisk>::open_log_file: .open
+<SystemDisk as ActionLogDisk>::open_log_file: .read
+# The log's writer reads back from the end of a log it takes over, to its last line, under the
+# folder's lock; `read_at` is declared by more than one item, so the file names it.
+action_log_file.rs: read_at: .read
 open_first_window: GpuContext::open
 open_the_data_directorys_endpoints: attention_wire::open
 open_the_data_directorys_endpoints: launch_wire::open
