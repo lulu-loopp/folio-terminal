@@ -3018,7 +3018,7 @@ const FACADE_HELPERS: [&str; 5] = [
 
 /// Calls counted above that are not a session part's write, each with why. Held exact: a row
 /// whose call is gone fails, so the list only shrinks.
-const NOT_A_SESSION_PART: [(&str, &str, &str); 6] = [
+const NOT_A_SESSION_PART: [(&str, &str, &str); 7] = [
     (
         "bt-app crate::LeafWake::output",
         "bt-app crate::create_leaf_session",
@@ -3048,6 +3048,11 @@ const NOT_A_SESSION_PART: [(&str, &str, &str); 6] = [
         "bt-pty crate::PtySession::write",
         "bt-app crate::update_homes::sweep_recorded_homes",
         "an untyped `write` on the recorded homes' file, a candidate by name only",
+    ),
+    (
+        "bt-pty crate::PtySession::write",
+        "bt-app crate::action_log_file::<SystemDisk as ActionLogDisk>::open_log_file",
+        "`OpenOptions::write` opening the agent action log's files, a candidate by name only",
     ),
 ];
 
