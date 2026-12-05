@@ -6073,6 +6073,21 @@ mod webview2_runtime_probe {
     /// controller, a page, and — with an endpoint — the endpoint told; without one,
     /// the browser kept and no endpoint.
     fn open_a_blank_pane(root: &Path, id: &str, endpoint: bool) -> OpenBlank {
+        open_a_gated_blank_pane(
+            root,
+            id,
+            endpoint,
+            Box::new(|_| WebNavigationVerdict::Proceed),
+        )
+    }
+
+    /// [`open_a_blank_pane`], its page's navigations answered by `gate`.
+    fn open_a_gated_blank_pane(
+        root: &Path,
+        id: &str,
+        endpoint: bool,
+        gate: Box<dyn Fn(&str) -> WebNavigationVerdict>,
+    ) -> OpenBlank {
         use crate::admission::{admitted, doors};
         let folder = root.join(id);
         let record = crate::blank_record_path(root, id);
@@ -6081,7 +6096,7 @@ mod webview2_runtime_probe {
             .expect("a Blank named by its root and a plain id");
         let window = HiddenWindow::open();
         let mut host = ClosingHost(WebHost::new(
-            Box::new(|_| WebNavigationVerdict::Proceed),
+            gate,
             Box::new(|_| WebRequestVerdict::Allow),
             wake_this_thread(),
         ));
@@ -6802,6 +6817,234 @@ mod webview2_runtime_probe {
         drop(engine);
         turn_the_pump();
         assert!(failed.is_empty(), "failed cases: {failed:?}");
+    }
+
+    /// **One agent's driver, running**: the child, what it has said on its standard output
+    /// (read on a worker of its own, each line waking this thread), and its standard input.
+    struct Driver {
+        child: std::process::Child,
+        said: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+        input: Option<std::process::ChildStdin>,
+        reader: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl Driver {
+        /// **`node <driver> <endpoint> <who> <server> <refused>`**, its output read line by line.
+        fn start(
+            node: &Path,
+            driver: &Path,
+            endpoint: &str,
+            who: &str,
+            server: &CookieServer,
+        ) -> Self {
+            use std::io::BufRead as _;
+            let mut child = crate::quiet_command(node)
+                .arg(driver)
+                .arg(endpoint)
+                .arg(who)
+                .arg(server.url(""))
+                .arg(server.url("refused/by-the-gate"))
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::inherit())
+                .spawn()
+                .expect("the driver starts");
+            let output = child.stdout.take().expect("the driver's output");
+            let input = child.stdin.take();
+            let said = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let heard = std::sync::Arc::clone(&said);
+            let wake = wake_this_thread();
+            let reader = crate::spawn_at_priority(
+                "blank-probe-driver",
+                crate::ThreadPriority::BelowNormal,
+                move |_| {
+                    for line in std::io::BufReader::new(output).lines() {
+                        let Ok(line) = line else { break };
+                        heard.lock().expect("the driver's lines").push(line);
+                        wake();
+                    }
+                    wake();
+                },
+            )
+            .expect("a worker for the driver's output");
+            Self {
+                child,
+                said,
+                input,
+                reader: Some(reader),
+            }
+        }
+
+        fn has_said(&self, word: &str) -> bool {
+            self.said
+                .lock()
+                .expect("the driver's lines")
+                .iter()
+                .any(|line| line == word || line.starts_with(&format!("{word} ")))
+        }
+
+        fn tell(&mut self, line: &str) {
+            use std::io::Write as _;
+            let input = self.input.as_mut().expect("the driver's input");
+            writeln!(input, "{line}").expect("the driver hears");
+            input.flush().expect("the driver hears");
+        }
+
+        /// Whether the driver has ended, and how.
+        fn ended(&mut self) -> Option<std::process::ExitStatus> {
+            self.child.try_wait().expect("the driver's state")
+        }
+
+        fn result(&self) -> String {
+            self.said
+                .lock()
+                .expect("the driver's lines")
+                .iter()
+                .find(|line| line.starts_with("result "))
+                .cloned()
+                .unwrap_or_default()
+        }
+    }
+
+    impl Drop for Driver {
+        fn drop(&mut self) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+            if let Some(reader) = self.reader.take() {
+                let _ = reader.join();
+            }
+        }
+    }
+
+    /// The window that has the foreground now.
+    fn foreground() -> HWND {
+        unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() }
+    }
+
+    /// RED (0.5.0 ticket 20) — **two agents drive their own Blank browsers at once, through the
+    /// endpoint each was told, with Playwright**: each sees one context with one page, its own; a
+    /// cookie and a `localStorage` entry one sets on a loopback site are not the other's; a
+    /// navigation the pane's gate refuses fails `net::ERR_ABORTED`; `bringToFront` and a download
+    /// leave the foreground where it was; the download is cancelled (rule A); and each pane's
+    /// close ends its browser and its port.
+    ///
+    /// The drivers are a Node script of the evidence run's own (`FOLIO_PROBE_DRIVER`, run by
+    /// `FOLIO_PROBE_NODE`) holding `playwright-core` in its own folder: nothing here is shipped.
+    /// Each is handed its endpoint on its command line. Without both variables the probe skips
+    /// with a named reason; in session 0 it skips as the others do.
+    #[test]
+    #[ignore = "needs a WebView2 runtime, a window, a message pump, Node and playwright-core: run it with --ignored"]
+    fn two_agents_drive_their_own_blank_browsers_with_playwright() {
+        use crate::admission::{Role, enter_window_thread, loop_running, role};
+        let (Some(node), Some(driver)) = (
+            std::env::var_os("FOLIO_PROBE_NODE").map(PathBuf::from),
+            std::env::var_os("FOLIO_PROBE_DRIVER").map(PathBuf::from),
+        ) else {
+            crate::probe_skip::skipped(
+                "FOLIO_PROBE_NODE and FOLIO_PROBE_DRIVER name no Node and no Playwright driver",
+            );
+            return;
+        };
+        let Some(engine) = EngineThread::enter() else {
+            return;
+        };
+        if role() != Role::Window {
+            assert!(enter_window_thread());
+            assert!(loop_running());
+        }
+        let root = Scratch::make("blank-playwright-root");
+        let server = CookieServer::start();
+        let gate = |url: &str| {
+            if url.contains("/refused/") {
+                WebNavigationVerdict::Cancel
+            } else {
+                WebNavigationVerdict::Proceed
+            }
+        };
+        let mut panes = [
+            open_a_gated_blank_pane(&root.0, "agent-a", true, Box::new(gate)),
+            open_a_gated_blank_pane(&root.0, "agent-b", true, Box::new(gate)),
+        ];
+        let endpoints: Vec<crate::DebuggingEndpoint> = panes
+            .iter()
+            .map(|pane| pane.told.expect("each pane's endpoint was told"))
+            .collect();
+        assert_ne!(endpoints[0], endpoints[1], "two browsers, two endpoints");
+        let before = foreground();
+        let mut drivers = [
+            Driver::start(&node, &driver, &endpoints[0].http_url(), "a", &server),
+            Driver::start(&node, &driver, &endpoints[1].http_url(), "b", &server),
+        ];
+        let mut moved = Vec::new();
+        let mut watch = |drivers: &mut [Driver; 2],
+                         panes: &mut [OpenBlank; 2],
+                         done: &dyn Fn(&mut [Driver; 2]) -> bool| {
+            wait_on_messages(|| {
+                for pane in panes.iter_mut() {
+                    let _ = pane.heard();
+                }
+                let now = foreground();
+                if now != before {
+                    moved.push(now);
+                }
+                done(drivers)
+            });
+        };
+        // Both have set their own cookie and entry before either reads.
+        watch(&mut drivers, &mut panes, &|drivers| {
+            drivers
+                .iter_mut()
+                .all(|driver| driver.has_said("set") || driver.ended().is_some())
+        });
+        for driver in &mut drivers {
+            if driver.ended().is_none() {
+                driver.tell("go");
+            }
+        }
+        watch(&mut drivers, &mut panes, &|drivers| {
+            drivers.iter_mut().all(|driver| driver.ended().is_some())
+        });
+        for (driver, who) in drivers.iter_mut().zip(["a", "b"]) {
+            let status = driver.ended().expect("ended");
+            assert!(
+                status.success(),
+                "agent {who}'s driver failed: {}",
+                driver.result()
+            );
+        }
+        assert!(
+            moved.is_empty(),
+            "the foreground moved while the agents drove their browsers: {} time(s)",
+            moved.len()
+        );
+        for pane in &mut panes {
+            let download = pane.heard().iter().find_map(|event| match event {
+                WebEvent::BlankBrowser(crate::BlankBrowserEvent::Download(outcome)) => {
+                    Some(outcome.clone())
+                }
+                _ => None,
+            });
+            assert!(
+                matches!(download, Some(crate::BlankDownload::Cancelled { .. })),
+                "the agent's download was cancelled: {download:?}"
+            );
+        }
+        drop(drivers);
+        let [first, second] = panes;
+        for (pane, endpoint) in [first, second].into_iter().zip(endpoints) {
+            let browser = close_and_clean(pane, |_| {});
+            assert!(
+                has_exited(browser),
+                "the pane's close ended its whole browser"
+            );
+            assert!(
+                version_on(endpoint.port()).is_err(),
+                "the endpoint is gone with its browser"
+            );
+        }
+        drop(server);
+        drop(engine);
+        turn_the_pump();
     }
 
     /// **A loopback server of the probe's own for cookies**: `GET /set/<n>/<who>` answers a page
