@@ -365,12 +365,12 @@ use serde::{Deserialize, Serialize};
 ///
 /// **It lands empty**: no build before this one held an account.
 ///
-/// **v44 carries `browser`**, the person's named browser profiles (0.5.0 T-05-BROWSER-PROFILES;
+/// **v45 carries `browser`**, the person's named browser profiles (0.5.0 T-05-BROWSER-PROFILES;
 /// `docs/plans/design/browser-multi-instance-2026-11-30.md` §2) — see [`BrowserV1`]. Only the
 /// records: a profile's cookies and sign-ins stay in its own folder, which the engine keeps.
 ///
 /// **It lands empty**: no build before this one had a named profile.
-pub const SETTINGS_SCHEMA_VERSION: u32 = 44;
+pub const SETTINGS_SCHEMA_VERSION: u32 = 45;
 
 /// The profile id a `settings.json` that has never named one is read as.
 ///
@@ -1313,7 +1313,7 @@ pub struct SettingsV1 {
     /// `#[serde(default)]` because no accounts is the honest reading of a missing key.
     #[serde(default)]
     pub connectors: ConnectorsV1,
-    /// **The person's named browser profiles** (v44, 0.5.0 T-05-BROWSER-PROFILES) — see
+    /// **The person's named browser profiles** (v45, 0.5.0 T-05-BROWSER-PROFILES) — see
     /// [`BrowserV1`]. Settings ▸ Connectors ▸ Browser profiles and a page's `⌄` write it.
     ///
     /// `#[serde(default)]` because no named profile is the honest reading of a missing key.
@@ -1948,7 +1948,7 @@ pub enum MailSecurityV1 {
     StartTls,
 }
 
-/// **The person's named browser profiles** (v44, 0.5.0 T-05-BROWSER-PROFILES; the browser note
+/// **The person's named browser profiles** (v45, 0.5.0 T-05-BROWSER-PROFILES; the browser note
 /// §2): what a page's `⌄` and Settings ▸ Connectors ▸ Browser profiles add, rename and delete.
 ///
 /// **Records, never what a site keeps.** A profile's cookies, storage and sign-ins live in its own
