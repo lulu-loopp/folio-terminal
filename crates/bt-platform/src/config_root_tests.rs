@@ -6,22 +6,19 @@ use std::path::{Path, PathBuf};
 
 use super::*;
 
-/// Run `body` on a worker the thread door starts.
-fn on_a_worker<T: Send + 'static>(body: impl FnOnce(&WorkerCtx) -> T + Send + 'static) -> T {
-    crate::spawn_at_priority("config-root-test", crate::ThreadPriority::BelowNormal, body)
-        .expect("the door starts a thread")
-        .join()
-        .expect("the worker did not panic")
+/// The file system's answer, as the tool host gives it: the folder's final path, or `None` for
+/// what is not a folder.
+fn final_folder(spelled: &Path) -> Option<PathBuf> {
+    let real = std::fs::canonicalize(spelled).ok()?;
+    std::fs::metadata(&real).ok()?.is_dir().then_some(real)
 }
 
 /// The roots `spellings` resolve to, in order.
 fn resolved(spellings: Vec<PathBuf>) -> Vec<Option<String>> {
-    on_a_worker(move |worker| {
-        spellings
-            .iter()
-            .map(|spelled| resolve_config_root(worker, spelled))
-            .collect()
-    })
+    spellings
+        .iter()
+        .map(|spelled| resolve_config_root(spelled, final_folder))
+        .collect()
 }
 
 /// A fresh folder for `case`, with nothing in it.
