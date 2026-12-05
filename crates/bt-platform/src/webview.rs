@@ -7004,11 +7004,29 @@ mod webview2_runtime_probe {
         watch(&mut drivers, &mut panes, &|drivers| {
             drivers.iter_mut().all(|driver| driver.ended().is_some())
         });
+        // What each driver checked and what each pane's browser said of its download, for the
+        // evidence run's record, before anything is asserted: their own words, which name no
+        // endpoint.
+        let downloads: Vec<Vec<crate::BlankDownload>> = panes
+            .iter_mut()
+            .map(|pane| {
+                pane.heard()
+                    .iter()
+                    .filter_map(|event| match event {
+                        WebEvent::BlankBrowser(crate::BlankBrowserEvent::Download(outcome)) => {
+                            Some(outcome.clone())
+                        }
+                        _ => None,
+                    })
+                    .collect()
+            })
+            .collect();
+        for ((driver, who), heard) in drivers.iter_mut().zip(["a", "b"]).zip(&downloads) {
+            eprintln!("agent {who}: {}", driver.result());
+            eprintln!("agent {who}'s pane heard of downloads: {heard:?}");
+        }
         for (driver, who) in drivers.iter_mut().zip(["a", "b"]) {
             let status = driver.ended().expect("ended");
-            // What each driver checked, for the evidence run's record: its own words, which name
-            // no endpoint.
-            eprintln!("agent {who}: {}", driver.result());
             assert!(
                 status.success(),
                 "agent {who}'s driver failed: {}",
@@ -7020,16 +7038,10 @@ mod webview2_runtime_probe {
             "the foreground moved while the agents drove their browsers: {} time(s)",
             moved.len()
         );
-        for pane in &mut panes {
-            let download = pane.heard().iter().find_map(|event| match event {
-                WebEvent::BlankBrowser(crate::BlankBrowserEvent::Download(outcome)) => {
-                    Some(outcome.clone())
-                }
-                _ => None,
-            });
+        for heard in &downloads {
             assert!(
-                matches!(download, Some(crate::BlankDownload::Cancelled { .. })),
-                "the agent's download was cancelled: {download:?}"
+                matches!(heard.first(), Some(crate::BlankDownload::Cancelled { .. })),
+                "the agent's download was cancelled: {heard:?}"
             );
         }
         drop(drivers);
