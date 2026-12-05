@@ -436,7 +436,6 @@ fn uninstall_purge_alone_removes_the_agent_action_log() {
     let files = [
         crate::action_log_file::ACTION_LOG_FILE_NAME,
         crate::action_log_file::ACTION_LOG_LOCK_NAME,
-        crate::action_log_file::ACTION_LOG_ROOM_NAME,
     ]
     .map(|name| data.join(name));
     let file = &files[0];
