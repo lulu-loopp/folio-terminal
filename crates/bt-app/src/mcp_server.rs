@@ -308,11 +308,15 @@ enum Order {
     End,
 }
 
-/// **The requests waiting on Folio**, by the pipe's request id, and each MCP key's request id.
+/// **The requests waiting on Folio**, by the pipe's request id, and each MCP key's request id —
+/// and whether the link they wait on has ended, under the same lock: a request is registered only
+/// while it has not ([`Self::register_unless_ended`]), and the end takes every request registered
+/// before it ([`Self::close_off`]), so none is registered once nothing is left to answer it.
 #[derive(Default)]
 struct Waiting {
     by_request: HashMap<u64, McpReply>,
     request_of: HashMap<McpCallKey, u64>,
+    closed: bool,
 }
 
 impl Waiting {
@@ -321,14 +325,42 @@ impl Waiting {
         self.request_of.remove(&reply.key());
         Some(reply)
     }
+
+    /// **Register `reply` under `request`** while the link stands; a link that has ended gives it
+    /// back.
+    fn register_unless_ended(
+        &mut self,
+        key: McpCallKey,
+        request: u64,
+        reply: McpReply,
+    ) -> Result<(), McpReply> {
+        if self.closed {
+            return Err(reply);
+        }
+        self.request_of.insert(key, request);
+        self.by_request.insert(request, reply);
+        Ok(())
+    }
+
+    /// **The link's end**: nothing more is registered, and every request waiting is handed over to
+    /// be answered.
+    fn close_off(&mut self) -> Vec<McpReply> {
+        self.closed = true;
+        self.request_of.clear();
+        self.by_request.drain().map(|(_, reply)| reply).collect()
+    }
 }
 
-/// **One standing link to Folio**: the connection, the requests waiting on it, and whether its
-/// reader has heard it end.
+/// **One standing link to Folio**: the connection and the requests waiting on it.
 struct Live {
     link: Arc<ToolLink>,
     waiting: Arc<Mutex<Waiting>>,
-    ended: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Live {
+    fn held_requests(&self) -> std::sync::MutexGuard<'_, Waiting> {
+        self.waiting.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 /// **The tools behind the link**: every request goes to one worker thread, so the reader never
@@ -407,13 +439,16 @@ fn answer_of(body: &[u8]) -> Result<Value, McpError> {
 }
 
 /// **The link's reader**: each answer to the request it names, each change told, and — when the
-/// link ends — every request still waiting answered that Folio is gone.
+/// link ends — the link closed, so nothing more is written on a connection whose peer has stopped
+/// talking (a Unix peer can shut its writing half and still read), and every request still waiting
+/// answered that Folio is gone. The waiting requests are closed off before the link is: a request
+/// the worker registers after that is refused ([`Waiting::register_unless_ended`]) and goes on a
+/// new connection.
 fn read_link(
     worker: &WorkerCtx,
     link: &ToolLink,
     waiting: &Mutex<Waiting>,
     notifier: &Mutex<Option<McpNotifier>>,
-    ended: &std::sync::atomic::AtomicBool,
 ) {
     let lock = || waiting.lock().unwrap_or_else(PoisonError::into_inner);
     loop {
@@ -446,12 +481,8 @@ fn read_link(
             Err(_) => break,
         }
     }
-    ended.store(true, std::sync::atomic::Ordering::Release);
-    let orphans: Vec<McpReply> = {
-        let mut waiting = lock();
-        waiting.request_of.clear();
-        waiting.by_request.drain().map(|(_, reply)| reply).collect()
-    };
+    let orphans = lock().close_off();
+    link.close(worker);
     for reply in orphans {
         reply.answer(Err(ToolsFault::FolioGone.error()));
     }
@@ -462,20 +493,34 @@ fn read_link(
 /// before the link is closed, so its reader, hearing the end, finds none left to answer — and the
 /// next request connects again.
 fn retire(worker: &WorkerCtx, standing: &Live, fault: &ToolsFault) {
-    standing
-        .ended
-        .store(true, std::sync::atomic::Ordering::Release);
-    let orphans: Vec<McpReply> = {
-        let mut waiting = standing
-            .waiting
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        waiting.request_of.clear();
-        waiting.by_request.drain().map(|(_, reply)| reply).collect()
-    };
+    let orphans = standing.held_requests().close_off();
     standing.link.close(worker);
     for reply in orphans {
         reply.answer(Err(fault.error()));
+    }
+}
+
+/// **Write a registered request** on `standing`: the link back while it stands. A frame refused
+/// as too long, before a byte of it was written, is answered so and the link kept; a write that
+/// breaks the link retires it ([`retire`]).
+fn write_request(worker: &WorkerCtx, standing: Live, request: u64, ask: ToolsAsk) -> Option<Live> {
+    let (kind, body) = frame_of(ask);
+    match standing
+        .link
+        .send(worker, &ToolFrame::new(kind, request, body))
+    {
+        Ok(()) => Some(standing),
+        Err(ToolSendFault::TooLong) => {
+            let reply = standing.held_requests().take(request);
+            if let Some(reply) = reply {
+                reply.answer(Err(ToolsFault::FrameTooLong.error()));
+            }
+            Some(standing)
+        }
+        Err(ToolSendFault::Broken(error)) => {
+            retire(worker, &standing, &ToolsFault::of_broken_send(&error));
+            None
+        }
     }
 }
 
@@ -483,9 +528,12 @@ fn retire(worker: &WorkerCtx, standing: &Live, fault: &ToolsFault) {
 /// a fresh request id, forwards cancellations, and closes the link when the session ends.
 ///
 /// A request the client cancelled while it waited here is let go of unsent ([`McpReply::is_wanted`]),
-/// before a connect and again after one. A write that breaks the link — the request's or a
-/// cancellation's — retires it ([`retire`]); only a frame refused as too long, before a byte of it
-/// was written, leaves it standing.
+/// before a connect and again after one. A request goes on the standing link only if it is
+/// registered there before the link's reader has closed it ([`Waiting::register_unless_ended`]);
+/// one that finds the link ended, never written, connects again like a request that finds no link
+/// at all — and one a new link's reader has closed already is answered that Folio is gone. A
+/// write that breaks the link — the request's or a cancellation's — retires it ([`retire`]); only
+/// a frame refused as too long, before a byte of it was written, leaves it standing.
 fn work(
     worker: &WorkerCtx,
     orders: &mpsc::Receiver<Order>,
@@ -505,65 +553,49 @@ fn work(
                 if !reply.is_wanted() {
                     continue;
                 }
-                if live
-                    .as_ref()
-                    .is_some_and(|live| live.ended.load(std::sync::atomic::Ordering::Acquire))
-                {
-                    live = None;
-                }
-                let standing = match live.take() {
-                    Some(standing) => standing,
-                    None => match connect(worker, world, endpoint, credential, &notifier) {
-                        Ok(standing) => standing,
-                        Err(fault) => {
-                            reply.answer(Err(fault.error()));
-                            continue;
+                last_request += 1;
+                let request = last_request;
+                // The standing link takes the request if its reader has not closed it first; one
+                // it gives back was never written, and connects again as one that finds no link.
+                let reply = match live.take() {
+                    Some(standing) => {
+                        let registered = standing
+                            .held_requests()
+                            .register_unless_ended(key, request, reply);
+                        match registered {
+                            Ok(()) => {
+                                live = write_request(worker, standing, request, ask);
+                                continue;
+                            }
+                            Err(refused) => refused,
                         }
-                    },
+                    }
+                    None => reply,
+                };
+                let standing = match connect(worker, world, endpoint, credential, &notifier) {
+                    Ok(standing) => standing,
+                    Err(fault) => {
+                        reply.answer(Err(fault.error()));
+                        continue;
+                    }
                 };
                 if !reply.is_wanted() {
                     live = Some(standing);
                     continue;
                 }
-                last_request += 1;
-                let request = last_request;
-                let (kind, body) = frame_of(ask);
-                {
-                    let mut waiting = standing
-                        .waiting
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner);
-                    waiting.request_of.insert(key, request);
-                    waiting.by_request.insert(request, reply);
-                }
-                match standing
-                    .link
-                    .send(worker, &ToolFrame::new(kind, request, body))
-                {
-                    Ok(()) => live = Some(standing),
-                    Err(ToolSendFault::TooLong) => {
-                        let reply = standing
-                            .waiting
-                            .lock()
-                            .unwrap_or_else(PoisonError::into_inner)
-                            .take(request);
-                        if let Some(reply) = reply {
-                            reply.answer(Err(ToolsFault::FrameTooLong.error()));
-                        }
-                        live = Some(standing);
-                    }
-                    Err(ToolSendFault::Broken(error)) => {
-                        retire(worker, &standing, &ToolsFault::of_broken_send(&error));
-                    }
+                let registered = standing
+                    .held_requests()
+                    .register_unless_ended(key, request, reply);
+                match registered {
+                    Ok(()) => live = write_request(worker, standing, request, ask),
+                    // The new link's reader heard it end before the request was registered.
+                    Err(refused) => refused.answer(Err(ToolsFault::FolioGone.error())),
                 }
             }
             Order::Cancel(key) => {
                 if let Some(standing) = live.take() {
                     let request = {
-                        let mut waiting = standing
-                            .waiting
-                            .lock()
-                            .unwrap_or_else(PoisonError::into_inner);
+                        let mut waiting = standing.held_requests();
                         let request = waiting.request_of.remove(&key);
                         if let Some(request) = request {
                             // The loop has forgotten the request: this reply writes nothing.
@@ -607,16 +639,14 @@ fn connect(
     let live = Live {
         link: Arc::new(link),
         waiting: Arc::new(Mutex::new(Waiting::default())),
-        ended: Arc::new(std::sync::atomic::AtomicBool::new(false)),
     };
     let link = Arc::clone(&live.link);
     let waiting = Arc::clone(&live.waiting);
-    let ended = Arc::clone(&live.ended);
     let notifier = Arc::clone(notifier);
     bt_platform::spawn_at_priority(
         "folio-mcp-pipe",
         bt_platform::ThreadPriority::Normal,
-        move |reader| read_link(reader, &link, &waiting, &notifier, &ended),
+        move |reader| read_link(reader, &link, &waiting, &notifier),
     )
     .map_err(|_| {
         live.link.close(worker);

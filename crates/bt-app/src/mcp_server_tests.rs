@@ -774,6 +774,59 @@ mod against_an_endpoint {
         });
     }
 
+    /// RED (T-05-MCP-SERVER fix round 2, review finding 1) — **a request that finds its link
+    /// ended goes on a new connection, and the ended link was closed by its reader.** Folio takes
+    /// a call and shuts the writing half of its socket without answering; it still reads. The
+    /// link's reader hears the end: the call is answered that Folio is gone, and before that the
+    /// link is closed, so Folio hears the connection end with nothing more on it. The next call
+    /// finds the ended link refuses it and goes whole on a second connection, where Folio answers.
+    ///
+    /// MUTATION: register a request without asking whether its link has ended, and the next call
+    /// is written on the closed link and answered that Folio is gone.
+    #[cfg(unix)]
+    #[test]
+    fn a_request_after_its_link_ended_goes_on_a_new_connection_and_the_ended_link_was_closed() {
+        on_a_worker(|ctx| {
+            let folio = FakeFolio::start(ctx, "ended");
+            let name = folio.name();
+            let world = Counted::new(false);
+            let mut session = Session::start(present(&name), Arc::clone(&world));
+            session.initialize();
+            session.call(51, "unanswered");
+            let ended = folio.accept(ctx, ToolFrameKind::Welcome, "");
+            assert_eq!(ended.frame().kind, ToolFrameKind::Call);
+            ended.link.stop_sending();
+            assert_fault(&session.next(), 51, &ToolsFault::FolioGone);
+            assert_eq!(
+                ended.heard.recv().expect("Folio hears the end"),
+                None,
+                "the reader closed the link, and nothing more was written on it"
+            );
+            session.call(52, "again");
+            // Folio's side of the second connection, on a thread of its own: a request written
+            // on the ended link would never arrive there, and its answer is the test's to read.
+            let second = worker(move |ctx| {
+                let again = folio.accept(ctx, ToolFrameKind::Welcome, "");
+                let call = again.frame();
+                again.answer(
+                    ctx,
+                    call.request,
+                    &json!({"result": {"content": [], "said": "again"}}),
+                );
+                (folio, again)
+            });
+            let answered = session.next();
+            assert_eq!(answered["id"], 52);
+            assert_eq!(answered["result"]["said"], "again", "{answered}");
+            let (folio, again) = second.join().expect("Folio's second connection");
+            let lines = session.finish();
+            assert_eq!(world.connects(), 2);
+            assert_nothing_secret(&lines, &name);
+            drop(again);
+            folio.retire(ctx);
+        });
+    }
+
     /// RED (T-05-MCP-SERVER fix round, review finding 3) — **requests cancelled while the link's
     /// worker is held keep their room, and none of them is sent**: with the worker held in its
     /// connect for the first request (cancelled only once it is held there), request and

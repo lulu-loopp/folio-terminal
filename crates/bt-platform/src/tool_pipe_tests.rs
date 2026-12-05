@@ -417,6 +417,154 @@ fn a_hello_answered_piece_by_piece_past_its_deadline_is_no_answer() {
     });
 }
 
+/// **A listener that takes no connection**, bound at a tool endpoint's name as the server binds it
+/// (`0600`, this user's) with a backlog of none, and connections made to it until the kernel takes
+/// no more — what a client meets at a Folio too busy to accept. The listener and the connections
+/// it holds are returned so they stand while the test runs.
+#[cfg(unix)]
+fn a_full_listener(tag: &str) -> (std::os::fd::OwnedFd, Vec<std::os::fd::OwnedFd>, String) {
+    use std::os::{
+        fd::{AsRawFd, FromRawFd, OwnedFd},
+        unix::{ffi::OsStrExt, fs::PermissionsExt},
+    };
+    /// A socket of the test's, its descriptor owned.
+    fn socket() -> OwnedFd {
+        // SAFETY: plain arguments; the descriptor is checked before it is owned.
+        let descriptor = unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0) };
+        assert!(
+            descriptor >= 0,
+            "a socket: {}",
+            std::io::Error::last_os_error()
+        );
+        // SAFETY: just made, held by nothing else.
+        unsafe { OwnedFd::from_raw_fd(descriptor) }
+    }
+    let path = crate::instance::tool_socket_path(&directory(tag));
+    crate::instance::prepare_runtime_directory().expect("the runtime directory");
+    let _ = std::fs::remove_file(&path);
+    // SAFETY: an all-zero `sockaddr_un` is a valid, empty address.
+    let mut address: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+    address.sun_family = libc::AF_UNIX as libc::sa_family_t;
+    let name = path.as_os_str().as_bytes();
+    for (slot, byte) in address.sun_path.iter_mut().zip(name) {
+        *slot = *byte as libc::c_char;
+    }
+    let length =
+        (std::mem::offset_of!(libc::sockaddr_un, sun_path) + name.len() + 1) as libc::socklen_t;
+    let listener = socket();
+    // SAFETY: `address` is a live local and `length` is no longer than it.
+    let bound = unsafe {
+        libc::bind(
+            listener.as_raw_fd(),
+            (&raw const address).cast::<libc::sockaddr>(),
+            length,
+        )
+    };
+    assert_eq!(bound, 0, "bound: {}", std::io::Error::last_os_error());
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
+        .expect("the socket is this user's alone");
+    // SAFETY: a bound socket of the test's.
+    assert_eq!(unsafe { libc::listen(listener.as_raw_fd(), 0) }, 0);
+    let mut held = Vec::new();
+    loop {
+        let waiting = socket();
+        // SAFETY: a socket of the test's; its flags read, and one added.
+        unsafe {
+            let flags = libc::fcntl(waiting.as_raw_fd(), libc::F_GETFL);
+            assert_eq!(
+                libc::fcntl(waiting.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK),
+                0
+            );
+        }
+        // SAFETY: as for the bind.
+        let connected = unsafe {
+            libc::connect(
+                waiting.as_raw_fd(),
+                (&raw const address).cast::<libc::sockaddr>(),
+                length,
+            )
+        };
+        if connected != 0 {
+            let error = std::io::Error::last_os_error();
+            assert!(
+                matches!(
+                    error.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::ConnectionRefused
+                ),
+                "the backlog is full, not {error:?}"
+            );
+            break;
+        }
+        held.push(waiting);
+        assert!(held.len() <= 16, "a backlog of none fills within a few");
+    }
+    let name = path.to_str().expect("a text path").to_owned();
+    (listener, held, name)
+}
+
+/// **A test's clock that is late from its second reading on**: the first reading starts the
+/// connection's deadline; every later one finds only [`LEFT`] of it.
+#[cfg(unix)]
+struct Late {
+    began: std::time::Instant,
+    read: std::sync::atomic::AtomicBool,
+}
+
+/// What [`Late`] leaves of the hello's bound.
+#[cfg(unix)]
+const LEFT: std::time::Duration = std::time::Duration::from_millis(50);
+
+#[cfg(unix)]
+impl crate::launch_clock::LaunchClock for Late {
+    fn now(&self) -> std::time::Instant {
+        if self.read.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            self.began + (HELLO_WITHIN - LEFT)
+        } else {
+            self.began
+        }
+    }
+
+    fn wait(
+        &self,
+        bound: std::time::Duration,
+        ready: &mut dyn FnMut(std::time::Duration) -> bool,
+    ) -> bool {
+        ready(bound)
+    }
+}
+
+/// RED (T-05-MCP-SERVER fix round 2, review finding 2) — **a connection the listener cannot take
+/// comes back within the hello's bound.** The listener's backlog is full and it never accepts.
+/// Linux keeps a blocking connect waiting for room: the client waits only for what is left of its
+/// deadline — the clock leaves it 50 ms — and is answered that Folio did not answer. Darwin
+/// refuses a full backlog at once, as it refuses a socket nothing listens on: `Absent`.
+///
+/// MUTATION (Linux): connect without the bound and the client waits for the listener for ever.
+#[cfg(unix)]
+#[test]
+fn a_connection_the_listener_cannot_take_comes_back_within_the_bound() {
+    on_a_worker(|ctx| {
+        let (_listener, _held, name) = a_full_listener("full");
+        let clock = Arc::new(Late {
+            began: std::time::Instant::now(),
+            read: std::sync::atomic::AtomicBool::new(false),
+        });
+        let answered = ToolLink::connect_on(ctx, &name, b"{}", |_| Ok(()), clock).map(drop);
+        if cfg!(any(target_os = "linux", target_os = "android")) {
+            assert!(
+                matches!(answered, Err(ToolLinkFault::NoAnswer)),
+                "the connect gives up at its deadline: {answered:?}"
+            );
+        } else {
+            assert!(
+                matches!(answered, Err(ToolLinkFault::Absent)),
+                "the kernel refuses a full backlog: {answered:?}"
+            );
+        }
+        let _ = std::fs::remove_file(&name);
+    });
+}
+
 /// **A frame past the bound is answered by its head and the link goes on**: the receiver throws its
 /// body away, hears whose it was, and reads the next frame whole.
 #[test]

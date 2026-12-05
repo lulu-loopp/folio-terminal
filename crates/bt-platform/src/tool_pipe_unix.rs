@@ -83,6 +83,103 @@ fn out_of_time() -> io::Error {
     )
 }
 
+/// **Connect to the socket at `path` by `deadline`**, read on `clock`.
+///
+/// Linux keeps a blocking connect to a listener whose backlog is full waiting for room, with no
+/// bound but the socket's `SO_SNDTIMEO`; a non-blocking one is refused `EAGAIN` there, and a
+/// `poll` answers that unconnected socket as writable at once, so there is nothing to wait on but
+/// the kernel's own wait. The connect is made blocking under `SO_SNDTIMEO` set to what is left of
+/// the deadline, so the kernel lets go when the listener takes the connection or when the bound
+/// runs out (`EAGAIN`, answered here as the deadline's). A signal that breaks the wait off connects
+/// again under what is left. The option stays on the socket; every later write is non-blocking
+/// ([`ToolLink::over`]), which it does not touch.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn connect_by(
+    _worker: &WorkerCtx,
+    path: &Path,
+    deadline: Instant,
+    clock: &dyn LaunchClock,
+) -> io::Result<UnixStream> {
+    use std::os::{
+        fd::{FromRawFd, OwnedFd},
+        unix::ffi::OsStrExt,
+    };
+    // SAFETY: plain arguments; the descriptor is checked before anything owns it.
+    let descriptor =
+        unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0) };
+    if descriptor < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: the descriptor was just made and nothing else holds it.
+    let socket = unsafe { OwnedFd::from_raw_fd(descriptor) };
+    // SAFETY: an all-zero `sockaddr_un` is a valid, empty address.
+    let mut address: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+    address.sun_family = libc::AF_UNIX as libc::sa_family_t;
+    let name = path.as_os_str().as_bytes();
+    // The caller checked the path fits `sun_path` with its terminating zero
+    // ([`names_a_tool_pipe`]); the zeroed tail is that zero.
+    for (slot, byte) in address.sun_path.iter_mut().zip(name) {
+        *slot = *byte as libc::c_char;
+    }
+    let length =
+        (std::mem::offset_of!(libc::sockaddr_un, sun_path) + name.len() + 1) as libc::socklen_t;
+    loop {
+        let left = deadline.saturating_duration_since(clock.now());
+        if left.is_zero() {
+            return Err(out_of_time());
+        }
+        // Rounded up to a whole microsecond: a zero `timeval` would be no bound at all.
+        let micros = left.as_nanos().div_ceil(1000);
+        let bound = libc::timeval {
+            tv_sec: libc::time_t::try_from(micros / 1_000_000).unwrap_or(libc::time_t::MAX),
+            tv_usec: (micros % 1_000_000) as libc::suseconds_t,
+        };
+        // SAFETY: `bound` is a live local of the size given.
+        let set = unsafe {
+            libc::setsockopt(
+                descriptor,
+                libc::SOL_SOCKET,
+                libc::SO_SNDTIMEO,
+                (&raw const bound).cast(),
+                std::mem::size_of::<libc::timeval>() as libc::socklen_t,
+            )
+        };
+        if set != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: `address` is a live local and `length` is no longer than it.
+        let connected = unsafe {
+            libc::connect(
+                descriptor,
+                (&raw const address).cast::<libc::sockaddr>(),
+                length,
+            )
+        };
+        if connected == 0 {
+            return Ok(UnixStream::from(socket));
+        }
+        let error = io::Error::last_os_error();
+        match error.kind() {
+            io::ErrorKind::Interrupted => {}
+            io::ErrorKind::WouldBlock => return Err(out_of_time()),
+            _ => return Err(error),
+        }
+    }
+}
+
+/// **Connect to the socket at `path`** — at once, whatever the listener's backlog: Darwin, as the
+/// BSDs do, refuses a connection to a listener whose backlog is full (`ECONNREFUSED`) rather than
+/// waiting for room, blocking or not, so a connect there has nothing to wait out.
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+fn connect_by(
+    _worker: &WorkerCtx,
+    path: &Path,
+    _deadline: Instant,
+    _clock: &dyn LaunchClock,
+) -> io::Result<UnixStream> {
+    UnixStream::connect(path)
+}
+
 /// **One end of a tool connection** — the Windows arm's contract: any number of senders, one
 /// receiver at a time, [`close`](Self::close) from any thread.
 ///
@@ -120,15 +217,16 @@ impl ToolLink {
     }
 
     /// **Connect to the endpoint at `endpoint`, prove it is a Folio of this user, then say
-    /// `hello`** and wait [`HELLO_WITHIN`] for its answer.
+    /// `hello`** — the connection made and the answer heard within [`HELLO_WITHIN`] of the start.
     ///
     /// # Errors
     ///
     /// The Windows arm's list: [`ToolLinkFault::NotAnEndpoint`] before anything is opened;
     /// [`ToolLinkFault::Absent`] when no socket is there or nothing listens on it (Folio is not
-    /// running); [`ToolLinkFault::NotFolio`] for an endpoint file or a peer that fails the checks,
-    /// **with nothing written**; [`ToolLinkFault::Refused`]; [`ToolLinkFault::NoAnswer`];
-    /// [`ToolLinkFault::Failed`].
+    /// running), and on Darwin when its backlog is full, which the kernel answers alike;
+    /// [`ToolLinkFault::NotFolio`] for an endpoint file or a peer that fails the checks, **with
+    /// nothing written**; [`ToolLinkFault::Refused`]; [`ToolLinkFault::NoAnswer`], also for a
+    /// connection Linux kept waiting on a full backlog past the bound; [`ToolLinkFault::Failed`].
     pub fn connect(
         worker: &WorkerCtx,
         endpoint: &str,
@@ -171,7 +269,9 @@ impl ToolLink {
         if crate::launch_pipe::vetted_endpoint(path).is_err() {
             return Err(ToolLinkFault::NotFolio);
         }
-        let stream = match UnixStream::connect(path) {
+        // One deadline from here: the connection made, the hello said and its answer heard.
+        let deadline = clock.now() + HELLO_WITHIN;
+        let stream = match connect_by(worker, path, deadline, clock.as_ref()) {
             Ok(stream) => stream,
             Err(error)
                 if matches!(
@@ -180,6 +280,9 @@ impl ToolLink {
                 ) =>
             {
                 return Err(ToolLinkFault::Absent);
+            }
+            Err(error) if error.kind() == io::ErrorKind::TimedOut => {
+                return Err(ToolLinkFault::NoAnswer);
             }
             Err(error) => return Err(ToolLinkFault::Failed(error)),
         };
@@ -191,7 +294,6 @@ impl ToolLink {
         }
         link.send(worker, &ToolFrame::new(ToolFrameKind::Hello, 0, hello))
             .map_err(|fault| ToolLinkFault::Failed(fault.into_error()))?;
-        let deadline = link.clock.now() + HELLO_WITHIN;
         match link.receive_by(worker, Some(deadline)) {
             Ok(ToolHeard::Frame(frame)) if frame.kind == ToolFrameKind::Welcome => Ok(link),
             Ok(ToolHeard::Frame(frame)) if frame.kind == ToolFrameKind::Refused => Err(
@@ -400,6 +502,13 @@ impl ToolLink {
     /// receive fails, and the peer hears the end.
     pub fn close(&self, _worker: &WorkerCtx) {
         let _ = self.stream.shutdown(Shutdown::Both);
+    }
+
+    /// **Stop writing and go on reading**: the connection's writing half shut, as a peer that has
+    /// stopped talking may — a test's way to be one.
+    #[cfg(any(test, feature = "trust-harness"))]
+    pub fn stop_sending(&self) {
+        let _ = self.stream.shutdown(Shutdown::Write);
     }
 
     /// Raw bytes as one frame, past every bound — a test's way to send what no product sender can.
