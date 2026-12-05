@@ -12,6 +12,7 @@
 #    bt-effects, the admission vocabulary and the file-read ledger every layer above names (std and
 #    web-time only); bt-workbench, the attention ledger and the session registry, which reads no
 #    window, clock, file or platform (its bt-layout edge went when a Site named a session's child)
+#    and bt-mcp, MCP's JSON-RPC wire and its loop (serde_json only; T-05-MCP-SERVER)
 # 1  bt-transcript (the text model)
 # 2  bt-doc
 # 3  detection and the viewport over documents
@@ -30,6 +31,7 @@ bt-unicode	0
 bt-layout	0
 bt-winres	0
 bt-workbench	0
+bt-mcp	0
 bt-transcript	1
 bt-doc	2
 bt-detect	3

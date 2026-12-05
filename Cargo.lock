@@ -410,6 +410,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "bt-mcp"
+version = "0.4.11"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "bt-persist"
 version = "0.4.11"
 dependencies = [
