@@ -16,8 +16,8 @@ use std::cell::Cell;
 use std::path::Path;
 
 use super::{
-    NativeWindow, PageVisual, RehostCompensation, RehostOutcome, RehostSide, RehostStep, WebChord,
-    WebColorScheme, WebDpiOwnership, WebEvent, WebInstallReport, WebMouseEvent,
+    HeardWebEvent, NativeWindow, PageVisual, RehostCompensation, RehostOutcome, RehostSide,
+    RehostStep, WebChord, WebColorScheme, WebDpiOwnership, WebInstallReport, WebMouseEvent,
     WebNavigationVerdict, WebRequestVerdict,
 };
 use crate::admission::{WaitToken, doors};
@@ -80,8 +80,14 @@ impl WebHost {
     /// there is no engine to say anything, and the seat's state machine reads
     /// an empty drain as "no news", which is true.
     #[must_use]
-    pub fn drain(&self) -> Vec<WebEvent> {
+    pub fn drain(&self) -> Vec<HeardWebEvent> {
         Vec::new()
+    }
+
+    /// The epoch a page's events would be said under. There is never a page, so never another.
+    #[must_use]
+    pub fn page_epoch(&self) -> u64 {
+        0
     }
 
     /// The chords this window keeps from a focused page. Remembered by nobody,
@@ -296,6 +302,11 @@ impl WebHost {
 
     /// Close a controller nobody came for. There is none.
     pub fn close_pending_controller(&mut self) {}
+
+    /// Close what one generation's controller request made. None was ever made.
+    pub fn close_orphan_controller(&mut self, generation: u64) {
+        let _ = generation;
+    }
 
     /// Whether a creation call nobody will adopt has still not answered. Never here: this host
     /// makes no controller that can outlive the one who asked for it.

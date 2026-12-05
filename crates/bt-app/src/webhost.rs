@@ -80,7 +80,12 @@ pub(crate) enum WebEffect {
     Navigate(String),
     /// A controller from an abandoned generation arrived: close it, do not keep
     /// it. Leaking it would leave a live browser process nobody points at.
-    CloseOrphanController,
+    ///
+    /// **Named by the generation that answered** (Codex review of
+    /// T-05-BROWSER-PROFILES, second pass, item 1): what is closed is that
+    /// generation's call, never the pending call of the generation that
+    /// replaced it.
+    CloseOrphanController(u64),
     /// The browser process is gone; build the whole thing again.
     RebuildFromScratch,
     /// Only the renderer died; the controller is still good.
@@ -339,7 +344,7 @@ impl WebMachine {
         if generation != self.generation || self.state != WebState::ControllerPending {
             // The controller is real and running even though nobody wants it.
             return if ok {
-                WebEffect::CloseOrphanController
+                WebEffect::CloseOrphanController(generation)
             } else {
                 WebEffect::Ignore
             };
@@ -3067,8 +3072,31 @@ impl WebSeat {
 
     /// Read everything the engine has said and act on it.
     pub(crate) fn drive(&mut self, compositor: &impl CompositorDoor) -> Vec<WebOutcome> {
+        let batch = self.host.drain();
+        self.drive_batch(batch, compositor)
+    }
+
+    /// **One drained batch, each event judged when it is read** (Codex review of
+    /// T-05-BROWSER-PROFILES, second pass, item 2).
+    ///
+    /// The batch was said before anything in it was acted on, and acting on it closes and
+    /// rebuilds the host: an old browser's `ProcessFailed` starts a recovery, and the same
+    /// browser's `BrowserProcessExited` behind it in the batch — read as news about the page
+    /// that is up — started a second one, whose generation made the first recovery's answer
+    /// stale. So each event's epoch is asked against the host's as the event comes up: what the
+    /// controller before the current one said is let go of, as [`bt_platform::WebHost::close`]
+    /// lets go of what is still queued; an answer is its generation's to judge.
+    fn drive_batch(
+        &mut self,
+        batch: Vec<bt_platform::HeardWebEvent>,
+        compositor: &impl CompositorDoor,
+    ) -> Vec<WebOutcome> {
         let mut outcomes = std::mem::take(&mut self.owed);
-        for event in self.host.drain() {
+        for heard in batch {
+            if !heard.said_under(self.host.page_epoch()) {
+                continue;
+            }
+            let event = heard.event;
             let failed_before = self.machine.state() == WebState::Failed;
             let effect = self.digest(&event, &mut outcomes);
             let fell_into_failure = !failed_before && self.machine.state() == WebState::Failed;
@@ -3742,8 +3770,8 @@ impl WebSeat {
                 self.host.reload()?;
                 Ok(None)
             }
-            WebEffect::CloseOrphanController => {
-                self.host.close_pending_controller();
+            WebEffect::CloseOrphanController(generation) => {
+                self.host.close_orphan_controller(*generation);
                 Ok(None)
             }
             WebEffect::RebuildFromScratch => {
@@ -5121,7 +5149,7 @@ mod machine_tests {
         assert_ne!(preview.generation(), stale);
         assert_eq!(
             preview.on_controller(stale, true),
-            WebEffect::CloseOrphanController
+            WebEffect::CloseOrphanController(stale)
         );
         let current = preview.generation();
         assert_eq!(
@@ -5383,7 +5411,7 @@ mod machine_tests {
         );
         assert_eq!(
             preview.on_controller(stale, true),
-            WebEffect::CloseOrphanController
+            WebEffect::CloseOrphanController(stale)
         );
     }
 
@@ -7993,7 +8021,7 @@ mod rebuild_for_a_new_version_tests {
         );
         assert_eq!(
             effect,
-            WebEffect::CloseOrphanController,
+            WebEffect::CloseOrphanController(stale),
             "a stale controller is a live browser somebody still has to close"
         );
         assert_eq!(
@@ -8393,7 +8421,7 @@ mod profile_move_tests {
         assert_eq!(late_failure, WebEffect::Ignore);
         assert_eq!(
             late_controller,
-            WebEffect::CloseOrphanController,
+            WebEffect::CloseOrphanController(old),
             "a controller nobody wants is closed"
         );
         assert_eq!(web.fault(), None, "no card from the old browser");
@@ -8414,6 +8442,74 @@ mod profile_move_tests {
         );
         assert_eq!(heard, WebEffect::CreateController, "the new one is heard");
         assert_eq!(web.engine_owes_an_answer, None);
+    }
+
+    /// RED (Codex review of the branch, second pass, item 2) — **a dead browser's two notices in
+    /// one batch are one recovery, and the recovery's answer behind them is heard**: the old
+    /// browser's `ProcessFailed` starts the rebuild (the host closes and moves to its next epoch);
+    /// the same browser's `BrowserProcessExited` and a title its page said, drained in the same
+    /// batch, are the closed controller's and are let go of; the replacement's answer, an
+    /// answer to the rebuild's own ask, is read as the current generation's. (The answer carries
+    /// an error because this process's start is refused where it stands; the card it draws is
+    /// how the test sees that it was heard and not judged stale.)
+    ///
+    /// MUTATION: drop the `said_under` check from `drive_batch` — the exit starts a second
+    /// recovery, the generation moves twice, and the replacement's answer is stale.
+    #[test]
+    fn a_dead_browsers_two_notices_in_one_batch_are_one_recovery_and_its_answer_is_heard() {
+        let mut web = ready_seat();
+        let before = web.machine.generation();
+        let old = web.host.page_epoch();
+        let replacement = before + 1;
+        let said = |event| bt_platform::HeardWebEvent {
+            epoch: Some(old),
+            event,
+        };
+        let batch = vec![
+            said(WebEvent::ProcessFailed {
+                kind: 0,
+                description: String::new(),
+            }),
+            said(WebEvent::BrowserProcessExited { kind: 0 }),
+            said(WebEvent::DocumentTitleChanged {
+                title: "the dead browser's page".to_owned(),
+            }),
+            bt_platform::HeardWebEvent {
+                epoch: None,
+                event: WebEvent::Environment {
+                    generation: replacement,
+                    error: Some("the replacement's answer".to_owned()),
+                },
+            },
+        ];
+        let _ = web.drive_batch(
+            batch,
+            &crate::headless::HeadlessCompositor::recording_alone(),
+        );
+        assert_eq!(
+            web.machine.generation(),
+            replacement,
+            "one recovery, not one per notice"
+        );
+        assert_ne!(
+            web.host.page_epoch(),
+            old,
+            "the rebuild closed the old controller"
+        );
+        assert_eq!(
+            web.page.title, "",
+            "the dead browser's title is not the page's"
+        );
+        assert!(
+            matches!(
+                web.fault(),
+                Some(
+                    WebFault::EngineDidNotStart { detail } | WebFault::RuntimeMissing { detail }
+                ) if detail == "the replacement's answer"
+            ),
+            "the replacement's answer is the current generation's: {:?}",
+            web.fault()
+        );
     }
 
     /// The seat through a runtime update: the notice, the old browser gone, and the rebuild.

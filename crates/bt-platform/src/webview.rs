@@ -395,6 +395,45 @@ pub enum WebEvent {
     BlankBrowser(crate::BlankBrowserEvent),
 }
 
+impl WebEvent {
+    /// **An answer to something the host asked for** — an environment, a controller — or a
+    /// Blank keeper's word: what the caller's machine reads by its generation, and never by the
+    /// controller that happened to be up when it arrived.
+    #[must_use]
+    pub fn is_an_answer(&self) -> bool {
+        matches!(
+            self,
+            Self::Environment { .. } | Self::Controller { .. } | Self::BlankBrowser(_)
+        )
+    }
+}
+
+/// **One thing the engine said, with the controller it was said under** (Codex review of
+/// T-05-BROWSER-PROFILES, second pass, item 2).
+///
+/// A host closes its controller and moves to its next epoch whenever a page is rebuilt, moved to
+/// another browser profile or let go of. What a drained batch holds was said before any of that,
+/// and the batch is read one event at a time while the reader's own effects close and rebuild
+/// the host: so the epoch travels with each event, and the reader asks
+/// [`Self::said_under`] of each one when it comes to it — not once, when the batch was drained.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HeardWebEvent {
+    /// The host's epoch its controller's handlers were put on under, or `None` for an answer
+    /// ([`WebEvent::is_an_answer`]).
+    pub epoch: Option<u64>,
+    /// What was said.
+    pub event: WebEvent,
+}
+
+impl HeardWebEvent {
+    /// **Whether this was said by the controller of the host's `epoch`** — always, for an
+    /// answer, which its generation judges.
+    #[must_use]
+    pub fn said_under(&self, epoch: u64) -> bool {
+        self.epoch.is_none_or(|said| said == epoch)
+    }
+}
+
 /// **An engine's HTTP status code, as the answer of a server or as none** — `0` (and anything
 /// that is not a status) is "no HTTP response", which is how both engines spell it. One reading
 /// for the two arms (T-WEB-404-SAYS-UNKNOWN).
@@ -2696,14 +2735,23 @@ impl WebHost {
         }
     }
 
-    /// Everything the engine has said since the last time it was asked.
-    pub fn drain(&self) -> Vec<WebEvent> {
+    /// **Everything the engine has said since the last time it was asked**, each event with the
+    /// epoch it was said under ([`HeardWebEvent`]): the reader judges each one against
+    /// [`Self::page_epoch`] when it comes to it.
+    pub fn drain(&self) -> Vec<HeardWebEvent> {
         self.shared
             .events
             .borrow_mut()
             .drain(..)
-            .map(|(_, event)| event)
+            .map(|(epoch, event)| HeardWebEvent { epoch, event })
             .collect()
+    }
+
+    /// **The epoch this host's current controller's events are said under**, raised by every
+    /// [`Self::close`].
+    #[must_use]
+    pub fn page_epoch(&self) -> u64 {
+        self.shared.epoch.get()
     }
 
     /// **Which colour scheme this seat's pages prefer** (0.4.4 ticket 09).
@@ -4613,6 +4661,14 @@ impl WebHost {
         self.controllers.close_pending(close_orphan);
     }
 
+    /// **Close what generation `generation`'s controller creation call delivered** (Codex review
+    /// of T-05-BROWSER-PROFILES, second pass, item 1): its slot, if it is still the pending one,
+    /// becomes an orphan, and every orphan that has answered is closed. A later generation's
+    /// pending slot is not this answer's to touch.
+    pub fn close_orphan_controller(&mut self, generation: u64) {
+        self.controllers.close_orphan_of(generation, close_orphan);
+    }
+
     /// **Whether a creation call nobody will adopt has still not answered**
     /// (0.4.5 ticket 60). A seat on its way out that is not a page's — the
     /// spare — keeps being advanced until this is false or its wait runs out.
@@ -5320,7 +5376,7 @@ mod webview2_runtime_probe {
         let deadline = Instant::now() + STEP;
         loop {
             turn_the_pump();
-            seen.extend(host.drain());
+            seen.extend(host.drain().into_iter().map(|heard| heard.event));
             if done(seen) {
                 return;
             }
@@ -5339,7 +5395,7 @@ mod webview2_runtime_probe {
         let until = Instant::now() + span;
         while Instant::now() < until {
             turn_the_pump();
-            seen.extend(host.drain());
+            seen.extend(host.drain().into_iter().map(|heard| heard.event));
             std::thread::sleep(Duration::from_millis(5));
         }
     }
@@ -5893,7 +5949,8 @@ mod webview2_runtime_probe {
     impl OpenBlank {
         /// Read what the host has said since.
         fn heard(&mut self) -> &[WebEvent] {
-            self.seen.extend(self.host.drain());
+            self.seen
+                .extend(self.host.drain().into_iter().map(|heard| heard.event));
             &self.seen
         }
     }
@@ -5919,7 +5976,7 @@ mod webview2_runtime_probe {
             .expect("admitted on the window thread")
             .expect("the Blank environment was asked for");
         wait_on_messages(|| {
-            seen.extend(host.drain());
+            seen.extend(host.drain().into_iter().map(|heard| heard.event));
             seen.iter()
                 .any(|event| matches!(event, WebEvent::Environment { error: None, .. }))
         });
@@ -5933,7 +5990,7 @@ mod webview2_runtime_probe {
         .expect("admitted on the window thread")
         .expect("the controller was asked for");
         wait_on_messages(|| {
-            seen.extend(host.drain());
+            seen.extend(host.drain().into_iter().map(|heard| heard.event));
             seen.iter()
                 .any(|event| matches!(event, WebEvent::Controller { .. }))
         });
@@ -5947,7 +6004,7 @@ mod webview2_runtime_probe {
             .expect("the controller was taken into service");
         host.navigate("about:blank").expect("a navigation");
         wait_on_messages(|| {
-            seen.extend(host.drain());
+            seen.extend(host.drain().into_iter().map(|heard| heard.event));
             seen.iter()
                 .any(|event| matches!(event, WebEvent::NavigationCompleted { .. }))
         });
@@ -5956,7 +6013,7 @@ mod webview2_runtime_probe {
         let watched = crate::KeptBrowser::opened(pid).expect("the browser opens to be watched");
         let told = if endpoint {
             wait_on_messages(|| {
-                seen.extend(host.drain());
+                seen.extend(host.drain().into_iter().map(|heard| heard.event));
                 host.debugging_endpoint().is_some()
             });
             host.debugging_endpoint()
@@ -5964,7 +6021,7 @@ mod webview2_runtime_probe {
             // The keeper of a Blank with no endpoint asked for does nothing past
             // keeping its browser: once that is reported, nothing more could tell one.
             wait_on_messages(|| {
-                seen.extend(host.drain());
+                seen.extend(host.drain().into_iter().map(|heard| heard.event));
                 browser_kept(&profile)
             });
             assert_eq!(host.debugging_endpoint(), None, "no endpoint was asked for");
@@ -6216,7 +6273,7 @@ mod webview2_runtime_probe {
         .expect("admitted on the window thread");
         if asked.is_ok() {
             wait_on_messages(|| {
-                seen.extend(host.drain());
+                seen.extend(host.drain().into_iter().map(|heard| heard.event));
                 seen.iter()
                     .any(|event| matches!(event, WebEvent::Environment { .. }))
             });
@@ -6762,7 +6819,7 @@ mod webview2_runtime_probe {
             let host = &self.host;
             let seen = &mut self.seen;
             wait_on_messages(|| {
-                seen.extend(host.drain());
+                seen.extend(host.drain().into_iter().map(|heard| heard.event));
                 seen.iter()
                     .any(|event| matches!(event, WebEvent::NavigationCompleted { .. }))
                     && title(seen).starts_with(&prefix)
@@ -6785,7 +6842,7 @@ mod webview2_runtime_probe {
             .expect("admitted on the window thread")
             .expect("the environment was asked for");
         wait_on_messages(|| {
-            seen.extend(host.drain());
+            seen.extend(host.drain().into_iter().map(|heard| heard.event));
             seen.iter()
                 .any(|event| matches!(event, WebEvent::Environment { error: None, .. }))
         });
@@ -6795,7 +6852,7 @@ mod webview2_runtime_probe {
         .expect("admitted on the window thread")
         .expect("the controller was asked for");
         wait_on_messages(|| {
-            seen.extend(host.drain());
+            seen.extend(host.drain().into_iter().map(|heard| heard.event));
             seen.iter()
                 .any(|event| matches!(event, WebEvent::Controller { error: None, .. }))
         });
@@ -7195,17 +7252,33 @@ mod install_and_close_contract_tests {
             title: "the page now".to_owned(),
         });
         let heard = host.drain();
+        let now = host.page_epoch();
         assert!(
             matches!(
                 heard.as_slice(),
                 [
-                    WebEvent::Environment { generation: 3, .. },
-                    WebEvent::DocumentTitleChanged { title },
-                ] if title == "the page now"
+                    HeardWebEvent {
+                        epoch: None,
+                        event: WebEvent::Environment { generation: 3, .. },
+                    },
+                    HeardWebEvent {
+                        epoch: Some(epoch),
+                        event: WebEvent::DocumentTitleChanged { title },
+                    },
+                ] if title == "the page now" && *epoch == now
             ),
-            "only the ask's answer and the next controller's word: {heard:?}"
+            "only the ask's answer and the next controller's word, stamped: {heard:?}"
         );
+        // **A batch already drained is judged when it is read** (second pass, item 2): the host
+        // closes between the drain and the read — a rebuild an earlier event in the batch
+        // asked for — and the page's word in it is no longer the page's that is up; the answer
+        // still is, for its generation to judge.
         host.close();
+        assert!(heard[0].said_under(host.page_epoch()), "the answer stays");
+        assert!(
+            !heard[1].said_under(host.page_epoch()),
+            "the closed controller's word, drained before the close, is not the next one's"
+        );
         after.queue_page_event(WebEvent::GotFocus);
         assert!(host.drain().is_empty(), "every closed controller alike");
     }
