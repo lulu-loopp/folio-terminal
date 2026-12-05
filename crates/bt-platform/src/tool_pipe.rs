@@ -19,7 +19,7 @@
 //! the client's open with its impersonation level and its one retry past a busy endpoint are
 //! [`crate::attention_pipe`]'s; the client's question of which process answered is
 //! [`crate::launch_pipe`]'s (`vetted_server`). The name is minted the attention endpoint's way — the
-//! logon session's tag, this process's id and 128 unpredictable bits — so nobody learns it except
+//! logon session's tag and 128 unpredictable bits — so nobody learns it except
 //! from `FOLIO_TOOL_PIPE`, which Folio puts only into a tool-enabled pane's environment, and a
 //! client that was not told it has nothing to guess with.
 //!
@@ -100,11 +100,14 @@ const READ_PIECE_BYTES: usize = 64 * 1024;
 /// The name's fixed front.
 const NAME_PREFIX: &str = r"\\.\pipe\folio-tool-";
 
-/// **The tool endpoint's name**: the logon session's tag, the process, and the run's nonce — the
-/// attention endpoint's three segments and their three reasons.
+/// **The tool endpoint's name**: the logon session's tag and the run's nonce — the attention
+/// endpoint's scheme without its process segment. The name is minted on the window thread, where
+/// asking the system for this process's id is a call the request-door guard reads as an effect,
+/// and the 128 fresh bits already make it one no other endpoint has (the first instance's flag
+/// refuses a name already held).
 #[must_use]
-pub fn tool_pipe_name(session_tag: &str, process: u32, nonce: u128) -> String {
-    format!("{NAME_PREFIX}{session_tag}-{process}-{nonce:032x}")
+pub fn tool_pipe_name(session_tag: &str, nonce: u128) -> String {
+    format!("{NAME_PREFIX}{session_tag}-{nonce:032x}")
 }
 
 /// **Whether a string is a name [`tool_pipe_name`] could have written** — checked before anything is
@@ -531,7 +534,7 @@ mod server {
     unsafe impl Sync for ToolPipe {}
 
     /// **The tool endpoint's name, minted before it listens** — `FOLIO_TOOL_PIPE`'s value: the
-    /// logon session's tag, this process and 128 fresh bits (the attention endpoint's scheme).
+    /// logon session's tag and 128 fresh bits ([`tool_pipe_name`]).
     #[derive(Clone, Debug, Eq, PartialEq)]
     pub struct ToolPipeName(String);
 
@@ -547,11 +550,7 @@ mod server {
             let Some(sid) = logon_sid() else {
                 return Err(no_logon_session());
             };
-            Ok(Self(tool_pipe_name(
-                &session_tag(&sid),
-                std::process::id(),
-                unguessable_bits(),
-            )))
+            Ok(Self(tool_pipe_name(&session_tag(&sid), unguessable_bits())))
         }
 
         /// The name, as a pane's environment is told it.
