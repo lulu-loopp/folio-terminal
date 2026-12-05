@@ -6147,13 +6147,6 @@ mod rehost_address_tests {
         );
     }
 
-    /// RED — **the window being left gets a page with nothing pressed.**
-    ///
-    /// A page torn out mid-drag believes a button is down and the pointer is
-    /// inside it. Both are facts about a window it is leaving, and a page that
-    /// arrived in a new window still holding them would be a page whose next
-    /// click is a drag-select from wherever the last one started.
-    #[test]
     /// RED (ticket 20, P2) — **the endpoint is told to its opener alone**: another opener, the
     /// same child's program in the pane, and a person's Blank are told nothing.
     ///
@@ -6229,6 +6222,13 @@ mod rehost_address_tests {
         assert!(seat.opened_by_an_agent());
     }
 
+    /// RED — **the window being left gets a page with nothing pressed.**
+    ///
+    /// A page torn out mid-drag believes a button is down and the pointer is
+    /// inside it. Both are facts about a window it is leaving, and a page that
+    /// arrived in a new window still holding them would be a page whose next
+    /// click is a drag-select from wherever the last one started.
+    #[test]
     fn the_old_window_is_paid_its_buttons_before_the_parent_changes() {
         let mut seat = detached(SeatAddress {
             page: page(1, 3),
