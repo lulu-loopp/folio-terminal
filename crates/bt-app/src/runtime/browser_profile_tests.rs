@@ -1251,12 +1251,15 @@ fn at_the_smallest_window_the_profile_list_fits_and_is_reached_where_profiles_op
     );
 }
 
-/// The stores a test's Mac profiles are given: a fresh UUID each, counted, so the file can be held
-/// to them.
+/// The stores a test's Mac profiles are given: a fresh UUID each, from a hasher's own random keys
+/// (no process global of the test's), so two profiles never share one.
 fn a_test_store() -> Option<String> {
-    static MINTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let n = MINTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-    Some(format!("6f1c2a3b-4d5e-4f60-8a7b-{n:012x}"))
+    use std::hash::BuildHasher as _;
+    let random = std::collections::hash_map::RandomState::new().hash_one(0_u8);
+    Some(format!(
+        "6f1c2a3b-4d5e-4f60-8a7b-{:012x}",
+        random & 0xffff_ffff_ffff
+    ))
 }
 
 /// What `settings.json` is known to hold as profile `id`'s store.
