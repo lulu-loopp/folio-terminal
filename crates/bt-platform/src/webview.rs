@@ -6942,6 +6942,58 @@ mod webview2_runtime_probe {
         }
     }
 
+    /// **Rule A's two shapes, and nothing else** — the judge the Playwright probe asserts with,
+    /// held without an engine, because the guest runs decide which shape a run takes (runs 2–8 of
+    /// ticket 20's evidence landed files; runs 9–18 cancelled every one).
+    ///
+    /// MUTATION: answer `true` for a `Landed` whose file is still there — the third case passes.
+    #[test]
+    fn rule_a_is_a_cancel_or_a_landed_file_deleted_then_cancelled() {
+        use crate::BlankDownload::{Cancelled, Landed, NotCancelled};
+        let cancelled = |guid: &str| Cancelled {
+            guid: guid.to_owned(),
+        };
+        let folder = Scratch::make("rule-a");
+        let gone = folder.0.join("gone.txt");
+        let landed = |guid: &str, path: &Path, deleted: Result<(), String>| Landed {
+            guid: guid.to_owned(),
+            path: Some(path.to_path_buf()),
+            deleted,
+        };
+        assert!(rule_a_held(&[cancelled("g")]), "a cancel");
+        assert!(
+            rule_a_held(&[landed("g", &gone, Ok(())), cancelled("g")]),
+            "a file that landed, was deleted and then cancelled, its folder empty"
+        );
+        let left = folder.0.join("left.txt");
+        std::fs::write(&left, b"x").expect("a file left behind");
+        assert!(
+            !rule_a_held(&[landed("g", &left, Ok(())), cancelled("g")]),
+            "a landed file still on disk"
+        );
+        std::fs::remove_file(&left).expect("the file goes");
+        assert!(
+            !rule_a_held(&[landed("g", &gone, Ok(())), cancelled("h")]),
+            "the cancel of another download"
+        );
+        assert!(
+            !rule_a_held(&[landed("g", &gone, Err("in use".to_owned())), cancelled("g")]),
+            "a file Folio could not delete"
+        );
+        assert!(!rule_a_held(&[]), "no download heard at all");
+        assert!(
+            !rule_a_held(&[NotCancelled {
+                guid: "g".to_owned(),
+                why: "no context".to_owned(),
+            }]),
+            "a download no context cancelled"
+        );
+        assert!(
+            !rule_a_held(&[cancelled("g"), cancelled("h")]),
+            "two downloads where the driver made one"
+        );
+    }
+
     /// The window that has the foreground now.
     fn foreground() -> HWND {
         unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() }
