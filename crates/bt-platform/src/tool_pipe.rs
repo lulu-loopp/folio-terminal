@@ -75,7 +75,7 @@ use windows::core::PCWSTR;
 
 use crate::admission::WorkerCtx;
 use crate::attention_pipe::{Overlapped, OwnedHandle, open_client, wide, win32_io_error, win32_of};
-use crate::launch_clock::RealClock;
+use crate::launch_clock::{LaunchClock, RealClock};
 use crate::tool_frame::{
     MAX_TOOL_FRAME_BYTES, MAX_TOOL_FRAME_HEAD_BYTES, ToolFrame, ToolFrameKind, ToolHeard,
     ToolLinkFault, ToolSendFault, encode_tool_frame, heard_of,
@@ -244,6 +244,8 @@ impl ToolLink {
         if !names_a_tool_pipe(endpoint) {
             return Err(ToolLinkFault::NotAnEndpoint);
         }
+        // One deadline from here: the pipe opened, the hello written and its answer heard.
+        let deadline = RealClock.now() + HELLO_WITHIN;
         let pipe = match open_client(
             &wide(endpoint),
             GENERIC_READ.0 | GENERIC_WRITE.0,
@@ -268,9 +270,23 @@ impl ToolLink {
         if vet(&link).is_err() {
             return Err(ToolLinkFault::NotFolio);
         }
-        link.send(worker, &ToolFrame::new(ToolFrameKind::Hello, 0, hello))
-            .map_err(|fault| ToolLinkFault::Failed(fault.into_error()))?;
-        match link.receive_within(worker, Some(HELLO_WITHIN)) {
+        // The hello is written within what is left of the handshake's deadline, not a frame's own
+        // bound, and not at all once it has run out.
+        let hello = encode_tool_frame(&ToolFrame::new(ToolFrameKind::Hello, 0, hello))
+            .map_err(|_| ToolLinkFault::Failed(ToolSendFault::TooLong.into_error()))?;
+        let left = deadline.saturating_duration_since(RealClock.now());
+        if left.is_zero() {
+            return Err(ToolLinkFault::NoAnswer);
+        }
+        match link.send_bytes_within(worker, &hello, left) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::TimedOut => {
+                return Err(ToolLinkFault::NoAnswer);
+            }
+            Err(error) => return Err(ToolLinkFault::Failed(error)),
+        }
+        let left = deadline.saturating_duration_since(RealClock.now());
+        match link.receive_within(worker, Some(left)) {
             Ok(ToolHeard::Frame(frame)) if frame.kind == ToolFrameKind::Welcome => Ok(link),
             Ok(ToolHeard::Frame(frame)) if frame.kind == ToolFrameKind::Refused => Err(
                 ToolLinkFault::Refused(String::from_utf8_lossy(&frame.body).into_owned()),
@@ -303,6 +319,16 @@ impl ToolLink {
     }
 
     fn send_bytes(&self, worker: &WorkerCtx, bytes: &[u8]) -> io::Result<()> {
+        self.send_bytes_within(worker, bytes, self.send_within)
+    }
+
+    /// One message out, whole, within `within` of when this sender's turn comes.
+    fn send_bytes_within(
+        &self,
+        worker: &WorkerCtx,
+        bytes: &[u8],
+        within: Duration,
+    ) -> io::Result<()> {
         let _turn = self.sending.lock().unwrap_or_else(PoisonError::into_inner);
         let event = Overlapped::new()?;
         let mut overlapped = Box::new(event.overlapped());
@@ -321,7 +347,7 @@ impl ToolLink {
             &overlapped,
             event.handle(),
             self.stop.0,
-            milliseconds(self.send_within),
+            milliseconds(within),
         );
         match settled.done {
             Ok(()) if settled.moved as usize == bytes.len() => Ok(()),
