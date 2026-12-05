@@ -7364,7 +7364,7 @@ impl Text {
                 "Settings could not be saved, so it stays.",
             ),
             // The three answers' words are the owner's (C5, 2026-11-03: 允许 · 拒绝 · 始终允许);
-            // the rest of the card's Chinese is drafted for the Chinese pass.
+            // the rest of the card's Chinese, the builder's, reviewed in Chinese pass 6.
             Self::GrantCardAllow => pick(lang, "Allow", "允许"),
             Self::GrantCardDeny => pick(lang, "Deny", "拒绝"),
             Self::GrantCardAlwaysAllow => pick(lang, "Always allow", "始终允许"),
@@ -7384,15 +7384,16 @@ impl Text {
                 "{agent} 请求通过「{resource}」写入",
             ),
             Self::GrantCardReason => pick(lang, "{agent} says: {reason}", "{agent} 说：{reason}"),
-            Self::GrantCardAnAgent => pick(lang, "An agent", "一个 agent"),
+            Self::GrantCardAnAgent => pick(lang, "An agent", "某个 agent"),
             Self::GrantCardNoLongerAsked => pick(lang, "No longer asked", "已不再询问"),
             Self::GrantStripMore => pick(lang, "{n} more", "还有 {n} 个"),
             Self::GrantStripWaiting => pick(
                 lang,
                 "{agent} is waiting for your answer",
-                "{agent} 在等你的回答",
+                "{agent} 正在等待你的回答",
             ),
             Self::GrantStripShow => pick(lang, "Show", "显示"),
+            // The builder's Chinese for the calendars (T-05-ICS-READER), reviewed in Chinese pass 6.
             Self::RowCalendars => pick(lang, "Calendars", "日历"),
             Self::DescCalendars => pick(
                 lang,
@@ -7409,14 +7410,14 @@ impl Text {
             Self::DescCalendarAddress => pick(
                 lang,
                 "The calendar's private address in iCal format, https or webcal. Never shown.",
-                "日历的 iCal 格式私密地址，https 或 webcal 开头。始终不显示。",
+                "日历的 iCal 格式私密地址，以 https 或 webcal 开头。始终不显示。",
             ),
             Self::CalendarOutcomeReachable => pick(lang, "Reachable", "可访问"),
             Self::CalendarOutcomeNotACalendar => pick(lang, "Not a calendar", "不是日历"),
             Self::CalendarRefusalAddress => pick(
                 lang,
                 "Paste an address that starts with https:// or webcal://.",
-                "请粘贴以 https:// 或 webcal:// 开头的地址。",
+                "粘贴以 https:// 或 webcal:// 开头的地址。",
             ),
             Self::CalendarKeepRefused => pick(
                 lang,
@@ -10274,14 +10275,14 @@ fn profiles_file_unreadable_in(lang: Lang, file: &str) -> String {
 
 /// `grants.json` refusing to parse (0.5.0 T-05-CARD), at startup or while Folio runs: no grant is
 /// used from it and nothing is written over it until it reads again, so every request asks the
-/// person, and the sentence says so.
+/// person, and the sentence says so. The builder's Chinese, rewritten in Chinese pass 6.
 #[must_use]
 pub fn grants_file_unreadable(file: &str) -> String {
     match current() {
         Lang::English => format!(
             "{file} could not be read; Folio will ask your permission again for each request until it is fixed"
         ),
-        Lang::Chinese => format!("{file} 无法读取；修好之前，每次请求都会重新征求你的许可"),
+        Lang::Chinese => format!("{file} 无法读取；修复之前，Folio 会对每个请求重新征求你的许可"),
     }
 }
 
