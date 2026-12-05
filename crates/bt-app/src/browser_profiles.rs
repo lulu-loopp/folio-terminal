@@ -408,6 +408,12 @@ pub(crate) enum ProfileNote {
     /// Its folder could not be removed: the profile stays marked for deletion, and `Delete` tries
     /// again.
     FolderLeft,
+    /// **This launch names no folder for it** (Codex review of T-05-BROWSER-PROFILES, second
+    /// pass, item 3): the machine's local application-data folder is not known here, so the
+    /// profile's folder — which an earlier launch may have made — can be neither found nor
+    /// removed. The profile stays marked for deletion, and `Delete` (or the next start) tries
+    /// again.
+    FolderNotFound,
     /// `settings.json` could not take the deletion, so the profile stays.
     NotWritten,
     /// This Folio does not write `settings.json`, so it changes no profile.
@@ -422,6 +428,7 @@ impl ProfileNote {
             Self::InUse => Text::BrowserProfileNotDeleted.text(),
             Self::Deleting => Text::BrowserProfileDeleting.text(),
             Self::FolderLeft => Text::BrowserProfileFolderLeft.text(),
+            Self::FolderNotFound => Text::BrowserProfileFolderNotFound.text(),
             Self::NotWritten => Text::BrowserProfileDeleteNotWritten.text(),
             Self::NotThisFolio => Text::BrowserProfileNotThisFolio.text(),
         }
@@ -796,7 +803,6 @@ pub(crate) fn advance_browser_profiles(
     }
     // Every record moved on from what the file holds.
     let add_id = rows.add.as_ref().map(|add| add.id.clone());
-    let mut gone = Vec::new();
     for record in &mut browser.profiles {
         if marked.contains(&record.id) {
             continue;
@@ -813,7 +819,10 @@ pub(crate) fn advance_browser_profiles(
             BrowserProfileStateV1::Removing
                 if on_file == Some(BrowserProfileStateV1::Removing)
                     && !rows.out.contains(&record.id)
-                    && rows.notes.get(&record.id) != Some(&ProfileNote::FolderLeft) =>
+                    && !matches!(
+                        rows.notes.get(&record.id),
+                        Some(ProfileNote::FolderLeft | ProfileNote::FolderNotFound)
+                    ) =>
             {
                 let profile = BrowserProfile::Named(record.id.clone());
                 if in_use(&record.id) || (platform.retire)(&profile).is_err() {
@@ -828,8 +837,16 @@ pub(crate) fn advance_browser_profiles(
                         rows.notes.insert(record.id.clone(), ProfileNote::Deleting);
                         folders.begin_removal(&record.id, folder);
                     }
-                    // A machine that names no web folder made no folder for it.
-                    None => gone.push(record.id.clone()),
+                    // **This launch names no folder, which is not to say none was made**
+                    // (second pass, item 3): the local application-data folder can be missing
+                    // from one launch's environment while `settings.json`, under the roaming
+                    // one, still loads — and an earlier launch may have made the profile's
+                    // folder. The record is all that remembers it: it stays, marked, and says
+                    // why.
+                    None => {
+                        rows.notes
+                            .insert(record.id.clone(), ProfileNote::FolderNotFound);
+                    }
                 }
             }
             BrowserProfileStateV1::Removing
@@ -842,13 +859,6 @@ pub(crate) fn advance_browser_profiles(
             }
             _ => {}
         }
-    }
-    if !gone.is_empty() {
-        browser.profiles.retain(|record| !gone.contains(&record.id));
-        for id in gone {
-            rows.notes.remove(&id);
-        }
-        moved.records_changed = true;
     }
     moved
 }

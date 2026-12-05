@@ -719,6 +719,61 @@ fn a_profile_open_anywhere_or_running_is_not_deleted() {
     assert!(rig.removals.folders().is_empty(), "nothing removed");
 }
 
+/// RED (Codex review of the branch, second pass, item 3) — **a deletion a start finds, on a launch
+/// that names no folder, keeps its record and says why**: the local application-data folder is
+/// missing from this launch while `settings.json` loads, so nothing names the profile's folder —
+/// which an earlier launch may have made. The record is all that remembers it: it stays marked,
+/// its line says the folder could not be found, nothing is removed, and a later start that names
+/// the folder begins its removal.
+///
+/// MUTATION: count a folder nobody can name as removed (the first pass's `gone`) — the record
+/// is dropped and the folder an earlier launch made is never removed.
+///
+/// Run on macOS too: `cargo test -p bt-app --bin folio -- browser_profiles::tests::a_deletion_found_where_no_folder_is_named_keeps_its_record`.
+#[test]
+fn a_deletion_found_where_no_folder_is_named_keeps_its_record() {
+    let removals = HeldRemovals::default();
+    let unnamed = ProfileFolders::new(None, Box::new(removals.clone()), || {});
+    let mut browser = browser_with(&["school Canvas"]);
+    browser.profiles[0].state = BrowserProfileStateV1::Removing;
+    let on_disk = browser.clone();
+    let mut rows = ProfileRows::default();
+    let turn = |browser: &mut BrowserV1, rows: &mut ProfileRows, folders: &ProfileFolders| {
+        advance_browser_profiles(browser, &on_disk, false, rows, folders, &|_| false, &FREE)
+    };
+
+    let moved = turn(&mut browser, &mut rows, &unnamed);
+    assert!(!moved.records_changed, "nothing is forgotten");
+    assert_eq!(
+        profile_state_in(&browser, "p1"),
+        Some(BrowserProfileStateV1::Removing),
+        "the record survives the start"
+    );
+    assert_eq!(rows.line_note("p1"), Some(ProfileNote::FolderNotFound));
+    assert!(
+        removals.folders().is_empty(),
+        "nothing is asked to be removed"
+    );
+    let _ = turn(&mut browser, &mut rows, &unnamed);
+    assert_eq!(
+        profile_state_in(&browser, "p1"),
+        Some(BrowserProfileStateV1::Removing)
+    );
+    rows.ask_delete("p1", true);
+    let _ = turn(&mut browser, &mut rows, &unnamed);
+    assert_eq!(
+        rows.line_note("p1"),
+        Some(ProfileNote::FolderNotFound),
+        "Delete asks again, and is told the same"
+    );
+
+    // A later start whose environment names the folder.
+    let rig = rig("bt-app-profile-folder-named-later");
+    let mut rows = ProfileRows::default();
+    let _ = rig.turn(&mut browser, &on_disk, false, &mut rows, &FREE);
+    assert_eq!(rig.removals.folders(), vec![rig.named("p1")]);
+}
+
 /// RED (Codex review of the branch, P1) — **a folder that could not be removed keeps its record,
 /// says so, and `Delete` begins it again**: the record stays `Removing` and out of every list, no
 /// turn begins it again by itself, a press does — and a removal whose worker ended without an

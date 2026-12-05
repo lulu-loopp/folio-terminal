@@ -3659,6 +3659,9 @@ text_entries! {
     /// A profile's line when its folder could not be removed: it stays marked, and Delete tries
     /// again.
     BrowserProfileFolderLeft,
+    /// A profile's line when this launch names no folder for it: it stays marked, and Delete
+    /// tries again.
+    BrowserProfileFolderNotFound,
     /// A profile's line when `settings.json` could not take its deletion.
     BrowserProfileDeleteNotWritten,
 
@@ -7316,6 +7319,11 @@ impl Text {
                 "Its folder could not be deleted. Delete tries again.",
                 "Its folder could not be deleted. Delete tries again.",
             ),
+            Self::BrowserProfileFolderNotFound => pick(
+                lang,
+                "Its folder could not be found. Delete tries again.",
+                "Its folder could not be found. Delete tries again.",
+            ),
             Self::BrowserProfileDeleteNotWritten => pick(
                 lang,
                 "Settings could not be saved, so it stays.",
@@ -7658,6 +7666,8 @@ impl Text {
         (Self::BrowserProfileDeleting, HostPlatform::MacOs),
         (Self::BrowserProfileFolderLeft, HostPlatform::Windows),
         (Self::BrowserProfileFolderLeft, HostPlatform::MacOs),
+        (Self::BrowserProfileFolderNotFound, HostPlatform::Windows),
+        (Self::BrowserProfileFolderNotFound, HostPlatform::MacOs),
         (Self::BrowserProfileDeleteNotWritten, HostPlatform::Windows),
         (Self::BrowserProfileDeleteNotWritten, HostPlatform::MacOs),
     ];
