@@ -52,7 +52,8 @@
 //! process runs on, writing nothing, until the applier ends it (F-7's live-child
 //! policy; nothing here ends a process). `diagnostics.log` is exempt (F-7), and
 //! so are the other diagnostics a run writes about itself — a hang report, the
-//! panic log — which are append-only accounts, not state a later run reads.
+//! panic log — and the agent action log (`action_log_file`, L2), which are
+//! append-only accounts, not state a later run reads.
 //!
 //! # The watchdog (0.4.7 ticket U-37, design revision (h) H.2 and H.4)
 //!
