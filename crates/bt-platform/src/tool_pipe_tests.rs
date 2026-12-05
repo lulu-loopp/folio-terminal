@@ -241,13 +241,19 @@ fn nothing_listening_is_absent() {
 
 /// **A peer that fails the check is told nothing**: the client asks who answered before it writes
 /// the hello, so a server it refuses hears the connection end without a single frame.
+///
+/// The client refuses only once the server holds the link: a server takes a connection only from
+/// a peer whose credentials it can still read, and on Darwin a peer that has closed has none
+/// (`peer::credentials`), so a refusal before the accept would leave the server nothing to hear.
 #[test]
 fn a_peer_that_fails_the_check_never_hears_the_credential() {
     on_a_worker(|ctx| {
         let (pipe, links) = endpoint(ctx, "unvetted");
         let name = pipe.name().to_owned();
+        let (accepted, held) = channel::<()>();
         let client = worker(move |ctx| {
             ToolLink::connect_vetted(ctx, &name, b"the credential", |_| {
+                let _ = held.recv();
                 Err(std::io::Error::new(
                     std::io::ErrorKind::PermissionDenied,
                     "not a Folio",
@@ -257,6 +263,7 @@ fn a_peer_that_fails_the_check_never_hears_the_credential() {
         });
         let server = links.recv().expect("the server got the link");
         let heard = read_all(Arc::clone(&server));
+        accepted.send(()).expect("the client waits in its check");
         assert!(matches!(
             client.join().expect("the client returns"),
             Err(ToolLinkFault::NotFolio)
