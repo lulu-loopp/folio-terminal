@@ -5898,6 +5898,32 @@ mod webview2_runtime_probe {
         }
     }
 
+    /// **[`wait_on_messages`], for `bound` at most**: whether `done` came true before the bound
+    /// passed. A worker posts an empty message to this thread every quarter second, so a wait
+    /// with nothing else to read still looks at the clock; the worker stops when the wait ends.
+    fn wait_on_messages_within(bound: Duration, mut done: impl FnMut() -> bool) -> bool {
+        let deadline = Instant::now() + bound;
+        let ended = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let tick = wake_this_thread();
+        let ticker = {
+            let ended = std::sync::Arc::clone(&ended);
+            std::thread::spawn(move || {
+                while !ended.load(std::sync::atomic::Ordering::Acquire) {
+                    std::thread::sleep(Duration::from_millis(250));
+                    tick();
+                }
+            })
+        };
+        let mut came = false;
+        wait_on_messages(|| {
+            came = done();
+            came || Instant::now() >= deadline
+        });
+        ended.store(true, std::sync::atomic::Ordering::Release);
+        ticker.join().expect("the probe's ticker ends");
+        came
+    }
+
     /// A wake for the keepers that posts an empty message to this thread, so
     /// [`wait_on_messages`] reads their reports when they come.
     fn wake_this_thread() -> Box<dyn Fn() + Send + Sync> {
@@ -6990,11 +7016,22 @@ mod webview2_runtime_probe {
             crate::may_remove_browser_profile(&profile_a).is_err(),
             "A may not be removed while its pages are open"
         );
+        eprintln!("probe: A may not be removed while its pages are open");
         close_the_probe_page(again_on_a);
         close_the_probe_page(on_a);
         close_the_probe_page(on_b);
+        eprintln!("probe: A's two pages and B's are closed");
         for (profile, folder) in [(&profile_a, &folder_a), (&profile_b, &folder_b)] {
-            wait_on_messages(|| crate::may_remove_browser_profile(profile).is_ok());
+            // Bounded, so a browser exit that is never heard is the probe's failure, said, and
+            // not a wait for ever.
+            assert!(
+                wait_on_messages_within(Duration::from_secs(120), || {
+                    crate::may_remove_browser_profile(profile).is_ok()
+                }),
+                "{profile} still may not be removed 120 s after its pages closed: {:?}",
+                crate::may_remove_browser_profile(profile)
+            );
+            eprintln!("probe: {profile} may be removed: its browser's exit was heard");
             crate::retire_browser_profile(profile).expect("the environment is retired");
             assert!(
                 ENVIRONMENTS.with(|cell| cell.borrow().map.entry_id(profile).is_none()),
