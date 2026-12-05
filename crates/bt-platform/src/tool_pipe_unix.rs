@@ -195,10 +195,15 @@ impl ToolLink {
             .receiving
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        self.stream.set_read_timeout(within)?;
+        // Only a bounded wait touches the socket's read timeout. Darwin refuses the option
+        // (`EINVAL`) on a socket whose peer has closed, while a read there still returns every
+        // byte the peer wrote before it closed and then the end: so an unbounded read never sets
+        // it, a bound the kernel refuses is a peer that can no longer keep the read waiting, and a
+        // reset it refuses leaves the option on a link whose next read is its end.
+        let bounded = within.is_some() && self.stream.set_read_timeout(within).is_ok();
         let heard = self.read_frame();
-        if within.is_some() {
-            self.stream.set_read_timeout(None)?;
+        if bounded {
+            let _ = self.stream.set_read_timeout(None);
         }
         heard.map_err(|error| {
             if error.kind() == io::ErrorKind::WouldBlock {

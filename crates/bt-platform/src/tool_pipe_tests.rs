@@ -278,6 +278,39 @@ fn a_peer_that_fails_the_check_never_hears_the_credential() {
     });
 }
 
+/// **What a peer said before it closed is still heard, then the end** — Folio's last answer and
+/// then its hang-up, read after both: the receiver reads what was written before the close.
+///
+/// MUTATION: set the socket's read timeout on every receive, bounded or not, and on Darwin the
+/// kernel refuses the option once the peer has closed, so the read fails before the frame.
+#[test]
+fn a_frame_said_before_the_peer_closed_is_heard_before_the_end() {
+    on_a_worker(|ctx| {
+        let (pipe, links) = endpoint(ctx, "said-then-gone");
+        let name = pipe.name().to_owned();
+        let client = worker(move |ctx| ToolLink::connect(ctx, &name, b"{}"));
+        let server = links.recv().expect("the server got the link");
+        let hello = frame(Some(server.receive(ctx).expect("the hello arrives")));
+        assert_eq!(hello.kind, ToolFrameKind::Hello);
+        server
+            .send(ctx, &ToolFrame::new(ToolFrameKind::Welcome, 0, Vec::new()))
+            .expect("the welcome is written");
+        let client = client
+            .join()
+            .expect("the client returns")
+            .expect("welcomed");
+        client
+            .send(ctx, &ToolFrame::new(ToolFrameKind::Call, 7, b"{}".to_vec()))
+            .expect("the last call is written");
+        drop(client);
+        let last = frame(Some(server.receive(ctx).expect("the last call is heard")));
+        assert_eq!((last.kind, last.request), (ToolFrameKind::Call, 7));
+        assert!(server.receive(ctx).is_err(), "then the end");
+        server.close(ctx);
+        assert!(pipe.retire_within(ctx, crate::door_skipped::PATIENCE));
+    });
+}
+
 /// **A frame past the bound is answered by its head and the link goes on**: the receiver throws its
 /// body away, hears whose it was, and reads the next frame whole.
 #[test]
