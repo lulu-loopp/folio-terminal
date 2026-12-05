@@ -110,12 +110,13 @@ use windows::{
         WINHTTP_CALLBACK_STATUS_HANDLE_CLOSING, WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE,
         WINHTTP_CALLBACK_STATUS_READ_COMPLETE, WINHTTP_CALLBACK_STATUS_REQUEST_ERROR,
         WINHTTP_CALLBACK_STATUS_REQUEST_SENT, WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE,
-        WINHTTP_FLAG_ASYNC, WINHTTP_FLAG_SECURE, WINHTTP_OPEN_REQUEST_FLAGS,
-        WINHTTP_OPTION_CONTEXT_VALUE, WINHTTP_QUERY_CONTENT_LENGTH, WINHTTP_QUERY_FLAG_NUMBER,
-        WINHTTP_QUERY_FLAG_NUMBER64, WINHTTP_QUERY_STATUS_CODE, WinHttpCloseHandle, WinHttpConnect,
-        WinHttpOpen, WinHttpOpenRequest, WinHttpQueryDataAvailable, WinHttpQueryHeaders,
-        WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetOption,
-        WinHttpSetStatusCallback, WinHttpSetTimeouts,
+        WINHTTP_DISABLE_COOKIES, WINHTTP_FLAG_ASYNC, WINHTTP_FLAG_SECURE,
+        WINHTTP_OPEN_REQUEST_FLAGS, WINHTTP_OPTION_CONTEXT_VALUE, WINHTTP_OPTION_DISABLE_FEATURE,
+        WINHTTP_QUERY_CONTENT_LENGTH, WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_FLAG_NUMBER64,
+        WINHTTP_QUERY_STATUS_CODE, WinHttpCloseHandle, WinHttpConnect, WinHttpOpen,
+        WinHttpOpenRequest, WinHttpQueryDataAvailable, WinHttpQueryHeaders, WinHttpReadData,
+        WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetOption, WinHttpSetStatusCallback,
+        WinHttpSetTimeouts,
     },
     core::{HRESULT, PCWSTR},
 };
@@ -195,10 +196,23 @@ fn wide(text: &str) -> Vec<u16> {
 /// whole: its kind (the server's status, a body not taken, no answer) and a
 /// sentence for a log.
 pub fn https_get(request: &HttpsGet<'_>) -> Result<Vec<u8>, HttpsRefusal> {
+    get_from(
+        &Target {
+            host: request.host,
+            port: INTERNET_DEFAULT_HTTPS_PORT,
+            secure: true,
+        },
+        request,
+    )
+}
+
+/// **[`https_get`]'s exchange, sent to `target`** — `https` on port 443 for every caller, and
+/// `http` on a loopback port for this module's tests, which is why the target is apart.
+fn get_from(target: &Target<'_>, request: &HttpsGet<'_>) -> Result<Vec<u8>, HttpsRefusal> {
     let started = Instant::now();
 
     let agent = wide(request.user_agent);
-    let host = wide(request.host);
+    let host = wide(target.host);
     let path = wide(request.path);
 
     // `AUTOMATIC_PROXY` is the access type that consults the machine's own proxy
@@ -225,25 +239,24 @@ pub fn https_get(request: &HttpsGet<'_>) -> Result<Vec<u8>, HttpsRefusal> {
     unsafe { WinHttpSetTimeouts(session.0, phase, phase, phase, phase) }
         .map_err(|error| HttpsRefusal::NoAnswer(format!("WinHttpSetTimeouts: {error}")))?;
 
-    let connection = Handle(unsafe {
-        WinHttpConnect(
-            session.0,
-            PCWSTR(host.as_ptr()),
-            INTERNET_DEFAULT_HTTPS_PORT,
-            0,
-        )
-    });
+    let connection =
+        Handle(unsafe { WinHttpConnect(session.0, PCWSTR(host.as_ptr()), target.port, 0) });
     if connection.0.is_null() {
         return Err(HttpsRefusal::NoAnswer(format!(
             "WinHttpConnect refused {}",
-            request.host
+            target.host
         )));
     }
 
     // `WINHTTP_FLAG_SECURE` is the whole of the TLS decision: there is no
-    // `http://` path through this function, so a caller cannot downgrade one by
-    // passing a different string.
+    // `http://` path through `https_get`, so a caller cannot downgrade one by
+    // passing a different string (the target that is not secure is the tests').
     let verb = wide("GET");
+    let flags = if target.secure {
+        WINHTTP_FLAG_SECURE
+    } else {
+        WINHTTP_OPEN_REQUEST_FLAGS(0)
+    };
     let exchange = Handle(unsafe {
         WinHttpOpenRequest(
             connection.0,
@@ -252,7 +265,7 @@ pub fn https_get(request: &HttpsGet<'_>) -> Result<Vec<u8>, HttpsRefusal> {
             PCWSTR::null(),
             PCWSTR::null(),
             std::ptr::null(),
-            WINHTTP_FLAG_SECURE,
+            flags,
         )
     });
     if exchange.0.is_null() {
@@ -261,6 +274,21 @@ pub fn https_get(request: &HttpsGet<'_>) -> Result<Vec<u8>, HttpsRefusal> {
             "WinHttpOpenRequest refused the path".to_owned(),
         ));
     }
+
+    // **No cookie** (0.5.0 T-05-ICS-READER review r2): WinHTTP keeps the cookies a
+    // response sets, a redirect's included, and sends them on the requests that
+    // follow in the session — the next hop of the same `GET` among them. This
+    // request sends none: what it says about itself is the agent string alone.
+    let off = WINHTTP_DISABLE_COOKIES.to_ne_bytes();
+    // SAFETY: a live request handle; the option is a DWORD.
+    unsafe {
+        WinHttpSetOption(
+            Some(exchange.0.cast_const()),
+            WINHTTP_OPTION_DISABLE_FEATURE,
+            Some(&off),
+        )
+    }
+    .map_err(|error| HttpsRefusal::NoAnswer(format!("WinHttpSetOption: {error}")))?;
 
     // No headers, no body: `None` for both, and the two lengths that go with
     // them are zero. Everything this request says about itself, it says in the
@@ -1582,4 +1610,82 @@ mod tests {
     // SAFETY: the only thing the receiving thread does with the value is drop
     // it, which closes the handle — a call WinHTTP takes from any thread.
     unsafe impl Send for SendRequest {}
+
+    /// RED (0.5.0 T-05-ICS-READER review r2, P2-5) — **the `GET` sends no cookie**, not even
+    /// one its own redirect set: a `302` that sets a cookie and names another path is followed,
+    /// and the request for that path carries no `Cookie` header — the agent string is all the
+    /// request says about itself.
+    ///
+    /// MUTATION: leave WinHTTP's automatic cookie handling on (drop the
+    /// `WINHTTP_DISABLE_COOKIES` option) — the second request carries `Cookie: folio-test=1`.
+    #[test]
+    fn a_get_sends_no_cookie_not_even_one_its_redirect_set() {
+        use std::io::{Read, Write};
+        let server = crate::loopback_server::Server::start(
+            "bt-get-cookie-test-server",
+            crate::ThreadPriority::Normal,
+            |connection, _stop| {
+                let mut asked = Vec::new();
+                let mut byte = [0u8; 1];
+                while !asked.ends_with(b"\r\n\r\n") {
+                    if connection.read(&mut byte).unwrap_or(0) != 1 {
+                        return None;
+                    }
+                    asked.push(byte[0]);
+                }
+                let asked = String::from_utf8_lossy(&asked).into_owned();
+                let answer = if asked.starts_with("GET /feed ") {
+                    head(
+                        302,
+                        "Found",
+                        &[
+                            "Set-Cookie: folio-test=1; Path=/".to_owned(),
+                            "Location: /final".to_owned(),
+                            "Content-Length: 0".to_owned(),
+                        ],
+                    )
+                } else {
+                    ok(b"BEGIN:VCALENDAR", Some(15))
+                };
+                let _ = connection
+                    .write_all(&answer)
+                    .and_then(|()| connection.flush());
+                Some(asked)
+            },
+        )
+        .expect("a loopback server");
+        let port = server.port();
+        let got = super::get_from(
+            &Target {
+                host: "127.0.0.1",
+                port,
+                secure: false,
+            },
+            &super::HttpsGet {
+                host: "127.0.0.1",
+                path: "/feed",
+                user_agent: "Folio",
+                phase_timeout: IDLE,
+                budget: BUDGET,
+                cap: 1024,
+            },
+        );
+        let heads: Vec<String> = server
+            .stop()
+            .into_iter()
+            .filter_map(|entry| match entry {
+                Entry::Served(Some(head)) => Some(head),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(got.expect("followed"), b"BEGIN:VCALENDAR");
+        assert_eq!(heads.len(), 2, "{heads:?}");
+        assert!(heads[1].starts_with("GET /final "), "{heads:?}");
+        for head in &heads {
+            assert!(
+                !head.to_ascii_lowercase().contains("\ncookie:"),
+                "a request carried a cookie: {head}"
+            );
+        }
+    }
 }
