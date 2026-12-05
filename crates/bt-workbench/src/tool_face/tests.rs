@@ -2224,7 +2224,7 @@ fn an_open_answers_its_pane_endpoint_and_note_once() {
             .lines()
             .last()
             .expect("a line")
-            .ends_with("tool=browser_open class=operate outcome=ok")
+            .ends_with("tool=browser_open class=operate outcome=ok grant=-")
     );
     assert!(
         scene
