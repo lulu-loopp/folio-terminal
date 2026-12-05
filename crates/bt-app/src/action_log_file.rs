@@ -148,7 +148,7 @@ impl ActionLogFile {
     /// refused for want of one.
     #[allow(
         dead_code,
-        reason = "T-05-MCP-SERVER until 2027-01-31: the tool endpoint's wire (ticket 23) opens the log beside the tool face and reserves each call's line"
+        reason = "T-05-MCP-PANE-TOOLS until 2027-01-31: Folio's side of the tool endpoint (ticket 24) opens the log beside the tool face and reserves each call's line"
     )]
     pub(crate) fn start(folder: PathBuf) -> io::Result<Self> {
         let bounds = LogBounds {
@@ -219,7 +219,7 @@ impl ActionLogFile {
     /// refused now, and `answer` is never called.
     #[allow(
         dead_code,
-        reason = "T-05-MCP-SERVER until 2027-01-31: the tool endpoint's wire (ticket 23) reserves each call's line before it hands the call to the face"
+        reason = "T-05-MCP-PANE-TOOLS until 2027-01-31: Folio's side of the tool endpoint (ticket 24) reserves each call's line before it hands the call to the face"
     )]
     pub(crate) fn reserve_line(
         &self,

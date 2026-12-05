@@ -20,10 +20,11 @@
 //! pair is put in. When no endpoint is open both are absent. Tool availability does not depend on
 //! the attention endpoint.
 //!
-//! **No endpoint opens yet**: the tool pipe and `folio mcp` are ticket 23's
-//! (T-05-MCP-SERVER), which records the endpoint's name here when it opens it
-//! ([`tool_endpoint_opened`]). Until then every child is born without tools and both names are
-//! taken off its environment.
+//! **No endpoint opens yet**: the tool pipe (`bt_platform::tool_pipe`) and `folio mcp` are ticket
+//! 23's (T-05-MCP-SERVER); opening the endpoint at Folio's start — and recording its name here
+//! ([`tool_endpoint_opened`]) — is ticket 24's (T-05-MCP-PANE-TOOLS), with the host its calls
+//! need. Until then every child is born without tools and both names are taken off its
+//! environment.
 
 use std::ffi::OsString;
 use std::sync::OnceLock;
@@ -42,13 +43,13 @@ static TOOL_ENDPOINT: OnceLock<&'static str> = OnceLock::new();
 /// **The tool endpoint opened under `name`**: every child born from now on is tool-enabled.
 #[allow(
     dead_code,
-    reason = "T-05-MCP-SERVER until 2027-01-31: ticket 23 opens the tool pipe and records its name here"
+    reason = "T-05-MCP-PANE-TOOLS until 2027-01-31: ticket 24 opens the tool endpoint at Folio's start and records its name here"
 )]
 pub(crate) fn tool_endpoint_opened(name: &'static str) -> bool {
     TOOL_ENDPOINT.set(name).is_ok()
 }
 
-/// **The tool endpoint's name**, while it is open; `None` until ticket 23 opens it.
+/// **The tool endpoint's name**, while it is open; `None` until ticket 24 opens it.
 #[must_use]
 pub(crate) fn tool_endpoint_name() -> Option<&'static str> {
     TOOL_ENDPOINT.get().copied()

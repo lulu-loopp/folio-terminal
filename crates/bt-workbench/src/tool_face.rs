@@ -4,8 +4,9 @@
 //!
 //! An agent in a Folio pane calls a verb; this module decides who is calling, whether the call may
 //! run, runs it through the host, and says what the agent is told — and nothing else. It reads no
-//! window, no clock, no file and no pipe: the wire (`folio mcp`, ticket 23) hands each call to
-//! [`ToolFace::call`] and carries back the [`ToolReply`]; the host ([`ToolHost`], `bt-app`, the
+//! window, no clock, no file and no pipe: the wire (`folio mcp` and the tool endpoint, ticket 23;
+//! Folio's side of the endpoint, ticket 24) hands each call to [`ToolFace::call`] and carries
+//! back the [`ToolReply`]; the host ([`ToolHost`], `bt-app`, the
 //! pane tools' ticket 24) answers what a pane is and raises the card; the action log's store
 //! (`bt-app`'s `action_log_file`, ticket 19) keeps the lines, each reserved by the transport before
 //! the call and settled once by the face ([`action_log::LogSlot`]).
