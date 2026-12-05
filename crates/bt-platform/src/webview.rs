@@ -1466,6 +1466,18 @@ fn hide_new_controller(controller: &ICoreWebView2Controller) -> Result<(), Strin
     Ok(())
 }
 
+/// One exit an owner's watch heard: the watch's number, and the profile, entry and environment
+/// lifetime it was told to — `None` for a watch no longer held.
+#[cfg(all(windows, test))]
+type ExitHeard = (u64, Option<(BrowserProfile, u64, u64)>);
+
+#[cfg(all(windows, test))]
+thread_local! {
+    /// **The real-engine probes' receipt of every `BrowserProcessExited` the owner's watches
+    /// heard** ([`ExitHeard`]). Per thread, as the probes' environments are.
+    static EXITS_HEARD: RefCell<Vec<ExitHeard>> = const { RefCell::new(Vec::new()) };
+}
+
 #[cfg(all(windows, test))]
 thread_local! {
     /// **The real-engine Blank probe's receipt of every keeper report the window
@@ -1947,9 +1959,17 @@ fn watch_exits(environment: &ICoreWebView2Environment) -> Result<(u64, i64), Str
 /// is taken off.
 #[cfg(windows)]
 fn exit_heard(id: u64) {
-    let Some((profile, entry, lifetime, done)) =
-        ENVIRONMENTS.with(|cell| cell.borrow_mut().watches.heard(id))
-    else {
+    let heard = ENVIRONMENTS.with(|cell| cell.borrow_mut().watches.heard(id));
+    #[cfg(test)]
+    EXITS_HEARD.with(|exits| {
+        exits.borrow_mut().push((
+            id,
+            heard
+                .as_ref()
+                .map(|(profile, entry, lifetime, _)| (profile.clone(), *entry, *lifetime)),
+        ));
+    });
+    let Some((profile, entry, lifetime, done)) = heard else {
         return;
     };
     if let Some(watch) = done {
@@ -7028,8 +7048,9 @@ mod webview2_runtime_probe {
                 wait_on_messages_within(Duration::from_secs(120), || {
                     crate::may_remove_browser_profile(profile).is_ok()
                 }),
-                "{profile} still may not be removed 120 s after its pages closed: {:?}",
-                crate::may_remove_browser_profile(profile)
+                "{profile} may not be removed 120 s after its pages closed: {:?}; exits heard: {:?}",
+                crate::may_remove_browser_profile(profile),
+                EXITS_HEARD.with(|exits| exits.borrow().clone())
             );
             eprintln!("probe: {profile} may be removed: its browser's exit was heard");
             crate::retire_browser_profile(profile).expect("the environment is retired");
