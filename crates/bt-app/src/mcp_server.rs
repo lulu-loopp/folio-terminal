@@ -621,18 +621,12 @@ pub(crate) fn serve_tools(
 pub(crate) fn run_verb(call: Result<(), crate::cli::McpFault>) -> i32 {
     if let Err(crate::cli::McpFault::ExtraArgument(extra)) = call {
         bt_platform::write_std_error(
-            format!(
-                "folio mcp: takes no arguments, and was given {extra}
-"
-            )
-            .as_bytes(),
+            format!("folio mcp: takes no arguments, and was given {extra}\n").as_bytes(),
         );
         return 2;
     }
-    let environment = environment_of(
-        std::env::var_os(TOOL_CAP_VARIABLE),
-        std::env::var_os(TOOL_PIPE_VARIABLE),
-    );
+    let (cap, pipe) = crate::tool_credential::tool_variables_of_this_process();
+    let environment = environment_of(cap, pipe);
     let served = bt_platform::admission::enter_standalone_main("folio-mcp", |_worker| {
         serve_tools(
             environment,

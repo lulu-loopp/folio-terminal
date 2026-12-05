@@ -29,10 +29,11 @@
 
 use std::{
     io::{self, Read, Write},
+    net::Shutdown,
     os::unix::{
         fs::PermissionsExt,
         io::{AsRawFd, RawFd},
-        net::{Shutdown, UnixListener, UnixStream},
+        net::{UnixListener, UnixStream},
     },
     path::{Path, PathBuf},
     sync::{Mutex, PoisonError, mpsc},

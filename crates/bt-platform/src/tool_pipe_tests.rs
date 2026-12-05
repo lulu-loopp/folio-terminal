@@ -6,13 +6,9 @@
 
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use super::*;
 use crate::tool_frame::{MAX_TOOL_FRAME_BYTES, ToolFrame, ToolFrameKind, ToolHeard, ToolLinkFault};
-
-/// How long a test waits for something it expects; nothing here takes more than milliseconds.
-const PATIENCE: Duration = Duration::from_secs(10);
 
 /// A fresh data directory for the Unix arm's socket name; the pipe arm names none.
 fn directory(tag: &str) -> std::path::PathBuf {
@@ -74,11 +70,9 @@ fn connect_answered(
     let name = name.to_owned();
     let hello = hello.to_vec();
     let client = std::thread::spawn(move || ToolLink::connect(&name, &hello));
-    let server = links
-        .recv_timeout(PATIENCE)
-        .expect("the server got the link");
+    let server = links.recv().expect("the server got the link");
     let heard = read_all(Arc::clone(&server));
-    let said = frame(heard.recv_timeout(PATIENCE).expect("the hello arrives"));
+    let said = frame(heard.recv().expect("the hello arrives"));
     assert_eq!(said.kind, ToolFrameKind::Hello);
     let body: &[u8] = if answer == ToolFrameKind::Refused {
         b"child_gone"
@@ -115,7 +109,7 @@ fn calls_in_flight_are_answered_out_of_order_on_one_connection() {
             .expect("a call is written");
     }
     let calls: Vec<ToolFrame> = (0..3)
-        .map(|_| frame(heard.recv_timeout(PATIENCE).expect("a call arrives")))
+        .map(|_| frame(heard.recv().expect("a call arrives")))
         .collect();
     assert_eq!(
         calls.iter().map(|call| call.request).collect::<Vec<_>>(),
@@ -140,7 +134,7 @@ fn calls_in_flight_are_answered_out_of_order_on_one_connection() {
     client
         .send(&ToolFrame::new(ToolFrameKind::Cancel, 4, Vec::new()))
         .expect("a cancel is written");
-    let cancel = frame(heard.recv_timeout(PATIENCE).expect("the cancel arrives"));
+    let cancel = frame(heard.recv().expect("the cancel arrives"));
     assert_eq!((cancel.kind, cancel.request), (ToolFrameKind::Cancel, 4));
     server
         .send(&ToolFrame::new(ToolFrameKind::Changed, 0, Vec::new()))
@@ -152,12 +146,12 @@ fn calls_in_flight_are_answered_out_of_order_on_one_connection() {
     client.close();
     drop(client);
     assert_eq!(
-        heard.recv_timeout(PATIENCE).expect("the end is heard"),
+        heard.recv().expect("the end is heard"),
         None,
         "the connection's end is heard once"
     );
     server.close();
-    assert!(pipe.retire_within(PATIENCE));
+    assert!(pipe.retire_within(crate::door_skipped::PATIENCE));
 }
 
 /// **A refused hello is the refusal, with Folio's word**, and no link.
@@ -171,7 +165,7 @@ fn a_refused_hello_gives_no_link_and_says_why() {
         other => panic!("refused, not {:?}", other.map(drop)),
     }
     server.close();
-    assert!(pipe.retire_within(PATIENCE));
+    assert!(pipe.retire_within(crate::door_skipped::PATIENCE));
 }
 
 /// **A name no tool endpoint is ever given is refused before anything is opened.**
@@ -202,7 +196,7 @@ fn a_name_that_is_not_a_tool_endpoints_is_refused_before_any_open() {
             "{name:?} is refused before any open"
         );
     }
-    assert!(pipe.retire_within(PATIENCE));
+    assert!(pipe.retire_within(crate::door_skipped::PATIENCE));
 }
 
 /// **Nothing listening is `Absent`** — Folio is not running — never a wait, never a guess.
@@ -210,7 +204,7 @@ fn a_name_that_is_not_a_tool_endpoints_is_refused_before_any_open() {
 fn nothing_listening_is_absent() {
     let (pipe, _links) = endpoint("absent");
     let name = pipe.name().to_owned();
-    assert!(pipe.retire_within(PATIENCE));
+    assert!(pipe.retire_within(crate::door_skipped::PATIENCE));
     assert!(matches!(
         ToolLink::connect(&name, b"credential"),
         Err(ToolLinkFault::Absent)
@@ -232,21 +226,19 @@ fn a_peer_that_fails_the_check_never_hears_the_credential() {
         })
         .map(drop)
     });
-    let server = links
-        .recv_timeout(PATIENCE)
-        .expect("the server got the link");
+    let server = links.recv().expect("the server got the link");
     let heard = read_all(Arc::clone(&server));
     assert!(matches!(
         client.join().expect("the client returns"),
         Err(ToolLinkFault::NotFolio)
     ));
     assert_eq!(
-        heard.recv_timeout(PATIENCE).expect("the end is heard"),
+        heard.recv().expect("the end is heard"),
         None,
         "the server heard the end and no frame: the credential was never written"
     );
     server.close();
-    assert!(pipe.retire_within(PATIENCE));
+    assert!(pipe.retire_within(crate::door_skipped::PATIENCE));
 }
 
 /// **A frame past the bound is answered by its head and the link goes on**: the receiver throws its
@@ -272,19 +264,19 @@ fn a_frame_past_the_bound_says_whose_it_was_and_the_link_goes_on() {
         .send(&ToolFrame::new(ToolFrameKind::Call, 6, b"{}".to_vec()))
         .expect("the next call is written");
     assert_eq!(
-        heard.recv_timeout(PATIENCE).expect("the oversize is heard"),
+        heard.recv().expect("the oversize is heard"),
         Some(ToolHeard::TooLong {
             kind: ToolFrameKind::Call,
             request: 5
         })
     );
     assert_eq!(
-        frame(heard.recv_timeout(PATIENCE).expect("the next call arrives")).request,
+        frame(heard.recv().expect("the next call arrives")).request,
         6
     );
     client.close();
     server.close();
-    assert!(pipe.retire_within(PATIENCE));
+    assert!(pipe.retire_within(crate::door_skipped::PATIENCE));
 }
 
 /// **The Unix arm's endpoint file**: a socket of this user, mode `0600`, under the private runtime
@@ -310,7 +302,7 @@ fn the_socket_is_this_users_alone_and_goes_with_its_endpoint() {
         ToolPipe::start(&place, |_| {}).is_err(),
         "a name already bound is refused, never taken over"
     );
-    assert!(pipe.retire_within(PATIENCE));
+    assert!(pipe.retire_within(crate::door_skipped::PATIENCE));
     assert!(
         std::fs::symlink_metadata(&path).is_err(),
         "the retire door takes the name down"

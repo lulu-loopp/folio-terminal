@@ -37,6 +37,16 @@ pub(crate) const TOOL_CAP_VARIABLE: &str = "FOLIO_TOOL_CAP";
 /// The variable a tool-enabled child is told the tool endpoint's name in.
 pub(crate) const TOOL_PIPE_VARIABLE: &str = "FOLIO_TOOL_PIPE";
 
+/// **What this process was told in the two variables** — the credential's and the endpoint's, in
+/// that order — read here, beside their names, for `folio mcp` (`crate::mcp_server`), the one
+/// process that is a pane's child rather than its parent.
+pub(crate) fn tool_variables_of_this_process() -> (Option<OsString>, Option<OsString>) {
+    (
+        std::env::var_os(TOOL_CAP_VARIABLE),
+        std::env::var_os(TOOL_PIPE_VARIABLE),
+    )
+}
+
 /// The tool endpoint's name, once it is open.
 static TOOL_ENDPOINT: OnceLock<&'static str> = OnceLock::new();
 

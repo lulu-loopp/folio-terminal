@@ -14,8 +14,8 @@ use serde_json::{Value, json};
 
 use super::*;
 
-/// How long a test waits for something it expects; nothing here takes more than milliseconds.
-const PATIENCE: Duration = Duration::from_secs(10);
+/// The bound the fake Folio's endpoint is retired within; its listener lets go in milliseconds.
+const RETIRE_BOUND: Duration = Duration::from_secs(10);
 
 /// The credential every present environment here is given: it must never be seen again.
 const SECRET: &str = "cred-0123456789abcdef-never-said";
@@ -58,8 +58,8 @@ impl ToolsWorld for Counted {
 }
 
 /// One `folio mcp` session: the client's two ends and the server's thread. Standard output is
-/// read whole, line by line, on a thread of its own, so a server that stopped answering fails the
-/// test after [`PATIENCE`] instead of hanging it; every line read is kept for the secrecy check.
+/// read whole, line by line, on a thread of its own; every wait is for a message or the end of a
+/// stream, never a span of time. Every line read is kept for the secrecy check.
 struct Session {
     input: Option<std::io::PipeWriter>,
     output: Receiver<String>,
@@ -106,10 +106,7 @@ impl Session {
 
     /// The next message on standard output; every line must be one whole JSON-RPC message.
     fn next(&mut self) -> Value {
-        let line = self
-            .output
-            .recv_timeout(PATIENCE)
-            .expect("a message on standard output");
+        let line = self.output.recv().expect("a message on standard output");
         let value = whole_message(&line);
         self.seen.push(line);
         value
@@ -157,7 +154,7 @@ impl Session {
             .join()
             .expect("the server returns")
             .expect("the session ends cleanly");
-        while let Ok(line) = self.output.recv_timeout(PATIENCE) {
+        while let Ok(line) = self.output.recv() {
             whole_message(&line);
             self.seen.push(line);
         }
@@ -387,10 +384,7 @@ mod against_an_endpoint {
         /// The next connection: its hello must carry the wire's version and the credential, and
         /// is answered with `answer` (`refused` with `word`).
         fn accept(&self, answer: ToolFrameKind, word: &str) -> Held {
-            let link = self
-                .links
-                .recv_timeout(PATIENCE)
-                .expect("a connection arrives");
+            let link = self.links.recv().expect("a connection arrives");
             let (heard_tx, heard) = channel();
             let reading = Arc::clone(&link);
             std::thread::spawn(move || {
@@ -420,17 +414,13 @@ mod against_an_endpoint {
         }
 
         fn retire(self) {
-            assert!(self.pipe.retire_within(PATIENCE));
+            assert!(self.pipe.retire_within(RETIRE_BOUND));
         }
     }
 
     impl Held {
         fn frame(&self) -> ToolFrame {
-            match self
-                .heard
-                .recv_timeout(PATIENCE)
-                .expect("Folio hears something")
-            {
+            match self.heard.recv().expect("Folio hears something") {
                 Some(ToolHeard::Frame(frame)) => frame,
                 other => panic!("a whole frame, not {other:?}"),
             }
@@ -523,7 +513,7 @@ mod against_an_endpoint {
         session.ping(15);
         let lines = session.finish();
         assert_eq!(
-            held.heard.recv_timeout(PATIENCE).expect("the end is heard"),
+            held.heard.recv().expect("the end is heard"),
             None,
             "the session's end closes the link"
         );

@@ -4,14 +4,10 @@
 use std::io::{BufRead, BufReader, Write};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::JoinHandle;
-use std::time::Duration;
 
 use serde_json::{Value, json};
 
 use super::*;
-
-/// How long a test waits for something it expects; nothing here takes more than microseconds.
-const PATIENCE: Duration = Duration::from_secs(10);
 
 /// What the fake backend was handed.
 enum Heard {
@@ -64,8 +60,9 @@ impl McpSpawn for PlainThreads {
 }
 
 /// One session under test: the client's two ends, what the backend heard, and the loop's thread.
-/// Standard output is read on a thread of its own, so a loop that stopped answering is a test
-/// that fails after [`PATIENCE`], never one that hangs.
+/// Standard output is read on a thread of its own, line by line; every wait is for a message the
+/// loop sends or for the end of a stream, never for a span of time (a loop that stopped answering
+/// is the test watchdog's to report).
 struct Harness {
     input: Option<std::io::PipeWriter>,
     output: Receiver<String>,
@@ -133,17 +130,12 @@ impl Harness {
 
     /// The next message on standard output, parsed — every line must be one whole message.
     fn next(&mut self) -> Value {
-        let line = self
-            .output
-            .recv_timeout(PATIENCE)
-            .expect("a message on standard output");
+        let line = self.output.recv().expect("a message on standard output");
         whole_message(&line)
     }
 
     fn heard(&self) -> Heard {
-        self.heard
-            .recv_timeout(PATIENCE)
-            .expect("the backend was handed something")
+        self.heard.recv().expect("the backend was handed something")
     }
 
     fn ask(&self) -> (McpCallKey, ToolsAsk, McpReply) {
@@ -171,7 +163,7 @@ impl Harness {
             .expect("the loop returns")
             .expect("the loop ends cleanly");
         let mut rest = Vec::new();
-        while let Ok(line) = self.output.recv_timeout(PATIENCE) {
+        while let Ok(line) = self.output.recv() {
             rest.push(whole_message(&line));
         }
         rest
