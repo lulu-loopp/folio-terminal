@@ -161,7 +161,7 @@ impl<B: Backend> Runtime<'_, B> {
                 .map(bt_platform::DebuggingEndpoint::http_url)
         });
         if let Some(answer) = news.answer {
-            self.app.agent_browsers.answer(pane, answer);
+            self.app.answer_agent_open(pane, answer);
         }
         if news.close {
             self.close_an_agent_browser(leaf)?;
@@ -185,7 +185,7 @@ impl<B: Backend> Runtime<'_, B> {
             )
         );
         if engine_down
-            && self.app.agent_browsers.answer(
+            && self.app.answer_agent_open(
                 pane,
                 bt_workbench::tool_face::BrowserOpened::Failed { detail },
             )

@@ -684,3 +684,30 @@ fn a_withdrawn_open_closes_its_pane() {
         "and nothing is answered"
     );
 }
+
+/// RED (P1) — **no endpoint but on an agent's Blank** (Q34): a person's Blank, Folio's own profile
+/// and a named profile ask their browser for none; the one request that does is the agent's.
+///
+/// MUTATION: `endpoint = true` in `environment_request`'s Blank arm — a person's Blank asks for
+/// one.
+#[test]
+fn a_persons_blank_has_no_endpoint() {
+    let (mut folio, caller) = the_caller_in_front("agent-browser-no-person-endpoint");
+    let runtime = folio.runtime();
+    let folder = runtime
+        .app
+        .profile_folders
+        .web_folder()
+        .expect("a web folder")
+        .to_path_buf();
+    for profile in [
+        PaneProfile::Blank,
+        PaneProfile::Own,
+        PaneProfile::Named("p1".to_owned()),
+    ] {
+        let request = browser_profiles::environment_request(&profile, &folder)
+            .expect("a person's profile is asked for");
+        assert!(!request.endpoint(), "{profile:?} asks for no endpoint");
+    }
+    assert!(agents_request(&runtime, &caller.opener()).endpoint());
+}

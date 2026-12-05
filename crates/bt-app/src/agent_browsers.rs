@@ -73,7 +73,7 @@ impl AgentBrowsers {
     }
 
     /// **The open waiting on `pane` answered** `opened`; `false` when none waits on it.
-    pub(crate) fn answer(&mut self, pane: BrowserPaneId, opened: BrowserOpened) -> bool {
+    fn answer(&mut self, pane: BrowserPaneId, opened: BrowserOpened) -> bool {
         let Some(at) = self
             .waiting
             .iter()
@@ -94,6 +94,14 @@ impl AgentBrowsers {
     )]
     pub(crate) fn take_answers(&mut self) -> Vec<(OperationId, BrowserOpened)> {
         std::mem::take(&mut self.answers)
+    }
+}
+
+impl<B: Backend> crate::App<B> {
+    /// **The open waiting on `pane` answered** `opened` — the window's one way to answer it, so
+    /// the opens and their answers have one writer, this module; `false` when none waits on it.
+    pub(crate) fn answer_agent_open(&mut self, pane: BrowserPaneId, opened: BrowserOpened) -> bool {
+        self.agent_browsers.answer(pane, opened)
     }
 }
 

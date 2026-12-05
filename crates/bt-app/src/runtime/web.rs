@@ -133,34 +133,29 @@ impl<B: Backend> Runtime<'_, B> {
             }
         };
         // **The spare's browser pane id, minted now** (B1b): a page that adopts the spare adopts
-        // its id, as it adopts everything else the seat was born with.
-        let pane = match self
+        // its id, as it adopts everything else the seat was born with. An id already issued is a
+        // spare not made, said as every other.
+        let proxy = self.app.event_proxy.clone();
+        let opened = self
             .app
             .session_registry
             .mint_browser_pane(bt_platform::attention_pipe::unguessable_bits())
-        {
-            Ok(pane) => pane,
-            Err(_) => {
-                crate::diagnostics::note(&crate::web_spare::retired_line(
-                    "a fresh browser pane id was already issued",
-                ));
-                return;
-            }
-        };
-        let proxy = self.app.event_proxy.clone();
-        let opened = webhost::WebSeat::open_parked(
-            bt_platform::PageVisual {
-                tab: crate::web_spare::SPARE_TAB,
-                seat: 1,
-            },
-            pane,
-            &parent,
-            self.window.renderer.scale_factor(),
-            self.web_color_scheme_in_force(),
-            Box::new(move || {
-                let _ = proxy.send_event(AppEvent::WebPageSpoke);
-            }),
-        );
+            .map_err(|_| "a fresh browser pane id was already issued".to_owned())
+            .and_then(|pane| {
+                webhost::WebSeat::open_parked(
+                    bt_platform::PageVisual {
+                        tab: crate::web_spare::SPARE_TAB,
+                        seat: 1,
+                    },
+                    pane,
+                    &parent,
+                    self.window.renderer.scale_factor(),
+                    self.web_color_scheme_in_force(),
+                    Box::new(move || {
+                        let _ = proxy.send_event(AppEvent::WebPageSpoke);
+                    }),
+                )
+            });
         let (mut seat, said) = match opened {
             Ok(opened) => opened,
             Err(error) => {

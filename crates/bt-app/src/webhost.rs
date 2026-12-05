@@ -3074,10 +3074,17 @@ impl WebSeat {
         &self,
         caller: &BrowserOpener,
     ) -> Option<bt_platform::DebuggingEndpoint> {
-        if self.opener.as_ref() != Some(caller) || !self.environment.endpoint() {
+        if !self.tells_its_endpoint_to(caller) {
             return None;
         }
         self.host.debugging_endpoint()
+    }
+
+    /// **Whether `caller` may be told this seat's endpoint**: its opener, on an environment that
+    /// asks its browser for one — the rule [`Self::endpoint_for`] reads, apart from whether the
+    /// browser has published it.
+    fn tells_its_endpoint_to(&self, caller: &BrowserOpener) -> bool {
+        self.opener.as_ref() == Some(caller) && self.environment.endpoint()
     }
 
     /// **Its opener's run ended: the pane stays, its endpoint goes** (ticket 20, the coordinator's
@@ -6147,6 +6154,81 @@ mod rehost_address_tests {
     /// arrived in a new window still holding them would be a page whose next
     /// click is a drag-select from wherever the last one started.
     #[test]
+    /// RED (ticket 20, P2) — **the endpoint is told to its opener alone**: another opener, the
+    /// same child's program in the pane, and a person's Blank are told nothing.
+    ///
+    /// MUTATION: drop the opener's comparison from `tells_its_endpoint_to` — a second caller hears
+    /// the port.
+    #[test]
+    fn a_second_caller_never_hears_the_port() {
+        let mut registry = crate::test_support::fixture_registry();
+        let agent = crate::grant_card::grant_card_tests::running_agent(&mut registry);
+        let opener = BrowserOpener {
+            session: agent.session(),
+            incarnation: agent.incarnation(),
+            run: Some(agent.run()),
+        };
+        let program = BrowserOpener {
+            run: None,
+            ..opener
+        };
+        let root = PathBuf::from(r"C:\nowhere\blank");
+        let agents =
+            bt_platform::EnvironmentRequest::blank(&root, "agent-1", true).expect("a Blank");
+        let persons =
+            bt_platform::EnvironmentRequest::blank(&root, "person-1", false).expect("a Blank");
+        let bounds = WebBounds {
+            x: 0,
+            y: 0,
+            width: 10,
+            height: 10,
+        };
+        let pane = BrowserPaneId::parse(&format!("{:032x}", 0x20)).expect("an id");
+        let seat = WebSeat::shown_for_an_agent(bounds, pane, opener, agents);
+        assert!(seat.tells_its_endpoint_to(&opener));
+        assert!(
+            !seat.tells_its_endpoint_to(&program),
+            "the same child's program is another caller"
+        );
+        let person = WebSeat::shown_on_profile(bounds, persons);
+        assert!(!person.tells_its_endpoint_to(&opener));
+    }
+
+    /// RED (ticket 20, P4) — **a page carried to another window keeps its opener**: the seat
+    /// follows its tab, and its agent still reaches it.
+    ///
+    /// MUTATION: `self.opener = None` at the head of `rehost` — the moved pane loses its opener.
+    #[test]
+    fn a_moved_pane_keeps_its_opener() {
+        let mut registry = crate::test_support::fixture_registry();
+        let agent = crate::grant_card::grant_card_tests::running_agent(&mut registry);
+        let opener = BrowserOpener {
+            session: agent.session(),
+            incarnation: agent.incarnation(),
+            run: Some(agent.run()),
+        };
+        let mut seat = detached(SeatAddress {
+            page: page(1, 3),
+            window: window(0x1111),
+        });
+        seat.opener = Some(opener);
+        seat.opened_by_an_agent = true;
+        let mut outcomes = Vec::new();
+        let _ = seat.rehost(
+            &crate::headless::HeadlessCompositor::recording_alone(),
+            &crate::headless::HeadlessCompositor::recording_alone(),
+            SeatAddress {
+                page: page(1, 3),
+                window: window(0x2222),
+            },
+            false,
+            &mut outcomes,
+        );
+        assert_eq!(seat.address.window, window(0x2222), "the seat moved");
+        assert_eq!(seat.opener(), Some(&opener));
+        assert!(seat.opened_by_an_agent());
+    }
+
     fn the_old_window_is_paid_its_buttons_before_the_parent_changes() {
         let mut seat = detached(SeatAddress {
             page: page(1, 3),
