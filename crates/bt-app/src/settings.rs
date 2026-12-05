@@ -38091,6 +38091,150 @@ mod tests {
         );
     }
 
+    /// The three forms of the Connectors page, for
+    /// [`one_connectors_form_at_a_time_and_the_one_left_is_dropped`].
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum OneConnectorsForm {
+        Mail,
+        Calendar,
+        Browser,
+    }
+
+    impl OneConnectorsForm {
+        /// The field a form opens with the keyboard on.
+        fn first_field(self) -> SettingsTarget {
+            SettingsTarget::Field(match self {
+                Self::Mail => SettingsRow::MailName,
+                Self::Calendar => SettingsRow::CalendarName,
+                Self::Browser => SettingsRow::BrowserProfileName,
+            })
+        }
+
+        /// Open the form as its door does.
+        fn open(self, panel: &mut SettingsPanel) {
+            match self {
+                Self::Mail => panel.open_mail_form(),
+                Self::Calendar => panel.open_calendar_form(),
+                Self::Browser => panel.open_browser_form(BrowserProfileForm::new_profile(None)),
+            }
+        }
+
+        /// Whether the form is up.
+        fn is_up(self, panel: &SettingsPanel) -> bool {
+            match self {
+                Self::Mail => panel.mail_form().is_some(),
+                Self::Calendar => panel.calendar_form().is_some(),
+                Self::Browser => panel.browser_form().is_some(),
+            }
+        }
+
+        /// Whether the form that is up refuses its last press.
+        fn refuses(self, panel: &SettingsPanel) -> bool {
+            match self {
+                Self::Mail => panel.mail_form().is_some_and(|form| form.refusal.is_some()),
+                Self::Calendar => panel
+                    .calendar_form()
+                    .is_some_and(|form| form.refusal.is_some()),
+                Self::Browser => panel
+                    .browser_form()
+                    .is_some_and(|form| form.refusal.is_some()),
+            }
+        }
+
+        /// A draft left in the form that is up: its first field typed into, its last press
+        /// refused.
+        fn leave_a_draft(self, panel: &mut SettingsPanel) {
+            assert!(
+                panel
+                    .text_field_mut(self.first_field())
+                    .expect("the form's first field")
+                    .insert("draft"),
+                "{self:?} takes the typing"
+            );
+            match self {
+                Self::Mail => {
+                    panel.mail_form_mut().expect("up").refusal =
+                        Some(DraftRefusal::Missing(MailField::Address));
+                }
+                Self::Calendar => {
+                    panel.calendar_form_mut().expect("up").refusal =
+                        Some(CalendarDraftRefusal::Missing);
+                }
+                Self::Browser => {
+                    panel.browser_form_mut().expect("up").refusal = Some(AddProfileRefusal::Name(
+                        crate::browser_profiles::ProfileNameRefusal::Taken,
+                    ));
+                }
+            }
+            assert!(self.refuses(panel), "{self:?} holds its refusal");
+        }
+    }
+
+    /// PIN (Codex review r3 of T-05-BROWSER-PROFILES, nit) — **one Connectors form at a time, and
+    /// the one left is dropped**: from each of the browser profile, mail and calendar forms to each
+    /// other one (the six directed moves), opening the second closes the first; the second opens
+    /// empty, unrefused, with the keyboard on its first field; and the first, opened again, holds
+    /// nothing of what was typed in it and no refusal — the draft and the refusal were discarded,
+    /// not kept for its return.
+    ///
+    /// MUTATION: drop `self.browser_form = None;` from `open_mail_form` — browser profile → mail
+    /// leaves two forms up.
+    /// MUTATION: drop `self.calendar_form = None;` from `open_browser_form` — calendar → browser
+    /// profile leaves two forms up.
+    #[test]
+    fn one_connectors_form_at_a_time_and_the_one_left_is_dropped() {
+        use OneConnectorsForm::{Browser, Calendar, Mail};
+        let all = [Browser, Mail, Calendar];
+        let mut moves = 0;
+        for from in all {
+            for to in all.into_iter().filter(|to| *to != from) {
+                let mut panel = SettingsPanel::default();
+                from.open(&mut panel);
+                from.leave_a_draft(&mut panel);
+
+                to.open(&mut panel);
+                for form in all {
+                    assert_eq!(
+                        form.is_up(&panel),
+                        form == to,
+                        "{from:?} -> {to:?}: only {to:?} is up, {form:?} is not"
+                    );
+                }
+                assert_eq!(
+                    panel.focus(),
+                    Some(to.first_field()),
+                    "{from:?} -> {to:?}: the keyboard is on {to:?}'s first field"
+                );
+                assert_eq!(
+                    panel.text_field(to.first_field()).map(TextField::text),
+                    Some(""),
+                    "{from:?} -> {to:?}: {to:?} opens empty"
+                );
+                assert!(
+                    !to.refuses(&panel),
+                    "{from:?} -> {to:?}: {to:?} opens unrefused"
+                );
+
+                from.open(&mut panel);
+                assert_eq!(
+                    panel.text_field(from.first_field()).map(TextField::text),
+                    Some(""),
+                    "{from:?} -> {to:?} -> {from:?}: what was typed in {from:?} went with it"
+                );
+                assert!(
+                    !from.refuses(&panel),
+                    "{from:?} -> {to:?} -> {from:?}: {from:?}'s refusal went with it"
+                );
+                assert!(
+                    !to.is_up(&panel),
+                    "{from:?} -> {to:?} -> {from:?}: {to:?} closed"
+                );
+                moves += 1;
+            }
+        }
+        assert_eq!(moves, 6, "the six directed moves");
+    }
+
     /// PIN (0.5.0 T-05-ICS-READER) — **the calendar form replaces the list**: its two rows are the
     /// page, both lists and both doors are gone, its crumb goes back and its foot adds; the address
     /// row says why `Add` refused it, what the add is doing, or why it did not.
