@@ -35,7 +35,8 @@ use bt_workbench::session::SessionId;
 use crate::attention_ownership::Decision;
 use crate::i18n::Text;
 use crate::mcp_registration::{
-    Asked, EntryOutcome, McpAgent, McpEntryStep, Offered, account_folder, apply_at, note_not_now,
+    Asked, EntryOutcome, McpAgent, McpEntryStep, Offered, REPAIR_HOLDS_THE_AGENT, account_folder,
+    apply_at, note_not_now,
 };
 use crate::notice::NoticeVerb;
 
@@ -240,7 +241,7 @@ impl McpOffers {
             OfferVerb::Add => {
                 let outcome = match (exe, step.take_latch(agent)) {
                     (None, _) => EntryOutcome::Refused(Text::AgentHooksExeUnknown.text()),
-                    (Some(_), None) => EntryOutcome::Refused(Text::AgentHooksBeingRepaired.text()),
+                    (Some(_), None) => EntryOutcome::Refused(REPAIR_HOLDS_THE_AGENT),
                     (Some(exe), Some(_latch)) => {
                         apply_at(agent, &self.standing[at].file, Decision::Install, exe, data)
                     }

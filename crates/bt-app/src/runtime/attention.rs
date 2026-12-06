@@ -902,9 +902,11 @@ impl<B: Backend> Runtime<'_, B> {
 
     /// **A press on a pane's offer of Folio's MCP entry** (0.5.0 T-05-REGISTRATION): `verb` on the
     /// offer that pane shows, through the process's offers — *Add* writes the entry as this copy,
-    /// *Not now* records the folder — and the strips settled again, which takes it off the row here;
-    /// every other window meets the answer at its next settle. What the write answered goes to the
-    /// diagnostics log: the strip has no sentence for it.
+    /// *Not now* records the folder — and the strips settled again. An answer that took effect takes
+    /// the offer off the row here, and every other window meets it at its next settle; one that did
+    /// not leaves the strip standing — after an *Add*, saying *The entry was not added.* with both
+    /// answers again ([`crate::mcp_offer::McpOffers::press`]). What the press answered, the reason
+    /// included, goes to the diagnostics log.
     pub(in crate::runtime) fn press_offer_strip(
         &mut self,
         seat: SeatId,

@@ -92,6 +92,12 @@ pub(crate) const LANDING_ATTEMPTS: usize = 3;
 /// for** — in the data folder, its own schema (the coordinator's ruling Q-C, 2026-12-05).
 pub(crate) const RECORD_FILE: &str = "mcp-entries.json";
 
+/// **Why an *Add* beside the carry pass's repair wrote nothing**, for the diagnostics line: the
+/// latch is the agent's, not one file's (Codex's second pass of 2026-12-05, nit 1). The strip says
+/// only that the entry was not added.
+pub(crate) const REPAIR_HOLDS_THE_AGENT: &str =
+    "the carry pass is repairing this agent's entry; the press wrote nothing";
+
 /// The record's one schema version.
 const RECORD_VERSION: u32 = 1;
 
@@ -1652,8 +1658,17 @@ impl McpEntryStep {
             if let Some(folder) = &accounts[agent.index()] {
                 add(agent, folder);
             }
+            // Every folder the record names: written ones, and ones a write was attempted in — an
+            // *Add* that landed and then never got as far as `written` (a crash, a record that could
+            // not be written) is still Folio's to repair (Codex's second pass of 2026-12-05). The
+            // repair's own check on each read keeps a folder with no entry of Folio's untouched.
             if let Ok(record) = &record {
-                for folder in record.written.of(agent) {
+                for folder in record
+                    .attempting
+                    .of(agent)
+                    .iter()
+                    .chain(record.written.of(agent))
+                {
                     add(agent, folder);
                 }
             }

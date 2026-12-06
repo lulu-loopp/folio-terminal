@@ -1036,7 +1036,7 @@ fn an_add_beside_a_repair_is_refused_without_writing() {
             Some(&exe),
             &data
         ),
-        Some(EntryOutcome::Refused(Text::AgentHooksBeingRepaired.text()))
+        Some(EntryOutcome::Refused(REPAIR_HOLDS_THE_AGENT))
     );
     assert_eq!(
         std::fs::read_to_string(&file).unwrap(),
@@ -1138,4 +1138,64 @@ fn evidence_run_registers_into_throwaway_folders() {
         };
         assert_eq!(outcome, expected, "{agent:?} at {}", file.display());
     }
+}
+
+/// RED (Codex's second pass of 2026-12-05) — **a folder only `attempting` names is still the carry
+/// pass's to repair**: an *Add* that landed and never reached `written` (a crash, a record that could
+/// not be written) left a gone copy's entry in a folder of its own, which no hook reports; the pass
+/// repairs it. A folder `attempting` names with no entry of Folio's in it is left exactly as it is.
+///
+/// PLANT 05-21-P11: scan the `written` folders alone — the attempting folder's entry is left
+/// pointing at the gone copy, red here.
+#[test]
+fn a_folder_only_attempting_names_is_repaired_and_one_with_no_entry_is_left() {
+    let dir = scratch("attempting-only");
+    let exe = this_copy_in(&dir);
+    let gone = gone_copy_in(&dir);
+    let data = data_of(&dir);
+    let landed = dir.join("landed");
+    let empty = dir.join("empty");
+    for folder in [&landed, &empty] {
+        std::fs::create_dir_all(folder).unwrap();
+        drop(
+            note_folder(&data, McpAgent::ClaudeCode, folder, |record| {
+                &mut record.attempting
+            })
+            .expect("the attempt is recorded"),
+        );
+    }
+    let landed_file = entry_file(McpAgent::ClaudeCode, &landed);
+    std::fs::write(
+        &landed_file,
+        format!(
+            "{{\"mcpServers\": {{\"folio\": {{\"type\": \"stdio\", \"command\": {}, \"args\": [\"mcp\"]}}}}}}",
+            quoted(&gone)
+        ),
+    )
+    .unwrap();
+    let empty_file = entry_file(McpAgent::ClaudeCode, &empty);
+    std::fs::write(&empty_file, "{\"numStartups\": 3}").unwrap();
+    let step = McpEntryStep::new();
+    step.scan_and_repair(
+        [None, None],
+        &exe,
+        &data,
+        &ownership::what_stands,
+        |_| false,
+        &|_| {},
+    );
+    assert_eq!(
+        folio_of(&std::fs::read_to_string(&landed_file).unwrap()),
+        Some(claude_entry_value(&exe)),
+        "the gone copy's entry is pointed at this copy"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&empty_file).unwrap(),
+        "{\"numStartups\": 3}",
+        "a repair never adds"
+    );
+    assert!(
+        step.take_offers().is_empty(),
+        "no hook reported either folder"
+    );
 }
