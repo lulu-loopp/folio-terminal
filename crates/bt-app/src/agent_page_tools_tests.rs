@@ -885,13 +885,7 @@ fn a_named_profile_opens_with_no_endpoint_in_any_reply() {
         .wait(operation, browser_pane(1));
     application
         .runtime()
-        .apply_web_outcomes(
-            leaf,
-            vec![WebOutcome::Loaded {
-                uri: "about:blank".to_owned(),
-                arrived: true,
-            }],
-        )
+        .apply_web_outcomes(leaf, vec![WebOutcome::Opened { arrived: true }])
         .expect("applied");
     let answered = application
         .folio
@@ -936,13 +930,7 @@ fn an_endpoint_free_open_whose_first_page_did_not_arrive_fails() {
         .wait(operation, browser_pane(1));
     application
         .runtime()
-        .apply_web_outcomes(
-            leaf,
-            vec![WebOutcome::Loaded {
-                uri: "https://unreachable.example/".to_owned(),
-                arrived: false,
-            }],
-        )
+        .apply_web_outcomes(leaf, vec![WebOutcome::Opened { arrived: false }])
         .expect("applied");
     let answered = application
         .folio
@@ -971,8 +959,9 @@ fn a_named_pane_whose_run_ended_stays_on_its_profile() {
         "https://news.example.org/",
     );
     let ops = operations(2);
+    // No turn has seen the pane as the agent's before it is handed over (Codex's second review,
+    // P2-b): the door is told at the handoff itself.
     read_it(&mut application, &caller, leaf, &page, ops[0]);
-    application.folio.settle_agent_page_tools();
     application
         .folio
         .ask_agent_browser_page(
@@ -1008,7 +997,102 @@ fn a_named_pane_whose_run_ended_stays_on_its_profile() {
         [(held, BrowserAnswer::Failed { detail })] if *held == ops[1] && detail == PANE_HANDED_OVER
     ));
     let app = application.folio.app.as_mut().expect("the application");
-    assert_eq!(app.page_tools.take_closed_panes(), [browser_pane(1)]);
+    assert_eq!(
+        app.page_tools.take_closed_panes(),
+        [browser_pane(1)],
+        "told once"
+    );
+    application.folio.settle_agent_page_tools();
+    let app = application.folio.app.as_mut().expect("the application");
+    assert!(
+        app.page_tools.take_closed_panes().is_empty(),
+        "and not again"
+    );
+}
+
+/// **A proposal decoding when its pane's controller changes raises no card** (Codex's second
+/// review, P2-c): its pin lives in the old controller's page.
+#[test]
+fn a_proposal_decoding_across_a_controller_change_raises_no_card() {
+    let (mut application, caller, leaf, page) = a_callers_pane(
+        "page-tools-decoding-controller",
+        false,
+        "https://news.example.org/",
+    );
+    let ops = operations(2);
+    read_it(&mut application, &caller, leaf, &page, ops[0]);
+    let png = a_png(960, 640);
+    prepare_up_to_the_decode(
+        &mut application,
+        (&caller, leaf, &page),
+        ops[1],
+        ORDINARY,
+        &png,
+        ORDINARY.1,
+    );
+    application
+        .runtime()
+        .window
+        .web
+        .get_mut(&leaf)
+        .expect("the seat")
+        .leave_its_controller();
+    application.folio.settle_agent_page_tools();
+    assert!(matches!(
+        answers(&mut application).as_slice(),
+        [(held, BrowserAnswer::Failed { detail })] if *held == ops[1] && detail == PAGE_ENGINE_CHANGED
+    ));
+    decoded(&mut application, ops[1], &png);
+    assert!(
+        answers(&mut application).is_empty(),
+        "its decode answers nobody"
+    );
+}
+
+/// **An element not in view raises no card** (Codex's second review, P1-4): the script's word
+/// that nothing of it is visible, and a box the host is handed outside the viewport, each refuse
+/// the proposal.
+#[test]
+fn an_element_not_in_view_raises_no_card() {
+    let (mut application, caller, leaf, page) =
+        a_callers_pane("page-tools-not-visible", false, "https://news.example.org/");
+    let ops = operations(3);
+    read_it(&mut application, &caller, leaf, &page, ops[0]);
+    application
+        .folio
+        .ask_agent_browser_page(
+            &caller,
+            ops[1],
+            browser_pane(1),
+            BrowserPageCall::Prepare(click_e2()),
+        )
+        .expect("asked");
+    let (ask, _) = last_request(&page);
+    engine_says(
+        &mut application,
+        leaf,
+        ask,
+        r#"{"kind":"refused","why":"not_visible","because":"clipped","url":"u","title":""}"#,
+    );
+    assert!(matches!(
+        answers(&mut application).as_slice(),
+        [(held, BrowserAnswer::Refused(refused))]
+            if *held == ops[1] && refused.detail == PROPOSAL_NOT_VISIBLE
+    ));
+    let outside = ("p2", [900.0, 160.0, 96.0, 32.0], [960.0, 640.0]);
+    prepare_up_to_the_decode(
+        &mut application,
+        (&caller, leaf, &page),
+        ops[2],
+        outside,
+        &a_png(960, 640),
+        outside.1,
+    );
+    assert!(matches!(
+        answers(&mut application).as_slice(),
+        [(held, BrowserAnswer::Refused(refused))]
+            if *held == ops[2] && refused.detail == PROPOSAL_NOT_VISIBLE
+    ));
 }
 
 /// **A pane that closes answers what waited on it**, and is told to the grant door.

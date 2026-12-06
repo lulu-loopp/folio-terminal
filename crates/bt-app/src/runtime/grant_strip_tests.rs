@@ -1027,10 +1027,10 @@ fn a_proposals_allow_is_offered_only_while_its_own_picture_is_drawn() {
         "the record opens as the strip rises"
     );
     assert!(!offers_allow(&folio), "no picture, no Allow");
-    let picture = |key: &str| crate::agent_page_tools::ProposalPicture {
+    let picture_at = |key: &str, element: [f64; 4]| crate::agent_page_tools::ProposalPicture {
         png: Vec::new(),
         digest: "ab12".to_owned(),
-        element: [0.25, 0.25, 0.1, 0.1],
+        element,
         decoded: Some(crate::web_thumb::Picture {
             key: key.to_owned(),
             rgba: vec![128; 200 * 120 * 4].into(),
@@ -1038,6 +1038,7 @@ fn a_proposals_allow_is_offered_only_while_its_own_picture_is_drawn() {
             height_px: 120,
         }),
     };
+    let picture = |key: &str| picture_at(key, [0.25, 0.25, 0.1, 0.1]);
     folio
         .app
         .page_tools
@@ -1049,6 +1050,19 @@ fn a_proposals_allow_is_offered_only_while_its_own_picture_is_drawn() {
         !offers_allow(&folio),
         "another call's picture of the same pixels is not this card's"
     );
+    // Its own picture, its element outside it: no outline to show, no Allow (Codex's second
+    // review, P1-4).
+    folio
+        .app
+        .page_tools
+        .keep_a_proposal_picture(mine, picture_at("mine-outside", [1.2, 0.25, 0.1, 0.1]));
+    let _ = folio.runtime().refresh_overlay();
+    settle_strips_and_draw(&mut folio);
+    assert!(
+        !offers_allow(&folio),
+        "an element outside its picture has no outline, and its card no Allow"
+    );
+    folio.app.page_tools.forget_picture(mine);
     folio
         .app
         .page_tools

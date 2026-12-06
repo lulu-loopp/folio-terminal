@@ -2140,7 +2140,8 @@ mod grant_strip_tests;
 /// **A proposal's picture and its element's outline, under the record panel `under`** (0.5.0
 /// T-05-BROWSER-TOOLS): the decoded picture fitted — never enlarged — into the width of the panel
 /// and the height of `body` left below it, on the panel's own ground, and above it a ring in the
-/// accent around `element` (fractions of the picture). Nothing when no room is left.
+/// accent around `element` (fractions of the picture). Nothing when no room is left, or when the
+/// element's box is not wholly inside the picture with an area of its own.
 fn proposal_picture_layers(
     under: [f32; 4],
     body: [f32; 4],
@@ -2198,6 +2199,15 @@ fn proposal_picture_layers(
     let top = at(element[1], rect[1], span_y);
     let right = at(element[0] + element[2], rect[0], span_x);
     let bottom = at(element[1] + element[3], rect[1], span_y);
+    // **No visible element, no picture** (Codex's second review, P1-4): an element whose box is
+    // not inside the picture with an area of its own has no outline to show, and a card without
+    // one offers no Allow.
+    if !(left >= rect[0] && top >= rect[1] && right <= rect[2] && bottom <= rect[3])
+        || right - left < 1.0
+        || bottom - top < 1.0
+    {
+        return Vec::new();
+    }
     let ring = 2.0 * border;
     let outline = marks::OverlayLayer {
         quads: [

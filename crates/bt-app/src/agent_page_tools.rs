@@ -50,6 +50,10 @@ pub(crate) const PROPOSAL_PAGE_CHANGED: &str =
 /// What a proposal is refused with when its element moved while its picture was taken.
 pub(crate) const PROPOSAL_MOVED: &str =
     "The page moved while its picture was taken, so nothing was proposed: propose again.";
+/// What a proposal is refused with when no part of its element is in view — scrolled out, clipped
+/// away, or placed by a rotated or skewed frame its outline cannot be drawn through.
+pub(crate) const PROPOSAL_NOT_VISIBLE: &str =
+    "The element is not in view on the page, so nothing was proposed.";
 /// What a proposal fails with when its picture cannot be shown on the card.
 pub(crate) const PICTURE_UNSHOWN: &str =
     "The page's picture could not be shown on the card, so nothing was proposed.";
@@ -208,7 +212,9 @@ pub(crate) struct PageTools {
     pictures: Vec<(OperationId, ProposalPicture)>,
     /// The records whose pictures the shrinker is decoding: each is answered once its picture is
     /// ready to be shown, and only then.
-    decoding: Vec<(OperationId, ProposalRecord)>,
+    /// With each, the controller the proposal was prepared on: the pin it acts on lives in that
+    /// controller's page.
+    decoding: Vec<(OperationId, ProposalRecord, u64)>,
     /// The agents' browser panes that stood at the last turn, so one that went — or was handed to
     /// the person — is told once.
     standing: Vec<BrowserPaneId>,
@@ -262,6 +268,16 @@ impl PageTools {
         self.last_ask
     }
 
+    /// **`pane` was handed to the person** (its agent's run ended): told to the grant door once,
+    /// now — not left to the next turn's comparison, which a pane opened and handed over between
+    /// two turns would never enter.
+    pub(crate) fn handed_over(&mut self, pane: BrowserPaneId) {
+        if !self.closed.contains(&pane) {
+            self.closed.push(pane);
+        }
+        self.standing.retain(|standing| *standing != pane);
+    }
+
     /// **The picture a proposal's card shows**, while its call is waiting on the card.
     #[cfg(test)]
     pub(crate) fn proposal_picture(&self, operation: OperationId) -> Option<&ProposalPicture> {
@@ -297,11 +313,11 @@ impl PageTools {
         let Some(at) = self
             .decoding
             .iter()
-            .position(|(operation, _)| operation.get() == ticket)
+            .position(|(operation, _, _)| operation.get() == ticket)
         else {
             return;
         };
-        let (operation, record) = self.decoding.remove(at);
+        let (operation, record, _) = self.decoding.remove(at);
         let kept = self
             .pictures
             .iter_mut()
@@ -334,7 +350,7 @@ impl PageTools {
         self.navigations
             .retain(|navigation| navigation.operation != operation);
         self.pictures.retain(|(held, _)| *held != operation);
-        self.decoding.retain(|(held, _)| *held != operation);
+        self.decoding.retain(|(held, _, _)| *held != operation);
         self.answers.retain(|(held, _)| *held != operation);
     }
 
@@ -388,11 +404,9 @@ impl PageTools {
             false
         });
         let mut dropped = Vec::new();
-        self.decoding.retain(|(operation, record)| {
-            let detail = match now(record.pane) {
-                None => PANE_CLOSED,
-                Some(now) if !now.agents => PANE_HANDED_OVER,
-                Some(_) => return true,
+        self.decoding.retain(|(operation, record, controller)| {
+            let Some(detail) = ended(record.pane, *controller) else {
+                return true;
             };
             dropped.push(*operation);
             settled.push((
@@ -459,6 +473,7 @@ fn refused(refusal: CallRefusal, detail: &str) -> BrowserRefused {
 /// The refusal a script's `why` says: a proposal's — prepared or performed — in its own words.
 fn script_refusal(why: &str, proposal: bool) -> BrowserRefused {
     match why {
+        "not_visible" => refused(CallRefusal::PageChanged, PROPOSAL_NOT_VISIBLE),
         "no_such_element" if !proposal => refused(CallRefusal::NoSuchElement, NO_SUCH_ELEMENT),
         _ if proposal => refused(CallRefusal::PageChanged, PROPOSAL_PAGE_CHANGED),
         _ => refused(CallRefusal::PageChanged, PAGE_CHANGED),
@@ -1103,8 +1118,13 @@ impl<B: Backend> crate::Runtime<'_, B> {
                 if rect != located.rect || viewport != located.viewport {
                     BrowserAnswer::Refused(refused(CallRefusal::PageChanged, PROPOSAL_MOVED))
                 } else {
-                    match self.picture_for_the_card(leaf, asked.operation, preparing, located, png)
-                    {
+                    match self.picture_for_the_card(
+                        leaf,
+                        (asked.operation, asked.controller),
+                        preparing,
+                        located,
+                        png,
+                    ) {
                         None => return,
                         Some(answer) => answer,
                     }
@@ -1174,7 +1194,7 @@ impl<B: Backend> crate::Runtime<'_, B> {
     fn picture_for_the_card(
         &mut self,
         leaf: LeafId,
-        operation: OperationId,
+        (operation, controller): (OperationId, u64),
         preparing: Preparing,
         located: Located,
         png: Vec<u8>,
@@ -1197,6 +1217,20 @@ impl<B: Backend> crate::Runtime<'_, B> {
             located.rect[2] / width,
             located.rect[3] / height,
         ];
+        // The visible box the script answered lies in the viewport with an area of its own, or
+        // there is no outline to draw and no card to raise.
+        let inside = element[2] > 0.0
+            && element[3] > 0.0
+            && element[0] >= 0.0
+            && element[1] >= 0.0
+            && element[0] + element[2] <= 1.0 + 1e-9
+            && element[1] + element[3] <= 1.0 + 1e-9;
+        if !inside {
+            return Some(BrowserAnswer::Refused(refused(
+                CallRefusal::PageChanged,
+                PROPOSAL_NOT_VISIBLE,
+            )));
+        }
         let record = ProposalRecord {
             pane: preparing.pane,
             profile: preparing.profile,
@@ -1225,8 +1259,8 @@ impl<B: Backend> crate::Runtime<'_, B> {
                 decoded: None,
             },
         ));
-        tools.decoding.retain(|(held, _)| *held != operation);
-        tools.decoding.push((operation, record));
+        tools.decoding.retain(|(held, _, _)| *held != operation);
+        tools.decoding.push((operation, record, controller));
         // Decoded off the window thread, by the shrinker the cards' pictures take, to the size the
         // card's record draws it at.
         let job = crate::web_thumb::ShrinkJob {

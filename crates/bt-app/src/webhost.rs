@@ -2187,9 +2187,10 @@ pub(crate) enum WebOutcome {
     /// is still a true fact about the server it was asked of, so it is kept
     /// rather than dropped.
     Favicon { site: String, png: Option<Vec<u8>> },
-    /// **A top-level navigation finished** (0.5.0 T-05-BROWSER-TOOLS): where, and whether a page
-    /// arrived — what a `browser_navigate` waiting on this seat is answered.
-    Loaded { uri: String, arrived: bool },
+    /// **The first navigation an agent's pane was opened with finished** (0.5.0
+    /// T-05-BROWSER-TOOLS; Codex's second review, P2-d): whether its page arrived — what an
+    /// endpoint-free `browser_open` waiting on this seat is answered, and nothing else is.
+    Opened { arrived: bool },
     /// **A browser tool's script answered** (0.5.0 T-05-BROWSER-TOOLS), for its ask.
     PageTool {
         ask: u64,
@@ -2375,6 +2376,10 @@ pub(crate) struct WebSeat {
     controller_stamp: u64,
     /// **The agent's navigation on its way** (0.5.0 T-05-BROWSER-TOOLS, the rework).
     agent_navigation: Option<AgentNavigation>,
+    /// **The navigation an agent's pane is opened with, until it ends** (0.5.0
+    /// T-05-BROWSER-TOOLS, rework 2): `Some(None)` until the seat issues its first navigation,
+    /// then the number the host gave it; `None` once it ended, or for a pane no agent opened.
+    opening: Option<Option<u64>>,
     /// **A test's engine for the browser tools** (0.5.0 T-05-BROWSER-TOOLS): the address it says
     /// and the asks it was made, answered by the test through [`Self::digest`]'s own road.
     #[cfg(test)]
@@ -2784,6 +2789,7 @@ impl WebSeat {
             environment,
             pane,
             opened_by_an_agent: opener.is_some(),
+            opening: opener.is_some().then_some(None),
             opener,
             document_stamp: 0,
             controller_stamp: 0,
@@ -3192,6 +3198,20 @@ impl WebSeat {
         self.opener = None;
     }
 
+    /// **The controller went** — a move to another profile, a crash's rebuild, a rebuild for a new
+    /// runtime, a teardown (0.5.0 T-05-BROWSER-TOOLS; Codex's second review, P2-c): what it was
+    /// asked it will not answer, so the controller is counted again — the tools' turn answers
+    /// every call still waiting on the old one — and the agent's navigation and the open's first
+    /// navigation's number, given by the old one, are let go of — the open still waits, for the
+    /// next controller's first navigation.
+    fn the_controller_went(&mut self) {
+        self.controller_stamp += 1;
+        self.agent_navigation = None;
+        if let Some(opening) = self.opening.as_mut() {
+            *opening = None;
+        }
+    }
+
     /// **The document the page is on, counted** (0.5.0 T-05-BROWSER-TOOLS).
     pub(crate) const fn document_stamp(&self) -> u64 {
         self.document_stamp
@@ -3264,15 +3284,21 @@ impl WebSeat {
         if let Some(page) = &self.scripted {
             page.borrow_mut().navigated.push(target.to_owned());
         }
+        #[cfg(not(test))]
+        let _ = target;
         let now = self.navigations_asked();
+        if now <= asked {
+            return;
+        }
         if agents == Some(true)
-            && now > asked
             && let Some(navigation) = self.agent_navigation.as_mut()
         {
             navigation.issued = Some(now);
         }
-        #[cfg(not(test))]
-        let _ = target;
+        // The open's own navigation is the first the seat issues once it is open.
+        if let Some(opening @ None) = self.opening.as_mut() {
+            *opening = Some(now);
+        }
     }
 
     /// **The agent's navigation ended**: said once, for its ask.
@@ -3388,10 +3414,7 @@ impl WebSeat {
     /// which the new controller opens again.
     fn the_page_left_its_controller(&mut self) {
         self.document_stamp += 1;
-        self.controller_stamp += 1;
-        // What the old controller was asked it will not answer: the tools' turn answers an agent
-        // still waiting on it.
-        self.agent_navigation = None;
+        self.the_controller_went();
         self.the_controller_has_been_told_nothing();
         self.page = PageFacts {
             url: std::mem::take(&mut self.page.url),
@@ -3690,10 +3713,11 @@ impl WebSeat {
                 // **Another document** for the browser tools (0.5.0 T-05-BROWSER-TOOLS): what a
                 // read named was the page before it.
                 self.document_stamp += 1;
-                outcomes.push(WebOutcome::Loaded {
-                    uri: uri.clone(),
-                    arrived,
-                });
+                // **The open's own first navigation**, by its number (rework 2, P2-d).
+                if issued.is_some() && self.opening == Some(*issued) {
+                    self.opening = None;
+                    outcomes.push(WebOutcome::Opened { arrived });
+                }
                 // **The agent's own navigation, and only its own** (the rework of ticket 25):
                 // another that completed around it — one it replaced, cancelled late — is not its
                 // answer.
@@ -4265,6 +4289,7 @@ impl WebSeat {
                 // its process tree ended.
                 self.host.close();
                 self.the_controller_has_been_told_nothing();
+                self.the_controller_went();
                 // Its environment, once for every pane on it (ticket 6): a sibling that
                 // reports the same crash finds it already invalidated.
                 self.host.invalidate_environment();
@@ -4290,6 +4315,7 @@ impl WebSeat {
             WebEffect::AwaitBrowserExitBeforeCleanup => {
                 self.host.close();
                 self.the_controller_has_been_told_nothing();
+                self.the_controller_went();
                 self.waiting = Some((
                     BrowserWait::Teardown,
                     Instant::now() + BROWSER_EXIT_DEADLINE,
@@ -4415,6 +4441,7 @@ impl WebSeat {
         }
         self.host.close();
         self.the_controller_has_been_told_nothing();
+        self.the_controller_went();
         self.waiting = Some((BrowserWait::Rebuild, Instant::now() + BROWSER_EXIT_DEADLINE));
     }
 
@@ -5156,6 +5183,7 @@ impl WebSeat {
         seat.pane = pane;
         seat.opener = Some(opener);
         seat.opened_by_an_agent = true;
+        seat.opening = Some(None);
         seat
     }
 
@@ -6109,6 +6137,7 @@ mod rehost_address_tests {
             document_stamp: 0,
             controller_stamp: 0,
             agent_navigation: None,
+            opening: None,
             #[cfg(test)]
             scripted: None,
             machine: WebMachine::new(),
@@ -9739,6 +9768,50 @@ mod agent_navigation_tests {
             }))
             .is_empty()
         );
+    }
+
+    /// **An endpoint-free open is answered by its own first navigation** (Codex's second review,
+    /// P2-d): a completion of another navigation, or of none the host numbered, answers no open;
+    /// its own does, once.
+    #[test]
+    fn an_open_is_answered_by_its_own_first_navigation() {
+        let (mut web, _page) = a_seat();
+        web.opening = Some(None);
+        let opened = |outcomes: &[WebOutcome]| {
+            outcomes
+                .iter()
+                .filter_map(|outcome| match outcome {
+                    WebOutcome::Opened { arrived } => Some(*arrived),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let _ = navigate(&mut web, "https://example.org/b", 1);
+        assert_eq!(web.opening, Some(Some(1)));
+        assert!(opened(&web.heard(&completed(None, true))).is_empty());
+        assert!(opened(&web.heard(&completed(Some(7), true))).is_empty());
+        assert_eq!(opened(&web.heard(&completed(Some(1), false))), [false]);
+        assert!(
+            opened(&web.heard(&completed(Some(1), true))).is_empty(),
+            "once"
+        );
+    }
+
+    /// RED — **a rebuild — a crash's, a new runtime's — counts the controller and forgets the
+    /// agent's navigation** (Codex's second review, P2-c), as a move to another profile does; an
+    /// open still waiting waits for the next controller's first navigation.
+    ///
+    /// MUTATION: drop `the_controller_went` from `ask_the_browser_to_go_before_a_rebuild`.
+    #[test]
+    fn a_rebuild_counts_the_controller_and_forgets_what_the_old_one_was_asked() {
+        let (mut web, _page) = a_seat();
+        web.opening = Some(None);
+        let _ = navigate(&mut web, "https://example.org/a", 1);
+        let before = web.controller_stamp();
+        web.ask_the_browser_to_go_before_a_rebuild();
+        assert_eq!(web.controller_stamp(), before + 1);
+        assert!(web.agent_navigation.is_none());
+        assert_eq!(web.opening, Some(None), "the open still waits");
     }
 
     /// **The page left its controller**: what the old one was asked it will not answer, so the

@@ -763,7 +763,7 @@ impl<B: Backend> Runtime<'_, B> {
                 // Blank — **is ready when its first page has arrived** (0.5.0 T-05-BROWSER-TOOLS),
                 // and its open fails — its pane closed — when that page did not: a load cancelled
                 // or refused is no page to hand over.
-                webhost::WebOutcome::Loaded { arrived, .. } => {
+                webhost::WebOutcome::Opened { arrived } => {
                     if let Some(web) = self.window.web.get(&leaf)
                         && web.opener().is_some()
                         && !web.asks_an_endpoint()

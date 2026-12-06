@@ -205,6 +205,15 @@ impl<B: Backend> Runtime<'_, B> {
     /// ([`webhost::WebSeat::release_from_its_opener`]), so the agent's browser ends whole — or, on
     /// a named profile, stays where it is with only its opener gone (T-05-BROWSER-TOOLS).
     pub(crate) fn release_an_agent_browser(&mut self, leaf: LeafId) -> Result<()> {
+        // **The grant door is told at the handoff itself** (0.5.0 T-05-BROWSER-TOOLS; Codex's
+        // second review, P2-b): the pane is the person's from here, whether or not a turn ever
+        // saw it as the agent's.
+        if let Some(web) = self.window.web.get(&leaf)
+            && web.opener().is_some()
+        {
+            let pane = web.browser_pane();
+            self.app.page_tools.handed_over(pane);
+        }
         // **A named profile's pane stays on its profile, the person's now** (0.5.0
         // T-05-BROWSER-TOOLS, the coordinator's ruling 5 on its §1): it has no endpoint to end, and
         // the profile is the person's own; only the opener goes, so no tool reaches it again.
