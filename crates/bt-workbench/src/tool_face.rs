@@ -2051,11 +2051,17 @@ impl ToolFace {
         self.last_operation += 1;
         // The program as `program_of` names a caller's: the run's hook line, none for a program
         // in the pane.
-        let program = opener.run.and_then(|_| {
-            registry
-                .record(opener.session, opener.incarnation)
-                .and_then(|record| ProgramName::recognised(&record.vendor))
-        });
+        // The program is the opener's run's own: read only while that run is still the child's,
+        // so a later run in the same child never lends the line its program (Codex's part-2
+        // review, the download nit).
+        let program = opener
+            .run
+            .filter(|run| registry.run(opener.session, opener.incarnation) == Some(*run))
+            .and_then(|_| {
+                registry
+                    .record(opener.session, opener.incarnation)
+                    .and_then(|record| ProgramName::recognised(&record.vendor))
+            });
         ActionRecord {
             when: Some(now),
             boot: registry.boot(),

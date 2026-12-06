@@ -3718,4 +3718,10 @@ fn a_download_line_names_its_opener_and_its_outcome_and_nothing_else() {
         "each line is an operation of its own"
     );
     assert_eq!(DownloadOutcome::NotCancelled.word(), "not_cancelled");
+    // A later run in the same child: the old run's late download names no program.
+    end_run(&mut registry, pane, "conversation", 20);
+    open_run(&mut registry, pane, "another", 30);
+    assert_ne!(registry.run(pane.session, pane.incarnation), run);
+    let late = face.download_line(&registry, 1_700_000_002, opener, DownloadOutcome::Landed);
+    assert!(late.contains(" program=- "), "{late}");
 }
