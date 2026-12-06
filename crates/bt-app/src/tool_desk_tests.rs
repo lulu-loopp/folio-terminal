@@ -108,6 +108,11 @@ impl Bench {
     /// [`Self::start`], the agent's tab placed as `place` says: alone, or behind a person's tab
     /// (`TabId(1)`, in front) as `TabId(2)`.
     fn start_in(tag: &str, log: LogKind, place: CallerTab) -> Self {
+        Self::start_at_home(tag, log, place, None)
+    }
+
+    /// [`Self::start_in`], the agent's hook naming `home` as its configuration folder.
+    fn start_at_home(tag: &str, log: LogKind, place: CallerTab, home: Option<String>) -> Self {
         let agents = tab_holding(leaf_saying("代理 agent pane"));
         let (tabs, caller) = match place {
             CallerTab::Alone => (vec![agents], 0),
@@ -194,7 +199,8 @@ impl Bench {
             .commit_child(token, ChildLanding::Running)
             .expect("the child lands")
             .incarnation;
-        let run = crate::grant_card::grant_card_tests::started(registry, session, child);
+        let run =
+            crate::grant_card::grant_card_tests::started_at_home(registry, session, child, home);
         for pane in folio.window.tabs[caller].sessions.values_mut() {
             pane.child = crate::PaneChild::Committed(child);
         }
@@ -1102,3 +1108,9 @@ fn pane_read_across_a_move_keeps_its_revision_source() {
 
 #[path = "question_strip_tests.rs"]
 mod question_strip_tests;
+
+#[path = "tool_root_hop_tests.rs"]
+mod tool_root_hop_tests;
+
+#[path = "tool_pane_open_tests.rs"]
+mod tool_pane_open_tests;

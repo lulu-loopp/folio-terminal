@@ -383,6 +383,14 @@ impl GrantDesk {
         Some(strip)
     }
 
+    /// **The request the card `session`'s pane shows asks**, as the door composed it.
+    #[cfg(test)]
+    pub(crate) fn shown_request_of(&self, session: SessionId) -> Option<&GrantRequest> {
+        self.asks
+            .shown_ask_of(session)
+            .map(|(_, request, _)| request)
+    }
+
     /// **The oldest question `session` put away, shown again** in its own place in the queue. Its
     /// asker hears nothing. Answers the ask raised.
     pub(crate) fn reopen_grant(&mut self, session: SessionId) -> Option<AskId> {

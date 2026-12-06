@@ -94,7 +94,11 @@ fn operations(count: usize) -> Vec<OperationId> {
         fn withdraw_card(&mut self, _: OperationId) {
             unreachable!("only browser_open is called")
         }
-        fn config_root(&self, _: &ToolCaller) -> Option<bt_workbench::grant::ConfigRoot> {
+        fn config_root(
+            &self,
+            _: &ToolCaller,
+        ) -> Result<Option<bt_workbench::grant::ConfigRoot>, bt_workbench::tool_face::RootUnresolved>
+        {
             unreachable!("only browser_open is called")
         }
         fn pane_anywhere(

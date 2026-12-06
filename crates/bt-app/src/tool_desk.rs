@@ -9,9 +9,19 @@
 //!   credential kept against the link — never the raw value — and `welcome`, or `refused` with the
 //!   face's word and the link let go;
 //! - `list` → the face's listing;
-//! - `call` → `ToolFace::call` with the line the reader reserved before it parked the call, and the
-//!   product's host ([`crate::tool_host::ProductHost`]); a call answered later — a card raised —
-//!   is kept by its operation id against its link and request id;
+//! - `call` → `ToolFace::arrive` with the line the reader reserved before it parked the call, then
+//!   `ToolFace::admit` with the product's host ([`crate::tool_host::ProductHost`]); a call answered
+//!   later — a card raised — is kept by its operation id against its link and request id;
+//! - **the configuration-root hop** (the note's §5, *the canonical root*): a run's call that will
+//!   meet the grant door (`ToolFace::meets_door`) is **held between its arrival and its
+//!   admission** while a worker resolves its run's configuration root
+//!   (`tool_wire::ToolEndpoint::resolve_roots`) — the window never asks the file system — and is
+//!   admitted when the answer comes back (`ToolInbound::RootsResolved`), the door comparing the
+//!   canonical root; a root that does not resolve refuses it `root_moved`. A grant card's answer
+//!   is held the same way before it is applied: its own caller's root and those of every call
+//!   still waiting on a card it may cover are resolved again. A cancel or a link's end during the
+//!   hop withdraws the call before its admission, `not_executed`. A call that meets no door, or a
+//!   run that named no root, takes no hop;
 //! - `cancel` → `ToolFace::cancel` (`outcome_unknown:withdrawn` once admitted); a cancel that
 //!   arrives before its call (the call still at the log's writer) is kept, and the call is then
 //!   withdrawn before its admission, `not_executed`;
@@ -26,10 +36,13 @@
 use std::collections::{HashMap, HashSet};
 
 use bt_platform::tool_frame::{ToolFrame, ToolFrameKind};
+use bt_workbench::grant::ConfigRoot;
 use bt_workbench::session::{ConnectionId, ConnectionStanding, ToolVerifier};
+use bt_workbench::tool_face::grant_door::GrantAnswer;
 use bt_workbench::tool_face::source_envelope::{ServerAnswer, ToolReply};
 use bt_workbench::tool_face::{
-    CallProgress, CancelCause, OperationId, ToolCaller, ToolFace, ToolPrincipal, ToolRequest,
+    CallArrival, CallProgress, CancelCause, OperationId, ToolCaller, ToolFace, ToolPrincipal,
+    ToolRequest,
 };
 
 use bt_workbench::grant::GrantKey;
@@ -62,6 +75,22 @@ struct Connected {
     credential: ToolVerifier,
 }
 
+/// **What waits for its configuration roots** (the root hop), by the ticket its worker answers.
+#[derive(Debug)]
+enum Held {
+    /// A call between its arrival and its admission, with the link and request id it came on.
+    Arrival {
+        arrival: CallArrival,
+        link: LinkId,
+        request: u64,
+    },
+    /// A grant card's answer, not yet applied.
+    Answer {
+        operation: OperationId,
+        answer: GrantAnswer,
+    },
+}
+
 /// **The face and what the window keeps for the calls on its connections**, on the application.
 #[derive(Debug, Default)]
 pub(crate) struct ToolDesk {
@@ -74,6 +103,9 @@ pub(crate) struct ToolDesk {
     requests: HashMap<(LinkId, u64), OperationId>,
     /// Cancels heard before their call reached the window.
     cancelled_early: HashSet<(LinkId, u64)>,
+    /// Calls and grant answers waiting for their configuration roots, by ticket.
+    held: HashMap<u64, Held>,
+    last_ticket: u64,
 }
 
 impl ToolDesk {
@@ -104,6 +136,44 @@ impl ToolDesk {
     /// **A call answered later**, by its operation id.
     fn answered_later(&mut self, operation: OperationId, reply: ToolReply) {
         self.progress(operation, CallProgress::Replied(reply));
+    }
+
+    /// **Request `request` of `link` after its admission**: answered, or kept by its operation id
+    /// while it waits.
+    fn admitted(&mut self, link: LinkId, request: u64, progress: CallProgress) {
+        match progress {
+            CallProgress::Replied(reply) => self.answer(link, request, &reply),
+            CallProgress::Waiting(operation) => {
+                self.calls.insert(operation, (link, request));
+                self.requests.insert((link, request), operation);
+            }
+        }
+    }
+
+    /// **Hold `held` while a worker resolves the roots `spelled`** (the root hop).
+    fn hold(&mut self, held: Held, spelled: Vec<String>) {
+        self.last_ticket += 1;
+        let ticket = self.last_ticket;
+        self.held.insert(ticket, held);
+        if let Some(endpoint) = &self.endpoint {
+            endpoint.resolve_roots(ticket, spelled);
+        }
+    }
+
+    /// **The call held for its roots that came as request `request` of `link`**, taken out.
+    fn take_held_arrival(&mut self, link: LinkId, request: u64) -> Option<CallArrival> {
+        let ticket = self.held.iter().find_map(|(ticket, held)| match held {
+            Held::Arrival {
+                link: on,
+                request: asked,
+                ..
+            } if *on == link && *asked == request => Some(*ticket),
+            _ => None,
+        })?;
+        match self.held.remove(&ticket)? {
+            Held::Arrival { arrival, .. } => Some(arrival),
+            Held::Answer { .. } => None,
+        }
     }
 }
 
@@ -180,7 +250,7 @@ impl<B: Backend> FolioApp<B> {
             roads: &mut app.host_roads,
             platform,
             folders: &app.profile_folders,
-            root_now: None,
+            roots_now: HashMap::new(),
         };
         let answered = body(&mut app.tool_desk, &app.session_registry, &mut host);
         self.carry_browser_orders();
@@ -275,17 +345,48 @@ impl<B: Backend> FolioApp<B> {
                             }
                             return;
                         }
-                        match desk.face.call(registry, host, call, reservation) {
-                            CallProgress::Replied(reply) => desk.answer(link, request, &reply),
-                            CallProgress::Waiting(operation) => {
-                                desk.calls.insert(operation, (link, request));
-                                desk.requests.insert((link, request), operation);
+                        let slot = match reservation {
+                            Ok(slot) => slot,
+                            Err(unavailable) => {
+                                let refused =
+                                    desk.face.call(registry, host, call, Err(unavailable));
+                                desk.admitted(link, request, refused);
+                                return;
                             }
+                        };
+                        let arrival = match desk.face.arrive(registry, host, call, slot) {
+                            Ok(arrival) => arrival,
+                            Err(reply) => return desk.answer(link, request, &reply),
+                        };
+                        // The root hop: a call the door will decide waits here for its run's root.
+                        let spelled = if desk.face.meets_door(&*host, &arrival) {
+                            host.roots_to_resolve([*arrival.caller()])
+                        } else {
+                            Vec::new()
+                        };
+                        if spelled.is_empty() {
+                            let progress = desk.face.admit(registry, host, arrival);
+                            desk.admitted(link, request, progress);
+                        } else {
+                            desk.hold(
+                                Held::Arrival {
+                                    arrival,
+                                    link,
+                                    request,
+                                },
+                                spelled,
+                            );
                         }
                     });
                 }
                 ToolInbound::Cancel { link, request } => {
                     self.with_tool_face(|desk, _, host| {
+                        // Still waiting for its root: withdrawn before its admission.
+                        if let Some(arrival) = desk.take_held_arrival(link, request) {
+                            let reply = desk.face.withdraw_before_admission(arrival);
+                            desk.answer(link, request, &reply);
+                            return;
+                        }
                         match desk.requests.get(&(link, request)).copied() {
                             Some(operation) => {
                                 if let Some(reply) =
@@ -304,6 +405,7 @@ impl<B: Backend> FolioApp<B> {
                     });
                 }
                 ToolInbound::Closed { link } => self.link_closed(&endpoint, link),
+                ToolInbound::RootsResolved { ticket, roots } => self.roots_resolved(ticket, roots),
             }
         }
         self.serve_tools_turn();
@@ -366,8 +468,49 @@ impl<B: Backend> FolioApp<B> {
             desk.calls.retain(|_, (on, _)| *on != link);
             desk.requests.retain(|(on, _), _| *on != link);
             desk.cancelled_early.retain(|(on, _)| *on != link);
+            // The calls of the link still waiting for their roots: withdrawn before admission, and
+            // nobody to tell.
+            let gone: Vec<u64> = desk
+                .held
+                .iter()
+                .filter_map(|(ticket, held)| match held {
+                    Held::Arrival { link: on, .. } if *on == link => Some(*ticket),
+                    _ => None,
+                })
+                .collect();
+            for ticket in gone {
+                if let Some(Held::Arrival { arrival, .. }) = desk.held.remove(&ticket) {
+                    let _ = desk.face.withdraw_before_admission(arrival);
+                }
+            }
         }
         endpoint.forget(link);
+    }
+
+    /// **The roots asked under `ticket`, resolved** (the root hop's answer): what was held for
+    /// them is handed to the face now, the host answering each caller's root from `roots` — a call
+    /// admitted, a grant answer applied. A ticket whose call was withdrawn meanwhile holds nothing.
+    fn roots_resolved(&mut self, ticket: u64, roots: Vec<(String, Option<ConfigRoot>)>) {
+        self.with_tool_face(|desk, registry, host| {
+            let Some(held) = desk.held.remove(&ticket) else {
+                return;
+            };
+            host.roots_now = roots.into_iter().collect();
+            match held {
+                Held::Arrival {
+                    arrival,
+                    link,
+                    request,
+                } => {
+                    let progress = desk.face.admit(registry, host, arrival);
+                    desk.admitted(link, request, progress);
+                }
+                Held::Answer { operation, answer } => {
+                    apply_grant_answer(desk, registry, host, operation, answer);
+                }
+            }
+            host.roots_now.clear();
+        });
     }
 
     /// **The answers that came since the last turn, carried to the calls waiting for them**: grant
@@ -396,12 +539,13 @@ impl<B: Backend> FolioApp<B> {
             let answers = std::mem::take(&mut *host.roads.grant_answers.borrow_mut());
             for (operation, answer) in answers {
                 host.roads.grant_asks.remove(&operation);
-                if let Some(answered) = desk.face.grant_answered(registry, host, operation, answer)
-                {
-                    desk.progress(operation, answered.answered);
-                    for (resumed, progress) in answered.resumed {
-                        desk.progress(resumed, progress);
-                    }
+                // The root hop before an answer is applied: its caller's root, and the roots of
+                // the calls it may admit with it, resolved again.
+                let spelled = host.roots_to_resolve(desk.face.grant_waiters());
+                if spelled.is_empty() {
+                    apply_grant_answer(desk, registry, host, operation, answer);
+                } else {
+                    desk.hold(Held::Answer { operation, answer }, spelled);
                 }
             }
             host.questions
@@ -433,6 +577,23 @@ impl<B: Backend> FolioApp<B> {
                 }
             }
         });
+    }
+}
+
+/// **A grant card's answer applied** (`ToolFace::grant_answered`): its call answered or run, and
+/// every call it admitted with it.
+fn apply_grant_answer<B: Backend>(
+    desk: &mut ToolDesk,
+    registry: &SessionRegistry,
+    host: &mut ProductHost<'_, B>,
+    operation: OperationId,
+    answer: GrantAnswer,
+) {
+    if let Some(answered) = desk.face.grant_answered(registry, host, operation, answer) {
+        desk.progress(operation, answered.answered);
+        for (resumed, progress) in answered.resumed {
+            desk.progress(resumed, progress);
+        }
     }
 }
 

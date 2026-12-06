@@ -40,7 +40,9 @@
 //!   once; a call meets the bound when its reservation comes back, and is then answered `busy`,
 //!   its slot let go writing nothing and nothing run. The control traffic — one hello and one end
 //!   per connection, one cancel per outstanding call (a cancel of anything else is let go) — is
-//!   bounded by those two counts instead, so it is never dropped.
+//!   bounded by those two counts instead, so it is never dropped. The configuration roots the
+//!   window asks ([`ToolEndpoint::resolve_roots`]) are parked the same way: at most one answer per
+//!   call or grant answer the window holds for them.
 //!
 //! **What is never written anywhere**: the credential (it is digested on the reader and only its
 //! verifier crosses to the window) and the endpoint's name.
@@ -52,6 +54,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError, mpsc};
 use bt_platform::admission::WorkerCtx;
 use bt_platform::tool_frame::{ToolFrame, ToolFrameKind, ToolHeard};
 use bt_platform::tool_pipe::{ToolLink, ToolPipe, ToolPipeName};
+use bt_workbench::grant::ConfigRoot;
 use bt_workbench::session::{ToolCap, ToolVerifier};
 use bt_workbench::tool_face::PublishedTool;
 use bt_workbench::tool_face::action_log::{LogSlot, LogUnavailable};
@@ -103,6 +106,13 @@ pub(crate) enum ToolInbound {
     Cancel { link: LinkId, request: u64 },
     /// The connection ended: its peer went, or one of its threads closed it.
     Closed { link: LinkId },
+    /// **The configuration roots the window asked under `ticket`**
+    /// ([`ToolEndpoint::resolve_roots`]), each as its hook spelled it with the file system's
+    /// answer: the canonical root, or `None` for one that does not resolve.
+    RootsResolved {
+        ticket: u64,
+        roots: Vec<(String, Option<ConfigRoot>)>,
+    },
 }
 
 /// **Why Folio's side answered a frame itself, before the window saw it** — a closed list, each
@@ -266,6 +276,34 @@ impl ToolEndpoint {
                 log,
                 wake: Box::new(wake),
             }),
+        }
+    }
+
+    /// **Resolve the configuration roots `spelled` on a worker** (`folio-config-root`; the note's
+    /// §5, *the canonical root*) for the call or grant answer the window holds under `ticket`:
+    /// each folder opened and asked for its final path through
+    /// `bt_platform::config_root::resolve_config_root`, which touches the file system and so is
+    /// never asked on the window thread. Returns at once; the answer is parked
+    /// ([`ToolInbound::RootsResolved`]) and the loop woken. Every ask is answered exactly once: a
+    /// worker that cannot start, or one that ends without answering, answers every root
+    /// unresolved — and a root that does not resolve refuses its call `root_moved`, never admits it.
+    pub(crate) fn resolve_roots(&self, ticket: u64, spelled: Vec<String>) {
+        let answer = RootsAnswer {
+            shared: Arc::clone(&self.shared),
+            ticket,
+            spelled,
+            answered: false,
+        };
+        let started = bt_platform::spawn_at_priority(
+            "folio-config-root",
+            bt_platform::ThreadPriority::Normal,
+            move |worker| answer.resolve(worker),
+        );
+        if started.is_err() {
+            crate::diagnostics::stderr_line(
+                "BT_TOOLS a configuration root's worker did not start; its call is refused"
+                    .to_owned(),
+            );
         }
     }
 
@@ -631,6 +669,64 @@ impl PendingCall {
 /// **Into the inbox whatever its length, and the loop woken** — a connection's control traffic,
 /// each owed its handling and each bounded where it is said: one hello and one end per connection
 /// ([`MAX_TOOL_CONNECTIONS`]), one cancel per outstanding call ([`MAX_CALLS_IN_FLIGHT`]).
+/// **The answer owed to one [`ToolEndpoint::resolve_roots`]**: given once, by the worker — or by
+/// its drop, every root unresolved, when the worker never ran or ended first.
+struct RootsAnswer {
+    shared: Arc<Shared>,
+    ticket: u64,
+    spelled: Vec<String>,
+    answered: bool,
+}
+
+impl RootsAnswer {
+    /// The worker's one step: every root asked of the file system, then the answer parked.
+    fn resolve(mut self, worker: &WorkerCtx) {
+        let roots = self
+            .spelled
+            .iter()
+            .map(|spelled| (spelled.clone(), resolve_root(worker, spelled)))
+            .collect();
+        self.park(roots);
+    }
+
+    fn park(&mut self, roots: Vec<(String, Option<ConfigRoot>)>) {
+        if self.answered {
+            return;
+        }
+        self.answered = true;
+        park(
+            &self.shared,
+            ToolInbound::RootsResolved {
+                ticket: self.ticket,
+                roots,
+            },
+        );
+    }
+}
+
+impl Drop for RootsAnswer {
+    fn drop(&mut self) {
+        let unresolved = self
+            .spelled
+            .iter()
+            .map(|spelled| (spelled.clone(), None))
+            .collect();
+        self.park(unresolved);
+    }
+}
+
+/// **The root `spelled` resolves to, asked of the file system** — the folder's final path when it
+/// is a folder that opens; `None` otherwise.
+fn resolve_root(_worker: &WorkerCtx, spelled: &str) -> Option<ConfigRoot> {
+    let root = bt_platform::config_root::resolve_config_root(Path::new(spelled), |folder| {
+        let real = std::fs::canonicalize(folder).ok()?;
+        std::fs::metadata(&real)
+            .is_ok_and(|meta| meta.is_dir())
+            .then_some(real)
+    })?;
+    ConfigRoot::resolved(&root)
+}
+
 fn park(shared: &Arc<Shared>, inbound: ToolInbound) {
     lock(&shared.inbox).push_back(inbound);
     (shared.wake)();

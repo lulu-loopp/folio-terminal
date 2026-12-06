@@ -29,8 +29,8 @@ use bt_workbench::tool_face::grant_door::{
 };
 use bt_workbench::tool_face::{
     BrowserPaneFacts, BrowserRefused, CallRefusal, CardQuestion, GrantCardWithdrawal, HostedCall,
-    OperationId, PaneFacts, PaneLaunch, PaneName, PaneRef, RecentFile, ScreenRead, TabFacts,
-    TabRef, ToolCaller, ToolHost,
+    OperationId, PaneFacts, PaneLaunch, PaneName, PaneRef, RecentFile, RootUnresolved, ScreenRead,
+    TabFacts, TabRef, ToolCaller, ToolHost,
 };
 use winit::window::WindowId;
 
@@ -102,12 +102,38 @@ pub(crate) struct ProductHost<'a, B: Backend> {
     pub(crate) platform: bt_platform::HostPlatform,
     /// The browser profiles' folders, for an agent's Blank's request.
     pub(crate) folders: &'a crate::browser_profiles::ProfileFolders,
-    /// The configuration root resolved for the call being decided, by a worker before it reached
-    /// the face; `None` when none was resolved.
-    pub(crate) root_now: Option<ConfigRoot>,
+    /// **The configuration roots a worker resolved for the call or answer being decided**, by the
+    /// root as the run's hook spelled it (`tool_wire::ToolEndpoint::resolve_roots`): set just
+    /// before the face is handed the held call or answer, and read only then. A spelled root not
+    /// here was not resolved for this decision, and is not taken as one.
+    pub(crate) roots_now: HashMap<String, Option<ConfigRoot>>,
 }
 
 impl<B: Backend> ProductHost<'_, B> {
+    /// **The configuration root `caller`'s run named**, as its hook spelled it; `None` when it
+    /// named none.
+    fn spelled_root(&self, caller: &ToolCaller) -> Option<String> {
+        self.registry
+            .record(caller.session, caller.incarnation)?
+            .home
+            .filter(|home| !home.is_empty())
+    }
+
+    /// **The roots to resolve before `callers` meet the door**, each spelled root once; empty
+    /// when none of them named one (nothing to wait for).
+    pub(crate) fn roots_to_resolve(
+        &self,
+        callers: impl IntoIterator<Item = ToolCaller>,
+    ) -> Vec<String> {
+        let mut spelled: Vec<String> = callers
+            .into_iter()
+            .filter_map(|caller| self.spelled_root(&caller))
+            .collect();
+        spelled.sort_unstable();
+        spelled.dedup();
+        spelled
+    }
+
     /// **The tab that shows `session` now**, in whichever window, with its window.
     fn tab_of(&self, session: SessionId) -> Option<(&WindowRuntime<B>, &TabState)> {
         self.windows.in_order().find_map(|(_, window)| {
@@ -317,8 +343,14 @@ impl<B: Backend> ToolHost for ProductHost<'_, B> {
         self.questions.withdraw(operation);
     }
 
-    fn config_root(&self, _caller: &ToolCaller) -> Option<ConfigRoot> {
-        self.root_now.clone()
+    fn config_root(&self, caller: &ToolCaller) -> Result<Option<ConfigRoot>, RootUnresolved> {
+        let Some(spelled) = self.spelled_root(caller) else {
+            return Ok(None);
+        };
+        match self.roots_now.get(&spelled) {
+            Some(Some(root)) => Ok(Some(root.clone())),
+            Some(None) | None => Err(RootUnresolved),
+        }
     }
 
     fn pane_anywhere(&self, name: &PaneName) -> Option<(TabRef, PaneFacts)> {

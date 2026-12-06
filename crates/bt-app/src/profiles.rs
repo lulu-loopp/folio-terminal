@@ -6206,6 +6206,32 @@ impl ProfilePrograms {
         }
     }
 
+    /// **Only row `id` answered, with `program`** — every other row absent: a test's stub program
+    /// standing for a profile's, so that a pane of that profile starts it and nothing else.
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn with_program(id: &str, program: OsString) -> Self {
+        Self {
+            answers: with_table(|table| {
+                table
+                    .profiles
+                    .iter()
+                    .map(|profile| {
+                        (
+                            profile.id.clone(),
+                            RowAnswer {
+                                source: profile.program.clone(),
+                                generation: 0,
+                                program: (profile.id == id).then(|| program.clone()),
+                                shell: ShellProgram::Native,
+                            },
+                        )
+                    })
+                    .collect()
+            }),
+        }
+    }
+
     /// Every one of `rows` answered absent — a machine with none of their programs.
     #[cfg(test)]
     #[must_use]

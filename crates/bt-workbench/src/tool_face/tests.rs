@@ -188,7 +188,7 @@ struct FakeHost {
     /// Resources whose generation is not 1, and those gone (`None`).
     generations: Vec<(ResourceId, Option<Generation>)>,
     /// The configuration root the agent's hook named, spelled as resolved; `None` for the default
-    /// `/cfg/claude`.
+    /// `/cfg/claude`, `Some(None)` for a root the hook named that does not resolve.
     root: Option<Option<String>>,
     /// Panes of other tabs.
     elsewhere: Vec<PaneFacts>,
@@ -310,10 +310,11 @@ impl ToolHost for FakeHost {
         self.withdrawn.push(operation);
     }
 
-    fn config_root(&self, _caller: &ToolCaller) -> Option<ConfigRoot> {
+    fn config_root(&self, _caller: &ToolCaller) -> Result<Option<ConfigRoot>, RootUnresolved> {
         match &self.root {
-            None => ConfigRoot::resolved("/cfg/claude"),
-            Some(spelled) => spelled.as_deref().and_then(ConfigRoot::resolved),
+            None => Ok(ConfigRoot::resolved("/cfg/claude")),
+            Some(Some(spelled)) => Ok(ConfigRoot::resolved(spelled)),
+            Some(None) => Err(RootUnresolved),
         }
     }
 
@@ -570,6 +571,29 @@ impl Scene {
             tool,
             arguments,
         )
+    }
+
+    /// Whether a call of `tool` arrives meeting the door ([`ToolFace::meets_door`]); the arrival
+    /// is then withdrawn, `not_executed`.
+    fn arrival_meets_door(&mut self, tool: &str, arguments: &WireValue) -> bool {
+        let slot = reserve(&self.host);
+        let arrival = self
+            .face
+            .arrive(
+                &self.registry,
+                &mut self.host,
+                ToolRequest {
+                    connection: self.connection,
+                    credential: self.pane.credential,
+                    tool,
+                    arguments,
+                },
+                slot,
+            )
+            .expect("the call arrives");
+        let meets = self.face.meets_door(&self.host, &arrival);
+        let _ = self.face.withdraw_before_admission(arrival);
+        meets
     }
 
     fn read_neighbour(&mut self) -> CallProgress {
@@ -2698,6 +2722,43 @@ fn a_root_or_a_generation_that_moved_while_the_card_waited_refuses_the_call() {
     let line = refused_with(scene.answer_grant_card(waiting, GrantChoice::Allow));
     assert!(line.contains("\"reason\":\"stale_generation\""), "{line}");
     assert!(scene.host.dispatched.is_empty());
+}
+
+/// **A root the hook named that does not resolve refuses the call `root_moved`** — at its
+/// arrival, before any card is raised, and when its card is answered after the folder went: the
+/// door decides nothing under no root.
+#[test]
+fn a_root_that_does_not_resolve_refuses_the_call_at_the_door_and_at_the_answer() {
+    let mut scene = ungranted_scene();
+    scene.host.root = Some(None);
+    let line = refused_with(scene.call("files__search", &no_arguments()));
+    assert!(line.contains("\"reason\":\"root_moved\""), "{line}");
+    assert!(
+        scene.host.grant_cards.is_empty(),
+        "no card for a call the door refused"
+    );
+    scene.host.root = None;
+    let waiting = waiting_on(scene.call("files__search", &no_arguments()));
+    scene.host.root = Some(None);
+    let line = refused_with(scene.answer_grant_card(waiting, GrantChoice::Allow));
+    assert!(line.contains("\"reason\":\"root_moved\""), "{line}");
+    assert!(scene.host.dispatched.is_empty());
+    assert_eq!(scene.face.waiting_calls(), 0);
+}
+
+/// **The window can tell a call that will meet the door from one that will not, and who waits on
+/// a grant card**: a hosted call meets it, a pane list of the caller's own tab does not; the
+/// waiting caller is listed until its card is answered.
+#[test]
+fn the_face_says_which_arrival_meets_the_door_and_who_waits_on_a_card() {
+    let mut scene = ungranted_scene();
+    assert!(scene.arrival_meets_door("files__search", &no_arguments()));
+    assert!(!scene.arrival_meets_door("pane_list", &no_arguments()));
+    assert!(scene.face.grant_waiters().is_empty());
+    let waiting = waiting_on(scene.call("files__search", &no_arguments()));
+    assert_eq!(scene.face.grant_waiters().len(), 1);
+    let _ = scene.answer_grant_card(waiting, GrantChoice::Deny);
+    assert!(scene.face.grant_waiters().is_empty());
 }
 
 /// **A call waiting on its grant card was never admitted**: its connection gone, it is

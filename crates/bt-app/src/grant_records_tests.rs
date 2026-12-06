@@ -611,8 +611,11 @@ impl ToolHost for RevokeHost {
     fn config_root(
         &self,
         _: &bt_workbench::tool_face::ToolCaller,
-    ) -> Option<bt_workbench::grant::ConfigRoot> {
-        bt_workbench::grant::ConfigRoot::resolved("C:/Users/someone/.claude")
+    ) -> Result<Option<bt_workbench::grant::ConfigRoot>, bt_workbench::tool_face::RootUnresolved>
+    {
+        Ok(bt_workbench::grant::ConfigRoot::resolved(
+            "C:/Users/someone/.claude",
+        ))
     }
 
     fn pane_anywhere(

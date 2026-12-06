@@ -47,6 +47,16 @@ pub(crate) fn started(
     session: SessionId,
     incarnation: Incarnation,
 ) -> AgentEpoch {
+    started_at_home(registry, session, incarnation, None)
+}
+
+/// [`started`], the hook's start line naming `home` as the agent's configuration folder.
+pub(crate) fn started_at_home(
+    registry: &mut crate::SessionRegistry,
+    session: SessionId,
+    incarnation: Incarnation,
+    home: Option<String>,
+) -> AgentEpoch {
     let conversation = "c0a7e5a1-0000-4000-8000-00000000c0de".to_owned();
     let message = crate::attention_wire::Message {
         capability: String::new(),
@@ -65,7 +75,7 @@ pub(crate) fn started(
         says: LineSays::Started(NamedSession {
             id: conversation.clone(),
             cwd: "/work".to_owned(),
-            home: None,
+            home,
             launch: None,
         }),
         command: None,

@@ -913,10 +913,15 @@ pub trait ToolHost: DoorFacts {
 
     /// **The configuration root of `caller`'s agent, resolved now** (the note's §5, *the canonical
     /// root*): the folder the run's hook named, through `bt-platform`'s `resolve_config_root` —
-    /// links, junctions and case seen through as the file system sees them; `None` when the hook
-    /// named none or it does not resolve. Asked when a call meets the grant door and again when
-    /// its card is answered.
-    fn config_root(&self, caller: &ToolCaller) -> Option<ConfigRoot>;
+    /// links, junctions and case seen through as the file system sees them; `Ok(None)` when the
+    /// hook named none, [`RootUnresolved`] when it named one that does not resolve (missing, not a
+    /// folder, not openable, not Unicode). Asked when a call meets the grant door and again when
+    /// its card is answered; a root that does not resolve refuses the call `root_moved` at either.
+    ///
+    /// # Errors
+    ///
+    /// [`RootUnresolved`] for a named root the file system does not resolve.
+    fn config_root(&self, caller: &ToolCaller) -> Result<Option<ConfigRoot>, RootUnresolved>;
 
     /// **The pane `name` names, wherever it is now** — in any tab of any window — with its tab;
     /// `None` when no pane answers to it.
@@ -1146,6 +1151,11 @@ pub struct CallArrival {
     call: ReadCall,
     reserved: ReservedAction,
 }
+
+/// **The configuration root the run's hook named does not resolve** ([`ToolHost::config_root`]):
+/// a call that meets the grant door is refused `root_moved`, never decided under no root.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RootUnresolved;
 
 impl CallArrival {
     /// The caller, as resolved when the call arrived.
@@ -1737,7 +1747,16 @@ impl ToolFace {
                 reserved, refusal,
             ))));
         }
-        ask.root_now = host.config_root(&caller);
+        ask.root_now = match host.config_root(&caller) {
+            Ok(root) => root,
+            Err(RootUnresolved) => {
+                self.door.forget_ask(operation);
+                return Some(GrantAnswered::alone(CallProgress::Replied(settle_refused(
+                    reserved,
+                    CallRefusal::Door(DoorRefusal::RootMoved),
+                ))));
+            }
+        };
         let answered = match self.door.answer_at_door(operation, &ask, answer, host) {
             Err(refusal) => {
                 return Some(GrantAnswered::alone(CallProgress::Replied(settle_refused(
@@ -1794,7 +1813,12 @@ impl ToolFace {
                 continue;
             }
             let mut ask = wait.ask.clone();
-            ask.root_now = host.config_root(&wait.caller);
+            // A root that does not resolve now covers nothing: the call keeps waiting for its own
+            // card, whose answer refuses it.
+            let Ok(root_now) = host.config_root(&wait.caller) else {
+                continue;
+            };
+            ask.root_now = root_now;
             let Some((request, by)) = self.door.covered_now(operation, &ask, &*host) else {
                 continue;
             };
@@ -1964,6 +1988,38 @@ impl ToolFace {
             grant: None,
         }
         .line(ActionOutcome::Download(outcome))
+    }
+
+    /// **Whether `arrival` will meet the grant door at its admission** — a run's call of another
+    /// tab, a hosted server, a pane asked every time: the window resolves its caller's
+    /// configuration root on a worker before it hands the arrival to [`Self::admit`]. Asks the
+    /// host nothing of the file system. A call that needs no grant, or that the door's question
+    /// already refuses (its admission says why), meets no door.
+    pub fn meets_door<H: ToolHost>(&self, host: &H, arrival: &CallArrival) -> bool {
+        matches!(arrival.caller.principal, ToolPrincipal::Run(_))
+            && matches!(
+                door_question_of(host, &arrival.caller, arrival.operation, &arrival.call),
+                Ok(Some(_))
+            )
+    }
+
+    /// **The callers of the calls waiting on a grant card**, oldest first: an answer applied
+    /// ([`Self::grant_answered`]) may admit any of them, each under its own root resolved again.
+    #[must_use]
+    pub fn grant_waiters(&self) -> Vec<ToolCaller> {
+        let mut waiting: Vec<(&OperationId, &WaitingCall)> = self
+            .waiting
+            .iter()
+            .filter(|(_, waiting)| matches!(waiting.on, WaitsOn::Grant(_)))
+            .collect();
+        waiting.sort_unstable_by_key(|(operation, _)| **operation);
+        waiting
+            .into_iter()
+            .filter_map(|(_, waiting)| match &waiting.on {
+                WaitsOn::Grant(wait) => Some(wait.caller),
+                _ => None,
+            })
+            .collect()
     }
 
     /// **A call cancelled before it was admitted** (a card of the door between arrival and
@@ -2216,18 +2272,18 @@ fn program_of<L>(registry: &Registry<L>, caller: &ToolCaller) -> Option<ProgramN
 }
 
 /// **The requester a run's call is at the grant door** (C5): the caller's session, child and run,
-/// the program its hook line named, and its configuration root resolved now.
-fn requester_of<L, H: ToolHost>(
+/// the program its hook line named, and its configuration root `root`, resolved now.
+fn requester_of<L>(
     registry: &Registry<L>,
-    host: &H,
     caller: &ToolCaller,
     run: AgentEpoch,
+    root: Option<ConfigRoot>,
 ) -> Requester {
     let mut requester = Requester::new(caller.session, caller.incarnation, run);
     if let Some(program) = program_of(registry, caller) {
         requester = requester.with_program(program);
     }
-    if let Some(root) = host.config_root(caller) {
+    if let Some(root) = root {
         requester = requester.with_root(root);
     }
     requester
@@ -2245,8 +2301,46 @@ fn door_ask_of<L, H: ToolHost>(
     operation: OperationId,
     call: &ReadCall,
 ) -> Result<Option<DoorAsk>, CallRefusal> {
+    let Some(((resource, label, operation_asked, class, generation), every_time)) =
+        door_question_of(host, caller, operation, call)?
+    else {
+        return Ok(None);
+    };
+    let ToolPrincipal::Run(run) = caller.principal else {
+        return Err(CallRefusal::GrantRequired);
+    };
+    // Resolved once for this decision: the requester's key and the root the door compares are
+    // one answer.
+    let root = host
+        .config_root(caller)
+        .map_err(|RootUnresolved| CallRefusal::Door(DoorRefusal::RootMoved))?;
+    let mut request = class.grant_request(
+        requester_of(registry, caller, run, root.clone()),
+        Resource::new(resource, generation, &label),
+        operation_asked,
+    );
+    if every_time {
+        request = request.asked_every_time();
+    }
+    Ok(Some(DoorAsk {
+        request,
+        pane: None,
+        root_now: root,
+    }))
+}
+
+/// **What [`door_ask_of`] puts to the door for `call`, before any requester** — its resource,
+/// card label, operation, class and generation, and whether it is asked every time; `None` for a
+/// call that needs no grant. Asks the host nothing of the file system, so the window can tell
+/// whether a call will meet the door before its root is resolved ([`ToolFace::meets_door`]).
+fn door_question_of<H: ToolHost>(
+    host: &H,
+    caller: &ToolCaller,
+    operation: OperationId,
+    call: &ReadCall,
+) -> Result<Option<(DoorQuestion, bool)>, CallRefusal> {
     let mut every_time = false;
-    let (resource, label, operation_asked, class, generation) = match call {
+    let question = match call {
         ReadCall::Hosted {
             exported,
             call,
@@ -2322,22 +2416,7 @@ fn door_ask_of<L, H: ToolHost>(
         }
         _ => return Ok(None),
     };
-    let ToolPrincipal::Run(run) = caller.principal else {
-        return Err(CallRefusal::GrantRequired);
-    };
-    let mut request = class.grant_request(
-        requester_of(registry, host, caller, run),
-        Resource::new(resource, generation, &label),
-        operation_asked,
-    );
-    if every_time {
-        request = request.asked_every_time();
-    }
-    Ok(Some(DoorAsk {
-        request,
-        pane: None,
-        root_now: host.config_root(caller),
-    }))
+    Ok(Some((question, every_time)))
 }
 
 /// What a door asks for a resource beyond the caller's tab: its tier, the card's label, the
