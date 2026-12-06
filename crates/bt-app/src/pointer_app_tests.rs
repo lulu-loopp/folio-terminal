@@ -1355,7 +1355,8 @@ const DOORS_NOT_YET_ITEMS: [(&str, &str, &str); 3] = [
 const ENDINGS_REACHED_ANOTHER_WAY: [&str; 3] = [
     "Runtime::end_a_capture_that_lost_its_pointer",
     "Runtime::cancel_own_capture",
-    "Runtime::land_preview_source_on",
+    // Its body since relay 8 of T-05-MCP-PANE-TOOLS, told who opened it.
+    "Runtime::land_preview_source_by",
 ];
 
 /// The product callers of a method, as `Owner::name`, with how many calls each makes.

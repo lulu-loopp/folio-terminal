@@ -3645,8 +3645,9 @@ fn every_pointer_reader_below_the_in_pane_surfaces_reads_their_claim() {
     let owned = squeezed_body("Runtime", "owned_tooltip_anchor_at");
     for arm in [
         "Some(InPaneSurface::SearchCapsule)=>capsule_control",
-        "Some(InPaneSurface::NoticeStrip)=>false",
-        "None=>!capsule_control",
+        // A strip's one tip is a question's clipped choice (relay 8, P2-6).
+        "Some(InPaneSurface::NoticeStrip)=>strip_choice",
+        "None=>!capsule_control&&!strip_choice",
     ] {
         assert!(owned.contains(arm), "tip: `{arm}`");
     }
