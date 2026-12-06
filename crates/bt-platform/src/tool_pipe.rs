@@ -246,6 +246,37 @@ impl ToolLink {
         hello: &[u8],
         vet: impl FnOnce(&Self) -> io::Result<()>,
     ) -> Result<Self, ToolLinkFault> {
+        match Self::handshake(worker, endpoint, hello, vet)? {
+            (link, None) => Ok(link),
+            (_, Some(word)) => Err(ToolLinkFault::Refused(word)),
+        }
+    }
+
+    /// **[`Self::connect`], a refusal kept with its link** — a test's peer that reads Folio's
+    /// `refused` and stays connected, to see Folio end the connection itself.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::connect`], but for the refusal, which is answered with the link.
+    #[cfg(any(test, feature = "trust-harness"))]
+    pub fn connect_keeping_a_refusal(
+        worker: &WorkerCtx,
+        endpoint: &str,
+        hello: &[u8],
+    ) -> Result<(Self, Option<String>), ToolLinkFault> {
+        Self::handshake(worker, endpoint, hello, |link| {
+            crate::launch_pipe::vetted_server(link.pipe.0).map(drop)
+        })
+    }
+
+    /// The connect, the check, the hello and its answer: the link, and the refusal's word when
+    /// Folio refused it.
+    fn handshake(
+        worker: &WorkerCtx,
+        endpoint: &str,
+        hello: &[u8],
+        vet: impl FnOnce(&Self) -> io::Result<()>,
+    ) -> Result<(Self, Option<String>), ToolLinkFault> {
         if !names_a_tool_pipe(endpoint) {
             return Err(ToolLinkFault::NotAnEndpoint);
         }
@@ -292,10 +323,11 @@ impl ToolLink {
         }
         let left = deadline.saturating_duration_since(RealClock.now());
         match link.receive_within(worker, Some(left)) {
-            Ok(ToolHeard::Frame(frame)) if frame.kind == ToolFrameKind::Welcome => Ok(link),
-            Ok(ToolHeard::Frame(frame)) if frame.kind == ToolFrameKind::Refused => Err(
-                ToolLinkFault::Refused(String::from_utf8_lossy(&frame.body).into_owned()),
-            ),
+            Ok(ToolHeard::Frame(frame)) if frame.kind == ToolFrameKind::Welcome => Ok((link, None)),
+            Ok(ToolHeard::Frame(frame)) if frame.kind == ToolFrameKind::Refused => {
+                let word = String::from_utf8_lossy(&frame.body).into_owned();
+                Ok((link, Some(word)))
+            }
             _ => Err(ToolLinkFault::NoAnswer),
         }
     }
@@ -539,6 +571,17 @@ mod server {
     pub struct ToolPipeName(String);
 
     impl ToolPipeName {
+        /// **The endpoint's name for the data directory `claim` holds**, minted with no wait: a
+        /// pipe's name does not depend on the directory (the Unix arm's socket does), only on
+        /// the logon session and fresh bits.
+        ///
+        /// # Errors
+        ///
+        /// As [`Self::mint`].
+        pub fn of_claim(_claim: &crate::instance::DataDirectoryClaim) -> io::Result<Self> {
+            Self::mint(std::path::Path::new(""))
+        }
+
         /// **Mint this process's endpoint name**, waiting for nothing. `directory` is the Unix
         /// arm's (the socket lives under it); a pipe needs none.
         ///

@@ -3,8 +3,9 @@
 //! §2 and §3; the client is `crate::mcp_server`, the transport `bt_platform::tool_pipe`).
 //!
 //! **Opened once, by the data directory's writer, beside the attention and launch endpoints**
-//! ([`open`], called from `open_the_data_directorys_endpoints`). The endpoint's **name is minted on
-//! the window thread**, waiting for nothing ([`bt_platform::tool_pipe::ToolPipeName::mint`]), and
+//! ([`open`], called from `open_the_data_directorys_endpoints`). The endpoint's **name is made
+//! from the data directory's claim** before the loop (`persist::settle_storage_tool_name`,
+//! [`bt_platform::tool_pipe::ToolPipeName::of_claim`]: the claim's tag, no file asked) and
 //! recorded at once (`tool_credential::tool_endpoint_opened`), so every pane born from then on —
 //! the restored session's among them — is told `FOLIO_TOOL_CAP` and `FOLIO_TOOL_PIPE`. The
 //! listener is started on a worker of its own (`folio-tool-open`, through the thread door): the
@@ -28,17 +29,24 @@
 //! with the log's answer — the slot, or the refusal, which the face answers `not_executed`,
 //! `log_unavailable`, running nothing. No call reaches the face any other way.
 //!
-//! **Bounds** — every one a named constant: connections ([`MAX_TOOL_CONNECTIONS`]), calls in flight
-//! on one connection ([`MAX_CALLS_IN_FLIGHT`]), frames waiting for the window
-//! ([`TOOL_INBOX_BOUND`]). Past each, Folio says so at once on the link, before anything is
-//! reserved or run.
+//! **Bounds** — every one a named constant, each answered as it really is:
+//!
+//! - connections ([`MAX_TOOL_CONNECTIONS`]): a link past it is let go before its hello, with no
+//!   frame — the client hears the connection end. A connection keeps its place until the window
+//!   has heard it end, a refused one included, so the bound is on live thread pairs;
+//! - calls outstanding on one connection ([`MAX_CALLS_IN_FLIGHT`]): a call past it is answered
+//!   `too_many_in_flight` at once, before anything is reserved, and the connection goes on;
+//! - frames waiting for the window ([`TOOL_INBOX_BOUND`]): a `list` past it is answered `busy` at
+//!   once; a call meets the bound when its reservation comes back, and is then answered `busy`,
+//!   its slot let go writing nothing and nothing run. The control traffic — one hello and one end
+//!   per connection, one cancel per outstanding call (a cancel of anything else is let go) — is
+//!   bounded by those two counts instead, so it is never dropped.
 //!
 //! **What is never written anywhere**: the credential (it is digested on the reader and only its
 //! verifier crosses to the window) and the endpoint's name.
 
 use std::collections::{HashMap, VecDeque};
 use std::path::Path;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, mpsc};
 
 use bt_platform::admission::WorkerCtx;
@@ -57,11 +65,13 @@ use crate::action_log_file::ActionLogFile;
 pub(crate) const MAX_TOOL_CONNECTIONS: usize = 64;
 
 /// **The most calls one connection may have in flight**: `folio mcp`'s own bound
-/// (`bt_mcp::MAX_IN_FLIGHT`), so an honest client never meets it; a call past it is refused at once.
+/// (`bt_mcp::MAX_IN_FLIGHT`), so an honest client never meets it; a call past it is refused at once,
+/// before anything is reserved.
 pub(crate) const MAX_CALLS_IN_FLIGHT: usize = 32;
 
-/// **The most frames waiting for the window thread**: a turn's worth of every connection's
-/// traffic many times over; a frame past it is answered *busy* at once and nothing of it runs.
+/// **The most lists and calls waiting for the window thread**: a turn's worth of every connection's
+/// traffic many times over; one past it is answered *busy* and nothing of it runs (a call's only
+/// after its reservation came back, its slot let go).
 pub(crate) const TOOL_INBOX_BOUND: usize = 256;
 
 /// The wire's version, as the hello says it.
@@ -146,10 +156,30 @@ impl EndpointRefusal {
     }
 }
 
-/// One connection's write side, as the window reaches it.
+/// **What a connection's writer is handed**: a frame to write, or the end — after which it
+/// writes nothing more and closes the link from its worker.
+enum Say {
+    Frame(ToolFrame),
+    End,
+}
+
+/// **The requests a connection has outstanding** — each call carried and not yet answered, at
+/// most [`MAX_CALLS_IN_FLIGHT`] — and which of them a cancel was already carried for: a cancel is
+/// carried once, and only for a request that is outstanding, so control traffic is bounded by the
+/// same count as the calls.
+#[derive(Default)]
+struct Outstanding {
+    calls: std::collections::HashSet<u64>,
+    cancelled: std::collections::HashSet<u64>,
+}
+
+/// One connection's write side and its outstanding requests, as the window reaches them. The
+/// entry stands — counted against [`MAX_TOOL_CONNECTIONS`] — until the window has heard the
+/// connection's end ([`ToolEndpoint::forget`]), so a connection let go still holds its place
+/// until its threads are done with it.
 struct LinkEnd {
-    say: mpsc::Sender<ToolFrame>,
-    in_flight: Arc<AtomicUsize>,
+    say: mpsc::Sender<Say>,
+    outstanding: Arc<Mutex<Outstanding>>,
 }
 
 /// What the endpoint's threads and the window share.
@@ -190,7 +220,9 @@ pub(crate) fn open(
     directory: &Path,
     wake: impl Fn() + Send + Sync + 'static,
 ) -> Option<ToolEndpoint> {
-    let name = ToolPipeName::mint(directory).ok()?;
+    // Named from the data directory's claim before the loop (`persist::settle_storage_tool_name`):
+    // nothing is asked of the file system here.
+    let name = crate::persist::storage_tool_name()?;
     let told: &'static str = Box::leak(name.as_str().to_owned().into_boxed_str());
     // A log that cannot start leaves `None`: every call is then refused for want of a line.
     let log = ActionLogFile::start(directory.to_path_buf()).ok();
@@ -255,30 +287,56 @@ impl ToolEndpoint {
         let Some(say) = self.writer_of(link) else {
             return false;
         };
-        say.send(frame).is_ok()
+        say.send(Say::Frame(frame)).is_ok()
     }
 
     /// Connection `link`'s writer's channel, while the connection stands.
-    fn writer_of(&self, link: LinkId) -> Option<mpsc::Sender<ToolFrame>> {
+    fn writer_of(&self, link: LinkId) -> Option<mpsc::Sender<Say>> {
         lock(&self.shared.links)
             .open
             .get(&link)
             .map(|end| end.say.clone())
     }
 
-    /// **A call of `link`'s answered**: one less in flight there.
-    pub(crate) fn call_settled(&self, link: LinkId) {
+    /// **Call `request` of `link` answered**: it is outstanding no more, and a cancel for it from
+    /// now on is not carried.
+    pub(crate) fn call_settled(&self, link: LinkId, request: u64) {
         if let Some(end) = lock(&self.shared.links).open.get(&link) {
-            let _ = end
-                .in_flight
-                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_sub(1));
+            let mut outstanding = lock(&end.outstanding);
+            outstanding.calls.remove(&request);
+            outstanding.cancelled.remove(&request);
         }
     }
 
-    /// **Let connection `link` go**: its writer says what it holds, then closes the link, and its
-    /// reader hears the end. Asked for a refused hello, and when the window has heard the end.
+    /// **Whether call `request` of `link` is outstanding** — carried, its answer not yet given.
+    pub(crate) fn is_outstanding(&self, link: LinkId, request: u64) -> bool {
+        lock(&self.shared.links)
+            .open
+            .get(&link)
+            .is_some_and(|end| lock(&end.outstanding).calls.contains(&request))
+    }
+
+    /// **End connection `link` from Folio's side** (a refused hello): its writer says what it
+    /// holds, then closes the link from its worker, and the reader hears the end and says it. The
+    /// connection keeps its place until the window has heard that end ([`Self::forget`]).
     pub(crate) fn hang_up(&self, link: LinkId) {
-        lock(&self.shared.links).open.remove(&link);
+        if let Some(say) = self.writer_of(link) {
+            let _ = say.send(Say::End);
+        }
+    }
+
+    /// **The window heard connection `link` end**: its writer is told to end, and its place is
+    /// given up.
+    pub(crate) fn forget(&self, link: LinkId) {
+        if let Some(end) = lock(&self.shared.links).open.remove(&link) {
+            let _ = end.say.send(Say::End);
+        }
+    }
+
+    /// How many connections hold a place.
+    #[cfg(test)]
+    pub(crate) fn connections(&self) -> usize {
+        lock(&self.shared.links).open.len()
     }
 }
 
@@ -289,8 +347,8 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 /// The listener's hand-over of one client (see [`ToolEndpoint::accept`]).
 fn accept(shared: &Arc<Shared>, link: ToolLink) {
     let link = Arc::new(link);
-    let (say, said) = mpsc::channel::<ToolFrame>();
-    let in_flight = Arc::new(AtomicUsize::new(0));
+    let (say, said) = mpsc::channel::<Say>();
+    let outstanding = Arc::new(Mutex::new(Outstanding::default()));
     let id = {
         let mut links = lock(&shared.links);
         if links.open.len() >= MAX_TOOL_CONNECTIONS {
@@ -304,7 +362,7 @@ fn accept(shared: &Arc<Shared>, link: ToolLink) {
             id,
             LinkEnd {
                 say: say.clone(),
-                in_flight: Arc::clone(&in_flight),
+                outstanding: Arc::clone(&outstanding),
             },
         );
         id
@@ -327,7 +385,7 @@ fn accept(shared: &Arc<Shared>, link: ToolLink) {
         bt_platform::spawn_at_priority(
             "folio-tool-link",
             bt_platform::ThreadPriority::Normal,
-            move |worker| read_link(worker, &shared, id, &link, &say, &in_flight),
+            move |worker| read_link(worker, &shared, id, &link, &say, &outstanding),
         )
     };
     if reader.is_err() {
@@ -337,10 +395,10 @@ fn accept(shared: &Arc<Shared>, link: ToolLink) {
 }
 
 /// **A connection's writer**: each frame the window hands it, whole, in order; on a write that
-/// fails — the frame refused as too long excepted — the link carries nothing more. When the window
-/// lets the connection go it ends, closing the link.
-fn write_link(worker: &WorkerCtx, link: &ToolLink, said: &mpsc::Receiver<ToolFrame>) {
-    while let Ok(frame) = said.recv() {
+/// fails — the frame refused as too long excepted — the link carries nothing more. Told to end, or
+/// left with no sender, it ends, closing the link from this worker, so the reader hears the end.
+fn write_link(worker: &WorkerCtx, link: &ToolLink, said: &mpsc::Receiver<Say>) {
+    while let Ok(Say::Frame(frame)) = said.recv() {
         match link.send(worker, &frame) {
             Ok(()) => {}
             Err(bt_platform::tool_frame::ToolSendFault::TooLong) => {
@@ -366,8 +424,8 @@ fn read_link(
     shared: &Arc<Shared>,
     id: LinkId,
     link: &ToolLink,
-    say: &mpsc::Sender<ToolFrame>,
-    in_flight: &Arc<AtomicUsize>,
+    say: &mpsc::Sender<Say>,
+    outstanding: &Arc<Mutex<Outstanding>>,
 ) {
     let mut greeted = false;
     while let Ok(heard) = link.receive(worker) {
@@ -375,11 +433,11 @@ fn read_link(
             ToolHeard::Frame(frame) => frame,
             ToolHeard::TooLong { kind, request } => {
                 if greeted && kind == ToolFrameKind::Call {
-                    let _ = say.send(ToolFrame::new(
+                    let _ = say.send(Say::Frame(ToolFrame::new(
                         ToolFrameKind::Answered,
                         request,
                         EndpointRefusal::FrameTooLong.body(),
-                    ));
+                    )));
                     continue;
                 }
                 break;
@@ -406,24 +464,34 @@ fn read_link(
                         request: frame.request,
                     },
                 ) {
-                    let _ = say.send(ToolFrame::new(
+                    let _ = say.send(Say::Frame(ToolFrame::new(
                         ToolFrameKind::Listed,
                         frame.request,
                         EndpointRefusal::Busy.body(),
-                    ));
+                    )));
                 }
             }
             (true, ToolFrameKind::Call) => {
-                carry_call(shared, id, frame.request, &frame.body, say, in_flight);
+                carry_call(shared, id, frame.request, &frame.body, say, outstanding);
             }
+            // Carried once, and only for a request outstanding — one whose answer is not yet
+            // given, its line's reservation still pending included; a cancel of anything else
+            // has nothing to cancel and is let go.
             (true, ToolFrameKind::Cancel) => {
-                park(
-                    shared,
-                    ToolInbound::Cancel {
-                        link: id,
-                        request: frame.request,
-                    },
-                );
+                let carried = {
+                    let mut outstanding = lock(outstanding);
+                    outstanding.calls.contains(&frame.request)
+                        && outstanding.cancelled.insert(frame.request)
+                };
+                if carried {
+                    park(
+                        shared,
+                        ToolInbound::Cancel {
+                            link: id,
+                            request: frame.request,
+                        },
+                    );
+                }
             }
             // A second hello, a frame before the hello, or one only a server says: not this
             // wire's conversation, and the connection ends.
@@ -441,22 +509,27 @@ fn carry_call(
     link: LinkId,
     request: u64,
     body: &[u8],
-    say: &mpsc::Sender<ToolFrame>,
-    in_flight: &Arc<AtomicUsize>,
+    say: &mpsc::Sender<Say>,
+    outstanding: &Arc<Mutex<Outstanding>>,
 ) {
     let refuse = |refusal: EndpointRefusal| {
-        let _ = say.send(ToolFrame::new(
+        let _ = say.send(Say::Frame(ToolFrame::new(
             ToolFrameKind::Answered,
             request,
             refusal.body(),
-        ));
+        )));
     };
     let Some((tool, arguments)) = call_of(body) else {
         refuse(EndpointRefusal::UnreadableCall);
         return;
     };
-    if in_flight.fetch_add(1, Ordering::AcqRel) >= MAX_CALLS_IN_FLIGHT {
-        in_flight.fetch_sub(1, Ordering::AcqRel);
+    let admitted = {
+        let mut outstanding = lock(outstanding);
+        outstanding.calls.len() < MAX_CALLS_IN_FLIGHT && outstanding.calls.insert(request)
+    };
+    if !admitted {
+        // Past the bound — or a request id this connection already has outstanding, which is no
+        // second call to carry.
         refuse(EndpointRefusal::TooManyInFlight);
         return;
     }
@@ -466,7 +539,7 @@ fn carry_call(
         tool,
         arguments,
         say: say.clone(),
-        in_flight: Arc::clone(in_flight),
+        outstanding: Arc::clone(outstanding),
     })));
     let reserved = match &shared.log {
         Some(log) => {
@@ -495,13 +568,14 @@ struct PendingCall {
     request: u64,
     tool: String,
     arguments: WireValue,
-    say: mpsc::Sender<ToolFrame>,
-    in_flight: Arc<AtomicUsize>,
+    say: mpsc::Sender<Say>,
+    outstanding: Arc<Mutex<Outstanding>>,
 }
 
 impl PendingCall {
-    /// Parked for the window with the log's answer — or, with no room, refused *busy*: its slot
-    /// let go (writing nothing) and nothing run.
+    /// Parked for the window with the log's answer — or, with no room in the inbox, refused
+    /// *busy* **after its reservation came back**: its slot let go (writing nothing), nothing run,
+    /// and the request outstanding no more.
     fn park(self, shared: &Arc<Shared>, reservation: Result<LogSlot, LogUnavailable>) {
         let Self {
             link,
@@ -509,7 +583,7 @@ impl PendingCall {
             tool,
             arguments,
             say,
-            in_flight,
+            outstanding,
         } = self;
         let call = ToolInbound::Call {
             link,
@@ -519,18 +593,23 @@ impl PendingCall {
             reservation,
         };
         if !park_bounded(shared, call) {
-            in_flight.fetch_sub(1, Ordering::AcqRel);
-            let _ = say.send(ToolFrame::new(
+            {
+                let mut outstanding = lock(&outstanding);
+                outstanding.calls.remove(&request);
+                outstanding.cancelled.remove(&request);
+            }
+            let _ = say.send(Say::Frame(ToolFrame::new(
                 ToolFrameKind::Answered,
                 request,
                 EndpointRefusal::Busy.body(),
-            ));
+            )));
         }
     }
 }
 
-/// Into the inbox whatever its length — a hello, a cancellation, an end, each owed its handling —
-/// and the loop woken.
+/// **Into the inbox whatever its length, and the loop woken** — a connection's control traffic,
+/// each owed its handling and each bounded where it is said: one hello and one end per connection
+/// ([`MAX_TOOL_CONNECTIONS`]), one cancel per outstanding call ([`MAX_CALLS_IN_FLIGHT`]).
 fn park(shared: &Arc<Shared>, inbound: ToolInbound) {
     lock(&shared.inbox).push_back(inbound);
     (shared.wake)();

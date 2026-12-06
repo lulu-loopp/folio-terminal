@@ -728,6 +728,20 @@ pub struct DataDirectoryClaim {
     /// The lock file's name, unlinked at the drop while it still names
     /// [`Self::lock`]'s file.
     path: PathBuf,
+    /// **The directory's tag as this claim was taken under it** ([`directory_tag`], the canonical
+    /// directory's): the endpoints' socket names are derived from it here, so naming one after
+    /// the claim asks the file system nothing (the tool endpoint's name is minted on the window
+    /// thread, 0.5.0 T-05-MCP-PANE-TOOLS).
+    tag: String,
+}
+
+#[cfg(unix)]
+impl DataDirectoryClaim {
+    /// The tag of the directory this claim holds, as it was taken.
+    #[must_use]
+    pub fn tag(&self) -> &str {
+        &self.tag
+    }
 }
 
 #[cfg(unix)]
@@ -917,7 +931,7 @@ fn try_claim_data_directory_in(
         }
     }
     drop(guard);
-    Ok(DataDirectoryClaim { lock, path })
+    Ok(DataDirectoryClaim { lock, path, tag })
 }
 
 /// **How old an empty, unheld lock file must be before a start sweeps it**

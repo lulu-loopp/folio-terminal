@@ -255,6 +255,42 @@ impl ToolLink {
         vet: impl FnOnce(&Self) -> io::Result<()>,
         clock: Arc<dyn LaunchClock>,
     ) -> Result<Self, ToolLinkFault> {
+        match Self::handshake(worker, endpoint, hello, vet, clock)? {
+            (link, None) => Ok(link),
+            (_, Some(word)) => Err(ToolLinkFault::Refused(word)),
+        }
+    }
+
+    /// **[`Self::connect`], a refusal kept with its link** — a test's peer that reads Folio's
+    /// `refused` and stays connected, to see Folio end the connection itself.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::connect`], but for the refusal, which is answered with the link.
+    #[cfg(any(test, feature = "trust-harness"))]
+    pub fn connect_keeping_a_refusal(
+        worker: &WorkerCtx,
+        endpoint: &str,
+        hello: &[u8],
+    ) -> Result<(Self, Option<String>), ToolLinkFault> {
+        Self::handshake(
+            worker,
+            endpoint,
+            hello,
+            |link| crate::launch_pipe::vetted_peer(&link.stream).map(drop),
+            Arc::new(RealClock),
+        )
+    }
+
+    /// The connect, the checks, the hello and its answer: the link, and the refusal's word when
+    /// Folio refused it.
+    fn handshake(
+        worker: &WorkerCtx,
+        endpoint: &str,
+        hello: &[u8],
+        vet: impl FnOnce(&Self) -> io::Result<()>,
+        clock: Arc<dyn LaunchClock>,
+    ) -> Result<(Self, Option<String>), ToolLinkFault> {
         if !names_a_tool_pipe(endpoint) {
             return Err(ToolLinkFault::NotAnEndpoint);
         }
@@ -305,10 +341,11 @@ impl ToolLink {
             Err(error) => return Err(ToolLinkFault::Failed(error)),
         }
         match link.receive_by(worker, Some(deadline)) {
-            Ok(ToolHeard::Frame(frame)) if frame.kind == ToolFrameKind::Welcome => Ok(link),
-            Ok(ToolHeard::Frame(frame)) if frame.kind == ToolFrameKind::Refused => Err(
-                ToolLinkFault::Refused(String::from_utf8_lossy(&frame.body).into_owned()),
-            ),
+            Ok(ToolHeard::Frame(frame)) if frame.kind == ToolFrameKind::Welcome => Ok((link, None)),
+            Ok(ToolHeard::Frame(frame)) if frame.kind == ToolFrameKind::Refused => {
+                let word = String::from_utf8_lossy(&frame.body).into_owned();
+                Ok((link, Some(word)))
+            }
             _ => Err(ToolLinkFault::NoAnswer),
         }
     }
@@ -582,7 +619,7 @@ mod server {
             io::{AsRawFd, RawFd},
             net::{UnixListener, UnixStream},
         },
-        path::{Path, PathBuf},
+        path::PathBuf,
         thread::JoinHandle,
     };
     #[cfg(any(test, feature = "trust-harness"))]
@@ -620,13 +657,34 @@ mod server {
     }
 
     impl ToolPipeName {
-        /// **Mint the endpoint's name for `directory`**, waiting for nothing: no file is touched.
+        /// **The endpoint's name for the data directory `claim` holds**: the socket under the
+        /// private runtime directory, named by the tag the claim was taken under — so naming it
+        /// asks the file system nothing (no canonicalization: the claim did that when it was
+        /// taken).
         ///
         /// # Errors
         ///
         /// A path that does not fit `sun_path` or is not text.
-        pub fn mint(directory: &Path) -> io::Result<Self> {
-            let path = crate::instance::tool_socket_path(directory);
+        pub fn of_claim(claim: &crate::instance::DataDirectoryClaim) -> io::Result<Self> {
+            Self::at(crate::instance::tool_socket_path_in(
+                &crate::instance::runtime_directory(),
+                claim.tag(),
+            ))
+        }
+
+        /// **The endpoint's name for `directory`**, for a test that holds no claim: its tag is
+        /// resolved here.
+        ///
+        /// # Errors
+        ///
+        /// As [`Self::of_claim`].
+        #[cfg(any(test, feature = "trust-harness"))]
+        pub fn mint(directory: &std::path::Path) -> io::Result<Self> {
+            Self::at(crate::instance::tool_socket_path(directory))
+        }
+
+        /// The name a socket path gives.
+        fn at(path: PathBuf) -> io::Result<Self> {
             if !crate::instance::fits_a_socket_path(&path) {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
@@ -659,7 +717,7 @@ mod server {
         #[cfg(any(test, feature = "trust-harness"))]
         pub fn start(
             worker: &WorkerCtx,
-            directory: &Path,
+            directory: &std::path::Path,
             on_link: impl FnMut(ToolLink) + Send + 'static,
         ) -> io::Result<Self> {
             Self::start_named(worker, ToolPipeName::mint(directory)?, on_link)

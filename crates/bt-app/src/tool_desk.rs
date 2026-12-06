@@ -84,7 +84,7 @@ impl ToolDesk {
                 link,
                 ToolFrame::new(ToolFrameKind::Answered, request, reply_body(reply)),
             );
-            endpoint.call_settled(link);
+            endpoint.call_settled(link, request);
         }
     }
 
@@ -244,7 +244,9 @@ impl<B: Backend> FolioApp<B> {
                                     desk.answered_later(operation, reply);
                                 }
                             }
-                            None if desk.connections.contains_key(&link) => {
+                            // Outstanding and not here yet: its reservation is still at the log's
+                            // writer. Kept, at most one per outstanding call, for its arrival.
+                            None if endpoint.is_outstanding(link, request) => {
                                 desk.cancelled_early.insert((link, request));
                             }
                             None => {}
@@ -315,7 +317,7 @@ impl<B: Backend> FolioApp<B> {
             desk.requests.retain(|(on, _), _| *on != link);
             desk.cancelled_early.retain(|(on, _)| *on != link);
         }
-        endpoint.hang_up(link);
+        endpoint.forget(link);
     }
 
     /// **The answers that came since the last turn, carried to the calls waiting for them**: grant

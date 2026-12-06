@@ -60334,6 +60334,10 @@ fn main() -> Result<()> {
             {
                 bt_platform::leave_process(handed);
             }
+            // **The tool endpoint's name, from the claim just settled** (0.5.0
+            // T-05-MCP-PANE-TOOLS): its tag is the claim's, so the window thread that opens the
+            // endpoint names it without asking the file system.
+            persist::settle_storage_tool_name(&storage);
             (request, settled, gave_up.take(), stood_down)
         },
     });

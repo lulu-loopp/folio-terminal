@@ -46,6 +46,20 @@ impl ToolLink {
         Err(ToolLinkFault::NotAnEndpoint)
     }
 
+    /// There is no endpoint to connect to.
+    ///
+    /// # Errors
+    ///
+    /// Always: [`ToolLinkFault::NotAnEndpoint`].
+    #[cfg(any(test, feature = "trust-harness"))]
+    pub fn connect_keeping_a_refusal(
+        _worker: &WorkerCtx,
+        _endpoint: &str,
+        _hello: &[u8],
+    ) -> Result<(Self, Option<String>), ToolLinkFault> {
+        Err(ToolLinkFault::NotAnEndpoint)
+    }
+
     /// The link unchanged: it never writes.
     #[cfg(any(test, feature = "trust-harness"))]
     #[must_use]
@@ -86,6 +100,14 @@ impl ToolPipeName {
     /// # Errors
     ///
     /// Always `Unsupported`: there is no endpoint to name.
+    pub fn of_claim(_claim: &crate::instance::DataDirectoryClaim) -> io::Result<Self> {
+        Err(absent())
+    }
+
+    /// # Errors
+    ///
+    /// Always `Unsupported`: there is no endpoint to name.
+    #[cfg(any(test, feature = "trust-harness"))]
     pub fn mint(_directory: &std::path::Path) -> io::Result<Self> {
         Err(absent())
     }
