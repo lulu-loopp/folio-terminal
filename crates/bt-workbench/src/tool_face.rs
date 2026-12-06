@@ -814,13 +814,18 @@ pub struct PaneLaunch {
 }
 
 /// **What a terminal `pane_open` into another tab will start**, read in that tab before its card
-/// is painted: the profile and the folder — the call's own where it named them, else the ones the
-/// pane beside it would hand on. The card shows these, and the host opens the pane only while the
-/// tab still resolves to them; changed meanwhile, it opens nothing.
+/// is painted: the birth as the host would decide it then — the profile that actually starts (a
+/// fallback included) and the folder the child is put down in (the profile's own starting place
+/// where it overrules a carried folder), and whether that folder was named for this launch or
+/// carried. The card shows these, and the host opens the pane only while its birth still decides
+/// the same; changed meanwhile, it opens nothing.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ResolvedLaunch {
     pub profile: String,
     pub folder: Option<String>,
+    /// Whether [`Self::folder`] was named for this launch (it outranks the profile's starting
+    /// place, and the panes later started in its place carry it as named) rather than carried.
+    pub named: bool,
 }
 
 impl PaneLaunch {
@@ -860,6 +865,9 @@ pub enum PaneOpened {
     Failed {
         detail: String,
     },
+    /// **No pane was made because the host's workers were all taken** — a scheduling refusal, said
+    /// `busy`: nothing was asked of the disk and nothing was made, so the call may be made again.
+    Busy,
 }
 
 /// **How an admitted `pane_focus` ended**, told after the application moved the focus: the pane
@@ -878,6 +886,10 @@ pub enum PaneFocused {
 pub struct ScreenRead {
     pub text: String,
     pub revision: u64,
+    /// **Rows of the screen were left unread above `text`** — the host stopped at the reply's
+    /// bound. Carried, not inferred from the text's length: a tail of exactly the bound read with
+    /// rows above it unread is a cut read too (Codex's part-2 r2 review, P2-3).
+    pub truncated: bool,
 }
 
 /// **One file of the caller's tab's recent files** (O3a's per-tab model): when a pane named it and
@@ -926,9 +938,13 @@ pub trait ToolHost: DoorFacts {
     /// Seconds since 1970.
     fn now_seconds(&self) -> u64;
 
-    /// **The tab that shows `caller` now**, the caller's own pane among its panes; `None` when no
+    /// **The tab that shows `caller` now** — which tab, none of its panes read; `None` when no
     /// pane shows it.
-    fn caller_tab(&self, caller: SessionId) -> Option<TabFacts>;
+    fn caller_tab(&self, caller: SessionId) -> Option<TabRef>;
+
+    /// **Tab `tab`, now** (`pane_list` of the caller's own tab) — no more than `panes` panes: the
+    /// host stops collecting there, as [`Self::every_tab`] does. `None` when no window holds it.
+    fn tab_panes(&self, tab: TabRef, panes: usize) -> Option<TabFacts>;
 
     /// **Every tab of every window, now** (`pane_list` with every tab, *read other*) — no more
     /// than `panes` panes in all: the host stops collecting there, so a reply bounded at
@@ -1646,7 +1662,7 @@ impl ToolFace {
                 let tab = match launch.tab {
                     Some(tab) => tab,
                     None => match host.caller_tab(caller.session) {
-                        Some(facts) => facts.tab,
+                        Some(tab) => tab,
                         None => {
                             if granted.is_some() {
                                 self.door.finish_admitted(operation);
@@ -2246,6 +2262,15 @@ impl ToolFace {
                 reserved.settle(ActionOutcome::ToolError);
                 detailed_status_reply(operation, "tool_error", "open_failed", &detail)
             }
+            PaneOpened::Busy => {
+                reserved.settle(ActionOutcome::ToolError);
+                detailed_status_reply(
+                    operation,
+                    "tool_error",
+                    "busy",
+                    "Folio is busy; the pane was not opened.",
+                )
+            }
         })
     }
 
@@ -2466,7 +2491,7 @@ fn freeze_launch<H: ToolHost>(
     // A caller with no pane is refused at the door, as before.
     if host
         .caller_tab(caller.session)
-        .is_none_or(|tab| tab.tab == target)
+        .is_none_or(|tab| tab == target)
     {
         return Ok(());
     }
@@ -2513,18 +2538,20 @@ fn door_question_of<H: ToolHost>(
         }
         ReadCall::PaneList { all: true } => read_other("every tab")?,
         ReadCall::PaneRead { pane: Some(target) } => {
-            let tab = host.caller_tab(caller.session).ok_or(CallRefusal::NoPane)?;
-            if tab.panes.iter().any(|facts| facts.pane.is_named(target)) {
-                return Ok(None);
-            }
-            let (_, facts) = host
+            // Membership is the named pane's own tab, read alone: the caller's tab is not
+            // collected to find it.
+            let own = host.caller_tab(caller.session).ok_or(CallRefusal::NoPane)?;
+            let (tab, facts) = host
                 .pane_anywhere(target)
                 .ok_or(CallRefusal::NotInYourTab)?;
+            if tab == own {
+                return Ok(None);
+            }
             read_other(&facts.title)?
         }
         ReadCall::RecentFiles { tab: Some(target) } => {
             let tab = host.caller_tab(caller.session).ok_or(CallRefusal::NoPane)?;
-            if tab.tab == *target {
+            if tab == *target {
                 return Ok(None);
             }
             read_other(&tab_title(host, *target)?)?
@@ -2534,7 +2561,7 @@ fn door_question_of<H: ToolHost>(
                 return Ok(None);
             };
             let tab = host.caller_tab(caller.session).ok_or(CallRefusal::NoPane)?;
-            if tab.tab == target {
+            if tab == target {
                 return Ok(None);
             }
             let title = tab_title(host, target)?;
@@ -2900,11 +2927,15 @@ fn list_panes<H: ToolHost>(
     every_tab: bool,
 ) -> Result<WireValue, CallRefusal> {
     let own = host.caller_tab(caller.session).ok_or(CallRefusal::NoPane)?;
+    // One past the limit: enough to know the list was cut, and no more collected — of every tab,
+    // or of the caller's own.
     let tabs = if every_tab {
-        // One past the limit: enough to know the list was cut, and no more collected.
         host.every_tab(PANE_LIST_LIMIT + 1)
     } else {
-        vec![own.clone()]
+        vec![
+            host.tab_panes(own, PANE_LIST_LIMIT + 1)
+                .ok_or(CallRefusal::NoPane)?,
+        ]
     };
     let mut panes = Vec::new();
     let mut more = false;
@@ -2918,7 +2949,7 @@ fn list_panes<H: ToolHost>(
         }
     }
     let mut members = vec![
-        ("tab".to_owned(), WireValue::Text(own.tab.to_string())),
+        ("tab".to_owned(), WireValue::Text(own.to_string())),
         ("panes".to_owned(), WireValue::Array(panes)),
     ];
     if more {
@@ -2936,23 +2967,22 @@ fn read_pane<H: ToolHost>(
     pane: Option<&PaneName>,
     other_tab: bool,
 ) -> Result<WireValue, CallRefusal> {
-    let tab = host.caller_tab(caller.session).ok_or(CallRefusal::NoPane)?;
+    let own = host.caller_tab(caller.session).ok_or(CallRefusal::NoPane)?;
     let target = match pane {
         None => PaneRef::Terminal(caller.session),
-        Some(name) => match tab.panes.iter().find(|facts| facts.pane.is_named(name)) {
-            Some(facts) => facts.pane,
-            None if other_tab => {
-                host.pane_anywhere(name)
-                    .ok_or(CallRefusal::NotInYourTab)?
-                    .1
-                    .pane
+        // The named pane alone is read, and its own tab says whether it is the caller's.
+        Some(name) => {
+            let (tab, facts) = host.pane_anywhere(name).ok_or(CallRefusal::NotInYourTab)?;
+            if tab != own && !other_tab {
+                return Err(CallRefusal::NotInYourTab);
             }
-            None => return Err(CallRefusal::NotInYourTab),
-        },
+            facts.pane
+        }
     };
     let session = target.terminal().ok_or(CallRefusal::NotATerminal)?;
     let screen = host.read_screen(session).ok_or(CallRefusal::NoScreen)?;
     let (text, cut) = bounded_text(&screen.text, PANE_READ_BOUND, true);
+    let cut = cut || screen.truncated;
     Ok(WireValue::Object(vec![
         ("pane".to_owned(), session_value(session)),
         (
@@ -2974,8 +3004,8 @@ fn recent_files<H: ToolHost>(
 ) -> Result<WireValue, CallRefusal> {
     let own = host.caller_tab(caller.session).ok_or(CallRefusal::NoPane)?;
     let target = match tab {
-        None => own.tab,
-        Some(tab) if tab == own.tab || other_tab => tab,
+        None => own,
+        Some(tab) if tab == own || other_tab => tab,
         Some(_) => return Err(CallRefusal::NotInYourTab),
     };
     let files = host

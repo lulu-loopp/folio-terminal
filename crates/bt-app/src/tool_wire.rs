@@ -109,12 +109,18 @@ pub(crate) enum ToolInbound {
     Call {
         link: LinkId,
         request: u64,
+        /// The instance it was carried as ([`Outstanding`]).
+        instance: u64,
         tool: String,
         arguments: WireValue,
         reservation: Result<LogSlot, LogUnavailable>,
     },
-    /// The client cancelled a request.
-    Cancel { link: LinkId, request: u64 },
+    /// The client cancelled a request — the call it was outstanding as, `instance`.
+    Cancel {
+        link: LinkId,
+        request: u64,
+        instance: u64,
+    },
     /// The connection ended: its peer went, or one of its threads closed it.
     Closed { link: LinkId },
     /// **The file of an agent's page, asked of the disk under `ticket`**
@@ -123,10 +129,6 @@ pub(crate) enum ToolInbound {
         ticket: u64,
         canonical: std::io::Result<PathBuf>,
     },
-    /// **Call `request` of `link` was refused *busy* before it reached the window** (the inbox
-    /// had no room): a cancel the window remembered for it is let go. Parked before the request
-    /// is outstanding no more, so it comes before any later call that reuses its id.
-    Refused { link: LinkId, request: u64 },
     /// **The configuration roots the window asked under `ticket`**
     /// ([`ToolEndpoint::resolve_roots`]), each as its hook spelled it with the file system's
     /// answer: the canonical root, or `None` for one that does not resolve.
@@ -198,10 +200,52 @@ enum Say {
 /// most [`MAX_CALLS_IN_FLIGHT`] — and which of them a cancel was already carried for: a cancel is
 /// carried once, and only for a request that is outstanding, so control traffic is bounded by the
 /// same count as the calls.
+///
+/// **Each call carried is an instance** (Codex's part-2 r2 review, P2-7): a request id names the
+/// call it was carried with only while that call is outstanding, and the cancel and the window's
+/// questions carry the instance — so a cancel of a call already let go never reaches a later call
+/// that reuses its id.
 #[derive(Default)]
 struct Outstanding {
-    calls: std::collections::HashSet<u64>,
+    /// Each outstanding request, with the instance it was carried as.
+    calls: std::collections::HashMap<u64, u64>,
+    /// The outstanding requests a cancel was carried for.
     cancelled: std::collections::HashSet<u64>,
+    /// The instance the next call carried is.
+    next_instance: u64,
+}
+
+impl Outstanding {
+    /// **Call `request` carried**: its instance, or `None` past the bound or for an id this
+    /// connection has outstanding already (no second call to carry).
+    fn carry(&mut self, request: u64) -> Option<u64> {
+        if self.calls.len() >= MAX_CALLS_IN_FLIGHT || self.calls.contains_key(&request) {
+            return None;
+        }
+        let instance = self.next_instance;
+        self.next_instance += 1;
+        self.calls.insert(request, instance);
+        Some(instance)
+    }
+
+    /// **A cancel of `request`**: the instance it cancels, once, while that call is outstanding.
+    fn cancel(&mut self, request: u64) -> Option<u64> {
+        let instance = *self.calls.get(&request)?;
+        self.cancelled.insert(request).then_some(instance)
+    }
+
+    /// **Call `request`, as `instance`, is outstanding no more** — nothing for any other instance.
+    fn let_go(&mut self, request: u64, instance: u64) {
+        if self.is(request, instance) {
+            self.calls.remove(&request);
+            self.cancelled.remove(&request);
+        }
+    }
+
+    /// Whether `request` is outstanding as `instance`.
+    fn is(&self, request: u64, instance: u64) -> bool {
+        self.calls.get(&request) == Some(&instance)
+    }
 }
 
 /// One connection's write side and its outstanding requests, as the window reaches them. The
@@ -381,28 +425,26 @@ impl ToolEndpoint {
         }
     }
 
+    /// **A place in the resolver lane for an agent's page**, taken before its pane is made
+    /// (Codex's part-2 r2 review, P2-5): `None` when every place is taken, and the open is then
+    /// refused as a scheduling matter — no seat split, no file asked, no disk answer invented.
+    pub(crate) fn page_place(&self) -> Option<PagePlace> {
+        LanePlace::take(&self.shared).map(PagePlace)
+    }
+
     /// **Ask the disk for the final path of `path`, the file of an agent's page** (`pane_open`
-    /// of a page; Codex's part-2 review, P2-5) on a worker of the same bounded lane as the
-    /// configuration roots: `canonicalize` touches the file system and is never asked on the
-    /// window thread. Returns at once; the answer is parked ([`ToolInbound::PageResolved`]) and
-    /// the loop woken, exactly once — an error when the lane is full, the worker cannot start, or
-    /// it ends without answering.
-    pub(crate) fn resolve_page(&self, ticket: u64, path: PathBuf) {
-        let place = LanePlace::take(&self.shared);
-        let full = place.is_none();
+    /// of a page; Codex's part-2 review, P2-5) on a worker in the place `place` holds in the
+    /// bounded lane the configuration roots share: `canonicalize` touches the file system and is
+    /// never asked on the window thread. Returns at once; the answer is parked
+    /// ([`ToolInbound::PageResolved`]) and the loop woken, exactly once — an error when the worker
+    /// cannot start, or it ends without answering.
+    pub(crate) fn resolve_page(&self, ticket: u64, path: PathBuf, place: PagePlace) {
         let answer = PageAnswer {
             shared: Arc::clone(&self.shared),
             ticket,
             answered: false,
-            _place: place,
+            _place: place.0,
         };
-        if full {
-            crate::diagnostics::stderr_line(
-                "BT_TOOLS every resolver worker is busy; an agent's page is not opened".to_owned(),
-            );
-            drop(answer);
-            return;
-        }
         let started = bt_platform::spawn_at_priority(
             "folio-page-file",
             bt_platform::ThreadPriority::Normal,
@@ -479,12 +521,13 @@ impl ToolEndpoint {
         }
     }
 
-    /// **Whether call `request` of `link` is outstanding** — carried, its answer not yet given.
-    pub(crate) fn is_outstanding(&self, link: LinkId, request: u64) -> bool {
+    /// **Whether call `request` of `link` is outstanding as `instance`** — carried as that
+    /// instance, its answer not yet given.
+    pub(crate) fn is_outstanding(&self, link: LinkId, request: u64, instance: u64) -> bool {
         lock(&self.shared.links)
             .open
             .get(&link)
-            .is_some_and(|end| lock(&end.outstanding).calls.contains(&request))
+            .is_some_and(|end| lock(&end.outstanding).is(request, instance))
     }
 
     /// **End connection `link` from Folio's side** (a refused hello): its writer says what it
@@ -650,17 +693,14 @@ fn read_link(
             // given, its line's reservation still pending included; a cancel of anything else
             // has nothing to cancel and is let go.
             (true, ToolFrameKind::Cancel) => {
-                let carried = {
-                    let mut outstanding = lock(outstanding);
-                    outstanding.calls.contains(&frame.request)
-                        && outstanding.cancelled.insert(frame.request)
-                };
-                if carried {
+                let carried = lock(outstanding).cancel(frame.request);
+                if let Some(instance) = carried {
                     park(
                         shared,
                         ToolInbound::Cancel {
                             link: id,
                             request: frame.request,
+                            instance,
                         },
                     );
                 }
@@ -695,19 +735,16 @@ fn carry_call(
         refuse(EndpointRefusal::UnreadableCall);
         return;
     };
-    let admitted = {
-        let mut outstanding = lock(outstanding);
-        outstanding.calls.len() < MAX_CALLS_IN_FLIGHT && outstanding.calls.insert(request)
-    };
-    if !admitted {
+    let Some(instance) = lock(outstanding).carry(request) else {
         // Past the bound — or a request id this connection already has outstanding, which is no
         // second call to carry.
         refuse(EndpointRefusal::TooManyInFlight);
         return;
-    }
+    };
     let pending = Arc::new(Mutex::new(Some(PendingCall {
         link,
         request,
+        instance,
         tool,
         arguments,
         say: say.clone(),
@@ -738,6 +775,7 @@ fn carry_call(
 struct PendingCall {
     link: LinkId,
     request: u64,
+    instance: u64,
     tool: String,
     arguments: WireValue,
     say: mpsc::Sender<Say>,
@@ -747,11 +785,15 @@ struct PendingCall {
 impl PendingCall {
     /// Parked for the window with the log's answer — or, with no room in the inbox, refused
     /// *busy* **after its reservation came back**: its slot let go (writing nothing), nothing run,
-    /// and the request outstanding no more.
+    /// and the request outstanding no more. **Nothing more is parked for it** (Codex's part-2 r2
+    /// review, P2-7): a cancel the window kept for this instance finds it outstanding no more and
+    /// is let go there ([`ToolEndpoint::is_outstanding`]), so a full inbox is never grown by its
+    /// own refusals.
     fn park(self, shared: &Arc<Shared>, reservation: Result<LogSlot, LogUnavailable>) {
         let Self {
             link,
             request,
+            instance,
             tool,
             arguments,
             say,
@@ -760,18 +802,13 @@ impl PendingCall {
         let call = ToolInbound::Call {
             link,
             request,
+            instance,
             tool,
             arguments,
             reservation,
         };
         if !park_bounded(shared, call) {
-            // Control traffic, one per outstanding call: the window lets go of a cancel it kept.
-            park(shared, ToolInbound::Refused { link, request });
-            {
-                let mut outstanding = lock(&outstanding);
-                outstanding.calls.remove(&request);
-                outstanding.cancelled.remove(&request);
-            }
+            lock(&outstanding).let_go(request, instance);
             let _ = say.send(Say::Frame(ToolFrame::new(
                 ToolFrameKind::Answered,
                 request,
@@ -783,8 +820,7 @@ impl PendingCall {
 
 /// **Into the inbox whatever its length, and the loop woken** — a connection's control traffic,
 /// each owed its handling and each bounded where it is said: one hello and one end per connection
-/// ([`MAX_TOOL_CONNECTIONS`]), one cancel and one *busy* refusal per outstanding call
-/// ([`MAX_CALLS_IN_FLIGHT`]).
+/// ([`MAX_TOOL_CONNECTIONS`]), one cancel per outstanding call ([`MAX_CALLS_IN_FLIGHT`]).
 /// **The answer owed to one [`ToolEndpoint::resolve_roots`]**: given once, by the worker — or by
 /// its drop, every root unresolved, when the worker never ran or ended first.
 struct RootsAnswer {
@@ -864,14 +900,18 @@ impl Drop for RootsAnswer {
 }
 
 /// **The answer owed to one [`ToolEndpoint::resolve_page`]**: given once, by the worker — or by
-/// its drop, an error, when the lane was full or the worker never ran or ended first.
+/// its drop, an error, when the worker never ran or ended first.
 struct PageAnswer {
     shared: Arc<Shared>,
     ticket: u64,
     answered: bool,
     /// Its place in the resolver lane, given back when the answer goes — after it is parked.
-    _place: Option<LanePlace>,
+    _place: LanePlace,
 }
+
+/// **A page's place in the resolver lane**, held from before its pane is made until its worker's
+/// answer goes ([`ToolEndpoint::page_place`]); dropped unused, it is given back.
+pub(crate) struct PagePlace(LanePlace);
 
 impl PageAnswer {
     fn park(&mut self, canonical: std::io::Result<PathBuf>) {
@@ -1057,4 +1097,34 @@ pub(crate) fn listing_body(listing: &[PublishedTool]) -> Vec<u8> {
     let mut body = Map::new();
     body.insert("result".to_owned(), Value::Object(result));
     Value::Object(body).to_string().into_bytes()
+}
+
+#[cfg(test)]
+mod outstanding_tests {
+    use super::Outstanding;
+
+    /// RED (Codex's part-2 r2 review, P2-7) — **a cancel belongs to the call it was carried for**:
+    /// request 7 is carried and cancelled, then let go (refused *busy*); the id is reused by a new
+    /// call. The old cancel's instance is outstanding no more, the new call's is, and letting the
+    /// old instance go again leaves the new call outstanding.
+    ///
+    /// MUTATION: answer `is` by the request id alone — the old cancel is taken for the new call.
+    #[test]
+    fn a_cancel_of_a_call_let_go_never_reaches_the_call_that_reuses_its_id() {
+        let mut outstanding = Outstanding::default();
+        let first = outstanding.carry(7).expect("carried");
+        assert_eq!(outstanding.cancel(7), Some(first));
+        assert_eq!(outstanding.cancel(7), None, "a cancel is carried once");
+        outstanding.let_go(7, first);
+        let second = outstanding.carry(7).expect("the id is free again");
+        assert_ne!(first, second);
+        assert!(!outstanding.is(7, first), "the old cancel finds nothing");
+        assert!(outstanding.is(7, second));
+        outstanding.let_go(7, first);
+        assert!(
+            outstanding.is(7, second),
+            "the old instance lets go of nothing"
+        );
+        assert_eq!(outstanding.carry(7), None, "no second call under one id");
+    }
 }

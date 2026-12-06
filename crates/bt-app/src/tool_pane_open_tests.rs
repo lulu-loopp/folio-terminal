@@ -34,6 +34,15 @@ fn terminal_panes(bench: &mut Bench, index: usize) -> Vec<String> {
         .collect()
 }
 
+/// **The profile the focused pane of the bench's tab `index` runs.**
+fn shell_beside(bench: &mut Bench, index: usize) -> String {
+    let runtime = bench.folio.runtime();
+    let tab = &runtime.window.tabs[index];
+    tab.sessions[&tab.focused_leaf]
+        .own_profile(&runtime.app.session_registry)
+        .to_owned()
+}
+
 /// RED — **an agent's pane opens beside the caller, unfocused, with its own minted id**: the
 /// agent profile's program (a stub here) starts in a split of the caller's tab, the answer names
 /// the new pane's id and the caller's tab, the pane is that profile's, and no focus moved.
@@ -124,6 +133,10 @@ fn pane_open_into_another_tab_waits_on_its_operate_card_and_its_allow_opens_it_t
     let callers = callers_index(&mut bench);
     let other = 1 - callers;
     let other_id = bench.folio.runtime().window.tabs[other].id;
+    // A machine whose walk answered the shell the pane beside runs: the birth is decided.
+    let beside = shell_beside(&mut bench, other);
+    bench.app().profile_programs =
+        crate::profiles::ProfilePrograms::with_program(&beside, stub_program());
     let before = focus_of(&mut bench);
     let panes_before = terminal_panes(&mut bench, other);
 
@@ -201,20 +214,25 @@ fn pane_open_into_another_tab_opens_only_the_launch_its_card_showed() {
     let shown = {
         let runtime = bench.folio.runtime();
         let tab = &runtime.window.tabs[other];
-        crate::agent_panes_open::resolved_launch(&crate::agent_panes_open::seed_beside(
-            tab,
-            tab.focused_leaf,
-            &runtime.app.session_registry,
-            &runtime.app.settings_store.loaded().default_profile,
-            &bt_workbench::tool_face::PaneLaunch {
-                kind: bt_workbench::tool_face::LaunchKind::Shell,
-                profile: None,
-                folder: None,
-                path: None,
-                tab: None,
-                resolved: None,
-            },
-        ))
+        let stored_default = &runtime.app.settings_store.loaded().default_profile;
+        crate::agent_panes_open::card_launch(
+            &crate::agent_panes_open::seed_beside(
+                tab,
+                tab.focused_leaf,
+                &runtime.app.session_registry,
+                stored_default,
+                &bt_workbench::tool_face::PaneLaunch {
+                    kind: bt_workbench::tool_face::LaunchKind::Shell,
+                    profile: None,
+                    folder: None,
+                    path: None,
+                    tab: None,
+                    resolved: None,
+                },
+            ),
+            stored_default,
+            &runtime.app.profile_programs,
+        )
     };
     // The person makes a pane of another shell profile in that tab and focuses it.
     let another = crate::profiles::table()
@@ -244,6 +262,12 @@ fn pane_open_into_another_tab_opens_only_the_launch_its_card_showed() {
         tab.focused_leaf = seat;
     }
     let panes_before = terminal_panes(&mut bench, other);
+    // The walk has answered both shells by the Allow: the birth there is decided, as the other.
+    let rows: Vec<usize> = [&shown.profile, &another]
+        .into_iter()
+        .filter_map(|id| crate::profiles::position_of(id))
+        .collect();
+    bench.app().profile_programs = crate::profiles::ProfilePrograms::with_only(&rows);
 
     let asked = *bench
         .app()
@@ -275,4 +299,118 @@ fn pane_open_into_another_tab_opens_only_the_launch_its_card_showed() {
     mcp.close();
     bench.serve_until(|app| app.tool_desk.connections.is_empty());
     let _ = bench.finish();
+}
+
+/// RED — **a cross-tab open's card shows the birth, not the seed** (Codex's part-2 r2 review,
+/// P1-1): a shell standing in A whose profile starts in its fixed folder B is shown — and opened —
+/// in B; the fixed folder moved while the card waits decides another birth, which the open
+/// refuses; a folder named for the launch stands, and says it was named, where a carried one of
+/// the same path does not; and a profile this machine cannot start is shown as the fallback that
+/// would start instead.
+///
+/// MUTATION: freeze the seed's own folder (`place_of` not asked) — the card says A.
+#[test]
+fn a_cross_tab_cards_launch_is_the_birth_its_profile_decides() {
+    use crate::profiles::{self, PathNamespace, SeedPlace, StartAt, StartingDir};
+    use std::path::PathBuf;
+    struct Nowhere;
+    impl bt_pty::ShellEnvironment for Nowhere {
+        fn var_os(&self, _: &str) -> Option<OsString> {
+            None
+        }
+        fn is_file(&self, _: &std::path::Path) -> bool {
+            false
+        }
+    }
+    let shells: Vec<(usize, String)> = profiles::table()
+        .profiles()
+        .iter()
+        .enumerate()
+        .filter(|(_, profile)| !profiles::is_agent_id(&profile.id))
+        .map(|(index, profile)| (index, profile.id.clone()))
+        .take(2)
+        .collect();
+    let [(first, shell), (second, other)] =
+        <[(usize, String); 2]>::try_from(shells).expect("two shell profiles in the build's table");
+    let programs = profiles::ProfilePrograms::with_only(&[first, second]);
+    let standing = PathBuf::from("standing-in-a");
+    let fixed = |folder: &'static str| {
+        move |_: &str, carried: Option<SeedPlace>| {
+            profiles::place_for(
+                &StartAt::Fixed(PathBuf::from(folder)),
+                &StartingDir::AccountHome,
+                PathNamespace::Windows,
+                carried,
+                &Nowhere,
+            )
+        }
+    };
+    let launch = |folder: Option<&str>| bt_workbench::tool_face::PaneLaunch {
+        kind: bt_workbench::tool_face::LaunchKind::Shell,
+        profile: None,
+        folder: folder.map(str::to_owned),
+        path: None,
+        tab: None,
+        resolved: None,
+    };
+    let seed = crate::agent_panes_open::agent_pane_seed(
+        &launch(None),
+        &shell,
+        Some(SeedPlace::Carried(standing.clone())),
+        &shell,
+    );
+
+    let card = crate::birth_as_decided_by(&seed, &shell, &programs, &fixed("starts-in-b"))
+        .expect("a birth decided from the answers in hand");
+    assert_eq!(card.profile, shell);
+    assert_eq!(
+        card.folder.as_deref(),
+        Some("starts-in-b"),
+        "the card says B"
+    );
+    assert!(
+        !card.named,
+        "B is the profile's place, not one named for the launch"
+    );
+
+    let moved = crate::birth_as_decided_by(&seed, &shell, &programs, &fixed("moved-to-c"));
+    assert_ne!(
+        moved.as_ref(),
+        Some(&card),
+        "a fixed folder moved is another birth"
+    );
+
+    let named_seed = crate::agent_panes_open::agent_pane_seed(
+        &launch(Some("standing-in-a")),
+        &shell,
+        Some(SeedPlace::Carried(standing.clone())),
+        &shell,
+    );
+    let named = crate::birth_as_decided_by(&named_seed, &shell, &programs, &fixed("starts-in-b"))
+        .expect("decided");
+    assert_eq!(named.folder.as_deref(), Some("standing-in-a"));
+    assert!(named.named, "a folder named for the launch says so");
+    let inherit = |_: &str, carried: Option<SeedPlace>| {
+        profiles::place_for(
+            &StartAt::Inherit,
+            &StartingDir::AccountHome,
+            PathNamespace::Windows,
+            carried,
+            &Nowhere,
+        )
+    };
+    let carried = crate::birth_as_decided_by(&seed, &shell, &programs, &inherit).expect("decided");
+    assert_eq!(carried.folder, named.folder);
+    assert_ne!(
+        carried, named,
+        "carried and named are two births of one path"
+    );
+
+    let only_other = profiles::ProfilePrograms::with_only(&[second]);
+    let fell_back = crate::birth_as_decided_by(&seed, &other, &only_other, &inherit)
+        .expect("the default starts instead");
+    assert_eq!(
+        fell_back.profile, other,
+        "the card names the fallback that starts"
+    );
 }

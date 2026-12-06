@@ -349,6 +349,9 @@ thread_local! {
     /// **The next agent's shell fails at its birth**, after its seat, its geometry and its view
     /// and before its session — the test's stand-in for a session that could not be made.
     static FAIL_NEXT_SHELL_BIRTH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// **The next agent's shell is born and then fails to be presented** — the test's stand-in
+    /// for a geometry or a frame that failed after the child started.
+    static FAIL_NEXT_PRESENTATION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// **An agent's terminal panes** (`pane_open`, `pane_focus`; 0.5.0 T-05-MCP-PANE-TOOLS): opened
@@ -369,6 +372,20 @@ impl<B: Backend> Runtime<'_, B> {
             &self.app.session_registry,
             &self.app.settings_store.loaded().default_profile,
             launch,
+        )
+    }
+
+    /// **How an agent's shell from `seed` would be born in this window now**
+    /// ([`crate::birth_as_decided`]), from the answers its birth is decided from.
+    pub(crate) fn agent_birth_as_decided(
+        &self,
+        seed: &crate::LeafSeed,
+    ) -> Option<bt_workbench::tool_face::ResolvedLaunch> {
+        crate::birth_as_decided(
+            seed,
+            &self.app.settings_store.loaded().default_profile,
+            &self.app.profile_programs,
+            &bt_pty::SystemShellEnvironment,
         )
     }
 
@@ -405,15 +422,38 @@ impl<B: Backend> Runtime<'_, B> {
             }
             return born;
         }
-        if in_front {
-            self.settle_seat_set_change()?;
-            self.refresh_chrome();
-            self.publish_frame(bt_render::FrameTrigger {
-                occurred_at: std::time::Instant::now(),
-                source: bt_render::FrameSource::Expose,
-            })?;
+        // **Once the session is in the tab the pane is born** (Codex's part-2 r2 review, P2-8):
+        // its child is running, so the open answers its id whatever the glass then says. A
+        // presentation that fails is the window's to say — told on the diagnostics line and drawn
+        // again by the next frame — never an `open_failed` that a retry would answer with a
+        // second child.
+        if in_front && let Err(error) = self.present_an_agents_new_seat() {
+            crate::diagnostics::stderr_line(format!(
+                "BT_TOOLS pane_open presented late: {error:#}"
+            ));
         }
         born
+    }
+
+    /// **The tab in front, solved and drawn with the agent's new seat in it.**
+    fn present_an_agents_new_seat(&mut self) -> Result<()> {
+        #[cfg(test)]
+        if FAIL_NEXT_PRESENTATION.with(|fail| fail.replace(false)) {
+            anyhow::bail!("the test failed this pane's presentation");
+        }
+        self.settle_seat_set_change()?;
+        self.refresh_chrome();
+        self.publish_frame(bt_render::FrameTrigger {
+            occurred_at: std::time::Instant::now(),
+            source: bt_render::FrameSource::Expose,
+        })
+    }
+
+    /// **The next agent's shell born on this thread fails to be presented** after its session is
+    /// in the tab.
+    #[cfg(test)]
+    pub(crate) fn fail_the_next_shell_presentation(&self) {
+        FAIL_NEXT_PRESENTATION.with(|fail| fail.set(true));
     }
 
     /// **The next agent's shell born on this thread fails** after its seat, geometry and view.
@@ -498,7 +538,10 @@ impl<B: Backend> Runtime<'_, B> {
     /// notification takes (`Self::bring_the_routes_tab_forward`: the window restored and raised,
     /// the tab selected), then the seat focused by the door a pane chord takes
     /// (`Self::focus_seat`), whatever the pane is — a terminal, a browser, a preview. Asked only
-    /// for `pane_focus`, on its card's Allow. Answers whether the seat holds the focus now.
+    /// for `pane_focus`, on its card's Allow. **Whatever holds the keyboard outside the tree lets
+    /// it go first** (`Self::release_the_keyboard_to_the_tree`: Find, a question's field, the
+    /// files column, a float — Codex's part-2 r2 review, P2-1), and the answer is read off the
+    /// keyboard's owner, not the layout alone: whether the next keystroke goes to that seat.
     pub(crate) fn focus_for_an_agent(&mut self, tab: crate::TabId, seat: SeatId) -> Result<bool> {
         let route = crate::notify::NotificationRoute {
             window: u64::from(self.window.window.id()),
@@ -508,7 +551,20 @@ impl<B: Backend> Runtime<'_, B> {
         if self.bring_the_routes_tab_forward(route)?.is_none() {
             return Ok(false);
         }
+        self.release_the_keyboard_to_the_tree()?;
         self.focus_seat(seat)?;
-        Ok(self.seats.focus() == seat)
+        Ok(self.seats.focus() == seat && self.the_keys_go_to(seat))
+    }
+
+    /// **Whether the next keystroke goes to `seat`**, the focused seat: a shell owns it, or the
+    /// preview reading that seat does; any other owner (a modal, a field) keeps it.
+    fn the_keys_go_to(&self, seat: SeatId) -> bool {
+        match crate::runtime::keyboard::ime_owner(self.keyboard_owner()) {
+            crate::ImeOwner::Shell => true,
+            crate::ImeOwner::Preview | crate::ImeOwner::GraphSearch => {
+                self.preview_keyboard_surface() == Some(self.preview_here(seat))
+            }
+            _ => false,
+        }
     }
 }

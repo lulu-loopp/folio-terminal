@@ -5508,6 +5508,15 @@ impl PreviewBuffer {
         }
     }
 
+    /// **A refusal the page lane learned from the disk, landed as a read of this buffer as it
+    /// stands** (Codex's part-2 r2 review, P1-2): through [`Self::land_read`]'s door, so a body
+    /// with unsaved edits is never the refusal's to replace — it keeps its text, its dirty bit and
+    /// its history, and is told what the disk said.
+    pub fn land_refusal(&mut self, refusal: PreviewRefusal) -> ReadLanded {
+        let base = self.base();
+        self.land_read(HeadOutcome::Refused(refusal), base)
+    }
+
     /// **The state a read issued now would be answered against** — see
     /// [`PreviewBase`].
     fn base(&self) -> PreviewBase {

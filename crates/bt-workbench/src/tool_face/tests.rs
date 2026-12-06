@@ -163,6 +163,8 @@ struct FakeHost {
     recent: Vec<RecentFile>,
     book: std::sync::Arc<std::sync::Mutex<LogBook>>,
     screens_read: std::cell::Cell<usize>,
+    /// The most panes one listing of a single tab asked for (`tab_panes`).
+    tab_panes_asked: std::cell::Cell<usize>,
     cards: Vec<(OperationId, CardQuestion)>,
     withdrawn: Vec<OperationId>,
     panic_in: PanicIn,
@@ -254,12 +256,27 @@ impl ToolHost for FakeHost {
         1_764_800_000
     }
 
-    fn caller_tab(&self, caller: SessionId) -> Option<TabFacts> {
-        self.every_tab(usize::MAX).into_iter().find(|tab| {
-            tab.panes
-                .iter()
-                .any(|facts| facts.pane == PaneRef::Terminal(caller))
-        })
+    fn caller_tab(&self, caller: SessionId) -> Option<TabRef> {
+        self.every_tab(usize::MAX)
+            .into_iter()
+            .find(|tab| {
+                tab.panes
+                    .iter()
+                    .any(|facts| facts.pane == PaneRef::Terminal(caller))
+            })
+            .map(|tab| tab.tab)
+    }
+
+    fn tab_panes(&self, tab: TabRef, panes: usize) -> Option<TabFacts> {
+        self.tab_panes_asked
+            .set(self.tab_panes_asked.get().max(panes));
+        self.every_tab(usize::MAX)
+            .into_iter()
+            .find(|facts| facts.tab == tab)
+            .map(|mut facts| {
+                facts.panes.truncate(panes);
+                facts
+            })
     }
 
     fn title_of_tab(&self, tab: TabRef) -> Option<String> {
@@ -380,6 +397,7 @@ impl ToolHost for FakeHost {
             (launch.kind != LaunchKind::Preview).then(|| ResolvedLaunch {
                 profile: launch.profile.clone().unwrap_or_else(|| "pwsh".to_owned()),
                 folder: launch.folder.clone().or_else(|| Some("/work".to_owned())),
+                named: launch.folder.is_some(),
             }),
         )
     }
@@ -591,6 +609,7 @@ fn scene() -> Scene {
         ScreenRead {
             text: "cargo test\nok".to_owned(),
             revision: 7,
+            truncated: false,
         },
     );
     Scene {
@@ -978,6 +997,7 @@ fn pane_read_answers_a_terminal_of_the_tab_with_its_revision() {
         ScreenRead {
             text: long,
             revision: 9,
+            truncated: false,
         },
     );
     let line = line_of(scene.call("pane_read", &no_arguments()));
@@ -1003,6 +1023,7 @@ fn pane_read_outside_the_tab_waits_on_read_other_and_reads_nothing() {
         ScreenRead {
             text: "secret".to_owned(),
             revision: 1,
+            truncated: false,
         },
     );
     let arguments = WireValue::Object(vec![(
@@ -2879,6 +2900,7 @@ fn read_other_is_asked_once_and_then_reads_the_other_tab() {
         ScreenRead {
             text: "elsewhere".to_owned(),
             revision: 4,
+            truncated: false,
         },
     );
     let arguments = WireValue::Object(vec![(
@@ -3005,6 +3027,7 @@ fn two_reads_of_another_tab_waiting_run_on_the_first_allow() {
         ScreenRead {
             text: "elsewhere".to_owned(),
             revision: 4,
+            truncated: false,
         },
     );
     let arguments = WireValue::Object(vec![(
@@ -3365,6 +3388,9 @@ fn pane_list_is_bounded() {
     let line = line_of(scene.call("pane_list", &no_arguments()));
     assert_eq!(line.matches("\"kind\":").count(), PANE_LIST_LIMIT);
     assert!(line.contains("\"truncated\":true}}"), "{line}");
+    // The caller's own tab is collected one past the limit, and no further (Codex's part-2 r2
+    // review, P2-2).
+    assert_eq!(scene.host.tab_panes_asked.get(), PANE_LIST_LIMIT + 1);
 }
 
 /// `recent_files` of another tab is *read other*; of the caller's own tab, named, it is not.

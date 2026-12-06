@@ -733,6 +733,28 @@ pub struct NoticeBar {
 }
 
 impl NoticeBar {
+    /// **What a question strip's choices say past their boxes** (Codex's part-2 r2 review, P2-6):
+    /// on a strip whose sentence gave its room to the choices — each choice in an equal box, its
+    /// word clipped to it — every choice's tip says the question and that choice whole, so two
+    /// choices clipped alike are told apart before one is pressed. Nothing on a strip that shows
+    /// its sentence: there the choices stand at their own width. Each tip is the choice's index,
+    /// its box and its words.
+    #[must_use]
+    pub fn question_choice_tips(&self, question: &str) -> Vec<(u8, [f32; 4], String)> {
+        if self.text[2] > self.text[0] {
+            return Vec::new();
+        }
+        self.verbs
+            .iter()
+            .filter_map(|(verb, box_)| match verb {
+                NoticeVerb::QuestionChoice(n) => {
+                    Some((*n, *box_, format!("{question}\n{}", self.word(*verb))))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
     /// **The word `verb` draws on this bar** — [`NoticeSay::word`], kept with the bar.
     #[must_use]
     pub fn word(&self, verb: NoticeVerb) -> &str {
@@ -2176,6 +2198,33 @@ mod tests {
                 "{width}: equal boxes only when narrow"
             );
         }
+        // Two choices that differ only past the clip are told apart by their tips, which carry
+        // the question too (Codex's part-2 r2 review, P2-6); a wide strip needs none.
+        let alike: Vec<String> = ["Deploy to staging now", "Deploy to staging later"]
+            .iter()
+            .map(|word| (*word).to_owned())
+            .collect();
+        let two = [NoticeVerb::QuestionChoice(0), NoticeVerb::QuestionChoice(1)];
+        let narrow = lay_out(
+            [0.0, 0.0, 120.0, 32.0],
+            NoticeSay::question("Where?", &two, &alike, None, true),
+            &[150.0, 155.0],
+            1.0,
+        );
+        let tips = narrow.question_choice_tips("Where?");
+        assert_eq!(tips.len(), 2, "a tip on each clipped choice");
+        assert_eq!(tips[0].0, 0);
+        assert_eq!(tips[1].0, 1);
+        assert_ne!(tips[0].2, tips[1].2, "the two choices are told apart");
+        assert!(tips[0].2.contains("Where?") && tips[0].2.ends_with("now"));
+        assert!(tips[1].2.ends_with("later"));
+        let wide = lay_out(
+            [0.0, 0.0, 1_200.0, 32.0],
+            NoticeSay::question("Where?", &two, &alike, None, true),
+            &[150.0, 155.0],
+            1.0,
+        );
+        assert!(wide.question_choice_tips("Where?").is_empty());
         assert_eq!(question_field_shift(40.0, 100.0), 0.0);
         assert_eq!(question_field_shift(140.0, 100.0), 40.0);
         let field = [10.0, 0.0, 130.0, 20.0];

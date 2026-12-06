@@ -31765,6 +31765,69 @@ fn birth_here(
     }
 }
 
+/// **How a shell from `seed` would be born now** (Codex's part-2 r2 review, P1-1): the profile
+/// [`birth_here`] starts — a fallback included — and the folder [`profiles::spawn_place`] puts it
+/// down in under that profile's own starting rule, decided from the answers [`create_leaf_session`]
+/// decides them from. `None` while the decision waits for the program walk's rows, and when no
+/// shell would start at all.
+pub(crate) fn birth_as_decided(
+    seed: &LeafSeed,
+    stored_default: &str,
+    programs: &profiles::ProfilePrograms,
+    environment: &dyn bt_pty::ShellEnvironment,
+) -> Option<bt_workbench::tool_face::ResolvedLaunch> {
+    birth_as_decided_by(seed, stored_default, programs, &|profile, carried| {
+        profiles::spawn_place(profiles::index_of_id(profile), carried, environment).place
+    })
+}
+
+/// **The program walk asked for the rows a birth from `seed` waits on**, as a pane made in birth
+/// asks it ([`create_leaf_session`]) — nothing when the answers in hand decide it.
+pub(crate) fn ask_the_walk_for_a_birth(
+    seed: &LeafSeed,
+    stored_default: &str,
+    programs: &profiles::ProfilePrograms,
+) {
+    if let Err(waiting) = birth_here(seed, stored_default, programs) {
+        programs_lane::request(programs_lane::Trigger::Birth, stored_default, &waiting);
+    }
+}
+
+/// [`birth_as_decided`] with the profile's starting rule handed in as `place_of` (the profile and
+/// the seed's place, to the place the child is put down in) — [`profiles::spawn_place`]'s in the
+/// product; a test's own rule beside the process's one table.
+pub(crate) fn birth_as_decided_by(
+    seed: &LeafSeed,
+    stored_default: &str,
+    programs: &profiles::ProfilePrograms,
+    place_of: &dyn Fn(&str, Option<profiles::SeedPlace>) -> profiles::SpawnPlace,
+) -> Option<bt_workbench::tool_face::ResolvedLaunch> {
+    let (seed, started) = birth_here(seed, stored_default, programs).ok()?;
+    let profile = match started {
+        Started::AsAsked => seed.profile,
+        Started::FellBack(to) => to,
+        Started::Nothing => return None,
+    };
+    let place = place_of(&profile, seed.cwd);
+    Some(launch_put_down(profile, &place))
+}
+
+/// **A launch of `profile` put down at `place`**, as a card shows it: the profile, the folder the
+/// child stands in, and whether that folder was named for the launch.
+pub(crate) fn launch_put_down(
+    profile: String,
+    place: &profiles::SpawnPlace,
+) -> bt_workbench::tool_face::ResolvedLaunch {
+    bt_workbench::tool_face::ResolvedLaunch {
+        profile,
+        folder: place
+            .directory
+            .as_ref()
+            .map(|folder| folder.to_string_lossy().into_owned()),
+        named: place.named,
+    }
+}
+
 /// **A seed of the unresolved default, made the seed of the profile it resolved to** — its folder,
 /// which such a seed holds in the host's own namespace, crossed into that profile's (`D:\proj` is
 /// `/mnt/d/proj` to WSL). A folder a launch *named* that has no spelling there is the command
@@ -43947,6 +44010,8 @@ mod a_page_lands_where_it_was_aimed_tests {
         "open_web_page_on",
         "open_preview_image_on",
         "land_preview_source_on",
+        // Its body since relay 8, told who opened it.
+        "land_preview_source_by",
         "land_page_refusal_on",
         // The door that changes a name without landing a source. It carries a
         // surface for the toast it may have to raise, and since the day a name
@@ -66156,8 +66221,11 @@ mod clipboard_path_tests {
 
         // And the door that releases the borrowers, by the one thing a test
         // without a window can read: which call stands where. Each line is one
-        // row of the first list, and the files column's was there already.
+        // row of the first list, and the files column's was there already. The
+        // release is its own body since relay 8 (an agent's `pane_focus` takes
+        // it too), and the drop's door takes it before the seat.
         let door = method_body("Runtime", "focus_the_pane_a_path_landed_in");
+        let release = method_body("Runtime", "release_the_keyboard_to_the_tree");
         for (call, what) in [
             (
                 "self.set_files_keyboard(None, FilesFocusArrival::Pointer)",
@@ -66178,13 +66246,13 @@ mod clipboard_path_tests {
             ),
         ] {
             assert!(
-                door.contains(call),
+                release.contains(call),
                 "`{call}` — {what}; without it the path lands in the shell and \
-                 the next key does not:\n{door}"
+                 the next key does not:\n{release}"
             );
         }
         assert!(
-            door.find("focus_seat") > door.find("self.window.float.blur()"),
+            door.find("focus_seat") > door.find("self.release_the_keyboard_to_the_tree()"),
             "the keyboard is handed to the shell before the surfaces holding it \
              have given it up:\n{door}"
         );

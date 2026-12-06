@@ -220,8 +220,12 @@ fn a_folder_gone_while_its_card_waits_refuses_the_allow_root_moved() {
 /// unresolved — refused `root_moved` — and no further worker starts; let go, every worker ends,
 /// its answer finds nothing held, and no card was ever raised.
 ///
+/// A page `pane_open` met while the lane is full is answered `busy` with no seat made (Codex's
+/// part-2 r2 review, P2-5).
+///
 /// MUTATION: give the lane's place back when the call is cancelled (or start a worker per hop
-/// unbounded) — more workers run than the lane allows.
+/// unbounded) — more workers run than the lane allows; split the page's seat before its place is
+/// taken — a seat is made and the open answers a disk refusal.
 #[test]
 fn a_cancelled_hop_keeps_its_place_in_the_bounded_resolver_lane() {
     use crate::tool_wire::MAX_RESOLVERS;
@@ -268,6 +272,35 @@ fn a_cancelled_hop_keeps_its_place_in_the_bounded_resolver_lane() {
     assert_eq!(status["outcome"], "not_executed", "{answered}");
     assert_eq!(status["reason"], "root_moved", "{answered}");
     assert_eq!(bench.endpoint.resolvers_running(), MAX_RESOLVERS);
+    // A page opened while the lane is full is refused `busy` before any seat is made — no file
+    // asked, no disk answer invented, no pane (Codex's part-2 r2 review, P2-5).
+    let callers = super::callers_index(&mut bench);
+    let seats_before = bench.folio.runtime().window.tabs[callers]
+        .seats
+        .pane_count();
+    let page = folder.join("page.html");
+    let opened = past + 1;
+    mcp.call(
+        opened,
+        "pane_open",
+        &json!({"kind": "preview", "path": page.to_str().expect("a Unicode path")}),
+    );
+    let answered = loop {
+        let heard = bench.next();
+        if heard["id"] == opened {
+            break heard;
+        }
+    };
+    let status = status_of(&answered);
+    assert_eq!(status["reason"], "busy", "{answered}");
+    assert_eq!(
+        bench.folio.runtime().window.tabs[callers]
+            .seats
+            .pane_count(),
+        seats_before,
+        "no seat was split for a page the lane had no room for"
+    );
+    assert!(bench.app().tool_desk.pages.is_empty(), "no page waits");
     for _ in 0..MAX_RESOLVERS {
         release.send(()).expect("a worker waits");
     }

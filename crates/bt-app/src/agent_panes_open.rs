@@ -139,6 +139,21 @@ impl<B: Backend> FolioApp<B> {
         let Some((window, index, seat)) = self.place_beside(tab, beside) else {
             return failed("The tab closed before the pane was opened.");
         };
+        // A page's file is asked on a worker of the bounded resolver lane: its place is taken
+        // before any seat is made, and a full lane opens nothing (Codex's part-2 r2 review, P2-5).
+        let page_place = match launch.path.as_deref().map(Path::new) {
+            Some(path)
+                if launch.kind == LaunchKind::Preview
+                    && crate::preview_open_lane(path) == crate::PreviewOpenLane::Page =>
+            {
+                let Some(place) = self.app.as_ref().and_then(|app| app.tool_desk.page_place())
+                else {
+                    return Some(PaneOpened::Busy);
+                };
+                Some(place)
+            }
+            _ => None,
+        };
         let Some(mut runtime) = self.runtime(window) else {
             return failed("The tab's window is closing.");
         };
@@ -162,10 +177,10 @@ impl<B: Backend> FolioApp<B> {
                         tab,
                         path,
                     };
-                    let asked = self
-                        .app
-                        .as_mut()
-                        .is_some_and(|app| app.tool_desk.ask_for_page(page));
+                    let asked = match (self.app.as_mut(), page_place) {
+                        (Some(app), Some(place)) => app.tool_desk.ask_for_page(page, place),
+                        _ => false,
+                    };
                     if asked {
                         None
                     } else {
@@ -180,14 +195,21 @@ impl<B: Backend> FolioApp<B> {
             };
         }
         let seed = runtime.agent_pane_seed(index, seat, launch);
-        // An open into another tab starts only what its card showed: the tab resolving to another
-        // profile or folder meanwhile opens nothing.
-        if launch
-            .resolved
-            .as_ref()
-            .is_some_and(|frozen| *frozen != resolved_launch(&seed))
-        {
-            return failed("The tab changed while the card waited; nothing was opened.");
+        // An open into another tab starts only the birth its card showed: the tab resolving to
+        // another profile or folder meanwhile, the profile's own starting place moved, a fallback
+        // taken — or a birth not decidable now — opens nothing.
+        if let Some(frozen) = launch.resolved.as_ref() {
+            match runtime.agent_birth_as_decided(&seed) {
+                None => {
+                    return failed(
+                        "Folio is still reading this computer's programs; nothing was opened.",
+                    );
+                }
+                Some(now) if now != *frozen => {
+                    return failed("The tab changed while the card waited; nothing was opened.");
+                }
+                Some(_) => {}
+            }
         }
         match runtime.split_for_an_agents_shell(index, seat, seed) {
             Ok(Some(session)) => Some(PaneOpened::Ready {
@@ -322,15 +344,27 @@ pub(crate) fn seed_beside(
     agent_pane_seed(launch, &profile, place, default_profile)
 }
 
-/// **What a seed starts**, as a card shows it: its profile and its folder.
-pub(crate) fn resolved_launch(seed: &LeafSeed) -> ResolvedLaunch {
-    ResolvedLaunch {
-        profile: seed.profile.clone(),
-        folder: seed
-            .cwd
-            .as_ref()
-            .map(|place| place.path().to_string_lossy().into_owned()),
-    }
+/// **What a seed starts, as its card shows it** — the birth as decided now
+/// ([`crate::birth_as_decided`]); while that waits for the program walk, the profile the seed
+/// names put down by its own starting rule, and the walk is asked for its rows so the Allow can
+/// decide it. The open compares [`crate::birth_as_decided`] with this, so a birth still undecided
+/// at the Allow opens nothing.
+pub(crate) fn card_launch(
+    seed: &LeafSeed,
+    stored_default: &str,
+    programs: &profiles::ProfilePrograms,
+) -> ResolvedLaunch {
+    let environment = &bt_pty::SystemShellEnvironment;
+    crate::birth_as_decided(seed, stored_default, programs, environment).unwrap_or_else(|| {
+        crate::ask_the_walk_for_a_birth(seed, stored_default, programs);
+        let place = profiles::spawn_place(
+            profiles::index_of_id(&seed.profile),
+            seed.cwd.clone(),
+            environment,
+        )
+        .place;
+        crate::launch_put_down(seed.profile.clone(), &place)
+    })
 }
 
 /// The folder a launch names, as a seed's place.

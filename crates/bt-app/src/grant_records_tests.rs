@@ -573,6 +573,13 @@ impl ToolHost for RevokeHost {
     fn caller_tab(
         &self,
         _: bt_workbench::session::SessionId,
+    ) -> Option<bt_workbench::tool_face::TabRef> {
+        None
+    }
+    fn tab_panes(
+        &self,
+        _: bt_workbench::tool_face::TabRef,
+        _: usize,
     ) -> Option<bt_workbench::tool_face::TabFacts> {
         None
     }

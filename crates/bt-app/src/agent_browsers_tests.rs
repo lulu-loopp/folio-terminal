@@ -62,9 +62,16 @@ pub(crate) fn operations(count: usize) -> Vec<OperationId> {
         fn caller_tab(
             &self,
             _: bt_workbench::session::SessionId,
+        ) -> Option<bt_workbench::tool_face::TabRef> {
+            Some(bt_workbench::tool_face::TabRef(1))
+        }
+        fn tab_panes(
+            &self,
+            tab: bt_workbench::tool_face::TabRef,
+            _: usize,
         ) -> Option<bt_workbench::tool_face::TabFacts> {
             Some(bt_workbench::tool_face::TabFacts {
-                tab: bt_workbench::tool_face::TabRef(1),
+                tab,
                 title: String::new(),
                 panes: Vec::new(),
             })
@@ -1095,4 +1102,37 @@ fn a_failed_shell_birth_takes_its_seat_back() {
             "{tag}: the tab's seats and sessions are as they were"
         );
     }
+}
+
+/// RED (Codex's part-2 r2 review, P2-8) — **a shell born in the tab in front is the open's answer
+/// even when its presentation fails**: the session is in the tab, so the split answers its id —
+/// never an error a retry would meet with a second child — and the tab holds exactly one new
+/// session, on a seat of its own.
+///
+/// MUTATION: return the presentation's error with `?` — the split answers an error while its
+/// child runs.
+#[test]
+fn a_born_shell_whose_presentation_fails_is_still_the_opens_answer() {
+    let (mut folio, _) = the_caller_behind("agent-shell-presented-late");
+    let mut runtime = folio.runtime();
+    let index = runtime.window.active_tab;
+    let beside = *runtime.window.tabs[index].panes().next().expect("a pane").0;
+    let before = runtime.window.tabs[index].sessions.len();
+    runtime.fail_the_next_shell_presentation();
+    let seed = crate::SplitSeed::Inherit.applied(crate::profiles::fallback_profile_id(), None);
+    let born = runtime
+        .split_for_an_agents_shell(index, beside, seed)
+        .expect("a born pane is answered, its presentation failing or not")
+        .expect("room for the pane");
+    let tab = &runtime.window.tabs[index];
+    assert_eq!(tab.sessions.len(), before + 1, "one child, not two");
+    assert!(
+        tab.sessions.values().any(|pane| pane.identity == born),
+        "the answer names the pane in the tab"
+    );
+    assert_eq!(
+        tab.seats.pane_count(),
+        tab.sessions.len(),
+        "every seat has its session"
+    );
 }

@@ -7477,7 +7477,8 @@ fn the_disk_news_reaches_the_glass_by_both_roads() {
         .is_empty(),
         "a window given focus asks about the files no kernel speaks for"
     );
-    let land = method_body("Runtime", "land_preview_source_on");
+    // The person's landing; an agent's open brings nothing to the front (relay 8, P2-4).
+    let land = method_body("Runtime", "land_preview_source_by");
     assert!(
         land.contains("self.ask_the_unwatched_preview_files()?;"),
         "and so does a document being brought to the front"

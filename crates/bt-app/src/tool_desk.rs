@@ -102,7 +102,7 @@ pub(crate) struct ToolDesk {
     calls: HashMap<OperationId, (LinkId, u64)>,
     requests: HashMap<(LinkId, u64), OperationId>,
     /// Cancels heard before their call reached the window.
-    cancelled_early: HashSet<(LinkId, u64)>,
+    cancelled_early: HashSet<(LinkId, u64, u64)>,
     /// Calls and grant answers waiting for their configuration roots, by ticket.
     held: HashMap<u64, Held>,
     last_ticket: u64,
@@ -124,15 +124,26 @@ pub(crate) struct PendingPage {
 }
 
 impl ToolDesk {
+    /// **A place in the resolver lane for an agent's page**, before its pane is made; `None`
+    /// when the lane is full (or no endpoint is served).
+    pub(crate) fn page_place(&self) -> Option<crate::tool_wire::PagePlace> {
+        self.endpoint.as_ref()?.page_place()
+    }
+
     /// **An agent's page asked of the disk**: kept under a fresh ticket and its file handed to
-    /// the endpoint's resolver lane. Answers whether it was asked (an endpoint is open).
-    pub(crate) fn ask_for_page(&mut self, page: PendingPage) -> bool {
+    /// the endpoint's resolver lane in the place `place` holds. Answers whether it was asked (an
+    /// endpoint is open).
+    pub(crate) fn ask_for_page(
+        &mut self,
+        page: PendingPage,
+        place: crate::tool_wire::PagePlace,
+    ) -> bool {
         let Some(endpoint) = &self.endpoint else {
             return false;
         };
         self.last_ticket += 1;
         let ticket = self.last_ticket;
-        endpoint.resolve_page(ticket, page.path.clone());
+        endpoint.resolve_page(ticket, page.path.clone(), place);
         self.pages.insert(ticket, page);
         true
     }
@@ -278,6 +289,7 @@ impl<B: Backend> FolioApp<B> {
             roads: &mut app.host_roads,
             platform,
             folders: &app.profile_folders,
+            programs: &app.profile_programs,
             roots_now: HashMap::new(),
         };
         let answered = body(&mut app.tool_desk, &app.session_registry, &mut host);
@@ -341,6 +353,7 @@ impl<B: Backend> FolioApp<B> {
                 ToolInbound::Call {
                     link,
                     request,
+                    instance,
                     tool,
                     arguments,
                     reservation,
@@ -357,7 +370,7 @@ impl<B: Backend> FolioApp<B> {
                             tool: &tool,
                             arguments: &arguments,
                         };
-                        if desk.cancelled_early.remove(&(link, request)) {
+                        if desk.cancelled_early.remove(&(link, request, instance)) {
                             let reply = match reservation {
                                 Err(_) => desk.face.call(registry, host, call, reservation),
                                 Ok(slot) => {
@@ -407,7 +420,16 @@ impl<B: Backend> FolioApp<B> {
                         }
                     });
                 }
-                ToolInbound::Cancel { link, request } => {
+                ToolInbound::Cancel {
+                    link,
+                    request,
+                    instance,
+                } => {
+                    // A cancel of a call let go — answered, or refused *busy* on the reader's
+                    // side — is no cancel of a later call that reuses its id (P2-7).
+                    if !endpoint.is_outstanding(link, request, instance) {
+                        continue;
+                    }
                     self.with_tool_face(|desk, _, host| {
                         // Still waiting for its root: withdrawn before its admission.
                         if let Some(arrival) = desk.take_held_arrival(link, request) {
@@ -425,25 +447,26 @@ impl<B: Backend> FolioApp<B> {
                             }
                             // Outstanding and not here yet: its reservation is still at the log's
                             // writer. Kept, at most one per outstanding call, for its arrival.
-                            None if endpoint.is_outstanding(link, request) => {
-                                desk.cancelled_early.insert((link, request));
+                            None => {
+                                desk.cancelled_early.insert((link, request, instance));
                             }
-                            None => {}
                         }
                     });
                 }
                 ToolInbound::Closed { link } => self.link_closed(&endpoint, link),
-                // Refused *busy* on the reader's side: a cancel kept for its arrival is let go.
-                ToolInbound::Refused { link, request } => {
-                    if let Some(app) = self.app.as_mut() {
-                        app.tool_desk.cancelled_early.remove(&(link, request));
-                    }
-                }
                 ToolInbound::RootsResolved { ticket, roots } => self.roots_resolved(ticket, roots),
                 ToolInbound::PageResolved { ticket, canonical } => {
                     self.agents_page_resolved(ticket, canonical);
                 }
             }
+        }
+        // A cancel kept for a call refused *busy* on the reader's side — outstanding no more, and
+        // never told to the window (P2-7) — is let go: the kept cancels stay bounded by the calls
+        // outstanding.
+        if let Some(app) = self.app.as_mut() {
+            app.tool_desk
+                .cancelled_early
+                .retain(|&(on, asked, carried)| endpoint.is_outstanding(on, asked, carried));
         }
         self.serve_tools_turn();
     }
@@ -504,7 +527,7 @@ impl<B: Backend> FolioApp<B> {
             let desk = &mut app.tool_desk;
             desk.calls.retain(|_, (on, _)| *on != link);
             desk.requests.retain(|(on, _), _| *on != link);
-            desk.cancelled_early.retain(|(on, _)| *on != link);
+            desk.cancelled_early.retain(|(on, ..)| *on != link);
             // The calls of the link still waiting for their roots: withdrawn before admission, and
             // nobody to tell.
             let gone: Vec<u64> = desk

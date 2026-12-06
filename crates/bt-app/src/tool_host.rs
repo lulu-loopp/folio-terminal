@@ -126,6 +126,8 @@ pub(crate) struct ProductHost<'a, B: Backend> {
     pub(crate) platform: bt_platform::HostPlatform,
     /// The browser profiles' folders, for an agent's Blank's request.
     pub(crate) folders: &'a crate::browser_profiles::ProfileFolders,
+    /// What the program walk answered, for the birth an open into another tab freezes.
+    pub(crate) programs: &'a crate::profiles::ProfilePrograms,
     /// **The configuration roots a worker resolved for the call or answer being decided**, by the
     /// root as the run's hook spelled it (`tool_wire::ToolEndpoint::resolve_roots`): set just
     /// before the face is handed the held call or answer, and read only then. A spelled root not
@@ -169,14 +171,10 @@ impl<B: Backend> ProductHost<'_, B> {
         })
     }
 
-    /// **Tab `tab` of `window`, as the tools see it**: its terminals, then its browser panes and
-    /// its previews in the order its tree holds them. The Files and Git panes are not listed in
-    /// 0.5.0 (no verb acts on them; MCN §4 "as built").
-    fn tab_facts(&self, window: &WindowRuntime<B>, tab: &TabState) -> TabFacts {
-        self.tab_facts_at_most(window, tab, usize::MAX)
-    }
-
-    /// [`Self::tab_facts`], no more than `limit` panes read: the rest are never looked at.
+    /// **Tab `tab` of `window`, as the tools see it**, no more than `limit` panes read — the rest
+    /// are never looked at: its terminals, then its browser panes and its previews in the order
+    /// its tree holds them. The Files and Git panes are not listed in 0.5.0 (no verb acts on them;
+    /// MCN §4 "as built").
     fn tab_facts_at_most(
         &self,
         window: &WindowRuntime<B>,
@@ -265,44 +263,71 @@ impl<B: Backend> ProductHost<'_, B> {
 }
 
 /// **A terminal's screen as text**: its live rows, a soft-wrapped row joined to the next, each line
-/// without its trailing blanks — read through the session's façade.
-fn screen_text(pane: &TerminalPane) -> String {
-    // Read from the bottom, and only as far as the reply can carry (Codex's part-2 review, P2-4):
-    // past `PANE_READ_BOUND` characters of the screen's tail one more row says it was cut, and the
-    // rows above it are never captured.
-    let mut pieces: Vec<String> = Vec::new();
-    let mut counted = 0_usize;
-    for row in pane.session.terminal_model().live_rows_from_the_bottom() {
-        let mut line = String::new();
-        for cell in row.cells.iter().filter(|cell| !cell.wide_spacer) {
-            let said = cell.text.as_str();
+/// without its trailing blanks — read through the session's façade — and whether rows were left
+/// unread above it.
+fn screen_text(pane: &TerminalPane) -> (String, bool) {
+    tail_of_rows(
+        pane.session
+            .terminal_model()
+            .live_rows_from_the_bottom()
+            .map(|row| {
+                let mut line = String::new();
+                for cell in row.cells.iter().filter(|cell| !cell.wide_spacer) {
+                    let said = cell.text.as_str();
+                    if said.is_empty() {
+                        line.push(' ');
+                    } else {
+                        line.push_str(said);
+                    }
+                }
+                if row.continues {
+                    line
+                } else {
+                    let mut piece = line.trim_end().to_owned();
+                    piece.push('\n');
+                    piece
+                }
+            }),
+        bt_workbench::tool_face::PANE_READ_BOUND,
+    )
+}
+
+/// **The tail of a screen, its rows' pieces handed in from the bottom**, read only as far as
+/// `bound` characters of the text the reply carries — the newlines below the last text dropped,
+/// so they count for nothing — and one row past it, which says it was cut; the rows above are
+/// never captured. Answers the text and whether a row was left unread (Codex's part-2 r2 review,
+/// P2-3: the count is the text's as it will be answered, so a tail of exactly `bound` characters
+/// reads on, and a stop is said, not inferred).
+fn tail_of_rows(pieces: impl Iterator<Item = String>, bound: usize) -> (String, bool) {
+    let mut kept: Vec<String> = Vec::new();
+    let mut length = 0_usize;
+    // The newlines that end the text so far, which the answer drops; `None` until a row says
+    // something.
+    let mut trailing: Option<usize> = None;
+    let mut blank_below = 0_usize;
+    let mut cut = false;
+    let mut pieces = pieces.peekable();
+    while let Some(piece) = pieces.next() {
+        length += piece.chars().count();
+        if trailing.is_none() {
+            let said = piece.trim_end_matches('\n');
             if said.is_empty() {
-                line.push(' ');
+                blank_below += piece.len();
             } else {
-                line.push_str(said);
+                trailing = Some(blank_below + (piece.len() - said.len()));
             }
         }
-        let piece = if row.continues {
-            line
-        } else {
-            let mut piece = line.trim_end().to_owned();
-            piece.push('\n');
-            piece
-        };
-        // The newlines below the last text are dropped, so they count for nothing.
-        if counted > 0 || piece != "\n" {
-            counted += piece.chars().count();
-        }
-        pieces.push(piece);
-        if counted > bt_workbench::tool_face::PANE_READ_BOUND {
+        kept.push(piece);
+        if length - trailing.unwrap_or(length) > bound {
+            cut = pieces.peek().is_some();
             break;
         }
     }
-    let mut text: String = pieces.into_iter().rev().collect();
+    let mut text: String = kept.into_iter().rev().collect();
     while text.ends_with('\n') {
         text.pop();
     }
-    text
+    (text, cut)
 }
 
 impl<B: Backend> DoorFacts for ProductHost<'_, B> {
@@ -362,9 +387,19 @@ impl<B: Backend> ToolHost for ProductHost<'_, B> {
             .map_or(0, |since| since.as_secs())
     }
 
-    fn caller_tab(&self, caller: SessionId) -> Option<TabFacts> {
-        let (window, tab) = self.tab_of(caller)?;
-        Some(self.tab_facts(window, tab))
+    fn caller_tab(&self, caller: SessionId) -> Option<TabRef> {
+        let (_, tab) = self.tab_of(caller)?;
+        Some(TabRef(tab.id.0))
+    }
+
+    fn tab_panes(&self, tab: TabRef, panes: usize) -> Option<TabFacts> {
+        self.windows.in_order().find_map(|(_, window)| {
+            window
+                .tabs
+                .iter()
+                .find(|held| held.id.0 == tab.0)
+                .map(|held| self.tab_facts_at_most(window, held, panes))
+        })
     }
 
     fn every_tab(&self, panes: usize) -> Vec<TabFacts> {
@@ -396,8 +431,10 @@ impl<B: Backend> ToolHost for ProductHost<'_, B> {
 
     fn read_screen(&self, pane: SessionId) -> Option<ScreenRead> {
         let (_, pane) = self.pane_of(pane)?;
+        let (text, truncated) = screen_text(pane);
         Some(ScreenRead {
-            text: screen_text(pane),
+            text,
+            truncated,
             revision: pane.session.revision_of_output(),
         })
     }
@@ -501,7 +538,7 @@ impl<B: Backend> ToolHost for ProductHost<'_, B> {
         if launch.kind == bt_workbench::tool_face::LaunchKind::Preview {
             return Ok(None);
         }
-        Ok(Some(crate::agent_panes_open::resolved_launch(
+        Ok(Some(crate::agent_panes_open::card_launch(
             &crate::agent_panes_open::seed_beside(
                 held,
                 held.focused_leaf,
@@ -509,6 +546,8 @@ impl<B: Backend> ToolHost for ProductHost<'_, B> {
                 &self.settings.default_profile,
                 launch,
             ),
+            &self.settings.default_profile,
+            self.programs,
         )))
     }
 
@@ -605,5 +644,47 @@ impl<B: Backend> ToolHost for ProductHost<'_, B> {
         crate::agent_browsers::may_close_agent_browser(self.windows, caller, pane)?;
         self.roads.browser_orders.push(BrowserOrder::Close(pane));
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod screen_tail_tests {
+    use super::tail_of_rows;
+
+    /// RED (Codex's part-2 r2 review, P2-3) — **a tail of exactly the bound reads on, and a stop is
+    /// said**: the bottom line is `bound` characters and a row stands above it. Its ending newline
+    /// is not text, so the reader goes on to the row above, and having stopped there with a row
+    /// still above, says it was cut; a screen of exactly `bound` characters and nothing above is
+    /// whole.
+    ///
+    /// MUTATION: count the bottom line's newline — the reader stops at `bound` characters with the
+    /// rows above unread and says nothing was cut.
+    #[test]
+    fn a_tail_of_exactly_the_bound_is_not_a_whole_screen() {
+        let bound = 8;
+        let rows = |pieces: &[&str]| {
+            pieces
+                .iter()
+                .map(|piece| (*piece).to_owned())
+                .collect::<Vec<_>>()
+        };
+        let (text, cut) = tail_of_rows(
+            rows(&["\n", "\n", "abcdefgh\n", "older\n", "oldest\n"]).into_iter(),
+            bound,
+        );
+        assert!(cut, "rows were left unread above the tail: {text:?}");
+        assert_eq!(text, "older\nabcdefgh");
+        let (text, cut) = tail_of_rows(rows(&["\n", "abcdefgh\n"]).into_iter(), bound);
+        assert_eq!(
+            (text.as_str(), cut),
+            ("abcdefgh", false),
+            "the whole screen"
+        );
+        let (text, cut) = tail_of_rows(rows(&["abcdefgh\n", "x\n"]).into_iter(), bound);
+        assert_eq!(
+            (text.as_str(), cut),
+            ("x\nabcdefgh", false),
+            "read to the top"
+        );
     }
 }

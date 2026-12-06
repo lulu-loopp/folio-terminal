@@ -2825,9 +2825,10 @@ impl<B: Backend> Runtime<'_, B> {
         self.open_preview_onto_by(surface, path, OpenedBy::Person)
     }
 
-    /// [`Self::open_preview_onto`], told who opened it. An agent's `pane_open`
-    /// (T-05-MCP-PANE-TOOLS) comes through here with [`OpenedBy::Agent`]: the same
-    /// lanes, which move no focus, and no line in the tab's activity.
+    /// [`Self::open_preview_onto`], told who opened it: only the person's open is a
+    /// line in the tab's activity. An agent's `pane_open` does not come through here —
+    /// it takes [`Self::open_a_preview_for_an_agent`], which asks a page's file on a
+    /// worker before anything lands.
     pub(in crate::runtime) fn open_preview_onto_by(
         &mut self,
         surface: PreviewSurface,
@@ -2962,6 +2963,7 @@ impl<B: Backend> Runtime<'_, B> {
                     surface,
                     path,
                     preview::PreviewRefusal::Fault(preview::PreviewFault::from_io(&error)),
+                    by,
                 );
             }
         };
@@ -2978,6 +2980,7 @@ impl<B: Backend> Runtime<'_, B> {
                     surface,
                     path,
                     preview::PreviewRefusal::NetworkPath,
+                    by,
                 );
             }
         };
@@ -3202,7 +3205,7 @@ impl<B: Backend> Runtime<'_, B> {
         by: OpenedBy,
     ) -> Result<()> {
         let file = source.file_path().map(Path::to_path_buf);
-        self.land_preview_source_on(surface, source, name)?;
+        self.land_preview_source_by(surface, source, name, by)?;
         if let Some(path) = file {
             self.note_preview_open(surface, &path, by);
         }
@@ -3223,12 +3226,29 @@ impl<B: Backend> Runtime<'_, B> {
         source: preview::PreviewSource,
         name: String,
     ) -> Result<()> {
+        self.land_preview_source_by(surface, source, name, OpenedBy::Person)
+    }
+
+    /// [`Self::land_preview_source_on`], told who opened it. **Only the person's open is the
+    /// ruling's moment** (Codex's part-2 r2 review, P2-4): an agent's `pane_open` brings nothing
+    /// to the front — no focus moves — so it does not ask the unwatched files on the disk from the
+    /// window thread inside the agent's call; its file joins the watch set by the window's own
+    /// clock ([`Self::advance_preview_watch`]), and the next person's moment asks.
+    pub(in crate::runtime) fn land_preview_source_by(
+        &mut self,
+        surface: PreviewSurface,
+        source: preview::PreviewSource,
+        name: String,
+        by: OpenedBy,
+    ) -> Result<()> {
         // **The second of the ruling's two moments** (2026-08-29): a document
         // is being brought to the front. Asked *before* the pool is opened, so
         // that a buffer already in it is judged against the disk as it stands
         // now rather than as it stood when it left the glass — which is the very
         // gesture the reported defect was found by.
-        self.ask_the_unwatched_preview_files()?;
+        if by == OpenedBy::Person {
+            self.ask_the_unwatched_preview_files()?;
+        }
         // The picture on this surface, if there was one, is not what it is
         // showing any more. Cleared before the buffer lands so no frame between
         // the two can find both.
@@ -15485,17 +15505,24 @@ impl<B: Backend> Runtime<'_, B> {
     /// which is where they aimed. The one door that has no surface of its own
     /// ([`Self::open_preview_web_file`]) resolves the landing rule before it gets
     /// here, so the caller always has one to name.
+    ///
+    /// **The buffer refused is the surface's own tab's** (Codex's part-2 r2 review, P1-2): a
+    /// surface in a tab behind the one in front is refused in its own pool, never in the front
+    /// tab's — whose copy of the same file, edited or not, is another buffer — and through
+    /// [`preview::PreviewBuffer::land_refusal`], so a copy with unsaved edits keeps them.
     fn land_page_refusal_on(
         &mut self,
         surface: PreviewSurface,
         path: PathBuf,
         refusal: preview::PreviewRefusal,
+        by: OpenedBy,
     ) -> Result<()> {
         let name = files_row_display_name(&path);
         let source = preview::PreviewSource::file(path);
-        self.land_preview_source_on(surface, source.clone(), name)?;
-        if let Some(buffer) = self.preview_pool.get_mut(&source) {
-            buffer.accept(preview::HeadOutcome::Refused(refusal));
+        self.land_preview_source_by(surface, source.clone(), name, by)?;
+        let index = self.preview_tab_index(surface);
+        if let Some(buffer) = self.window.tabs[index].preview_pool.get_mut(&source) {
+            let _landed = buffer.land_refusal(refusal);
         }
         self.refresh_preview_body();
         self.present_chrome_change()

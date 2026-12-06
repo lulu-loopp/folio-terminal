@@ -80,6 +80,23 @@ impl<B: Backend> Runtime<'_, B> {
                     anchors.push(tooltip::TooltipAnchorId::RootRow(row), rect, text);
                 }
             }
+            // **A question strip's clipped choices** (P2-6): where the choices took the
+            // sentence's room, each one's tip says the question and the choice whole.
+            for (host, strip) in &self.window.notice_layouts {
+                let crate::NoticeHost::Seat(seat) = *host else {
+                    continue;
+                };
+                let Some(question) = self.window.question_strips.get(&seat) else {
+                    continue;
+                };
+                for (index, rect, text) in strip.bar.question_choice_tips(&question.sentence) {
+                    anchors.push(
+                        tooltip::TooltipAnchorId::QuestionChoice(seat, index),
+                        rect,
+                        text,
+                    );
+                }
+            }
             let strip = seats::tab_strip_geometry(
                 width,
                 scale,

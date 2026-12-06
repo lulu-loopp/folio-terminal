@@ -692,16 +692,18 @@ fn cancels_are_carried_only_for_calls_outstanding() {
     let _ = bench.finish();
 }
 
-/// RED (review P2-11) — **a cancel kept for a call refused *busy* is let go**: the window kept a
-/// cancel for request 7 while its line's reservation was out (as it does for a call not here yet);
-/// the inbox then has no room, so the reader answers the call *busy* on its own thread and the
-/// window never sees it. The refusal reaches the window too, and the kept cancel goes with it —
-/// nothing is left to meet a later call that reuses the id.
+/// RED (review P2-11; Codex's part-2 r2 review, P2-7) — **a call refused *busy* parks nothing, and
+/// a cancel kept for it is let go**: the window kept a cancel for request 7 while its line's
+/// reservation was out (as it does for a call not here yet); the inbox then has no room, so the
+/// reader answers the call *busy* on its own thread and the window never sees it. The full inbox
+/// is not grown by the refusal, and the window's next look lets the kept cancel go — the call it
+/// was kept for is outstanding no more — so nothing is left to meet a later call that reuses the
+/// id.
 ///
-/// MUTATION: refuse *busy* without telling the window (`ToolInbound::Refused`) — the kept cancel
-/// stays.
+/// MUTATION: park a cleanup message for every refusal — the inbox grows past its bound; keep the
+/// cancel past the window's look — it stays.
 #[test]
-fn a_cancel_kept_for_a_call_refused_busy_is_let_go() {
+fn a_call_refused_busy_parks_nothing_and_its_kept_cancel_is_let_go() {
     let mut bench = Bench::start("cancel-busy", LogKind::None);
     let link = bench.raw_link();
     let say = |frame: ToolFrame| {
@@ -717,7 +719,8 @@ fn a_cancel_kept_for_a_call_refused_busy_is_let_go() {
         .keys()
         .next()
         .expect("the raw link is welcomed");
-    bench.app().tool_desk.cancelled_early.insert((on, 7));
+    // The first call this connection carries is its instance 0.
+    bench.app().tool_desk.cancelled_early.insert((on, 7, 0));
     for request in 0..crate::tool_wire::TOOL_INBOX_BOUND as u64 {
         say(ToolFrame::new(
             ToolFrameKind::List,
@@ -729,18 +732,33 @@ fn a_cancel_kept_for_a_call_refused_busy_is_let_go() {
     while bench.endpoint.inbox_len() < crate::tool_wire::TOOL_INBOX_BOUND {
         let _ = bench.events.recv().expect("a wake");
     }
-    say(ToolFrame::new(
-        ToolFrameKind::Call,
-        7,
-        br#"{"name":"pane_list","arguments":{}}"#.to_vec(),
-    ));
-    while bench.endpoint.inbox_len() <= crate::tool_wire::TOOL_INBOX_BOUND {
-        let _ = bench.events.recv().expect("a wake");
+    for round in 0..3 {
+        say(ToolFrame::new(
+            ToolFrameKind::Call,
+            7,
+            br#"{"name":"pane_list","arguments":{}}"#.to_vec(),
+        ));
+        // The window is not served: a wake is passed over, the answer is the reader's own.
+        let busy = loop {
+            if let Heard::Frame(frame) = bench.events.recv().expect("the test hears something") {
+                break frame.expect("the call is answered busy");
+            }
+        };
+        assert_eq!((busy.kind, busy.request), (ToolFrameKind::Answered, 7));
+        assert!(
+            String::from_utf8_lossy(&busy.body).contains("busy"),
+            "round {round}: refused busy"
+        );
+        assert_eq!(
+            bench.endpoint.inbox_len(),
+            crate::tool_wire::TOOL_INBOX_BOUND,
+            "round {round}: the refusal parked nothing"
+        );
     }
     bench.folio.folio.serve_tool_endpoint();
     assert!(
         bench.app().tool_desk.cancelled_early.is_empty(),
-        "the kept cancel went with its call's refusal"
+        "the kept cancel went with its call"
     );
     link_closed(&mut bench, link);
     let _ = bench.finish();
@@ -1150,6 +1168,60 @@ fn pane_focus_waits_on_its_card_every_time_and_its_allow_brings_the_pane_forward
     let _ = bench.finish();
 }
 
+/// RED (Codex's part-2 r2 review, P2-1) — **`pane_focus` answers `focused` only when the keys go
+/// to the pane**: the caller's tab is the window's only one, so no tab moves; Find is open and
+/// holds the keyboard. The Allow lets Find's field go and the pane is focused — the next
+/// keystroke is the shell's — before `focused` is answered.
+///
+/// MUTATION: skip `release_the_keyboard_to_the_tree` — Find keeps the keys and the answer is
+/// `focus_failed`; answer from the layout's focus alone — `focused` while Find holds the keys.
+#[test]
+fn pane_focus_takes_the_keys_from_find_before_it_answers_focused() {
+    let mut bench = Bench::start_in("pane-focus-find", LogKind::Own, CallerTab::Alone);
+    let mut mcp = bench.mcp();
+    mcp.initialize(&mut bench);
+    let own = bench.session.to_string();
+    {
+        let runtime = bench.folio.runtime();
+        let index = runtime.window.active_tab;
+        let seat = runtime.window.tabs[index].focused_leaf;
+        runtime.window.search.open(seat);
+        runtime.window.search.focus();
+        assert!(runtime.window.search.is_focused(), "Find holds the keys");
+        assert!(!runtime.keyboard_owner_is_a_shell());
+    }
+    mcp.call(1, "pane_focus", &json!({"pane": own}));
+    bench.serve_until(|app| !app.host_roads.grant_asks.is_empty());
+    let asked = *bench
+        .app()
+        .host_roads
+        .grant_asks
+        .values()
+        .next()
+        .expect("the card");
+    let app = bench.app();
+    assert!(app.grant_desk.press_grant_verb(
+        asked,
+        crate::grant_card::GrantVerb::Allow,
+        |_| true,
+        &app.grant_store,
+    ));
+    bench.folio.folio.serve_tools_turn();
+    bench.folio.folio.serve_tools_turn();
+    let answered = bench.next();
+    assert_eq!(answered["id"], 1);
+    assert_eq!(envelope(&answered)["source"]["focused"], own, "{answered}");
+    let runtime = bench.folio.runtime();
+    assert!(!runtime.window.search.is_focused(), "Find let the keys go");
+    assert!(
+        runtime.keyboard_owner_is_a_shell(),
+        "the next keystroke is the pane's"
+    );
+    mcp.close();
+    bench.serve_until(|app| app.tool_desk.connections.is_empty());
+    let _ = bench.finish();
+}
+
 /// RED (Codex's part-2 review, P2-3 and P2-5) — **an agent's page opens through a worker and is
 /// named by one id everywhere**: `pane_open` of a local page asks the disk for its file on the
 /// resolver lane, not on the window thread; once its answer lands the open's id is the one
@@ -1187,6 +1259,90 @@ fn an_agents_page_opens_through_a_worker_and_is_named_by_one_id() {
         listed.to_string().contains(&format!("\"{pane}\"")),
         "pane_list names the pane by the id its open answered: {listed}"
     );
+    mcp.close();
+    bench.serve_until(|app| app.tool_desk.connections.is_empty());
+    let _ = bench.finish();
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+/// RED (Codex's part-2 r2 review, P1-2) — **a background page's refusal is its own tab's**: the
+/// front tab holds an edited copy of `gone.html`; an agent in the tab behind opens that missing
+/// page. The disk's refusal lands on the buffer of the tab behind, and the front tab's copy keeps
+/// its text, its dirty bit and its history (its revision, which a replaced body moves).
+///
+/// MUTATION: refuse through the front tab's pool (`self.preview_pool`) — the front copy is emptied
+/// and the tab behind holds no refusal.
+#[test]
+fn a_background_pages_refusal_leaves_the_front_tabs_edited_copy_whole() {
+    let folder = bt_testpath::temp_path("bt-app-tool-desk-page-refused-behind");
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).expect("a scratch folder");
+    let file = folder.join("gone.html");
+    let mut bench = Bench::start_in("pane-open-page-behind", LogKind::Own, CallerTab::Behind);
+    let mut mcp = bench.mcp();
+    mcp.initialize(&mut bench);
+    let behind = callers_index(&mut bench);
+    let source = crate::preview::PreviewSource::file(&file);
+    let (front, edited) = {
+        let runtime = bench.folio.runtime();
+        let front = runtime.window.active_tab;
+        let mut buffer = crate::preview::PreviewBuffer::new(source.clone(), "gone.html".to_owned());
+        buffer.accept(crate::preview::HeadOutcome::Read {
+            text: "<p>the file</p>".to_owned(),
+            truncated: false,
+            mtime: None,
+            bytes: None,
+            content_says_text: true,
+            encoding: crate::preview::HeadEncoding::Utf8,
+            lossy: false,
+        });
+        assert!(buffer.edit_content(|content| {
+            content.push_str("<p>typed here</p>");
+            true
+        }));
+        let edited = (
+            buffer.text().map(str::to_owned),
+            buffer.dirty(),
+            buffer.revision(),
+        );
+        let _held = runtime.window.tabs[front].preview_pool.insert(buffer);
+        (front, edited)
+    };
+    assert_ne!(front, behind, "the caller's tab is behind");
+    assert!(edited.1, "the front copy has unsaved edits");
+
+    mcp.call(
+        1,
+        "pane_open",
+        &json!({"kind": "preview", "path": file.to_str().expect("a Unicode path")}),
+    );
+    bench.serve_until(|app| !app.tool_desk.pages.is_empty());
+    let _opened = bench.next();
+    {
+        let runtime = bench.folio.runtime();
+        let kept = runtime.window.tabs[front]
+            .preview_pool
+            .get(&source)
+            .expect("the front copy");
+        assert_eq!(
+            (
+                kept.text().map(str::to_owned),
+                kept.dirty(),
+                kept.revision()
+            ),
+            edited,
+            "the front tab's edited copy is untouched"
+        );
+        let refused = runtime.window.tabs[behind]
+            .preview_pool
+            .get(&source)
+            .expect("the page's buffer in the tab behind");
+        assert!(
+            matches!(refused.load(), crate::preview::PreviewLoad::Refused(_)),
+            "the tab behind holds the disk's refusal: {:?}",
+            refused.load()
+        );
+    }
     mcp.close();
     bench.serve_until(|app| app.tool_desk.connections.is_empty());
     let _ = bench.finish();
