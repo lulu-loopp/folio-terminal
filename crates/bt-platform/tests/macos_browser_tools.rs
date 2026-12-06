@@ -164,29 +164,33 @@ mod mac {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a local port");
         let port = listener.local_addr().expect("its address").port();
         std::thread::spawn(move || {
+            // One thread per connection: WebKit opens connections it does not use at once, and
+            // a server that waited on one would answer nothing after it.
             for stream in listener.incoming() {
                 let Ok(mut stream) = stream else { continue };
-                let mut asked = [0_u8; 2048];
-                let read = stream.read(&mut asked).unwrap_or(0);
-                let request = String::from_utf8_lossy(&asked[..read]);
-                let body = if request.starts_with("GET /next") {
-                    "<!doctype html><title>next</title><p>Another page</p>".to_owned()
-                } else if request.starts_with("GET /rows") {
-                    ROWS.to_owned()
-                } else if request.starts_with("GET /wide") {
-                    format!(
-                        "<!doctype html><meta charset=utf-8><title>wide</title><main>{}</main>",
-                        format!("<button>{}</button>", "\u{754c}".repeat(300)).repeat(3000)
-                    )
-                } else {
-                    FORM.to_owned()
-                };
-                let _ = write!(
-                    stream,
-                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nCache-Control: no-store\r\n\
+                std::thread::spawn(move || {
+                    let mut asked = [0_u8; 2048];
+                    let read = stream.read(&mut asked).unwrap_or(0);
+                    let request = String::from_utf8_lossy(&asked[..read]);
+                    let body = if request.starts_with("GET /next") {
+                        "<!doctype html><title>next</title><p>Another page</p>".to_owned()
+                    } else if request.starts_with("GET /rows") {
+                        ROWS.to_owned()
+                    } else if request.starts_with("GET /wide") {
+                        format!(
+                            "<!doctype html><meta charset=utf-8><title>wide</title><main>{}</main>",
+                            format!("<button>{}</button>", "\u{754c}".repeat(300)).repeat(3000)
+                        )
+                    } else {
+                        FORM.to_owned()
+                    };
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nCache-Control: no-store\r\n\
                      Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                );
+                        body.len()
+                    );
+                });
             }
         });
         format!("http://127.0.0.1:{port}/")
