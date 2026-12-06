@@ -1482,3 +1482,66 @@ mod tool_root_hop_tests;
 
 #[path = "tool_pane_open_tests.rs"]
 mod tool_pane_open_tests;
+
+// ── Settings ▸ Agents over the tool face (0.5.0 T-05-AGENTS-PAGE) ────────────────────────────────
+
+/// RED (plant P12) — **the grant door reads the master switch from `settings.json`**: off by
+/// default, on once the row stores it, on every decision.
+///
+/// MUTATION (P12): answer the switch's default — the door never sees it on.
+#[test]
+fn the_grant_door_reads_the_master_switch_from_settings() {
+    use bt_workbench::tool_face::grant_door::DoorFacts;
+
+    let mut bench = Bench::start("master-switch", LogKind::Own);
+    let read = |bench: &mut Bench| {
+        bench
+            .folio
+            .folio
+            .with_tool_face(|_, _, host| host.signed_in_profiles_always_allowed())
+            .expect("the application")
+    };
+    assert!(!read(&mut bench), "off by default");
+    let mut settings = bench.app().settings_store.loaded().clone();
+    settings.signed_in_profiles_always_allowed = true;
+    bench.app().settings_store.store(settings);
+    assert!(read(&mut bench), "the door reads what the row stored");
+    let _ = bench.finish();
+}
+
+/// RED — **a Revoke pressed on the Agents page reaches the tool face on the turn after it**: the
+/// row leaves the table and its key waits for the face; the tools' turn hands it over, and nothing
+/// stays owed.
+#[test]
+fn a_revoke_from_the_page_is_handed_to_the_face_on_the_next_turn() {
+    use bt_workbench::grant::{
+        AlwaysRecord, ConfigRoot, Generation, GrantKey, OperationClass, ProgramName, ResourceId,
+        ResourceKind,
+    };
+
+    let mut bench = Bench::start("page-revoke", LogKind::Own);
+    let key = GrantKey {
+        program: ProgramName::recognised(crate::attention_map::CODEX).expect("a program"),
+        root: ConfigRoot::resolved("C:/Users/someone/.codex").expect("a root"),
+        resource: ResourceId::new(ResourceKind::Profile, "p1").expect("an id"),
+        class: OperationClass::Read,
+    };
+    assert!(bench.app().grant_store.record_always(
+        &AlwaysRecord {
+            key: key.clone(),
+            generation: Generation::new(1),
+        },
+        1,
+    ));
+    assert!(crate::runtime::agents_rows::revoke_from_the_page(
+        &mut bench.app().grant_store,
+        &key
+    ));
+    assert_eq!(bench.app().grant_store.withdrawn_grants(), [key]);
+    bench.folio.folio.serve_tools_turn();
+    assert!(
+        bench.app().grant_store.withdrawn_grants().is_empty(),
+        "the face was handed the revoke"
+    );
+    let _ = bench.finish();
+}

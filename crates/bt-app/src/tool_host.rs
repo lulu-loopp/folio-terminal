@@ -374,9 +374,10 @@ impl<B: Backend> DoorFacts for ProductHost<'_, B> {
         self.grant_store.grant_matches(request)
     }
 
+    /// **The master switch** *Signed-in profiles are always allowed*, as `settings.json` holds it —
+    /// its row is Settings ▸ Agents' (0.5.0 T-05-AGENTS-PAGE), read at every decision.
     fn signed_in_profiles_always_allowed(&self) -> bool {
-        // The switch's default; its row is Settings ▸ Agents' (ticket 26).
-        false
+        self.settings.signed_in_profiles_always_allowed
     }
 }
 

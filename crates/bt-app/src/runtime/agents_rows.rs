@@ -25,7 +25,7 @@ use anyhow::Result;
 use bt_workbench::grant::{GrantKey, OperationClass, ResourceKind};
 
 use crate::attention_ownership::{self as ownership, HooksFound};
-use crate::grant_records::{self, EndsAccess, GrantStore, ListedGrant, ListedState};
+use crate::grant_records::{self, GrantStore, ListedGrant, ListedState};
 use crate::hosted_servers::HostedServersRead;
 use crate::i18n::{self, Text};
 use crate::mcp_registration::{
@@ -169,26 +169,12 @@ pub(crate) fn entry_press_notice(
 /// One list's lines, each with what a press on its verb does.
 pub(crate) type AgentLines = Vec<(settings::MailAccountLine, Option<AgentLineAction>)>;
 
-/// **What a revoke ends in this build** — until ticket 24 puts the tool face on `App`, no call of
-/// an agent's is admitted by this process (there is no tool endpoint), so a revoke has nothing in
-/// flight to end: the row leaving the table is the whole of it. When the face is on `App`, the
-/// page's press hands `RevokeAtFace` over it instead (the coordinator's ruling Q1 of 2026-12-05),
-/// and [`revoke_from_the_page`] is what both call.
-struct NothingAdmitted;
-
-impl EndsAccess for NothingAdmitted {
-    fn revoked_access(&mut self, _key: &GrantKey) {}
-}
-
-/// **Revoke from the page**: the row of `key` leaves `store`'s table at once and `ends` is told,
-/// so what the grant admitted ends — the calls in flight under it included. Answers whether a row
-/// was there.
-pub(crate) fn revoke_from_the_page(
-    store: &mut GrantStore,
-    key: &GrantKey,
-    ends: &mut dyn EndsAccess,
-) -> bool {
-    store.revoke_grant(key, ends)
+/// **Revoke from the page**: the row of `key` leaves `store`'s table at once, and the key is owed
+/// to the tool face, which the turn after the press hands it to through `RevokeAtFace`
+/// ([`GrantStore::revoke_for_the_face`]) — so what the grant admitted ends, the calls in flight under
+/// it included. Answers whether a row was there.
+pub(crate) fn revoke_from_the_page(store: &mut GrantStore, key: &GrantKey) -> bool {
+    store.revoke_for_the_face(key)
 }
 
 /// **One agent's switch, from what the last read of the account's file found.**
@@ -592,7 +578,7 @@ impl<B: Backend> Runtime<'_, B> {
                     self.press_mcp_entry(agent, folder, false)?;
                 }
                 Some(AgentLineAction::Revoke(key)) => {
-                    revoke_from_the_page(&mut self.app.grant_store, &key, &mut NothingAdmitted);
+                    revoke_from_the_page(&mut self.app.grant_store, &key);
                 }
                 None => {}
             }

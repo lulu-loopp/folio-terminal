@@ -1098,12 +1098,23 @@ fn a_revoke_from_the_agents_page_ends_the_call_in_flight() {
     let answered = scene.deliver(operation);
     assert!(matches!(answered.answered, CallProgress::Waiting(waiting) if waiting == operation));
     assert_eq!(scene.host.dispatched, [operation]);
+    // The face kept the row once the call stood again; the host hands it to the table, as
+    // `ProductHost::keep_always` does (ticket 24).
+    for record in std::mem::take(&mut scene.host.kept) {
+        assert!(store.record_always(&record, 1));
+    }
     let _ = store.document().settle();
 
     let settings = bt_persist::SettingsV1::default();
     let lines = grant_lines(&store, &page_names(&settings), false);
     assert_eq!(lines.len(), 1, "one row, one line");
-    assert_eq!(lines[0].0.verb, Some(crate::settings::LineVerb::Revoke));
+    assert_eq!(
+        lines[0].0.verb,
+        Some(crate::settings::LineVerb::Revoke),
+        "{:?} {:?}",
+        lines[0].0,
+        store.listed()
+    );
     assert!(
         lines[0].0.name.starts_with("Claude Code \u{b7} "),
         "{}",
@@ -1112,12 +1123,20 @@ fn a_revoke_from_the_agents_page_ends_the_call_in_flight() {
     let Some(AgentLineAction::Revoke(key)) = lines[0].1.clone() else {
         panic!("the line's press is a revoke: {:?}", lines[0].1);
     };
+    // The page's press takes the row out and owes the key to the face; the turn after it hands
+    // the face what is owed through `RevokeAtFace` (`FolioApp::serve_tools_turn`).
+    assert!(revoke_from_the_page(&mut store, &key));
+    assert_eq!(
+        store.withdrawn_grants(),
+        std::slice::from_ref(&key),
+        "owed to the face"
+    );
     let mut reach = RevokeAtFace {
         face: &mut scene.face,
         host: &mut scene.host,
         ended: Vec::new(),
     };
-    assert!(revoke_from_the_page(&mut store, &key, &mut reach));
+    store.hand_withdrawn_grants(&mut reach);
     let ended = std::mem::take(&mut reach.ended);
     assert_eq!(ended.len(), 1, "the call in flight is ended");
     assert_eq!(ended[0].0, operation);

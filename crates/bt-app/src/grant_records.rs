@@ -409,6 +409,29 @@ impl GrantStore {
         }
     }
 
+    /// **Revoke from Settings ▸ Agents** (0.5.0 T-05-AGENTS-PAGE, the coordinator's ruling Q1): the
+    /// row of `key` leaves the table at once, as [`Self::revoke_grant`] takes it, and the key waits
+    /// beside the ones the file took away for the revocation owner — the tool face, which the turn
+    /// that follows the press hands it to through `RevokeAtFace` (`FolioApp::serve_tools_turn`), so
+    /// the calls in flight under it end on that turn. The page cannot hold the face: the face's host
+    /// is every window's. Answers whether a row was there.
+    pub(crate) fn revoke_for_the_face(&mut self, key: &GrantKey) -> bool {
+        struct ToTheFace(Vec<GrantKey>);
+        impl EndsAccess for ToTheFace {
+            fn revoked_access(&mut self, key: &GrantKey) {
+                self.0.push(key.clone());
+            }
+        }
+        let mut owed = ToTheFace(Vec::new());
+        let revoked = self.revoke_grant(key, &mut owed);
+        for key in owed.0 {
+            if !self.withdrawn.contains(&key) {
+                self.withdrawn.push(key);
+            }
+        }
+        revoked
+    }
+
     /// **The grants the file took away or changed, handed to the revocation owner**: `ends` is
     /// told each key once, as a revoke tells it, so what the grant admitted ends. Nothing new is
     /// admitted under them already — the table in force no longer holds them.
