@@ -423,6 +423,15 @@ fn authority_host(authority: &str) -> Option<&str> {
     Some(host)
 }
 
+/// **An address as a browser writes it** (0.5.0 T-05-BROWSER-TOOLS, rework 3): the WHATWG URL
+/// parser's serialization — the one an engine names a navigation by — so two spellings of one
+/// address compare equal (case, a default port, an empty path, IDNA to Punycode, the escapes the
+/// parser adds). `None` for text the parser takes for no URL.
+#[must_use]
+pub fn web_address_as_browsers_write_it(address: &str) -> Option<String> {
+    url::Url::parse(address).ok().map(String::from)
+}
+
 /// **Whether the host of a web address parses** — the one host-validity check, shared by the
 /// declared-link road ([`CapturedRow::trim_program_url_hyperlink_spans`]) and the address door
 /// (`webnav` in the application), so that a target the door would refuse is never shown as a

@@ -256,15 +256,17 @@ struct Shared {
 /// [`WebHost::navigate`] numbers each navigation it asks, and the number travels with the load
 /// that performs it — now, or parked with it until the third door stands (the door keeps one
 /// destination, so a navigation superseded while it waited is never loaded under another's
-/// number). The load hands back WebKit's `WKNavigation`, which every completion names. The main
-/// frame's policy question names no handle: the first one asked after a load is that load's
-/// (WebKit asks it before anything else of the navigation), and a rewrite's substitute is loaded
-/// under the number of the navigation it replaces.
+/// number; one displaced there is said superseded at once, rework 3). The load hands back WebKit's
+/// `WKNavigation`, which every completion names. The main frame's policy question names no handle:
+/// it is a load's only when it asks about that load's own address — the oldest load not asked
+/// yet, as WebKit writes the request it made of it — so a page's navigation in between never takes
+/// a host number; a rewrite's substitute is loaded under the number of the navigation it replaces.
 #[derive(Default)]
 struct NavigationNumbers {
     asked: Cell<u64>,
-    /// Loaded: WebKit's handle, the number, and whether its policy question has been asked.
-    loaded: RefCell<VecDeque<(Retained<WKNavigation>, u64, bool)>>,
+    /// Loaded: WebKit's handle, the number, the address as WebKit wrote the request, and whether
+    /// its policy question has been asked.
+    loaded: RefCell<VecDeque<(Retained<WKNavigation>, u64, String, bool)>>,
     /// The number a rewrite's substitute is to be loaded under, between the policy answer that
     /// cancels its navigation and the load that replaces it.
     substitute: Cell<Option<u64>>,
@@ -280,10 +282,21 @@ impl NavigationNumbers {
         number
     }
 
-    fn loaded(&self, navigation: Option<Retained<WKNavigation>>, number: Option<u64>) {
+    /// An address as a browser writes it, for the policy question's comparison.
+    fn written(address: &str) -> String {
+        bt_transcript::web_address_as_browsers_write_it(address)
+            .unwrap_or_else(|| address.to_owned())
+    }
+
+    fn loaded(
+        &self,
+        navigation: Option<Retained<WKNavigation>>,
+        number: Option<u64>,
+        address: &str,
+    ) {
         if let (Some(navigation), Some(number)) = (navigation, number) {
             let mut loaded = self.loaded.borrow_mut();
-            loaded.push_back((navigation, number, false));
+            loaded.push_back((navigation, number, Self::written(address), false));
             while loaded.len() > Self::LOADED_KEPT {
                 loaded.pop_front();
             }
@@ -292,10 +305,13 @@ impl NavigationNumbers {
 
     /// The main frame's policy asked: the number of the oldest load not asked yet. A navigation
     /// cancelled here goes no further, and a rewrite hands its number to its substitute.
-    fn decided(&self, cancelled: bool, rewritten: bool) -> Option<u64> {
+    fn decided(&self, uri: &str, cancelled: bool, rewritten: bool) -> Option<u64> {
         let mut loaded = self.loaded.borrow_mut();
-        let at = loaded.iter().position(|(_, _, asked)| !asked)?;
-        loaded[at].2 = true;
+        let at = loaded.iter().position(|(_, _, _, asked)| !asked)?;
+        if loaded[at].2 != Self::written(uri) {
+            return None;
+        }
+        loaded[at].3 = true;
         let number = loaded[at].1;
         if cancelled {
             loaded.remove(at);
@@ -311,8 +327,8 @@ impl NavigationNumbers {
         let mut loaded = self.loaded.borrow_mut();
         let at = loaded
             .iter()
-            .position(|(held, _, _)| std::ptr::eq(&**held, navigation))?;
-        loaded.remove(at).map(|(_, number, _)| number)
+            .position(|(held, _, _, _)| std::ptr::eq(&**held, navigation))?;
+        loaded.remove(at).map(|(_, number, _, _)| number)
     }
 }
 
@@ -414,14 +430,22 @@ impl Shared {
             // SAFETY: a live view and two live file URLs, on the main thread.
             let navigation =
                 unsafe { web_view.loadFileURL_allowingReadAccessToURL(&file, &folder) };
-            self.numbers.loaded(navigation, number);
+            let written = file
+                .absoluteString()
+                .map(|text| text.to_string())
+                .unwrap_or_default();
+            self.numbers.loaded(navigation, number, &written);
             return;
         }
         let request = NSURLRequest::requestWithURL(&address);
         // SAFETY: a live view and a request this call just made, on the main
         // thread.
         let navigation = unsafe { web_view.loadRequest(&request) };
-        self.numbers.loaded(navigation, number);
+        let written = address
+            .absoluteString()
+            .map(|text| text.to_string())
+            .unwrap_or_default();
+        self.numbers.loaded(navigation, number, &written);
     }
 }
 
@@ -569,12 +593,18 @@ impl ThirdDoor {
     /// finds the door standing and navigates a reader who is reading their
     /// second report to the address they typed before it.
     fn destined_for(&self, url: &str, number: Option<u64>) -> bool {
-        if self.settled() {
-            *self.parked.borrow_mut() = None;
-            return true;
+        let settled = self.settled();
+        let displaced = if settled {
+            self.parked.borrow_mut().take()
+        } else {
+            self.parked.borrow_mut().replace((url.to_owned(), number))
+        };
+        // **A destination displaced is said** (rework 3): the navigation parked there will never
+        // be loaded, so its number ends here rather than waiting.
+        if let Some((_, Some(issued))) = displaced {
+            self.shared.push(WebEvent::NavigationSuperseded { issued });
         }
-        *self.parked.borrow_mut() = Some((url.to_owned(), number));
-        false
+        settled
     }
 
     /// **Whether this door's `stands` is a statement about the page it is
@@ -1361,7 +1391,7 @@ impl Gate {
         // host's navigation.
         let issued = shared
             .numbers
-            .decided(cancelled, renavigate_to.is_some())
+            .decided(&uri, cancelled, renavigate_to.is_some())
             .filter(|_| renavigate_to.is_none());
         shared.push(WebEvent::NavigationStarting {
             uri,
@@ -3269,6 +3299,11 @@ mod door_tests {
             door.parked.borrow().is_none(),
             "a superseded address is not still a destination"
         );
+        assert_eq!(
+            said(&door),
+            [WebEvent::NavigationSuperseded { issued: 1 }],
+            "and its navigation is said superseded, once (rework 3)"
+        );
 
         door.answer_what_waited();
         assert!(
@@ -3365,7 +3400,13 @@ mod door_tests {
         assert!(!door.stands.get());
         assert!(!door.stands_for_this_mint());
         assert!(door.attached.borrow().is_none());
-        let events = said(&door);
+        let mut events = said(&door);
+        assert_eq!(
+            events.first(),
+            Some(&WebEvent::NavigationSuperseded { issued: 4 }),
+            "the first parked navigation, displaced, is said superseded"
+        );
+        events.remove(0);
         assert_eq!(events.len(), 2, "{events:?}");
         match &events[0] {
             WebEvent::Controller {

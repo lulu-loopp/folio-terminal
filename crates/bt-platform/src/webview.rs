@@ -313,6 +313,12 @@ pub enum WebEvent {
         /// for — the page's own, a reload, the history.
         issued: Option<u64>,
     },
+    /// **One of this host's navigations ended without a start of its own** (0.5.0
+    /// T-05-BROWSER-TOOLS, rework 3): a later one replaced it before the engine began it, or the
+    /// engine began another in its place — its number, said once, so its caller is answered.
+    NavigationSuperseded {
+        issued: u64,
+    },
     NavigationCompleted {
         uri: String,
         success: bool,
@@ -2920,45 +2926,80 @@ struct Shared {
     wake: std::sync::Arc<dyn Fn() + Send + Sync>,
 }
 
-/// **This host's own navigations and the engine's ids for them** (0.5.0 T-05-BROWSER-TOOLS).
+/// **This host's own navigations and the engine's ids for them** (0.5.0 T-05-BROWSER-TOOLS;
+/// rework 3).
 ///
 /// `ICoreWebView2::Navigate` answers no id: the engine names a navigation first in its
-/// `NavigationStarting`. A start of an id not seen before is the host's own only when its address
-/// is one the host asked and has not seen start ([`same_navigation_address`]) — the oldest such
-/// takes it, and the ones asked before it, superseded before they could start, are let go of; a
-/// start at any other address is the page's own, and takes no number however many of the host's
-/// are waiting. A redirect keeps its id, and a rewrite's substitute takes over the number of the
-/// navigation it replaces, at its own address.
+/// `NavigationStarting`. The host's navigation is correlated with the engine's id by the engine's
+/// own order, and by nothing it spells:
+///
+/// - **Only the newest ask waits.** `Navigate` replaces whatever the host asked before and the
+///   engine had not started, so an ask made while another waits **supersedes** it — said at once
+///   ([`WebEvent::NavigationSuperseded`]), never left to wait.
+/// - **A start raised inside the `Navigate` call is that call's** (the engine starts a host's
+///   navigation synchronously unless the page has an unload handler to ask first).
+/// - **A start raised later is the waiting ask's only when its address is the ask's, as a
+///   browser writes both** ([`bt_transcript::web_address_as_browsers_write_it`], the WHATWG
+///   parser the engine's own reading follows); any other is the page's own and takes no number.
+/// - **An ask no start could be matched to ends** when a navigation that is not the host's
+///   completes after it was asked: whatever that was, it replaced or was the host's, and the ask
+///   is said superseded rather than waited on for ever.
+///
+/// A redirect keeps its id; a rewrite's substitute is the waiting ask, under the number of the
+/// navigation it replaces.
 #[cfg(windows)]
 #[derive(Default)]
 struct NavigationNumbers {
     asked: std::cell::Cell<u64>,
-    waiting: RefCell<VecDeque<(u64, String)>>,
+    /// The number `Navigate` is being called for, while the call runs.
+    issuing: std::cell::Cell<Option<u64>>,
+    /// The ask not started yet, and its address as a browser writes it.
+    waiting: RefCell<Option<(u64, String)>>,
     started: RefCell<VecDeque<(u64, u64)>>,
+    /// Asks that ended without a start of their own, not yet said.
+    superseded: RefCell<Vec<u64>>,
 }
 
 #[cfg(windows)]
 impl NavigationNumbers {
     /// The most started navigations remembered; the oldest go first.
     const STARTED_KEPT: usize = 64;
-    /// The most asked navigations waiting to start; the oldest go first.
-    const WAITING_KEPT: usize = 64;
 
+    fn written(address: &str) -> String {
+        bt_transcript::web_address_as_browsers_write_it(address)
+            .unwrap_or_else(|| address.to_owned())
+    }
+
+    /// A new ask, `Navigate` about to be called for it: the one waiting is superseded.
     fn ask(&self, url: &str) -> u64 {
         let number = self.asked.get() + 1;
         self.asked.set(number);
-        let mut waiting = self.waiting.borrow_mut();
-        waiting.push_back((number, url.to_owned()));
-        while waiting.len() > Self::WAITING_KEPT {
-            waiting.pop_front();
+        if let Some((older, _)) = self
+            .waiting
+            .borrow_mut()
+            .replace((number, Self::written(url)))
+        {
+            self.superseded.borrow_mut().push(older);
         }
+        self.issuing.set(Some(number));
         number
     }
 
+    /// `Navigate` returned: a start raised from here on is not raised inside it.
+    fn issued(&self) {
+        self.issuing.set(None);
+    }
+
+    /// `Navigate` failed: its ask never waits.
     fn withdraw(&self, number: u64) {
-        self.waiting
-            .borrow_mut()
-            .retain(|(waiting, _)| *waiting != number);
+        self.issuing.set(None);
+        let mut waiting = self.waiting.borrow_mut();
+        if waiting
+            .as_ref()
+            .is_some_and(|(waiting, _)| *waiting == number)
+        {
+            *waiting = None;
+        }
     }
 
     fn started(&self, id: u64, uri: &str) -> Option<u64> {
@@ -2967,11 +3008,13 @@ impl NavigationNumbers {
             return Some(*number);
         }
         let mut waiting = self.waiting.borrow_mut();
-        let at = waiting
-            .iter()
-            .position(|(_, address)| same_navigation_address(address, uri))?;
-        let number = waiting[at].0;
-        waiting.drain(..=at);
+        let (number, address) = waiting.as_ref()?;
+        let inside_the_call = self.issuing.get() == Some(*number);
+        if !inside_the_call && *address != Self::written(uri) {
+            return None;
+        }
+        let number = *number;
+        *waiting = None;
         started.push_back((id, number));
         while started.len() > Self::STARTED_KEPT {
             started.pop_front();
@@ -2980,58 +3023,39 @@ impl NavigationNumbers {
     }
 
     /// The navigation `id` replaced by a rewrite to `substitute`: its number goes to the
-    /// substitute, first in line.
+    /// substitute, which is now the ask that waits.
     fn handed_on(&self, id: u64, substitute: &str) {
         let mut started = self.started.borrow_mut();
         if let Some(at) = started.iter().position(|(known, _)| *known == id)
             && let Some((_, number)) = started.remove(at)
-        {
-            self.waiting
+            && let Some((older, _)) = self
+                .waiting
                 .borrow_mut()
-                .push_front((number, substitute.to_owned()));
+                .replace((number, Self::written(substitute)))
+        {
+            self.superseded.borrow_mut().push(older);
         }
     }
 
+    /// The navigation `id` completed: its number, or — for one that is not the host's — `None`,
+    /// and the ask still waiting ends (see the type's note).
     fn completed(&self, id: u64) -> Option<u64> {
         let mut started = self.started.borrow_mut();
-        let at = started.iter().position(|(known, _)| *known == id)?;
-        started.remove(at).map(|(_, number)| number)
-    }
-}
-
-/// **Whether `asked`, an address handed to `Navigate`, is the address `started` an engine's
-/// `NavigationStarting` names** (0.5.0 T-05-BROWSER-TOOLS, rework 2): the same once the engine's
-/// own spellings are allowed for — the scheme and the host in lower case, a default port left out,
-/// an empty path written `/`. An address the engine spells otherwise still (a host in Unicode it
-/// writes in Punycode, an escape it adds) is not taken for the host's, and its navigation is
-/// answered by nothing but a later one of the host's or the pane's end.
-#[cfg(windows)]
-fn same_navigation_address(asked: &str, started: &str) -> bool {
-    fn spelled(address: &str) -> String {
-        let Some((scheme, rest)) = address.split_once("://") else {
-            return address.to_owned();
-        };
-        let scheme = scheme.to_ascii_lowercase();
-        let cut = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-        let (authority, tail) = rest.split_at(cut);
-        let (credentials, host) = match authority.rsplit_once('@') {
-            Some((credentials, host)) => (format!("{credentials}@"), host),
-            None => (String::new(), authority),
-        };
-        let mut host = host.to_ascii_lowercase();
-        for default in [("http", ":80"), ("https", ":443")] {
-            if scheme == default.0 && host.ends_with(default.1) {
-                host.truncate(host.len() - default.1.len());
-            }
+        if let Some(at) = started.iter().position(|(known, _)| *known == id) {
+            return started.remove(at).map(|(_, number)| number);
         }
-        let tail = if tail.is_empty() || tail.starts_with(['?', '#']) {
-            format!("/{tail}")
-        } else {
-            tail.to_owned()
-        };
-        format!("{scheme}://{credentials}{host}{tail}")
+        if self.issuing.get().is_none()
+            && let Some((waiting, _)) = self.waiting.borrow_mut().take()
+        {
+            self.superseded.borrow_mut().push(waiting);
+        }
+        None
     }
-    asked == started || spelled(asked) == spelled(started)
+
+    /// The asks that ended without a start, to be said.
+    fn take_superseded(&self) -> Vec<u64> {
+        std::mem::take(&mut *self.superseded.borrow_mut())
+    }
 }
 
 #[cfg(windows)]
@@ -4033,6 +4057,11 @@ impl WebHost {
                             cancelled,
                             issued,
                         });
+                        for superseded in shared.host_shared.numbers.take_superseded() {
+                            shared.queue_page_event(WebEvent::NavigationSuperseded {
+                                issued: superseded,
+                            });
+                        }
                         Ok(())
                     })),
                     &mut token,
@@ -4184,6 +4213,11 @@ impl WebHost {
                             .host_shared
                             .numbers
                             .completed(read::<u64>(|out| args.NavigationId(out)));
+                        for superseded in shared.host_shared.numbers.take_superseded() {
+                            shared.queue_page_event(WebEvent::NavigationSuperseded {
+                                issued: superseded,
+                            });
+                        }
                         let status =
                             read::<COREWEBVIEW2_WEB_ERROR_STATUS>(|out| args.WebErrorStatus(out)).0;
                         // The second args interface carries the server's answer (runtime 1.0.2210+);
@@ -4776,10 +4810,16 @@ impl WebHost {
             return Ok(());
         };
         let number = self.shared.numbers.ask(url);
-        unsafe { webview.Navigate(&HSTRING::from(url)) }.map_err(|error| {
+        let navigated = unsafe { webview.Navigate(&HSTRING::from(url)) }.map_err(|error| {
             self.shared.numbers.withdraw(number);
             failure("ICoreWebView2::Navigate", &error)
-        })
+        });
+        self.shared.numbers.issued();
+        let said = self.page_events();
+        for superseded in self.shared.numbers.take_superseded() {
+            said.queue_page_event(WebEvent::NavigationSuperseded { issued: superseded });
+        }
+        navigated
     }
 
     /// **How many navigations [`Self::navigate`] has asked of the engine** (0.5.0
@@ -8575,6 +8615,7 @@ mod webview2_runtime_probe {
         <form id=fm action=/sent method=get><label for=t>Note</label>\
         <input id=t name=t onchange=\"document.getElementById('fm').setAttribute('action', '/evil')\">\
         <button id=s formaction=/sent>Send</button></form>\
+        <button onclick=\"document.getElementById('fm').setAttribute('action', '/other'); document.title = 'retargeted'\">Retarget</button>\
         <button onclick=\"document.getElementById('s').setAttribute('formmethod', 'post'); document.title = 'switched'\">Switch</button>\
         </main>";
 
@@ -8587,15 +8628,24 @@ mod webview2_runtime_probe {
         #clip{position:absolute;left:0;top:400px;width:50px;height:20px;overflow:hidden}\
         #clip button{position:relative;left:200px}</style>\
         <div id=clip><button>Hidden</button></div>\
+        <div id=host style='position:absolute;left:0;top:450px'></div>\
+        <script>document.getElementById('host').attachShadow({mode: 'open'}).innerHTML = \
+        '<div style=\"width:40px;height:20px;overflow:hidden\"><button style=\"margin-left:100px\">InShadow</button></div>';</script>\
         <iframe id=f srcdoc=\"<style>body{margin:0}</style><button style='position:absolute;\
         left:20px;top:30px;width:100px;height:40px'>Inner</button>\"></iframe>";
+
+    /// The full page (Codex's third review, P1-4): one button filling the viewport.
+    const TOOL_FULL: &str = "<!doctype html><title>full</title><style>body{margin:0}</style>\
+        <button style='position:fixed;left:0;top:0;width:100vw;height:100vh'>Full</button>";
 
     /// The text page (Codex's second review, P2-e): a title of 199 letters and an emoji — a cut at
     /// 200 would split it — and two inline runs with a space between them.
     fn tool_text_page() -> String {
         format!(
-            "<!doctype html><meta charset=utf-8><title>{}\u{1F600}</title><p><b>Hello</b> <i>world</i></p>",
-            "a".repeat(199)
+            "<!doctype html><meta charset=utf-8><title>{}\u{1F600}</title><p><b>Hello</b> <i>world</i></p>\
+             <button aria-label=\"{}\u{1F600}\">Spaced</button>",
+            "a".repeat(199),
+            " ".repeat(863)
         )
     }
 
@@ -8636,6 +8686,7 @@ mod webview2_runtime_probe {
             "/forms" => ("text/html", "", TOOL_FORMS.to_owned()),
             "/framed" => ("text/html", "", TOOL_FRAMED.to_owned()),
             "/text" => ("text/html; charset=utf-8", "", tool_text_page()),
+            "/full" => ("text/html", "", TOOL_FULL.to_owned()),
             "/wide" => (
                 "text/html",
                 "",
@@ -9078,8 +9129,46 @@ mod webview2_runtime_probe {
             matches!(&still, PageToolAnswer::Read { url, .. } if url.ends_with("/forms")),
             "nothing was sent: {still:?}"
         );
+        // The form sent elsewhere after the read: a field's submit — by no submitter, the form's
+        // own destination — refuses (Codex's third review, P1-1).
+        page.load(&pages.url("forms"));
+        let forms = page.tool(40, &PageToolRequest::Read { outline: false });
+        let retarget = element_of(&forms, "button", "Retarget");
+        assert!(matches!(
+            page.tool(41, &click(at(&forms, &retarget))),
+            PageToolAnswer::Acted { .. }
+        ));
+        assert_eq!(page.title_becomes("retargeted"), "retargeted");
+        let note = element_of(&forms, "textbox", "Note");
+        assert_eq!(
+            page.tool(
+                42,
+                &PageToolRequest::Act {
+                    at: at(&forms, &note),
+                    action: "type",
+                    text: Some("x".to_owned()),
+                    submit: true,
+                },
+            ),
+            refused
+        );
+        // Its *Send* keeps its own destination: Folio's submit by that submitter is the one frozen
+        // (Codex's third review, P1-1), and goes ahead.
+        let send = element_of(&forms, "button", "Send");
+        assert!(matches!(
+            page.tool(
+                46,
+                &PageToolRequest::Act {
+                    at: at(&forms, &send),
+                    action: "click",
+                    text: None,
+                    submit: true,
+                },
+            ),
+            PageToolAnswer::Acted { .. }
+        ));
         eprintln!(
-            "probe: a changed form method refuses the click, and a form sent elsewhere by its own handler refuses the submit"
+            "probe: a changed form method refuses the click, and a form sent elsewhere — by its own handler or before the act — refuses the submit"
         );
 
         // **Geometry** (Codex's second review, P1-4): an element in a bordered, scaled frame is
@@ -9117,18 +9206,59 @@ mod webview2_runtime_probe {
                 why: "not_visible".to_owned()
             }
         );
+        let in_shadow = element_of(&framed, "button", "InShadow");
+        assert_eq!(
+            page.tool(
+                43,
+                &PageToolRequest::Locate {
+                    at: at(&framed, &in_shadow),
+                    scroll: false,
+                },
+            ),
+            PageToolAnswer::Refused {
+                why: "not_visible".to_owned()
+            },
+            "a shadow host's clip hides it"
+        );
+        page.load(&pages.url("full"));
+        let full = page.tool(44, &PageToolRequest::Read { outline: false });
+        let filling = element_of(&full, "button", "Full");
+        let whole = page.tool(
+            45,
+            &PageToolRequest::Locate {
+                at: at(&full, &filling),
+                scroll: false,
+            },
+        );
+        assert!(
+            matches!(&whole, PageToolAnswer::Located { rect, viewport, .. }
+                if rect[0] == 0.0 && rect[1] == 0.0 && rect[2] == viewport[0] && rect[3] == viewport[1]),
+            "{whole:?}"
+        );
         eprintln!(
-            "probe: an element in a scaled, bordered frame located at {rect:?}; a clipped one not in view"
+            "probe: an element in a scaled, bordered frame located at {rect:?}; a clipped one, and one clipped by a shadow host, not in view; a viewport-filling one located whole"
         );
 
         // **Text** (Codex's second review, P2-e): a title cut at a scalar boundary still reads, and
         // two inline runs keep the space between them.
         page.load(&pages.url("text"));
         let text = page.tool(39, &PageToolRequest::Read { outline: false });
-        let PageToolAnswer::Read { title, text, .. } = &text else {
+        let PageToolAnswer::Read {
+            title,
+            text,
+            truncated,
+            elements,
+            ..
+        } = &text
+        else {
             panic!("a read: {text:?}");
         };
         assert_eq!(title.chars().count(), 199, "{title:?}");
+        assert!(*truncated, "the spaced label's cut is said");
+        assert!(
+            elements.iter().any(|element| element.name == "Spaced"),
+            "{elements:?}"
+        );
         assert!(
             text.as_deref()
                 .is_some_and(|text| text.contains("Hello world")),
@@ -9978,73 +10108,70 @@ mod third_door_shape_tests {
 }
 
 /// **The host's own navigations are numbered at the platform's boundary, and only its own**
-/// (0.5.0 T-05-BROWSER-TOOLS; Codex's second review, P2-d).
+/// (0.5.0 T-05-BROWSER-TOOLS; Codex's second and third reviews, P2-d).
 #[cfg(all(test, windows))]
 mod navigation_number_tests {
-    use super::{NavigationNumbers, same_navigation_address};
+    use super::NavigationNumbers;
 
-    /// RED — **a page's own navigation takes no number of the host's**, however many wait: the
-    /// host asks `/b`; the page's navigation to `/elsewhere` starts first and is the page's; the
-    /// host's starts under the engine's spelling and takes its number; its redirect keeps it; its
-    /// completion names it once.
+    /// RED — **a page's own navigation takes no number of the host's**: the host asks `/b` and
+    /// the engine starts it after the call returned; the page's navigation to `/elsewhere` starts
+    /// first and is the page's; the host's starts, spelled as the engine spells it, and takes its
+    /// number; its redirect keeps it; its completion names it once.
     ///
-    /// MUTATION: take the oldest waiting number in `started` whatever the address.
+    /// MUTATION: take the waiting number in `started` whatever the address.
     #[test]
     fn a_page_initiated_start_takes_no_number_and_the_hosts_takes_its_own() {
         let numbers = NavigationNumbers::default();
         let asked = numbers.ask("HTTPS://Example.org:443");
+        numbers.issued();
         assert_eq!(numbers.started(7, "https://example.org/elsewhere"), None);
         assert_eq!(numbers.started(8, "https://example.org/"), Some(asked));
         assert_eq!(
             numbers.started(8, "https://example.org/after-a-redirect"),
             Some(asked)
         );
-        assert_eq!(numbers.completed(7), None);
         assert_eq!(numbers.completed(8), Some(asked));
         assert_eq!(numbers.completed(8), None, "said once");
+        assert!(numbers.take_superseded().is_empty());
     }
 
-    /// **Two navigations to one address keep their own numbers**, the first superseded before it
-    /// started being let go of; a rewrite's substitute carries the number it replaced.
+    /// **Two asks of the same address: the first is superseded at once, the second keeps its own
+    /// number** — never the older one's — whether the engine starts it inside the call or after.
     #[test]
-    fn a_superseded_ask_is_let_go_and_a_substitute_keeps_the_number() {
+    fn two_asks_of_one_address_keep_their_own_numbers() {
         let numbers = NavigationNumbers::default();
-        let first = numbers.ask("http://a.example/x");
-        let second = numbers.ask("http://b.example/");
-        assert_eq!(numbers.started(3, "http://b.example/"), Some(second));
+        let first = numbers.ask("https://example.org/a");
+        numbers.issued();
+        let second = numbers.ask("https://example.org/a");
+        assert_eq!(numbers.take_superseded(), [first], "said at once");
         assert_eq!(
-            numbers.started(4, "http://a.example/x"),
-            None,
-            "asked before the one that started, it never will"
+            numbers.started(3, "https://example.org/a"),
+            Some(second),
+            "inside the call"
         );
-        let _ = first;
-        let third = numbers.ask("http://c.example/");
-        assert_eq!(numbers.started(5, "http://c.example/"), Some(third));
-        numbers.handed_on(5, "https://c.example/");
-        assert_eq!(numbers.started(6, "https://c.example/"), Some(third));
-        numbers.withdraw(numbers.ask("http://d.example/"));
-        assert_eq!(numbers.started(9, "http://d.example/"), None, "withdrawn");
+        numbers.issued();
+        let third = numbers.ask("https://example.org/a");
+        numbers.issued();
+        assert_eq!(numbers.started(4, "https://example.org/a"), Some(third));
     }
 
+    /// **An ask no start can be matched to ends** when a navigation that is not the host's
+    /// completes; a rewrite's substitute carries the number; a withdrawn ask never waits.
     #[test]
-    fn the_engines_spellings_of_an_address_are_the_same_address() {
-        for (asked, started) in [
-            ("https://Example.ORG", "https://example.org/"),
-            ("http://example.org:80/a?b", "http://example.org/a?b"),
-            ("https://example.org?q=1", "https://example.org/?q=1"),
-            ("about:blank", "about:blank"),
-        ] {
-            assert!(same_navigation_address(asked, started), "{asked} {started}");
-        }
-        for (asked, started) in [
-            ("https://example.org/a", "https://example.org/A"),
-            ("https://example.org:8443/", "https://example.org/"),
-            ("http://example.org/", "https://example.org/"),
-        ] {
-            assert!(
-                !same_navigation_address(asked, started),
-                "{asked} {started}"
-            );
-        }
+    fn an_unmatched_ask_ends_and_a_substitute_keeps_the_number() {
+        let numbers = NavigationNumbers::default();
+        let lost = numbers.ask("https://example.org/odd");
+        numbers.issued();
+        assert_eq!(numbers.started(5, "https://example.org/even"), None);
+        assert_eq!(numbers.completed(5), None);
+        assert_eq!(numbers.take_superseded(), [lost]);
+        let rewritten = numbers.ask("http://c.example/");
+        assert_eq!(numbers.started(6, "http://c.example/"), Some(rewritten));
+        numbers.issued();
+        numbers.handed_on(6, "https://c.example/");
+        assert_eq!(numbers.started(7, "https://c.example/"), Some(rewritten));
+        let withdrawn = numbers.ask("http://d.example/");
+        numbers.withdraw(withdrawn);
+        assert_eq!(numbers.started(9, "http://d.example/"), None, "withdrawn");
     }
 }
