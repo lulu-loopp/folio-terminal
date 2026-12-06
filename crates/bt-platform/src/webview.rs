@@ -8450,7 +8450,9 @@ mod webview2_runtime_probe {
             self.compositor
                 .place_web_visual(page, (0, 0), (0.0, 0.0, 800.0, 600.0))
                 .expect("the page's visual placed");
-            self.host.set_bounds(0, 0, 800, 600).expect("the page sized");
+            self.host
+                .set_bounds(0, 0, 800, 600)
+                .expect("the page sized");
             self.host.set_visible(true).expect("the page made visible");
             turn_the_pump();
         }
@@ -8722,7 +8724,10 @@ mod webview2_runtime_probe {
             fresh.on_the_glass();
             fresh.load(&pages.url("links"));
             if trigger == "file" {
-                fresh.host.navigate(&pages.url("file")).expect("a navigation");
+                fresh
+                    .host
+                    .navigate(&pages.url("file"))
+                    .expect("a navigation");
             } else {
                 let links = fresh.tool(ask, &PageToolRequest::Read { outline: false });
                 let element = element_of(&links, "link", trigger);
@@ -8752,10 +8757,24 @@ mod webview2_runtime_probe {
             close_the_probe_page(fresh);
         }
         assert_eq!(cancelled, 2, "each download was met and cancelled");
-        assert_eq!(
-            names_in(&downloads),
-            downloaded_before,
-            "nothing in the account's Downloads"
+        // A cancelled download can leave, for a moment, the `<guid>.tmp` Chromium writes into the
+        // account's Downloads folder before the cancel reaches it (seen on the guest, 2026-12-06,
+        // and gone by the next listing): what is asserted is that no download landed under its
+        // own name — every new entry is such an intermediate — and what was there is said.
+        let transient: Vec<_> = names_in(&downloads)
+            .into_iter()
+            .filter(|name| !downloaded_before.contains(name))
+            .collect();
+        assert!(
+            transient
+                .iter()
+                .all(|name| name.to_string_lossy().ends_with(".tmp")
+                    && !name.to_string_lossy().contains("folio-tools-probe")),
+            "no download landed in the account's Downloads: {transient:?}"
+        );
+        eprintln!(
+            "probe: no download landed in the account's Downloads ({} intermediate file(s) of the engine's at the moment of the check: {transient:?})",
+            transient.len()
         );
         assert_eq!(
             foreground(),
