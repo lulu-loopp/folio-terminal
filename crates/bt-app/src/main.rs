@@ -40739,8 +40739,9 @@ mod files_locate_door_tests {
         //    not to a pane of the tab behind it. The arm moved to
         //    `open_preview_web_file_on` with §7.14f — the fork above it now
         //    passes the surface through whole instead of matching on it — so the
-        //    claim is read where the match now lives.
-        let fork = method_body("Runtime", "open_preview_web_file_by");
+        //    claim is read where the match now lives — since the part-2 review's
+        //    P2-5, `land_preview_web_file_by`, the landing behind the disk's answer.
+        let fork = method_body("Runtime", "land_preview_web_file_by");
         assert!(
             fork.contains("PreviewSurface::Float(id) => self.open_minted_page_on_float(id, mint)"),
             "a page promoted onto a float falls back to a pane of the tab behind it, and the float opens empty"
@@ -44014,7 +44015,7 @@ mod a_page_lands_where_it_was_aimed_tests {
     /// disk's sentence appears in a pane the reader never aimed at.
     #[test]
     fn the_named_page_door_opens_on_the_surface_and_refuses_on_it_too() {
-        let door = method_body("Runtime", "open_preview_web_file_by");
+        let door = method_body("Runtime", "land_preview_web_file_by");
         assert!(
             door.contains("PreviewSurface::Seat(leaf) => self.open_minted_page_on(leaf, mint)"),
             "a page named onto a pane does not reach that pane's engine:\n{door}"

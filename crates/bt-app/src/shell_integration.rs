@@ -9432,7 +9432,7 @@ mod tests {
                 "Runtime::bear_successor",
                 "Runtime::land_pane_birth",
                 "Runtime::pop_out_preview",
-                "Runtime::split_for_an_agents_shell",
+                "Runtime::seat_an_agents_shell",
                 "Runtime::split_seat",
                 "create_leaf_session",
                 "create_tab_state",
