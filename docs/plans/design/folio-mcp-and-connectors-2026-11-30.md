@@ -846,10 +846,9 @@ agent.
 
 **As built (2026-12-05, T-05-AGENTS-PAGE, the coordinator's ruling Q4):** the
 mail accounts and the calendars are added and removed on Settings ▸ Connectors
-(tickets 11b and 16), whose app password row says that changing the account's
-password may end its app password; Settings ▸ Agents carries one row that opens
-that page. Where the mail rows say that an organization's account may offer no
-app password waits for wording that fits the rows' two-line budget.
+(tickets 11b and 16), whose app password row says that an organization's
+account may offer none and that changing the account's password may end it;
+Settings ▸ Agents carries one row that opens that page.
 
 ### 6.2 Where the tokens are, and what an agent can reach
 
