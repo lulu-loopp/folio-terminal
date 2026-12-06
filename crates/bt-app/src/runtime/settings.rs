@@ -2817,13 +2817,6 @@ impl<B: Backend> Runtime<'_, B> {
             .take_agents_open_edge(content.shows_agents(self.window.settings.category()));
         if agents_opened {
             self.refresh_agent_rows();
-            // And `grants.json`'s write fault, said where the grants are listed (0.5.0
-            // T-05-AGENTS-PAGE).
-            if let Err(error) = self.say_grants_fault() {
-                crate::diagnostics::stderr_line(format!(
-                    "BT_GRANTS the write fault was not said: {error:#}"
-                ));
-            }
             // Which agents are on this machine is the program walk's answer: asked again here.
             self.ask_the_program_walk(programs_lane::Trigger::AgentsPage);
             // And which copilot it is: the page that prints the version asks for it at every

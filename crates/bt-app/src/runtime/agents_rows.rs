@@ -533,9 +533,10 @@ impl<B: Backend> Runtime<'_, B> {
         Ok(())
     }
 
-    /// **The write fault `grants.json`'s owner holds, said once** where the grants are listed
-    /// (0.5.0 T-05-CARD's `take_fault`): on the Agents page's open edge.
-    pub(crate) fn say_grants_fault(&mut self) -> Result<()> {
+    /// **What `grants.json`'s owner found wrong with the file, said once** (0.5.0 T-05-CARD's
+    /// `take_fault`), on a window's first turn as the other documents' faults are; while the file
+    /// stays refused, the Authorized row says so in place of its own sentence.
+    pub(crate) fn announce_grants_fault(&mut self) -> Result<()> {
         if let Some(fault) = self.app.grant_store.take_fault() {
             self.toast(
                 toast::ToastKind::Info,

@@ -53728,6 +53728,9 @@ impl ApplicationHandler<AppEvent> for FolioApp {
                         // user would fix in two different places.
                         .and_then(|()| runtime.announce_profiles_fault())
                         .and_then(|()| runtime.announce_pins_fault())
+                        // And `grants.json`'s, the Always allow answers Settings ▸ Agents
+                        // lists (0.5.0 T-05-AGENTS-PAGE), for the same reason.
+                        .and_then(|()| runtime.announce_grants_fault())
                         // And the two documents the window itself is made of,
                         // whose fallbacks are the most invisible of all of them
                         // — see `announce_persistence_faults`.
