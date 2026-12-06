@@ -12545,11 +12545,11 @@ crates/bt-platform/src/webview.rs	bt-platform crate::webview::WebHost::attach_ev
 crates/bt-platform/src/webview.rs	bt-platform crate::webview::WebHost::attach_events	Ambiguous	HttpStatusCode	1	
 crates/bt-platform/src/webview.rs	bt-platform crate::webview::WebHost::attach_events	Ambiguous	IsDocumentPlayingAudio	1	
 crates/bt-platform/src/webview.rs	bt-platform crate::webview::WebHost::attach_events	Ambiguous	IsSuccess	1	
-crates/bt-platform/src/webview.rs	bt-platform crate::webview::WebHost::attach_events	Ambiguous	IsUserInitiated	1	
+crates/bt-platform/src/webview.rs	bt-platform crate::webview::WebHost::attach_events	Ambiguous	IsUserInitiated	2	
 crates/bt-platform/src/webview.rs	bt-platform crate::webview::WebHost::attach_events	Ambiguous	KeyEventKind	1	
 crates/bt-platform/src/webview.rs	bt-platform crate::webview::WebHost::attach_events	Ambiguous	Kind	1	
 crates/bt-platform/src/webview.rs	bt-platform crate::webview::WebHost::attach_events	Ambiguous	Navigate	1	
-crates/bt-platform/src/webview.rs	bt-platform crate::webview::WebHost::attach_events	Ambiguous	NavigationId	2	2026-12-06: T-05-BROWSER-TOOLS's rework (0.5.0 plan ticket 25, Codex's review): `NavigationId` is the windows-rs binding's own method on WebView2's event arguments, read through `read`
+crates/bt-platform/src/webview.rs	bt-platform crate::webview::WebHost::attach_events	Ambiguous	NavigationId	3	2026-12-06: T-05-BROWSER-TOOLS's rework (0.5.0 plan ticket 25, Codex's review): `NavigationId` is the windows-rs binding's own method on WebView2's event arguments, read through `read`
 crates/bt-platform/src/webview.rs	bt-platform crate::webview::WebHost::attach_events	Ambiguous	ProcessDescription	1	
 crates/bt-platform/src/webview.rs	bt-platform crate::webview::WebHost::attach_events	Ambiguous	ProcessFailedKind	1	
 crates/bt-platform/src/webview.rs	bt-platform crate::webview::WebHost::attach_events	Ambiguous	Reason	1	
@@ -12591,18 +12591,18 @@ crates/bt-platform/src/webview.rs	bt-platform crate::webview::WebHost::attach_ev
 crates/bt-platform/src/webview.rs	bt-platform crate::webview::WebHost::attach_events	Ambiguous	contains	1	
 crates/bt-platform/src/webview.rs	bt-platform crate::webview::WebHost::attach_events	Ambiguous	expect	2	
 crates/bt-platform/src/webview.rs	bt-platform crate::webview::WebHost::attach_events	Ambiguous	is_err	1	2026-10-24: T-PDF-CONTENT-TYPE; a standard-library method (str, Option, RefCell, Result, windows::core::Interface) on a receiver the grammar does not type, which reaches no door
-crates/bt-platform/src/webview.rs	bt-platform crate::webview::WebHost::attach_events	Ambiguous	issued	1	2026-12-06: T-05-BROWSER-TOOLS's rework 4 (0.5.0 plan ticket 25, the narrowed contract): `issued` is NavigationNumbers' own (this file's): the number no start inside the rewrite's own Navigate call took, said uncorrelated; no wait
 crates/bt-platform/src/webview.rs	bt-platform crate::webview::WebHost::attach_events	Ambiguous	map	1	
 crates/bt-platform/src/webview.rs	bt-platform crate::webview::WebHost::attach_events	Ambiguous	map_err	29	2026-10-24: T-PDF-CONTENT-TYPE; a standard-library method (str, Option, RefCell, Result, windows::core::Interface) on a receiver the grammar does not type, which reaches no door
 crates/bt-platform/src/webview.rs	bt-platform crate::webview::WebHost::attach_events	Ambiguous	ok	4	
 crates/bt-platform/src/webview.rs	bt-platform crate::webview::WebHost::attach_events	Ambiguous	ok_or_else	1	
-crates/bt-platform/src/webview.rs	bt-platform crate::webview::WebHost::attach_events	Ambiguous	started	1	2026-12-06: T-05-BROWSER-TOOLS's rework (0.5.0 plan ticket 25, Codex's review): `started` is NavigationNumbers' own (this file's), on the host's shared numbering of its navigations
+crates/bt-platform/src/webview.rs	bt-platform crate::webview::WebHost::attach_events	Ambiguous	started	2	2026-12-06: T-05-BROWSER-TOOLS's rework (0.5.0 plan ticket 25, Codex's review): `started` is NavigationNumbers' own (this file's), on the host's shared numbering of its navigations
 crates/bt-platform/src/webview.rs	bt-platform crate::webview::WebHost::attach_events	Ambiguous	unwrap_or_default	1	
 crates/bt-platform/src/webview.rs	bt-platform crate::webview::WebHost::attach_events	Dynamic	(value)	3	
 crates/bt-platform/src/webview.rs	bt-platform crate::webview::WebHost::capture_preview	Ambiguous	CapturePreview	1	
 crates/bt-platform/src/webview.rs	bt-platform crate::webview::WebHost::capture_preview	Ambiguous	and_then	1	
 crates/bt-platform/src/webview.rs	bt-platform crate::webview::WebHost::capture_preview	Ambiguous	clone	1	
 crates/bt-platform/src/webview.rs	bt-platform crate::webview::WebHost::capture_preview	Ambiguous	map_err	2	
+crates/bt-platform/src/webview.rs	bt-platform crate::webview::WebHost::close	Ambiguous	abandon	1	2026-12-06: T-05-BROWSER-TOOLS's rework 4 (0.5.0 plan ticket 25, the first start after the call): `abandon` is NavigationNumbers' own (this file's): a number no start took is let go of with the controller; in memory, no wait
 crates/bt-platform/src/webview.rs	bt-platform crate::webview::WebHost::close	Ambiguous	borrow_mut	1	2026-12-04: T-05-BROWSER-PROFILES (0.5.0 plan ticket 10), the Codex review's rework; std's borrow_mut on the host's event queue (a RefCell), in memory: no file, no wait
 crates/bt-platform/src/webview.rs	bt-platform crate::webview::WebHost::close	Ambiguous	get	1	2026-12-04: T-05-BROWSER-PROFILES (0.5.0 plan ticket 10), the Codex review's rework; std's get on the host's epoch (a Cell), in memory: no file, no wait
 crates/bt-platform/src/webview.rs	bt-platform crate::webview::WebHost::close	Ambiguous	retain	1	2026-12-04: T-05-BROWSER-PROFILES (0.5.0 plan ticket 10), the Codex review's rework; std's retain on the host's event queue (a VecDeque), in memory: no file, no wait
@@ -12706,8 +12706,8 @@ crates/bt-platform/src/webview.rs	bt-platform crate::webview::WebHost::leave_env
 crates/bt-platform/src/webview.rs	bt-platform crate::webview::WebHost::leave_environment	Ambiguous	with	2	2026-12-04: T-05-06 (0.5.0 plan ticket 6, contract C4); on the window thread, which owns the environments (WebView2 refuses one used from another thread): the pane let go of its environment entry; the last pane of a Blank closes its browser (LocalKey::with, borrow_mut, EnvironmentMap::panes, profile, clone, map, and_then); the close is a channel send, no wait
 crates/bt-platform/src/webview.rs	bt-platform crate::webview::WebHost::navigate	Ambiguous	Navigate	1	
 crates/bt-platform/src/webview.rs	bt-platform crate::webview::WebHost::navigate	Ambiguous	ask	1	2026-12-06: T-05-BROWSER-TOOLS's rework (0.5.0 plan ticket 25, Codex's review): `ask` is NavigationNumbers' own (this file's), on the host's shared numbering of its navigations
+crates/bt-platform/src/webview.rs	bt-platform crate::webview::WebHost::navigate	Ambiguous	failed	1	2026-12-06: T-05-BROWSER-TOOLS's rework 4 (0.5.0 plan ticket 25, the first start after the call): `failed` is NavigationNumbers' own (this file's): a failed Navigate call's number answers nothing; in memory, no wait
 crates/bt-platform/src/webview.rs	bt-platform crate::webview::WebHost::navigate	Ambiguous	is_ok	1	2026-12-06: T-05-BROWSER-TOOLS's rework 4 (0.5.0 plan ticket 25, the narrowed contract): `is_ok` is std's Result::is_ok on the Navigate call's own answer; pure
-crates/bt-platform/src/webview.rs	bt-platform crate::webview::WebHost::navigate	Ambiguous	issued	1	2026-12-06: T-05-BROWSER-TOOLS's rework 3 (0.5.0 plan ticket 25, Codex's third review): `issued` is NavigationNumbers' own (this file's): the Navigate call returned, so a start raised from here on is not raised inside it; in memory
 crates/bt-platform/src/webview.rs	bt-platform crate::webview::WebHost::navigate	Ambiguous	map_err	1	
 crates/bt-platform/src/webview.rs	bt-platform crate::webview::WebHost::notify_parent_window_moved	Ambiguous	NotifyParentWindowPositionChanged	1	
 crates/bt-platform/src/webview.rs	bt-platform crate::webview::WebHost::notify_parent_window_moved	Ambiguous	map_err	1	
