@@ -43950,10 +43950,10 @@ mod a_page_lands_where_it_was_aimed_tests {
     /// and this fails.
     #[test]
     fn the_page_lane_opens_on_the_surface_it_was_handed() {
-        let fork = method_body("Runtime", "open_preview_source_on");
+        let fork = method_body("Runtime", "open_preview_source_by");
         assert!(
             fork.contains("source_opens_as_a_page(&source)")
-                && fork.contains("return self.open_preview_web_file_on(surface, path);"),
+                && fork.contains("return self.open_preview_web_file_by(surface, path, by);"),
             "the pool's door still decides for itself where a page-named source \
              opens:\n{fork}"
         );
@@ -43969,7 +43969,7 @@ mod a_page_lands_where_it_was_aimed_tests {
     /// disk's sentence appears in a pane the reader never aimed at.
     #[test]
     fn the_named_page_door_opens_on_the_surface_and_refuses_on_it_too() {
-        let door = method_body("Runtime", "open_preview_web_file_on");
+        let door = method_body("Runtime", "open_preview_web_file_by");
         assert!(
             door.contains("PreviewSurface::Seat(leaf) => self.open_minted_page_on(leaf, mint)"),
             "a page named onto a pane does not reach that pane's engine:\n{door}"
@@ -63455,12 +63455,12 @@ mod preview_arrows_runtime_tests {
             "the neighbour is chosen before it is opened"
         );
 
-        let open = method_body("Runtime", "open_preview_onto");
+        let open = method_body("Runtime", "open_preview_onto_by");
         assert!(
-            open.contains("self.open_preview_image_on(surface, path)"),
+            open.contains("self.open_preview_image_by(surface, path, by)"),
             "media does not retain the named surface through the ordinary opener:\n{open}"
         );
-        let landing = method_body("Runtime", "open_preview_image_on");
+        let landing = method_body("Runtime", "open_preview_image_by");
         assert!(
             landing.contains("self.preview_pane_mut(surface).show_picture(path);"),
             "the opened path is not installed on that surface:\n{landing}"
