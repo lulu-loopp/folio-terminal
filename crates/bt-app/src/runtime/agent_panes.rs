@@ -238,3 +238,134 @@ impl<B: Backend> Runtime<'_, B> {
         }
     }
 }
+
+/// **An agent's terminal panes** (`pane_open`, `pane_focus`; 0.5.0 T-05-MCP-PANE-TOOLS): opened
+/// beside a pane without the focus, and brought forward only on the person's Allow, by the road a
+/// notification's click takes.
+impl<B: Backend> Runtime<'_, B> {
+    /// **The seed of an agent's pane beside `seat` of tab `index`**: what that pane runs and where
+    /// it stands, read through its session's façade, and the default profile.
+    pub(crate) fn agent_pane_seed(
+        &self,
+        index: usize,
+        seat: SeatId,
+        launch: &bt_workbench::tool_face::PaneLaunch,
+    ) -> crate::LeafSeed {
+        let beside = self.window.tabs[index].sessions.get(&seat);
+        let profile = beside.map_or_else(
+            || crate::profiles::fallback_profile_id().to_owned(),
+            |pane| pane.own_profile(&self.app.session_registry).to_owned(),
+        );
+        let place = beside.and_then(|pane| pane.session.seed_place_for_a_new_shell());
+        crate::agent_panes_open::agent_pane_seed(
+            launch,
+            &profile,
+            place,
+            &self.app.settings_store.loaded().default_profile,
+        )
+    }
+
+    /// **A new terminal pane beside `beside` in tab `index`, seeded with `seed`** — the split a
+    /// person's split takes (`Self::split_seat`), in the direction a split with no direction of its
+    /// own takes, on that tab whether or not it is the one in front, **with no focus moved**: the
+    /// pane holding the keyboard keeps it, the tab in front stays in front. A tab behind is solved
+    /// for the new pane's size on this window's glass (as it is solved when it comes forward), and
+    /// nothing of that solve is kept. Answers the new pane's session; `None` when the tree has no
+    /// room or holds no `beside`.
+    pub(crate) fn split_for_an_agents_shell(
+        &mut self,
+        index: usize,
+        beside: SeatId,
+        seed: crate::LeafSeed,
+    ) -> Result<Option<bt_workbench::session::SessionId>> {
+        let metrics = self.seat_metrics();
+        let dir = self.split_axis_in(index, beside);
+        let in_front = index == self.window.active_tab;
+        let Some(arriving) = self.window.tabs[index]
+            .seats
+            .split_terminal(&metrics, beside, dir, false)
+        else {
+            return Ok(None);
+        };
+        let scale = self.window.renderer.scale_factor() as f32;
+        let body = if in_front {
+            self.commit_seat_geometry()?;
+            crate::seats::pane_body_viewport(&self.seats, &self.seat_layout, arriving, scale)
+        } else {
+            let render_physical =
+                crate::presentation_physical_size(self.window.renderer.presentation_geometry());
+            let (layout, ..) = crate::solve_seats(
+                &self.window.tabs[index].seats,
+                &self.window.renderer,
+                render_physical,
+                self.window.size_policy,
+                self.rail_posture(),
+                self.platform_chrome(),
+            );
+            crate::seats::pane_body_viewport(
+                &self.window.tabs[index].seats,
+                &layout,
+                arriving,
+                scale,
+            )
+        };
+        let Some(body) = body else {
+            self.window.tabs[index].seats.close_seat(&metrics, arriving);
+            if in_front {
+                self.commit_seat_geometry()?;
+            }
+            return Ok(None);
+        };
+        let seed = crate::born_in_tab(seed, self.window.tabs[index].carried_environment.as_ref());
+        let wake = &self.window.pty_wake;
+        let formulas = crate::FormulaSwitches::from_settings(self.app.settings_store.loaded());
+        let scrollback = crate::scrollback_quota(self.app.settings_store.loaded().scrollback_lines);
+        let view = crate::LeafView::at(
+            &mut self.app.gpu,
+            &self.window.renderer,
+            crate::TextScale::ACTUAL,
+        )?;
+        let leaf = crate::create_leaf_session(
+            view,
+            body,
+            LeafId {
+                tab: self.window.tabs[index].id,
+                seat: arriving,
+            },
+            crate::Construction::New,
+            &mut self.app.session_registry,
+            wake,
+            None,
+            &seed,
+            &self.app.profile_programs,
+            &self.app.settings_store.loaded().default_profile,
+            formulas,
+            scrollback,
+            self.app.settings_store.loaded().line_wrapping,
+            &bt_pty::SystemShellEnvironment,
+        )?;
+        let session = leaf.identity;
+        self.window.tabs[index].sessions.insert(arriving, leaf);
+        if in_front {
+            self.settle_seat_set_change()?;
+            self.refresh_chrome();
+            self.publish_frame(bt_render::FrameTrigger {
+                occurred_at: std::time::Instant::now(),
+                source: bt_render::FrameSource::Expose,
+            })?;
+        }
+        Ok(Some(session))
+    }
+
+    /// **Pane `seat` of tab `tab` brought forward** — the walk a click on its notification takes
+    /// (`Self::open_from_notification`): the window restored and raised, the tab selected, the seat
+    /// focused. Asked only for `pane_focus`, on its card's Allow.
+    pub(crate) fn focus_for_an_agent(&mut self, tab: crate::TabId, seat: SeatId) -> Result<()> {
+        let route = crate::notify::NotificationRoute {
+            window: u64::from(self.window.window.id()),
+            tab: tab.0,
+            seat: seat.0,
+        };
+        self.open_the_route(route, "pane_focus")
+    }
+}

@@ -2106,6 +2106,13 @@ const AGENT_IDS: [&str; 7] = [
     "claude", "codex", "copilot", "kimi", "pi", "hermes", "opencode",
 ];
 
+/// **Whether `id` is one of the built-in agents' profiles** ([`AGENT_IDS`]) — what `pane_open`
+/// calls an agent, every other profile being a shell (0.5.0 T-05-MCP-PANE-TOOLS).
+#[must_use]
+pub(crate) fn is_agent_id(id: &str) -> bool {
+    AGENT_IDS.contains(&id)
+}
+
 /// What a reader types to start this agent, or `None` if the row is not one of
 /// the built-in agents.
 ///

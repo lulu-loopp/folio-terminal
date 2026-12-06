@@ -188,7 +188,7 @@ pub(crate) fn pane_news(
 /// its tab's tree or carried by a float (§7.14a). A pane closed this turn leaves both at once and
 /// its seat closes on the window's next turn (`Runtime::advance_web_page`); between the two it is
 /// gone to every verb.
-fn stands<B: Backend>(
+pub(crate) fn stands<B: Backend>(
     window: &crate::WindowRuntime<B>,
     leaf: LeafId,
     web: &crate::webhost::WebSeat,
@@ -440,7 +440,8 @@ impl<B: Backend> FolioApp<B> {
                 return;
             }
         };
-        if let Err(refused) = self.open_admitted_agent_browser(operation, opener, request, place, pane)
+        if let Err(refused) =
+            self.open_admitted_agent_browser(operation, opener, request, place, pane)
             && let Some(app) = self.app.as_mut()
         {
             app.agent_browsers.answers.push((

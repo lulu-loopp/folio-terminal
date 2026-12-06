@@ -142,6 +142,48 @@ impl fmt::Display for BrowserPaneId {
     }
 }
 
+/// **A preview pane** (0.5.0 T-05-MCP-PANE-TOOLS; the coordinator's ruling of 2026-12-05 on
+/// preview-pane ids): 128 random bits minted when the pane is made, by [`PreviewPaneIds::mint`]
+/// only, never issued twice in a boot, and carried by the pane through every move. Not a
+/// [`SessionId`] and not a [`BrowserPaneId`]: preview panes are not the session registry's.
+/// Spelled as the others are, thirty-two lowercase hex digits.
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct PreviewPaneId(u128);
+
+impl PreviewPaneId {
+    /// A preview pane id as a call spells it, or nothing.
+    #[must_use]
+    pub fn parse(text: &str) -> Option<Self> {
+        hex_128(text).map(Self)
+    }
+}
+
+impl fmt::Display for PreviewPaneId {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{:032x}", self.0)
+    }
+}
+
+/// **Every preview pane id this boot issued** — the set that makes [`PreviewPaneId`] never issued
+/// twice. One per process, the application's, beside (not inside) the session registry.
+#[derive(Debug, Default)]
+pub struct PreviewPaneIds {
+    issued: HashSet<PreviewPaneId>,
+}
+
+impl PreviewPaneIds {
+    /// **A new preview pane's id**, named by `fresh`; refused when those bits were issued already
+    /// in this boot.
+    pub fn mint(&mut self, fresh: u128) -> Result<PreviewPaneId, IdIssued> {
+        let pane = PreviewPaneId(fresh);
+        if self.issued.insert(pane) {
+            Ok(pane)
+        } else {
+            Err(IdIssued)
+        }
+    }
+}
+
 /// **Who opened a browser pane** (the session note §3.5): the child and the run of the call that
 /// opened it — taken from the caller the tool credential resolved to, never from an argument — or
 /// no run for a program in the pane. Recorded once, when the pane opens; a move never changes it.

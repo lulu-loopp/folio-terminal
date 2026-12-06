@@ -1294,7 +1294,11 @@ impl<B: Backend> Runtime<'_, B> {
     }
 
     /// The walk of [`Self::open_from_notification`], its `open` line saying `by` which door.
-    fn open_the_route(&mut self, route: notify::NotificationRoute, by: &str) -> Result<()> {
+    pub(in crate::runtime) fn open_the_route(
+        &mut self,
+        route: notify::NotificationRoute,
+        by: &str,
+    ) -> Result<()> {
         let launch = route.launch();
         let Some(index) = self
             .window

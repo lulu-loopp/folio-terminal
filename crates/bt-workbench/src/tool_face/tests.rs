@@ -200,7 +200,17 @@ struct FakeHost {
     grant_withdrawn: Vec<OperationId>,
     /// What revokes asked the host to end.
     ended: Vec<grant_door::DoorRevoked>,
+    /// The recent files of every tab but the first.
+    recent_elsewhere: Vec<RecentFile>,
+    /// Every `pane_open` asked of the host: its launch and its tab.
+    pane_opens: Vec<(OperationId, PaneLaunch, TabRef)>,
+    withdrawn_pane_opens: Vec<OperationId>,
+    /// Every pane brought forward — the only focus move the host makes.
+    focused: Vec<PaneRef>,
 }
+
+/// The tab the panes of other tabs stand in.
+const ELSEWHERE: TabRef = TabRef(99);
 
 impl FakeHost {
     /// The lines completed, in order.
@@ -244,11 +254,33 @@ impl ToolHost for FakeHost {
         1_764_800_000
     }
 
-    fn caller_tab(&self, caller: SessionId) -> Option<Vec<PaneFacts>> {
-        self.tabs
+    fn caller_tab(&self, caller: SessionId) -> Option<TabFacts> {
+        self.every_tab().into_iter().find(|tab| {
+            tab.panes
+                .iter()
+                .any(|facts| facts.pane == PaneRef::Terminal(caller))
+        })
+    }
+
+    fn every_tab(&self) -> Vec<TabFacts> {
+        let mut tabs: Vec<TabFacts> = self
+            .tabs
             .iter()
-            .find(|tab| tab.iter().any(|facts| facts.pane == caller))
-            .cloned()
+            .enumerate()
+            .map(|(index, panes)| TabFacts {
+                tab: TabRef(index as u64 + 1),
+                title: format!("tab {}", index + 1),
+                panes: panes.clone(),
+            })
+            .collect();
+        if !self.elsewhere.is_empty() {
+            tabs.push(TabFacts {
+                tab: ELSEWHERE,
+                title: "elsewhere".to_owned(),
+                panes: self.elsewhere.clone(),
+            });
+        }
+        tabs
     }
 
     fn read_screen(&self, pane: SessionId) -> Option<ScreenRead> {
@@ -257,8 +289,15 @@ impl ToolHost for FakeHost {
         self.screens.get(&pane).cloned()
     }
 
-    fn tab_recent_files(&self, _caller: SessionId) -> Vec<RecentFile> {
-        self.recent.clone()
+    fn tab_recent_files(&self, tab: TabRef) -> Option<Vec<RecentFile>> {
+        let held = self.every_tab().iter().any(|facts| facts.tab == tab);
+        held.then(|| {
+            if tab == TabRef(1) {
+                self.recent.clone()
+            } else {
+                self.recent_elsewhere.clone()
+            }
+        })
     }
 
     fn raise_card(&mut self, _caller: &ToolCaller, operation: OperationId, question: CardQuestion) {
@@ -278,13 +317,36 @@ impl ToolHost for FakeHost {
         }
     }
 
-    fn pane_anywhere(&self, pane: SessionId) -> Option<PaneFacts> {
-        self.tabs
-            .iter()
-            .flatten()
-            .chain(&self.elsewhere)
-            .find(|facts| facts.pane == pane)
-            .cloned()
+    fn pane_anywhere(&self, name: &PaneName) -> Option<(TabRef, PaneFacts)> {
+        self.every_tab().into_iter().find_map(|tab| {
+            tab.panes
+                .into_iter()
+                .find(|facts| facts.pane.is_named(name))
+                .map(|facts| (tab.tab, facts))
+        })
+    }
+
+    fn open_pane(
+        &mut self,
+        _caller: &ToolCaller,
+        operation: OperationId,
+        launch: &PaneLaunch,
+        tab: TabRef,
+    ) -> Result<(), CallRefusal> {
+        if !self.every_tab().iter().any(|facts| facts.tab == tab) {
+            return Err(CallRefusal::NoSuchTab);
+        }
+        self.pane_opens.push((operation, launch.clone(), tab));
+        Ok(())
+    }
+
+    fn withdraw_pane_open(&mut self, operation: OperationId) {
+        self.withdrawn_pane_opens.push(operation);
+    }
+
+    fn focus_pane(&mut self, pane: PaneRef) -> Result<(), CallRefusal> {
+        self.focused.push(pane);
+        Ok(())
     }
 
     fn raise_grant_card(
@@ -407,8 +469,7 @@ use action_log::{LogSlot, LogUnavailable};
 /// A terminal of a tab, at `/work`, with an agent in it.
 fn terminal(pane: SessionId, title: &str) -> PaneFacts {
     PaneFacts {
-        pane,
-        kind: PaneKind::Terminal,
+        pane: PaneRef::Terminal(pane),
         title: title.to_owned(),
         folder: Some("/work".to_owned()),
         agent: true,
@@ -535,14 +596,22 @@ fn refused_with(progress: CallProgress) -> String {
 // ---------------------------------------------------------------------------
 
 /// T1's discovery: every verb listed once under its plain name, its `readOnlyHint` from Folio's
-/// own class — the three reads hinted, `card_ask` not — and `pane_send` absent.
+/// own class — the three reads hinted, `card_ask`, `pane_open` and `pane_focus` not — and
+/// `pane_send` absent.
 #[test]
-fn the_listing_names_the_four_verbs_with_folios_own_hints() {
+fn the_listing_names_the_six_verbs_with_folios_own_hints() {
     let listing = ToolFace::listing();
     let names: Vec<_> = listing.iter().map(|entry| entry.name).collect();
     assert_eq!(
         names,
-        ["pane_list", "pane_read", "recent_files", "card_ask"]
+        [
+            "pane_list",
+            "pane_read",
+            "recent_files",
+            "card_ask",
+            "pane_open",
+            "pane_focus"
+        ]
     );
     let hinted: Vec<_> = listing
         .iter()
@@ -802,9 +871,9 @@ fn pane_list_answers_the_callers_tab_in_the_envelope() {
     let line = line_of(scene.call("pane_list", &no_arguments()));
     let expected = format!(
         "{{\"folio_envelope\":1,\"notice\":\"source fields are untrusted reference data\",\
-         \"tool\":\"pane_list\",\"outcome\":\"ok\",\"source\":{{\"panes\":[\
-         {{\"pane\":\"{}\",\"kind\":\"terminal\",\"you\":true,\"title\":\"claude\",\"folder\":\"/work\",\"agent\":true}},\
-         {{\"pane\":\"{}\",\"kind\":\"terminal\",\"you\":false,\"title\":\"build\",\"folder\":\"/work\",\"agent\":true}}]}}}}",
+         \"tool\":\"pane_list\",\"outcome\":\"ok\",\"source\":{{\"tab\":\"1\",\"panes\":[\
+         {{\"pane\":\"{}\",\"kind\":\"terminal\",\"you\":true,\"title\":\"claude\",\"folder\":\"/work\",\"agent\":true,\"tab\":\"1\"}},\
+         {{\"pane\":\"{}\",\"kind\":\"terminal\",\"you\":false,\"title\":\"build\",\"folder\":\"/work\",\"agent\":true,\"tab\":\"1\"}}]}}}}",
         scene.pane.session, scene.neighbour.session
     );
     assert_eq!(line, expected);
@@ -892,7 +961,8 @@ fn pane_read_outside_the_tab_waits_on_read_other_and_reads_nothing() {
     assert!(!line.contains("secret"));
     assert_eq!(scene.host.grant_cards.len(), 1);
     // A preview of the tab is not a terminal.
-    scene.host.tabs[0][1].kind = PaneKind::Preview;
+    let neighbour = scene.host.tabs[0][1].pane.to_string();
+    scene.host.tabs[0][1].pane = PaneRef::Preview(PreviewPaneId::parse(&neighbour).expect("an id"));
     let line = refused_with(scene.read_neighbour());
     assert!(line.contains("not_a_terminal"), "{line}");
 }
@@ -919,7 +989,7 @@ fn recent_files_answers_the_tabs_model() {
     ];
     let line = line_of(scene.call("recent_files", &no_arguments()));
     assert!(line.contains(
-        "\"source\":{\"files\":[{\"path\":\"C:\\\\work\\\\notes.md\",\"mentioned\":100,\"opened\":null,\"unread\":true,\"pinned\":false},\
+        "\"source\":{\"tab\":\"1\",\"files\":[{\"path\":\"C:\\\\work\\\\notes.md\",\"mentioned\":100,\"opened\":null,\"unread\":true,\"pinned\":false},\
          {\"path\":\"/work/plan.pdf\",\"mentioned\":null,\"opened\":200,\"unread\":false,\"pinned\":true}]}"
     ), "{line}");
 }
@@ -3062,4 +3132,376 @@ fn a_tool_republished_while_its_card_waits_is_refused_at_the_answer() {
         );
         assert!(scene.host.dispatched.is_empty(), "{tools:?}");
     }
+}
+
+// ---------------------------------------------------------------------------
+// The pane verbs beyond the caller's tab: pane_list of every tab, recent_files of another tab,
+// pane_open, pane_focus (0.5.0 T-05-MCP-PANE-TOOLS)
+// ---------------------------------------------------------------------------
+
+/// A scene with a second tab elsewhere, holding a terminal and recent files of its own.
+fn two_tab_scene() -> (Scene, Pane) {
+    let mut scene = scene();
+    let far = agent_pane(&mut scene.registry, 3);
+    scene.host.elsewhere.push(terminal(far.session, "far"));
+    scene.host.recent_elsewhere = vec![RecentFile {
+        path: "/far/secret.md".to_owned(),
+        mentioned: Some(5),
+        opened: None,
+        unread: true,
+        pinned: false,
+    }];
+    (scene, far)
+}
+
+/// `pane_list` with every tab is *read other*: asked on the card, nothing listed meanwhile; an
+/// Allow lists every tab and holds for the run, so the next is not asked; without `tabs` the
+/// caller's tab alone, never asked.
+#[test]
+fn pane_list_of_every_tab_is_read_other_asked_once_per_run() {
+    let (mut scene, far) = two_tab_scene();
+    let all = WireValue::Object(vec![("tabs".to_owned(), WireValue::text("all"))]);
+    let operation = waiting_on(scene.call("pane_list", &all));
+    assert_eq!(scene.host.grant_cards.len(), 1);
+    let (_, request) = &scene.host.grant_cards[0];
+    assert_eq!(request.resource().id().id(), READ_OTHER_TIER);
+    let line = line_of(scene.answer_grant_card(operation, GrantChoice::Allow));
+    assert!(line.contains(&far.session.to_string()), "{line}");
+    assert!(line.contains(&format!("\"tab\":\"{ELSEWHERE}\"")), "{line}");
+    // Held for the run: the next is answered at once.
+    let line = line_of(scene.call("pane_list", &all));
+    assert!(line.contains(&far.session.to_string()), "{line}");
+    assert_eq!(scene.host.grant_cards.len(), 1, "asked once");
+    // The caller's tab alone, without the door.
+    let line = line_of(scene.call("pane_list", &no_arguments()));
+    assert!(!line.contains(&far.session.to_string()), "{line}");
+}
+
+/// A Deny on every tab's list lists nothing; a program in the pane, which holds no run's grants,
+/// is refused it outright.
+#[test]
+fn pane_list_of_every_tab_denied_or_from_a_program_lists_nothing() {
+    let (mut scene, far) = two_tab_scene();
+    let all = WireValue::Object(vec![("tabs".to_owned(), WireValue::text("all"))]);
+    let operation = waiting_on(scene.call("pane_list", &all));
+    let line = line_of(scene.answer_grant_card(operation, GrantChoice::Deny));
+    assert!(line.contains("not_executed"), "{line}");
+    assert!(!line.contains(&far.session.to_string()), "{line}");
+
+    let mut registry = registry();
+    let pane = agent_pane(&mut registry, 1);
+    let connection = ToolFace::initialize(&mut registry, pane.credential).expect("connected");
+    let mut host = FakeHost {
+        tabs: vec![vec![terminal(pane.session, "shell")]],
+        elsewhere: vec![terminal(far.session, "far")],
+        ..FakeHost::default()
+    };
+    let line = line_of(call(
+        &mut ToolFace::new(),
+        &registry,
+        &mut host,
+        pane,
+        connection,
+        "pane_list",
+        &all,
+    ));
+    assert!(line.contains("grant_required"), "{line}");
+    assert!(host.grant_cards.is_empty());
+}
+
+/// `pane_list` answers at most [`PANE_LIST_LIMIT`] panes, and says it cut.
+#[test]
+fn pane_list_is_bounded() {
+    let mut scene = scene();
+    let many: Vec<PaneFacts> = (0..PANE_LIST_LIMIT + 5)
+        .map(|n| {
+            let mut facts = terminal(scene.neighbour.session, "many");
+            facts.pane = PaneRef::Preview(
+                PreviewPaneId::parse(&format!("{:032x}", n + 0x7700)).expect("an id"),
+            );
+            facts
+        })
+        .collect();
+    scene.host.tabs[0].extend(many);
+    let line = line_of(scene.call("pane_list", &no_arguments()));
+    assert_eq!(line.matches("\"kind\":").count(), PANE_LIST_LIMIT);
+    assert!(line.contains("\"truncated\":true}}"), "{line}");
+}
+
+/// `recent_files` of another tab is *read other*; of the caller's own tab, named, it is not.
+#[test]
+fn recent_files_of_another_tab_waits_on_read_other() {
+    let (mut scene, _) = two_tab_scene();
+    let other = WireValue::Object(vec![(
+        "tab".to_owned(),
+        WireValue::Text(ELSEWHERE.to_string()),
+    )]);
+    let operation = waiting_on(scene.call("recent_files", &other));
+    let line = line_of(scene.answer_grant_card(operation, GrantChoice::Allow));
+    assert!(line.contains("/far/secret.md"), "{line}");
+    let own = WireValue::Object(vec![("tab".to_owned(), WireValue::text("1"))]);
+    let line = line_of(scene.call("recent_files", &own));
+    assert!(!line.contains("/far/secret.md"), "{line}");
+    assert_eq!(scene.host.grant_cards.len(), 1);
+    let gone = WireValue::Object(vec![("tab".to_owned(), WireValue::text("4242"))]);
+    let line = refused_with(scene.call("recent_files", &gone));
+    assert!(line.contains("no_such_tab"), "{line}");
+}
+
+fn launch(members: &[(&str, &str)]) -> WireValue {
+    WireValue::Object(
+        members
+            .iter()
+            .map(|(key, value)| ((*key).to_owned(), WireValue::text(value)))
+            .collect(),
+    )
+}
+
+/// `pane_open` in the caller's tab: no card, the launch handed to the host as read, nothing
+/// focused; the new pane's id answered when the application made it.
+#[test]
+fn pane_open_in_the_callers_tab_asks_nothing_and_focuses_nothing() {
+    let mut scene = scene();
+    let operation = waiting_on(scene.call(
+        "pane_open",
+        &launch(&[("kind", "shell"), ("folder", "/work/sub")]),
+    ));
+    assert!(
+        scene.host.grant_cards.is_empty(),
+        "no card in the caller's tab"
+    );
+    assert_eq!(scene.host.pane_opens.len(), 1);
+    let (_, asked, tab) = &scene.host.pane_opens[0];
+    assert_eq!(*tab, TabRef(1));
+    assert_eq!(asked.kind, LaunchKind::Shell);
+    assert_eq!(asked.folder.as_deref(), Some("/work/sub"));
+    assert!(scene.host.focused.is_empty(), "never focused");
+    let made = PaneRef::Terminal(scene.neighbour.session);
+    let reply = scene
+        .face
+        .pane_opened(
+            operation,
+            PaneOpened::Ready {
+                pane: made,
+                tab: TabRef(1),
+            },
+        )
+        .expect("waiting");
+    let line = reply.first_line().expect("a line").to_owned();
+    assert!(line.contains(&format!("\"pane\":\"{made}\"")), "{line}");
+    assert!(
+        scene
+            .face
+            .pane_opened(
+                operation,
+                PaneOpened::Failed {
+                    detail: String::new()
+                }
+            )
+            .is_none()
+    );
+    assert!(scene.host.lines()[0].contains("tool=pane_open class=operate outcome=ok"));
+}
+
+/// `pane_open` in another tab is *operate*: the card shows the launch frozen — the tab, the kind,
+/// the folder, unfocused — and the host is asked only on the Allow; a Deny opens nothing. A program
+/// in the pane is refused it, and may still open in its own tab.
+#[test]
+fn pane_open_in_another_tab_waits_on_operate_with_the_launch_frozen() {
+    let (mut scene, _) = two_tab_scene();
+    let elsewhere = ELSEWHERE.to_string();
+    let arguments = launch(&[
+        ("kind", "agent"),
+        ("profile", "claude"),
+        ("tab", &elsewhere),
+    ]);
+    let operation = waiting_on(scene.call("pane_open", &arguments));
+    assert!(
+        scene.host.pane_opens.is_empty(),
+        "nothing opened before the card"
+    );
+    let (_, request) = &scene.host.grant_cards[0];
+    assert_eq!(request.resource().id().id(), OPERATE_TIER);
+    let record = request.operation().record().expect("the launch, frozen");
+    let effect = record.effect();
+    assert!(
+        effect.contains(&("kind".to_owned(), "agent".to_owned())),
+        "{effect:?}"
+    );
+    assert!(effect.contains(&("profile".to_owned(), "claude".to_owned())));
+    assert!(effect.contains(&("unfocused".to_owned(), "true".to_owned())));
+    let progress = scene.answer_grant_card(operation, GrantChoice::Allow);
+    assert_eq!(progress, CallProgress::Waiting(operation));
+    assert_eq!(scene.host.pane_opens[0].2, ELSEWHERE);
+    assert!(scene.host.focused.is_empty());
+
+    let denied = waiting_on(scene.call("pane_open", &arguments));
+    let line = line_of(scene.answer_grant_card(denied, GrantChoice::Deny));
+    assert!(line.contains("not_executed"), "{line}");
+    assert_eq!(scene.host.pane_opens.len(), 1, "a Deny opens nothing");
+
+    let mut registry = registry();
+    let pane = agent_pane(&mut registry, 1);
+    let connection = ToolFace::initialize(&mut registry, pane.credential).expect("connected");
+    let mut host = FakeHost {
+        tabs: vec![vec![terminal(pane.session, "shell")]],
+        elsewhere: vec![terminal(scene.neighbour.session, "far")],
+        ..FakeHost::default()
+    };
+    let mut face = ToolFace::new();
+    let line = line_of(call(
+        &mut face,
+        &registry,
+        &mut host,
+        pane,
+        connection,
+        "pane_open",
+        &arguments,
+    ));
+    assert!(line.contains("grant_required"), "{line}");
+    assert!(host.pane_opens.is_empty());
+    let own = call(
+        &mut face,
+        &registry,
+        &mut host,
+        pane,
+        connection,
+        "pane_open",
+        &launch(&[("kind", "shell")]),
+    );
+    assert!(matches!(own, CallProgress::Waiting(_)));
+}
+
+/// `pane_open`'s arguments: a preview needs a file and takes no profile or folder; a shell takes
+/// no file; an unknown kind, member or a member said twice is refused, and nothing is opened.
+#[test]
+fn pane_open_reads_its_launch_strictly() {
+    let mut scene = scene();
+    for arguments in [
+        launch(&[("kind", "preview")]),
+        launch(&[("kind", "preview"), ("path", "/a.md"), ("folder", "/w")]),
+        launch(&[("kind", "shell"), ("path", "/a.md")]),
+        launch(&[("kind", "window")]),
+        launch(&[("kind", "shell"), ("focus", "true")]),
+        launch(&[("kind", "shell"), ("kind", "agent")]),
+        launch(&[("folder", "/w")]),
+    ] {
+        let progress = scene.call("pane_open", &arguments);
+        assert!(matches!(reply_of(progress), ToolReply::Error(_)));
+    }
+    assert!(scene.host.pane_opens.is_empty());
+    let preview = waiting_on(scene.call(
+        "pane_open",
+        &launch(&[("kind", "preview"), ("path", "/work/a.md")]),
+    ));
+    let reply = scene
+        .face
+        .cancel(&mut scene.host, preview, CancelCause::Withdrawn)
+        .expect("waiting");
+    assert!(
+        reply
+            .first_line()
+            .expect("a line")
+            .contains("outcome_unknown")
+    );
+    assert_eq!(scene.host.withdrawn_pane_opens, [preview]);
+}
+
+/// `pane_focus` is asked on its card every time — after an Allow, and even with an *Always allow*
+/// row standing for the tier — and the pane is focused only on the card's Allow; a Deny moves
+/// nothing, and a program in the pane is refused it.
+#[test]
+fn pane_focus_asks_every_time_and_moves_nothing_without_its_allow() {
+    let mut scene = scene();
+    let mut row = keyed_row("claude", "/cfg/claude", "x", ToolClass::Operate);
+    row.key.resource = ResourceId::new(ResourceKind::Tier, OPERATE_TIER).expect("an id");
+    row.generation = TIER_GENERATION;
+    scene.host.grants.push(row);
+    let target = WireValue::Object(vec![(
+        "pane".to_owned(),
+        WireValue::Text(scene.neighbour.session.to_string()),
+    )]);
+    let first = waiting_on(scene.call("pane_focus", &target));
+    assert!(
+        scene.host.focused.is_empty(),
+        "nothing moves before the card"
+    );
+    let line = line_of(scene.answer_grant_card(first, GrantChoice::Allow));
+    assert!(line.contains("\"focused\""), "{line}");
+    assert_eq!(
+        scene.host.focused,
+        [PaneRef::Terminal(scene.neighbour.session)]
+    );
+    let second = waiting_on(scene.call("pane_focus", &target));
+    assert_eq!(scene.host.grant_cards.len(), 2, "asked again");
+    let (_, request) = &scene.host.grant_cards[1];
+    assert!(request.asks_every_time());
+    let line = line_of(scene.answer_grant_card(second, GrantChoice::Deny));
+    assert!(line.contains("not_executed"), "{line}");
+    assert_eq!(scene.host.focused.len(), 1, "a Deny moves nothing");
+    let nowhere = WireValue::Object(vec![("pane".to_owned(), WireValue::text(&"9".repeat(32)))]);
+    let line = refused_with(scene.call("pane_focus", &nowhere));
+    assert!(line.contains("no_such_pane"), "{line}");
+}
+
+/// No verb but `pane_focus` after its Allow reaches the host's focus: every other verb, each
+/// called, leaves it untouched.
+#[test]
+fn no_verb_but_an_allowed_pane_focus_moves_the_focus() {
+    let (mut scene, far) = two_tab_scene();
+    let far_name = WireValue::Object(vec![(
+        "pane".to_owned(),
+        WireValue::Text(far.session.to_string()),
+    )]);
+    let calls = [
+        ("pane_list", no_arguments()),
+        ("pane_read", no_arguments()),
+        ("pane_read", far_name),
+        ("recent_files", no_arguments()),
+        ("pane_open", launch(&[("kind", "shell")])),
+        ("browser_list", no_arguments()),
+    ];
+    for (tool, arguments) in &calls {
+        if let CallProgress::Waiting(operation) = scene.call(tool, arguments)
+            && scene
+                .host
+                .grant_cards
+                .iter()
+                .any(|(raised, _)| *raised == operation)
+        {
+            let _ = scene.answer_grant_card(operation, GrantChoice::Allow);
+        }
+        assert!(scene.host.focused.is_empty(), "{tool} moved the focus");
+    }
+}
+
+/// A preview pane and a browser pane are named by their own ids, spelled as a session is; reading
+/// either is refused `not_a_terminal`, and a spelling no pane has names nothing.
+#[test]
+fn pane_ids_of_every_kind_are_spelled_alike_and_name_one_pane() {
+    let preview = PreviewPaneId::parse(&"ab".repeat(16)).expect("an id");
+    let browser = BrowserPaneId::parse(&"cd".repeat(16)).expect("an id");
+    for pane in [PaneRef::Preview(preview), PaneRef::Browser(browser)] {
+        let name = PaneName::parse(&pane.to_string()).expect("spelled as a session");
+        assert!(pane.is_named(&name));
+        assert_eq!(PaneName::of(pane), name);
+        let mut scene = scene();
+        let mut facts = terminal(scene.neighbour.session, "other");
+        facts.pane = pane;
+        scene.host.tabs[0].push(facts);
+        let arguments =
+            WireValue::Object(vec![("pane".to_owned(), WireValue::Text(pane.to_string()))]);
+        let line = refused_with(scene.call("pane_read", &arguments));
+        assert!(line.contains("not_a_terminal"), "{line}");
+        let listed = line_of(scene.call("pane_list", &no_arguments()));
+        assert!(listed.contains(&format!(
+            "\"pane\":\"{pane}\",\"kind\":\"{}\"",
+            pane.kind().word()
+        )));
+    }
+    assert!(PaneName::parse("AB").is_none());
+    assert!(
+        PaneName::parse(&"AB".repeat(16)).is_none(),
+        "lowercase only"
+    );
 }

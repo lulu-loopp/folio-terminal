@@ -184,6 +184,7 @@ impl<B: Backend> FolioApp<B> {
         };
         let answered = body(&mut app.tool_desk, &app.session_registry, &mut host);
         self.carry_browser_orders();
+        self.carry_pane_orders();
         Some(answered)
     }
 
@@ -384,6 +385,11 @@ impl<B: Backend> FolioApp<B> {
         self.with_tool_face(|desk, registry, host| {
             for (operation, answer) in opened {
                 if let Some(reply) = desk.face.browser_opened(operation, answer) {
+                    desk.answered_later(operation, reply);
+                }
+            }
+            for (operation, opened) in std::mem::take(&mut host.roads.pane_answers) {
+                if let Some(reply) = desk.face.pane_opened(operation, opened) {
                     desk.answered_later(operation, reply);
                 }
             }

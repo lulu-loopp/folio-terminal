@@ -16,11 +16,11 @@ use std::time::Duration;
 
 use bt_platform::admission::WorkerCtx;
 use bt_platform::tool_frame::ToolLinkFault;
+use bt_platform::tool_frame::{ToolFrame, ToolFrameKind};
 use bt_platform::tool_pipe::{ToolLink, ToolPipe};
 use bt_workbench::session::{
     AgentEpoch, ChildLanding, ChildProgram, ChildPurpose, Incarnation, SessionId,
 };
-use bt_platform::tool_frame::{ToolFrame, ToolFrameKind};
 use bt_workbench::tool_face::tool_names::ServerId;
 use bt_workbench::tool_face::{CardAnswer, HostedTool};
 use serde_json::{Value, json};
@@ -111,7 +111,10 @@ impl Bench {
                     let _ = held.send(slot.is_ok());
                 })
                 .expect("the holder's reservation is queued");
-            assert!(taken.recv().expect("the holder answers"), "the holder holds the folder");
+            assert!(
+                taken.recv().expect("the holder answers"),
+                "the holder holds the folder"
+            );
         }
         let (log, log_writer) = if log == LogKind::None {
             (None, None)
@@ -570,7 +573,11 @@ fn a_refused_hello_is_ended_by_folio_and_holds_its_place_until_then() {
     let (refused, ended) = peer.join().expect("the peer returns");
     assert_eq!(refused.as_deref(), Some("unknown_credential"));
     assert!(ended, "Folio ended the refused connection");
-    assert_eq!(endpoint.connections(), 0, "its place was given up at its end");
+    assert_eq!(
+        endpoint.connections(),
+        0,
+        "its place was given up at its end"
+    );
     // The test's own hold on the endpoint goes before the log's writer is waited for.
     drop(endpoint);
     let _ = bench.finish();
@@ -593,9 +600,16 @@ fn cancels_are_carried_only_for_calls_outstanding() {
     for request in 1_000..1_200 {
         say(ToolFrame::new(ToolFrameKind::Cancel, request, Vec::new()));
     }
-    say(ToolFrame::new(ToolFrameKind::Call, 1, br#"{"name":"pane_list","arguments":{}}"#.to_vec()));
+    say(ToolFrame::new(
+        ToolFrameKind::Call,
+        1,
+        br#"{"name":"pane_list","arguments":{}}"#.to_vec(),
+    ));
     let answered = bench.next_frame().expect("the call is answered");
-    assert_eq!((answered.kind, answered.request), (ToolFrameKind::Answered, 1));
+    assert_eq!(
+        (answered.kind, answered.request),
+        (ToolFrameKind::Answered, 1)
+    );
     say(ToolFrame::new(ToolFrameKind::Cancel, 1, Vec::new()));
     say(ToolFrame::new(ToolFrameKind::List, 2, b"{}".to_vec()));
     let listed = bench.next_frame().expect("the list is answered");

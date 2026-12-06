@@ -45,6 +45,7 @@ use std::{
 mod action_log_file;
 mod agent_browsers;
 mod agent_hooks_step;
+mod agent_panes_open;
 mod agent_resume;
 mod agent_turns;
 mod animation;
@@ -182,6 +183,7 @@ mod psreadline;
 // The build script's PSReadLine package reader and its pins (T-INTEGRATION-INJECT-2-BUILD),
 // compiled here only so its tests run: `build.rs` reaches the same file by `#[path]`, and what
 // ships is the container it writes (`psreadline::module_files`).
+mod preview_pane_ids;
 #[cfg(test)]
 mod psreadline_artefact;
 mod pty_door;
@@ -4445,6 +4447,9 @@ struct NoticeStrip {
 /// rule is held by review and not by the census.
 #[derive(Default)]
 struct PreviewPane {
+    /// **The id an agent names this pane by** (`pane_list`, `pane_open`; 0.5.0
+    /// T-05-MCP-PANE-TOOLS), minted when the pane is made and carried through every move.
+    tool_id: preview_pane_ids::PreviewToolId,
     /// What this surface is showing.
     content: pane_content::PaneContent,
     /// The folder listing a picture on this surface steps through with the

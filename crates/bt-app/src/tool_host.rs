@@ -29,7 +29,8 @@ use bt_workbench::tool_face::grant_door::{
 };
 use bt_workbench::tool_face::{
     BrowserPaneFacts, BrowserRefused, CallRefusal, CardQuestion, GrantCardWithdrawal, HostedCall,
-    OperationId, PaneFacts, PaneKind, RecentFile, ScreenRead, ToolCaller, ToolHost,
+    OperationId, PaneFacts, PaneLaunch, PaneName, PaneRef, RecentFile, ScreenRead, TabFacts,
+    TabRef, ToolCaller, ToolHost,
 };
 use winit::window::WindowId;
 
@@ -52,6 +53,28 @@ pub(crate) struct HostRoads {
     /// What the browser verbs admitted, carried out by the application once the face has
     /// answered, on the same turn: the host reads the windows, these change them.
     pub(crate) browser_orders: Vec<BrowserOrder>,
+    /// What `pane_open` and `pane_focus` admitted, carried out the same way
+    /// (`FolioApp::carry_pane_orders`).
+    pub(crate) pane_orders: Vec<PaneOrder>,
+    /// The opens carried out, each answered to the face on the next serve.
+    pub(crate) pane_answers: Vec<(OperationId, bt_workbench::tool_face::PaneOpened)>,
+}
+
+/// **A pane verb's effect, admitted by the host and carried out after the face's call**
+/// (`FolioApp::carry_pane_orders`).
+#[derive(Debug)]
+pub(crate) enum PaneOrder {
+    /// Open `launch` in tab `tab`, unfocused, beside `beside` when the caller's pane stands there.
+    Open {
+        operation: OperationId,
+        launch: PaneLaunch,
+        tab: TabRef,
+        beside: Option<SessionId>,
+    },
+    /// The open `operation` was cancelled before it was answered.
+    WithdrawOpen(OperationId),
+    /// Bring the pane forward, on its card's Allow.
+    Focus(PaneRef),
 }
 
 /// **A browser verb's effect, admitted by the host and carried out after the face's call**
@@ -85,19 +108,55 @@ pub(crate) struct ProductHost<'a, B: Backend> {
 }
 
 impl<B: Backend> ProductHost<'_, B> {
-    /// **The tab that shows `session` now**, in whichever window.
-    fn tab_of(&self, session: SessionId) -> Option<&TabState> {
-        self.windows.values().find_map(|window| {
+    /// **The tab that shows `session` now**, in whichever window, with its window.
+    fn tab_of(&self, session: SessionId) -> Option<(&WindowRuntime<B>, &TabState)> {
+        self.windows.in_order().find_map(|(_, window)| {
             window
                 .tabs
                 .iter()
                 .find(|tab| tab.sessions.values().any(|pane| pane.identity == session))
+                .map(|tab| (window, tab))
         })
+    }
+
+    /// **Tab `tab` of `window`, as the tools see it**: its terminals, then its browser panes and
+    /// its previews in the order its tree holds them. The Files and Git panes are not listed in
+    /// 0.5.0 (no verb acts on them; MCN §4 "as built").
+    fn tab_facts(&self, window: &WindowRuntime<B>, tab: &TabState) -> TabFacts {
+        let mut panes: Vec<PaneFacts> = tab
+            .sessions
+            .iter()
+            .map(|(seat, pane)| self.facts_of(tab, *seat, pane))
+            .collect();
+        for seat in tab.seats.preview_seats() {
+            let leaf = tab.leaf_here(seat);
+            let pane = match window.web.get(&leaf) {
+                Some(web) if crate::agent_browsers::stands(window, leaf, web) => {
+                    PaneRef::Browser(web.browser_pane())
+                }
+                Some(_) => continue,
+                None => match tab.preview_panes.get(crate::PreviewSurface::Seat(leaf)) {
+                    Some(preview) => PaneRef::Preview(preview.tool_id.get()),
+                    None => continue,
+                },
+            };
+            panes.push(PaneFacts {
+                pane,
+                title: tab.pane_title(seat),
+                folder: None,
+                agent: false,
+            });
+        }
+        TabFacts {
+            tab: TabRef(tab.id.0),
+            title: tab.display_title(),
+            panes,
+        }
     }
 
     /// **Terminal pane `session`**, wherever it stands, with its tab.
     fn pane_of(&self, session: SessionId) -> Option<(&TabState, &TerminalPane)> {
-        self.windows.values().find_map(|window| {
+        self.windows.in_order().find_map(|(_, window)| {
             window.tabs.iter().find_map(|tab| {
                 tab.sessions
                     .values()
@@ -114,8 +173,7 @@ impl<B: Backend> ProductHost<'_, B> {
             .incarnation()
             .is_some_and(|child| self.registry.run(pane.identity, child).is_some());
         PaneFacts {
-            pane: pane.identity,
-            kind: PaneKind::Terminal,
+            pane: PaneRef::Terminal(pane.identity),
             title: tab.pane_title(seat),
             folder: pane
                 .session
@@ -211,14 +269,18 @@ impl<B: Backend> ToolHost for ProductHost<'_, B> {
             .map_or(0, |since| since.as_secs())
     }
 
-    fn caller_tab(&self, caller: SessionId) -> Option<Vec<PaneFacts>> {
-        let tab = self.tab_of(caller)?;
-        Some(
-            tab.sessions
-                .iter()
-                .map(|(seat, pane)| self.facts_of(tab, *seat, pane))
-                .collect(),
-        )
+    fn caller_tab(&self, caller: SessionId) -> Option<TabFacts> {
+        let (window, tab) = self.tab_of(caller)?;
+        Some(self.tab_facts(window, tab))
+    }
+
+    fn every_tab(&self) -> Vec<TabFacts> {
+        self.windows
+            .in_order()
+            .filter(|(_, window)| window.leaving.is_none())
+            .flat_map(|(_, window)| window.tabs.iter().map(move |tab| (window, tab)))
+            .map(|(window, tab)| self.tab_facts(window, tab))
+            .collect()
     }
 
     fn read_screen(&self, pane: SessionId) -> Option<ScreenRead> {
@@ -229,11 +291,12 @@ impl<B: Backend> ToolHost for ProductHost<'_, B> {
         })
     }
 
-    fn tab_recent_files(&self, caller: SessionId) -> Vec<RecentFile> {
-        let Some(tab) = self.tab_of(caller) else {
-            return Vec::new();
-        };
-        crate::tab_activity::recent_files_of(&tab.activity)
+    fn tab_recent_files(&self, tab: TabRef) -> Option<Vec<RecentFile>> {
+        self.windows
+            .in_order()
+            .flat_map(|(_, window)| window.tabs.iter())
+            .find(|held| held.id.0 == tab.0)
+            .map(|held| crate::tab_activity::recent_files_of(&held.activity))
     }
 
     fn raise_card(&mut self, caller: &ToolCaller, operation: OperationId, question: CardQuestion) {
@@ -248,14 +311,56 @@ impl<B: Backend> ToolHost for ProductHost<'_, B> {
         self.root_now.clone()
     }
 
-    fn pane_anywhere(&self, pane: SessionId) -> Option<PaneFacts> {
-        let (tab, terminal) = self.pane_of(pane)?;
-        let seat = tab
+    fn pane_anywhere(&self, name: &PaneName) -> Option<(TabRef, PaneFacts)> {
+        self.every_tab().into_iter().find_map(|tab| {
+            tab.panes
+                .into_iter()
+                .find(|facts| facts.pane.is_named(name))
+                .map(|facts| (tab.tab, facts))
+        })
+    }
+
+    fn open_pane(
+        &mut self,
+        caller: &ToolCaller,
+        operation: OperationId,
+        launch: &PaneLaunch,
+        tab: TabRef,
+    ) -> Result<(), CallRefusal> {
+        let held = self
+            .windows
+            .in_order()
+            .flat_map(|(_, window)| window.tabs.iter())
+            .find(|held| held.id.0 == tab.0)
+            .ok_or(CallRefusal::NoSuchTab)?;
+        crate::agent_panes_open::admit_launch(launch)?;
+        let beside = held
             .sessions
-            .iter()
-            .find(|(_, candidate)| candidate.identity == pane)
-            .map(|(seat, _)| *seat)?;
-        Some(self.facts_of(tab, seat, terminal))
+            .values()
+            .any(|pane| pane.identity == caller.session)
+            .then_some(caller.session);
+        self.roads.pane_orders.push(PaneOrder::Open {
+            operation,
+            launch: launch.clone(),
+            tab,
+            beside,
+        });
+        Ok(())
+    }
+
+    fn withdraw_pane_open(&mut self, operation: OperationId) {
+        self.roads
+            .pane_orders
+            .push(PaneOrder::WithdrawOpen(operation));
+    }
+
+    fn focus_pane(&mut self, pane: PaneRef) -> Result<(), CallRefusal> {
+        let name = PaneName::of(pane);
+        if self.pane_anywhere(&name).is_none() {
+            return Err(CallRefusal::NoSuchPane);
+        }
+        self.roads.pane_orders.push(PaneOrder::Focus(pane));
+        Ok(())
     }
 
     fn raise_grant_card(
@@ -326,7 +431,11 @@ impl<B: Backend> ToolHost for ProductHost<'_, B> {
         crate::agent_browsers::agent_browser_panes_in(self.windows, caller)
     }
 
-    fn close_browser(&mut self, caller: &ToolCaller, pane: BrowserPaneId) -> Result<(), CallRefusal> {
+    fn close_browser(
+        &mut self,
+        caller: &ToolCaller,
+        pane: BrowserPaneId,
+    ) -> Result<(), CallRefusal> {
         crate::agent_browsers::may_close_agent_browser(self.windows, caller, pane)?;
         self.roads.browser_orders.push(BrowserOrder::Close(pane));
         Ok(())

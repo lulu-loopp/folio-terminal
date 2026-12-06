@@ -61,8 +61,15 @@ fn operations(count: usize) -> Vec<OperationId> {
         fn caller_tab(
             &self,
             _: bt_workbench::session::SessionId,
-        ) -> Option<Vec<bt_workbench::tool_face::PaneFacts>> {
-            Some(Vec::new())
+        ) -> Option<bt_workbench::tool_face::TabFacts> {
+            Some(bt_workbench::tool_face::TabFacts {
+                tab: bt_workbench::tool_face::TabRef(1),
+                title: String::new(),
+                panes: Vec::new(),
+            })
+        }
+        fn every_tab(&self) -> Vec<bt_workbench::tool_face::TabFacts> {
+            Vec::new()
         }
         fn read_screen(
             &self,
@@ -72,9 +79,9 @@ fn operations(count: usize) -> Vec<OperationId> {
         }
         fn tab_recent_files(
             &self,
-            _: bt_workbench::session::SessionId,
-        ) -> Vec<bt_workbench::tool_face::RecentFile> {
-            Vec::new()
+            _: bt_workbench::tool_face::TabRef,
+        ) -> Option<Vec<bt_workbench::tool_face::RecentFile>> {
+            None
         }
         fn raise_card(
             &mut self,
@@ -92,9 +99,28 @@ fn operations(count: usize) -> Vec<OperationId> {
         }
         fn pane_anywhere(
             &self,
-            _: bt_workbench::session::SessionId,
-        ) -> Option<bt_workbench::tool_face::PaneFacts> {
+            _: &bt_workbench::tool_face::PaneName,
+        ) -> Option<(
+            bt_workbench::tool_face::TabRef,
+            bt_workbench::tool_face::PaneFacts,
+        )> {
             unreachable!("only browser_open is called")
+        }
+        fn open_pane(
+            &mut self,
+            _: &bt_workbench::tool_face::ToolCaller,
+            _: OperationId,
+            _: &bt_workbench::tool_face::PaneLaunch,
+            _: bt_workbench::tool_face::TabRef,
+        ) -> Result<(), bt_workbench::tool_face::CallRefusal> {
+            Err(bt_workbench::tool_face::CallRefusal::NoSuchTab)
+        }
+        fn withdraw_pane_open(&mut self, _: OperationId) {}
+        fn focus_pane(
+            &mut self,
+            _: bt_workbench::tool_face::PaneRef,
+        ) -> Result<(), bt_workbench::tool_face::CallRefusal> {
+            Err(bt_workbench::tool_face::CallRefusal::NoSuchPane)
         }
         fn raise_grant_card(
             &mut self,

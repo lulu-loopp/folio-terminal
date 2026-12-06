@@ -1,0 +1,213 @@
+//! **`pane_open` and `pane_focus` in the product** (MC1; 0.5.0 T-05-MCP-PANE-TOOLS;
+//! `docs/plans/design/folio-mcp-and-connectors-2026-11-30.md` §4).
+//!
+//! The face admits; the host ([`crate::tool_host::ProductHost`]) only reads the windows and queues
+//! what was admitted ([`PaneOrder`]); here, once the face has answered and on the same turn, the
+//! application carries each order out:
+//!
+//! - **an open**: a shell or an agent split beside the caller's pane (or the tab's focused pane
+//!   when the caller is in another tab), in its tab whether or not that tab is in front, **with no
+//!   focus moved, no window raised and nothing typed** — the profile's own launch only
+//!   (`Runtime::split_for_an_agents_shell`). Its answer, the new pane's session, goes back to the
+//!   face as `pane_opened` on the next serve.
+//! - **a focus**, after its card's Allow: the road a click on the pane's system notification takes
+//!   (`Runtime::focus_for_an_agent`) — the window restored and brought forward, the tab selected,
+//!   the seat focused.
+
+use std::path::{Path, PathBuf};
+
+use bt_workbench::tool_face::{
+    CallRefusal, LaunchKind, OperationId, PaneLaunch, PaneOpened, PaneRef, TabRef,
+};
+
+use crate::tool_host::PaneOrder;
+use crate::window_seam::Backend;
+use crate::{FolioApp, LeafSeed, profiles};
+
+/// **Whether `launch` names what this machine can open**, asked before the face answers: a
+/// profile this table holds, of the kind asked (an agent's profile for `agent`, any other for
+/// `shell`; `agent` names one), and a folder that is absolute.
+///
+/// # Errors
+///
+/// [`CallRefusal::NoSuchProfile`], or [`CallRefusal::InvalidArguments`] for a folder or file that
+/// is not absolute.
+pub(crate) fn admit_launch(launch: &PaneLaunch) -> Result<(), CallRefusal> {
+    for place in [&launch.folder, &launch.path].into_iter().flatten() {
+        if !Path::new(place).is_absolute() {
+            return Err(CallRefusal::InvalidArguments);
+        }
+    }
+    match (launch.kind, launch.profile.as_deref()) {
+        (LaunchKind::Agent, None) => Err(CallRefusal::NoSuchProfile),
+        (LaunchKind::Shell | LaunchKind::Agent, Some(profile))
+            if profiles::position_of(profile).is_none()
+                || profiles::is_agent_id(profile) != (launch.kind == LaunchKind::Agent) =>
+        {
+            Err(CallRefusal::NoSuchProfile)
+        }
+        _ => Ok(()),
+    }
+}
+
+impl<B: Backend> FolioApp<B> {
+    /// **What the pane verbs admitted during the face's call, carried out**, in the order the face
+    /// asked them. A withdrawal of an open still queued here takes it back unopened.
+    pub(crate) fn carry_pane_orders(&mut self) {
+        let Some(app) = self.app.as_mut() else {
+            return;
+        };
+        let mut orders = std::mem::take(&mut app.host_roads.pane_orders);
+        let withdrawn: Vec<OperationId> = orders
+            .iter()
+            .filter_map(|order| match order {
+                PaneOrder::WithdrawOpen(operation) => Some(*operation),
+                _ => None,
+            })
+            .collect();
+        orders.retain(|order| {
+            !matches!(order, PaneOrder::Open { operation, .. } if withdrawn.contains(operation))
+        });
+        for order in orders {
+            match order {
+                PaneOrder::Open {
+                    operation,
+                    launch,
+                    tab,
+                    beside,
+                } => {
+                    let opened = self.open_an_agents_pane(&launch, tab, beside);
+                    if let Some(app) = self.app.as_mut() {
+                        app.host_roads.pane_answers.push((operation, opened));
+                    }
+                }
+                // Answered already, or taken back above: nothing waits for it.
+                PaneOrder::WithdrawOpen(_) => {}
+                PaneOrder::Focus(pane) => self.focus_for_an_agent(pane),
+            }
+        }
+    }
+
+    /// **The window, tab index and seat of `tab`'s pane to stand beside**: the caller's own when
+    /// it stands in that tab, else the tab's focused pane.
+    fn place_beside(
+        &self,
+        tab: TabRef,
+        beside: Option<bt_workbench::session::SessionId>,
+    ) -> Option<(winit::window::WindowId, usize, bt_layout::SeatId)> {
+        self.windows.in_order().find_map(|(id, window)| {
+            let index = window.tabs.iter().position(|held| held.id.0 == tab.0)?;
+            let held = &window.tabs[index];
+            let seat = beside
+                .and_then(|session| {
+                    held.sessions
+                        .iter()
+                        .find(|(_, pane)| pane.identity == session)
+                        .map(|(seat, _)| *seat)
+                })
+                .unwrap_or(held.focused_leaf);
+            Some((id, index, seat))
+        })
+    }
+
+    /// **Open `launch` in `tab`**, unfocused: its new pane, or why there is none.
+    fn open_an_agents_pane(
+        &mut self,
+        launch: &PaneLaunch,
+        tab: TabRef,
+        beside: Option<bt_workbench::session::SessionId>,
+    ) -> PaneOpened {
+        let failed = |detail: &str| PaneOpened::Failed {
+            detail: detail.to_owned(),
+        };
+        let Some((window, index, seat)) = self.place_beside(tab, beside) else {
+            return failed("The tab closed before the pane was opened.");
+        };
+        let Some(mut runtime) = self.runtime(window) else {
+            return failed("The tab's window is closing.");
+        };
+        if launch.kind == LaunchKind::Preview {
+            return failed("A preview pane is not opened for an agent in this build.");
+        }
+        let seed = runtime.agent_pane_seed(index, seat, launch);
+        match runtime.split_for_an_agents_shell(index, seat, seed) {
+            Ok(Some(session)) => PaneOpened::Ready {
+                pane: PaneRef::Terminal(session),
+                tab,
+            },
+            Ok(None) => failed("The tab has no room for another pane."),
+            Err(error) => {
+                crate::diagnostics::stderr_line(format!("BT_TOOLS pane_open {error:#}"));
+                failed("The pane could not be started.")
+            }
+        }
+    }
+
+    /// **Bring `pane` forward** — its window, its tab, its seat — by the road a click on its
+    /// notification takes.
+    fn focus_for_an_agent(&mut self, pane: PaneRef) {
+        let found = self.windows.in_order().find_map(|(id, window)| {
+            window.tabs.iter().find_map(|tab| {
+                let seat = match pane {
+                    PaneRef::Terminal(session) => tab
+                        .sessions
+                        .iter()
+                        .find(|(_, held)| held.identity == session)
+                        .map(|(seat, _)| *seat),
+                    PaneRef::Browser(browser) => window
+                        .web
+                        .iter()
+                        .find(|(leaf, web)| leaf.tab == tab.id && web.browser_pane() == browser)
+                        .map(|(leaf, _)| leaf.seat),
+                    PaneRef::Preview(preview) => {
+                        tab.seats.preview_seats().into_iter().find(|seat| {
+                            tab.preview_panes
+                                .get(crate::PreviewSurface::Seat(tab.leaf_here(*seat)))
+                                .is_some_and(|held| held.tool_id.get() == preview)
+                        })
+                    }
+                }?;
+                Some((id, tab.id, seat))
+            })
+        });
+        let Some((window, tab, seat)) = found else {
+            return;
+        };
+        if let Some(mut runtime) = self.runtime(window)
+            && let Err(error) = runtime.focus_for_an_agent(tab, seat)
+        {
+            crate::diagnostics::stderr_line(format!("BT_TOOLS pane_focus {error:#}"));
+        }
+    }
+}
+
+/// The folder a launch names, as a seed's place.
+pub(crate) fn named_folder(launch: &PaneLaunch) -> Option<profiles::SeedPlace> {
+    launch
+        .folder
+        .as_ref()
+        .map(|folder| profiles::SeedPlace::Named(PathBuf::from(folder)))
+}
+
+/// **The seed of an agent's pane**: the profile named, else (for a shell) the one beside it when
+/// that is not an agent's, else the default; the folder named, else where the pane beside stands.
+/// Nothing for its prompt — nothing is typed.
+pub(crate) fn agent_pane_seed(
+    launch: &PaneLaunch,
+    beside_profile: &str,
+    beside_place: Option<profiles::SeedPlace>,
+    default_profile: &str,
+) -> LeafSeed {
+    let profile = launch.profile.clone().unwrap_or_else(|| {
+        if profiles::is_agent_id(beside_profile) {
+            default_profile.to_owned()
+        } else {
+            beside_profile.to_owned()
+        }
+    });
+    let mut seed = crate::SplitSeed::Inherit.applied(&profile, beside_place.as_ref());
+    if let Some(place) = named_folder(launch) {
+        seed.cwd = Some(place);
+    }
+    seed
+}

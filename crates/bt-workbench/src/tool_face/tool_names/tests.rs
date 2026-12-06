@@ -109,6 +109,8 @@ fn a_duplicate_without_case_is_not_exported_and_routes_stand() {
             "pane_read",
             "recent_files",
             "card_ask",
+            "pane_open",
+            "pane_focus",
             "browser_open",
             "browser_list",
             "browser_close",
