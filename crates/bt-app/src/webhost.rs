@@ -2213,7 +2213,8 @@ pub(crate) enum AgentNavigationEnd {
     Refused,
     /// Another navigation of the pane was issued before it could be.
     Superseded,
-    /// The engine named no start of its own for it: its caller asks again.
+    /// The engine never tied it to a start of its own before its controller went: its caller asks
+    /// again.
     Uncorrelated,
 }
 
@@ -2228,6 +2229,9 @@ struct AgentNavigation {
     target: String,
     issued: Option<u64>,
     refused_hop: bool,
+    /// Whether the engine has tied it to a navigation of its own: at the call on a host that
+    /// numbers there (WebKit's handle), at its first start on one that does not (WebView2).
+    correlated: bool,
 }
 
 /// **A test's engine for the browser tools** (0.5.0 T-05-BROWSER-TOOLS): the address the page is
@@ -3204,10 +3208,18 @@ impl WebSeat {
     /// runtime, a teardown (0.5.0 T-05-BROWSER-TOOLS; Codex's second review, P2-c): what it was
     /// asked it will not answer, so the controller is counted again — the tools' turn answers
     /// every call still waiting on the old one — and the agent's navigation, given to the old one,
-    /// is let go of; an open still waiting for its first load is answered: it did not arrive (the
-    /// narrowed contract — the controller change answers it).
+    /// is let go of: one the engine never tied to a start of its own is answered `uncorrelated`
+    /// here, any other by the tools' turn; an open still waiting for its first load is answered:
+    /// it did not arrive (the narrowed contract — the controller change answers it).
     fn the_controller_went(&mut self, outcomes: &mut Vec<WebOutcome>) {
         self.controller_stamp += 1;
+        if self
+            .agent_navigation
+            .as_ref()
+            .is_some_and(|navigation| !navigation.correlated)
+        {
+            self.agent_navigation_ends(AgentNavigationEnd::Uncorrelated, outcomes);
+        }
         self.agent_navigation = None;
         if self.opening.take().is_some() {
             outcomes.push(WebOutcome::Opened { arrived: false });
@@ -3429,6 +3441,7 @@ impl WebSeat {
             target: target.to_owned(),
             issued: None,
             refused_hop: false,
+            correlated: bt_platform::WebHost::NUMBERS_AT_THE_CALL,
         });
         let effect = self.machine.request(target);
         self.apply(effect, compositor, &mut outcomes);
@@ -3678,6 +3691,13 @@ impl WebSeat {
                 cancelled,
                 issued,
             } => {
+                // **The engine tied the agent's navigation to a start of its own** (WebView2).
+                if issued.is_some()
+                    && let Some(navigation) = self.agent_navigation.as_mut()
+                    && navigation.issued == *issued
+                {
+                    navigation.correlated = true;
+                }
                 if *cancelled {
                     // **The engine's door and the host's own end in the same
                     // place** (§7.43): whichever of the two turned an address
@@ -4001,22 +4021,16 @@ impl WebSeat {
             // to, at what size, and which card draws them are `web_thumb`'s, and
             // a failed capture travels as a `None` so that the store can let go
             // of the slot it was holding for it.
-            // **One of the host's navigations will never be answered by a completion** (the narrowed
-            // contract): displaced before it began, or named by no start inside its call. The
-            // agent's is answered so; the open's first load ends the open, which did not arrive.
-            WebEvent::NavigationSuperseded { issued }
-            | WebEvent::NavigationUncorrelated { issued } => {
-                let end = if matches!(event, WebEvent::NavigationSuperseded { .. }) {
-                    AgentNavigationEnd::Superseded
-                } else {
-                    AgentNavigationEnd::Uncorrelated
-                };
+            // **One of the host's navigations will never be begun** (the narrowed contract):
+            // displaced while it waited for the third door (WebKit). The agent's is answered so; the
+            // open's first load ends the open, which did not arrive.
+            WebEvent::NavigationSuperseded { issued } => {
                 if self
                     .agent_navigation
                     .as_ref()
                     .is_some_and(|navigation| navigation.issued == Some(*issued))
                 {
-                    self.agent_navigation_ends(end, outcomes);
+                    self.agent_navigation_ends(AgentNavigationEnd::Superseded, outcomes);
                 }
                 if self.opening == Some(Some(*issued)) {
                     self.opening = None;
@@ -9840,18 +9854,38 @@ mod agent_navigation_tests {
         );
     }
 
-    /// RED — **a navigation the engine named no start for is answered at once** (the narrowed
-    /// contract): the agent's is said `uncorrelated`; an open's first load ends the open, which did
-    /// not arrive — never a silent wait, never re-armed onto another navigation.
+    /// RED — **a navigation the engine never began is answered `uncorrelated` when its controller
+    /// goes** (the narrowed contract, as WebView2 does it): one it tied to a start of its own is
+    /// left to the tools' turn; the open's first load counts as an agent navigation on its way.
     ///
-    /// MUTATION: re-arm the open (`Some(None)`) instead of answering it.
+    /// MUTATION: drop the `uncorrelated` end from `the_controller_went`.
     #[test]
-    fn an_uncorrelated_navigation_is_answered_at_once() {
+    fn a_navigation_never_begun_is_answered_uncorrelated_when_its_controller_goes() {
         let (mut web, _page) = a_seat();
         let _ = navigate(&mut web, "https://example.org/a", 1);
+        // As WebView2 has it: the number waits for the engine's first start after the call.
+        web.agent_navigation
+            .as_mut()
+            .expect("on its way")
+            .correlated = false;
         assert_eq!(
-            ends(&web.heard(&WebEvent::NavigationUncorrelated { issued: 1 })),
+            ends(&web.leave_its_controller()),
             [(1, AgentNavigationEnd::Uncorrelated)]
+        );
+        let _ = navigate(&mut web, "https://example.org/b", 2);
+        web.agent_navigation
+            .as_mut()
+            .expect("on its way")
+            .correlated = false;
+        let started = web.heard(&WebEvent::NavigationStarting {
+            uri: "https://example.org/b".to_owned(),
+            cancelled: false,
+            issued: Some(2),
+        });
+        assert!(ends(&started).is_empty());
+        assert!(
+            ends(&web.leave_its_controller()).is_empty(),
+            "begun: the tools' turn answers it"
         );
         assert!(!web.agent_navigation_pending());
         web.opening = Some(None);
@@ -9859,18 +9893,6 @@ mod agent_navigation_tests {
             web.agent_navigation_pending(),
             "the open's first load is on its way: busy"
         );
-        let _ = web.navigate_for_its_agent(
-            "https://example.org/b",
-            2,
-            &crate::headless::HeadlessCompositor::recording_alone(),
-        );
-        assert_eq!(web.opening, Some(Some(2)));
-        let said = web.heard(&WebEvent::NavigationUncorrelated { issued: 2 });
-        assert!(
-            said.iter()
-                .any(|outcome| matches!(outcome, WebOutcome::Opened { arrived: false }))
-        );
-        assert_eq!(web.opening, None, "answered, not re-armed");
     }
 
     /// RED — **a rebuild — a crash's, a new runtime's — counts the controller and forgets the

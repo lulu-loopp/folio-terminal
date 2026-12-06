@@ -602,8 +602,8 @@ pub enum CallRefusal {
     /// An agent navigation is already on its way on the pane — its own, or the open's first load:
     /// one at a time (BMI §6, the narrowed contract of 2026-12-06).
     Busy,
-    /// The engine named no navigation of its own for the host's ask, inside the call that asked
-    /// it: Folio cannot tell which navigation would answer it, so it is answered at once; the agent
+    /// The engine never tied the host's ask to a navigation of its own before its controller went
+    /// (WebView2 names it at the first start after the call): nothing will answer it; the agent
     /// asks again.
     Uncorrelated,
     /// A shape Folio does not establish in 0.5.0: a submit control asked for Folio's submit, an

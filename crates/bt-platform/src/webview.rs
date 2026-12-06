@@ -319,12 +319,6 @@ pub enum WebEvent {
     NavigationSuperseded {
         issued: u64,
     },
-    /// **The engine named no start of its own for one of this host's navigations, inside the call
-    /// that asked it** (WebView2; the narrowed contract): which navigation would answer it cannot be
-    /// told, so its number is said once and its caller asks again.
-    NavigationUncorrelated {
-        issued: u64,
-    },
     NavigationCompleted {
         uri: String,
         success: bool,
@@ -2933,22 +2927,38 @@ struct Shared {
 }
 
 /// **This host's own navigations and the engine's ids for them** (0.5.0 T-05-BROWSER-TOOLS; the
-/// narrowed contract of 2026-12-06).
+/// narrowed contract of 2026-12-06, as WebView2 does it).
 ///
 /// `ICoreWebView2::Navigate` answers no id: the engine names a navigation first in its
-/// `NavigationStarting`. A host navigation is numbered **only by the start the engine raises inside
-/// the `Navigate` call itself** — nothing is matched by address. When none is raised inside the call
-/// (the page had an unload handler to ask first, say), the ask is said **uncorrelated** at once
-/// ([`WebEvent::NavigationUncorrelated`]) and its caller asks again. A redirect keeps its id; a
-/// rewrite's substitute is numbered by the start raised inside the substitute's own call, or said
-/// uncorrelated the same way.
+/// `NavigationStarting`, and (measured on runtime 158, ticket 25's guest run) raises it **after**
+/// the call returns, every time. A host navigation is therefore numbered by **the first main-frame
+/// start after its call that the page's user did not initiate** — or by one raised inside the call,
+/// should the engine ever raise it there. Nothing is matched by address. A user-initiated start (a
+/// click in the page) and a sub-frame's start never take the number. The limit, accepted (the
+/// coordinator's ruling of 2026-12-06): a navigation the page itself starts in the instant between
+/// the call and the engine's start is taken for the host's — `busy` keeps one agent navigation in
+/// flight, and the host's `Navigate` cancels any page navigation then pending. A redirect keeps its
+/// id; a rewrite's substitute takes the number of the navigation it replaces, by the same rule.
+/// A number no start took is let go of when the controller closes ([`Self::abandon`]).
 #[cfg(windows)]
 #[derive(Default)]
 struct NavigationNumbers {
     asked: std::cell::Cell<u64>,
-    /// The number a `Navigate` call is being made for, until a start inside it takes it.
+    /// The number a `Navigate` call is being made for, until a start takes it or the call returns.
     issuing: std::cell::Cell<Option<u64>>,
+    /// The number whose call returned with no start inside it, until the next start that may be its.
+    waiting: std::cell::Cell<Option<u64>>,
     started: RefCell<VecDeque<(u64, u64)>>,
+}
+
+/// **What kind of start the engine raised** — the only facts the numbering reads of it.
+#[cfg(windows)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Start {
+    /// The main frame's, and whether the page's user initiated it (a click in the page).
+    MainFrame { user_initiated: bool },
+    /// A frame's inside the document.
+    SubFrame,
 }
 
 #[cfg(windows)]
@@ -2960,7 +2970,7 @@ impl NavigationNumbers {
     fn ask(&self) -> u64 {
         let number = self.asked.get() + 1;
         self.asked.set(number);
-        self.issuing.set(Some(number));
+        self.issuing_for(number);
         number
     }
 
@@ -2969,17 +2979,31 @@ impl NavigationNumbers {
         self.issuing.set(Some(number));
     }
 
-    /// The call returned: the number no start inside it took, if any — uncorrelated.
-    fn issued(&self) -> Option<u64> {
-        self.issuing.take()
+    /// The call returned: a number no start inside it took waits for the next start that may be its.
+    fn returned(&self) {
+        if let Some(number) = self.issuing.take() {
+            self.waiting.set(Some(number));
+        }
     }
 
-    fn started(&self, id: u64) -> Option<u64> {
+    /// The call failed: its number answers nothing.
+    fn failed(&self) {
+        self.issuing.set(None);
+    }
+
+    /// The engine began navigation `id`: the host's number it carries, if any.
+    fn started(&self, id: u64, start: Start) -> Option<u64> {
+        let Start::MainFrame { user_initiated } = start else {
+            return None;
+        };
         let mut started = self.started.borrow_mut();
         if let Some((_, number)) = started.iter().find(|(known, _)| *known == id) {
             return Some(*number);
         }
-        let number = self.issuing.take()?;
+        let number = self
+            .issuing
+            .take()
+            .or_else(|| (!user_initiated).then(|| self.waiting.take()).flatten())?;
         started.push_back((id, number));
         while started.len() > Self::STARTED_KEPT {
             started.pop_front();
@@ -2998,6 +3022,13 @@ impl NavigationNumbers {
         let mut started = self.started.borrow_mut();
         let at = started.iter().position(|(known, _)| *known == id)?;
         started.remove(at).map(|(_, number)| number)
+    }
+
+    /// The controller closed: a number no start took never will be (its caller is answered by the
+    /// seat, which saw no start for it).
+    fn abandon(&self) {
+        self.issuing.set(None);
+        self.waiting.set(None);
     }
 }
 
@@ -3955,7 +3986,12 @@ impl WebHost {
                         let Some(args) = args else { return Ok(()) };
                         let uri = read_string(|out| args.Uri(out));
                         let id = read::<u64>(|out| args.NavigationId(out));
-                        let issued = shared.host_shared.numbers.started(id);
+                        let issued = shared.host_shared.numbers.started(
+                            id,
+                            Start::MainFrame {
+                                user_initiated: read_bool(|out| args.IsUserInitiated(out)),
+                            },
+                        );
                         // The rewrite already in flight arrives here as an
                         // ordinary candidate. It is not offered to the policy a
                         // second time: normalisation is idempotent, so a second
@@ -3987,11 +4023,7 @@ impl WebHost {
                                 if let Some(view) = view.as_ref() {
                                     view.Navigate(&HSTRING::from(target.as_str()))?;
                                 }
-                                if let Some(lost) = shared.host_shared.numbers.issued() {
-                                    shared.queue_page_event(WebEvent::NavigationUncorrelated {
-                                        issued: lost,
-                                    });
-                                }
+                                shared.host_shared.numbers.returned();
                                 true
                             }
                         };
@@ -4030,6 +4062,11 @@ impl WebHost {
                     &NavigationStartingEventHandler::create(Box::new(move |_, args| {
                         let Some(args) = args else { return Ok(()) };
                         let uri = read_string(|out| args.Uri(out));
+                        // A frame's start is no host navigation: it takes no number.
+                        let _ = shared
+                            .host_shared
+                            .numbers
+                            .started(read::<u64>(|out| args.NavigationId(out)), Start::SubFrame);
                         if matches!(
                             (shared.host_shared.request_gate)(&uri),
                             WebRequestVerdict::Allow
@@ -4753,16 +4790,20 @@ impl WebHost {
         let _ = self.shared.numbers.ask();
         let navigated = unsafe { webview.Navigate(&HSTRING::from(url)) }
             .map_err(|error| failure("ICoreWebView2::Navigate", &error));
-        // No start raised inside the call: the ask is said uncorrelated (a failed call's too — its
-        // caller hears the failure, and the number answers nobody else).
-        if let Some(lost) = self.shared.numbers.issued()
-            && navigated.is_ok()
-        {
-            self.page_events()
-                .queue_page_event(WebEvent::NavigationUncorrelated { issued: lost });
+        // The engine raises the start after the call returns: the number waits for it (a failed
+        // call's answers nothing — its caller hears the failure).
+        if navigated.is_ok() {
+            self.shared.numbers.returned();
+        } else {
+            self.shared.numbers.failed();
         }
         navigated
     }
+
+    /// **Whether a navigation [`Self::navigate`] asks is this host's from the call itself**
+    /// (0.5.0 T-05-BROWSER-TOOLS): no — WebView2 names it at the first start after the call
+    /// returns, which may never come (see `NavigationNumbers`).
+    pub const NUMBERS_AT_THE_CALL: bool = false;
 
     /// **How many navigations [`Self::navigate`] has asked of the engine** (0.5.0
     /// T-05-BROWSER-TOOLS): the number of the last one, which its [`WebEvent::NavigationStarting`]
@@ -5281,6 +5322,7 @@ impl WebHost {
     /// generation, and an orphan controller's answer is what closes it.
     pub fn close(&mut self) {
         self.shared.epoch.set(self.shared.epoch.get() + 1);
+        self.shared.numbers.abandon();
         self.shared
             .events
             .borrow_mut()
@@ -8686,8 +8728,8 @@ mod webview2_runtime_probe {
 
     impl OpenPage {
         /// **The page at `url`, loaded**: waits for **its own** navigation to complete — the
-        /// completion naming the number the host gave it, which the start the engine raised inside
-        /// the `Navigate` call took (the narrowed contract): never said uncorrelated.
+        /// completion naming the number the host gave it, which the first start the engine raised
+        /// after the `Navigate` call took (the narrowed contract, as WebView2 does it).
         fn load(&mut self, url: &str) {
             self.seen.clear();
             self.host.navigate(url).expect("a navigation");
@@ -8698,7 +8740,6 @@ mod webview2_runtime_probe {
                 seen.extend(host.drain().into_iter().map(|heard| heard.event));
                 seen.iter().any(|event| {
                     matches!(event, WebEvent::NavigationCompleted { issued, .. } if *issued == asked)
-                        || matches!(event, WebEvent::NavigationUncorrelated { .. })
                 })
             });
             assert!(
@@ -9143,7 +9184,7 @@ mod webview2_runtime_probe {
             "nor proposed"
         );
         eprintln!(
-            "probe: a changed form method refuses the click, a form sent elsewhere — by its own handler or before the act — refuses the submit, and a submit control's submit is not supported"
+            "probe: a form sent elsewhere — by its own handler or before the act — refuses the submit, and a submit control's submit is not supported"
         );
 
         // **One submission per act** (the narrowed contract): the click of a submit control sends
@@ -10150,52 +10191,92 @@ mod third_door_shape_tests {
 }
 
 /// **The host's own navigations are numbered at the platform's boundary, and only its own** (0.5.0
-/// T-05-BROWSER-TOOLS; the narrowed contract).
+/// T-05-BROWSER-TOOLS; the narrowed contract, as WebView2 does it).
 #[cfg(all(test, windows))]
 mod navigation_number_tests {
-    use super::NavigationNumbers;
+    use super::{NavigationNumbers, Start};
 
-    /// RED — **only a start raised inside the call is the host's**: inside it, the start takes the
-    /// number, its redirect keeps it, its completion names it once; a start after the call returned
-    /// — a page's own, or the host's own deferred one — takes none, and the call's number is
-    /// returned uncorrelated.
+    const PAGE: Start = Start::MainFrame {
+        user_initiated: false,
+    };
+
+    /// RED — **the first main-frame start after the call is the host's**, its redirect keeps the
+    /// number, its completion names it once; a start before any ask, or after the number was
+    /// taken, is no host's.
     ///
-    /// MUTATION: let a start after the call take the number.
+    /// MUTATION: let only a start inside the call take the number.
     #[test]
-    fn only_a_start_inside_the_call_takes_the_number() {
+    fn the_first_start_after_the_call_takes_the_number() {
         let numbers = NavigationNumbers::default();
+        assert_eq!(numbers.started(3, PAGE), None, "before any ask");
         let asked = numbers.ask();
-        assert_eq!(numbers.started(8), Some(asked), "inside the call");
-        assert_eq!(numbers.issued(), None, "taken");
-        assert_eq!(numbers.started(8), Some(asked), "a redirect");
+        numbers.returned();
+        assert_eq!(numbers.started(8, PAGE), Some(asked), "after the call");
+        assert_eq!(numbers.started(8, PAGE), Some(asked), "a redirect");
+        assert_eq!(numbers.started(9, PAGE), None, "taken once");
+        assert_eq!(numbers.completed(9), None);
         assert_eq!(numbers.completed(8), Some(asked));
         assert_eq!(numbers.completed(8), None, "said once");
-        let lost = numbers.ask();
+        let inside = numbers.ask();
         assert_eq!(
-            numbers.issued(),
-            Some(lost),
-            "no start inside the call: uncorrelated"
+            numbers.started(10, PAGE),
+            Some(inside),
+            "inside the call too"
         );
-        assert_eq!(
-            numbers.started(9),
-            None,
-            "a start after the call is no host's"
-        );
-        assert_eq!(numbers.completed(9), None);
+        numbers.returned();
+        assert_eq!(numbers.started(11, PAGE), None, "nothing left to wait");
     }
 
-    /// **A rewrite's substitute takes the number of the navigation it replaces**, by the start
-    /// raised inside its own call.
+    /// RED — **a start the page's user initiated, or a frame's, does not take the number**: the
+    /// next main-frame start the user did not initiate does.
+    ///
+    /// MUTATION: drop `!user_initiated` from `started`.
+    #[test]
+    fn a_user_initiated_or_a_frames_start_is_skipped() {
+        let numbers = NavigationNumbers::default();
+        let asked = numbers.ask();
+        numbers.returned();
+        assert_eq!(
+            numbers.started(
+                4,
+                Start::MainFrame {
+                    user_initiated: true
+                }
+            ),
+            None,
+            "a click in the page"
+        );
+        assert_eq!(numbers.started(5, Start::SubFrame), None, "a frame's");
+        assert_eq!(numbers.started(6, PAGE), Some(asked));
+    }
+
+    /// **No start before the controller closes: the number is let go of** — a later controller's
+    /// start takes none (the seat answers its caller `uncorrelated`); a failed call's number waits
+    /// for nothing.
+    #[test]
+    fn a_number_no_start_took_is_let_go_of_at_the_close() {
+        let numbers = NavigationNumbers::default();
+        let _ = numbers.ask();
+        numbers.returned();
+        numbers.abandon();
+        assert_eq!(numbers.started(7, PAGE), None, "after the close");
+        let _ = numbers.ask();
+        numbers.failed();
+        assert_eq!(numbers.started(8, PAGE), None, "a failed call");
+    }
+
+    /// **A rewrite's substitute takes the number of the navigation it replaces**, by the first
+    /// start after its own call.
     #[test]
     fn a_substitute_takes_the_number_it_replaces() {
         let numbers = NavigationNumbers::default();
         let asked = numbers.ask();
-        assert_eq!(numbers.started(5), Some(asked));
-        assert_eq!(numbers.issued(), None);
+        numbers.returned();
+        assert_eq!(numbers.started(5, PAGE), Some(asked));
         let number = numbers.handed_on(5).expect("its number");
         numbers.issuing_for(number);
-        assert_eq!(numbers.started(6), Some(asked));
-        assert_eq!(numbers.issued(), None);
+        numbers.returned();
+        assert_eq!(numbers.started(6, PAGE), Some(asked));
         assert_eq!(
             numbers.completed(5),
             None,

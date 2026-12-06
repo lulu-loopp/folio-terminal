@@ -219,6 +219,9 @@ impl WebHost {
         Err(no_engine("the web preview"))
     }
 
+    /// Whether a navigation is this host's from the call itself: there are none here.
+    pub const NUMBERS_AT_THE_CALL: bool = true;
+
     /// How many navigations [`Self::navigate`] has asked. None, here.
     #[must_use]
     pub fn issued_navigations(&self) -> u64 {

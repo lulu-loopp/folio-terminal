@@ -971,12 +971,20 @@ The door is C5's (the MCP note, §5). For the browser:
   - **One agent navigation per pane at a time.** A `browser_navigate` asked
     while the pane's agent navigation — or `browser_open`'s first load — is on
     its way is refused `busy`. Each is answered by its own navigation's end,
-    never by another's: on Windows the navigation id the engine names inside
-    the `Navigate` call (none named inside the call: answered `uncorrelated`
-    at once, and the agent asks again); on macOS the handle of the load the
-    host issued (or parked until the third door stands). Nothing is matched
-    by address. The pane closing, or its controller changing, also answers
-    it; a navigation the page starts never does.
+    never by another's, and nothing is matched by address. On Windows,
+    WebView2 raises a navigation's start after `Navigate` returns (measured on
+    runtime 158, every time), so the agent's navigation is the first
+    main-frame start after the call that the page's user did not initiate (a
+    start inside the call would be taken too; a click in the page or a
+    frame's start never is). A navigation the page itself starts in the
+    instant between the host's call and the engine's start is taken for the
+    agent's; Folio accepts this because `busy` guarantees one agent
+    navigation in flight and the host's `Navigate` cancels any page
+    navigation then pending (the coordinator's ruling of 2026-12-06). On
+    macOS it is the handle of the load the host issued (or parked until the
+    third door stands). The pane closing, or its controller changing, also
+    answers it — `uncorrelated` when the engine never began it; a navigation
+    the page starts never does.
   - **Names.** An element's name is computed once per answer, under a budget
     of its own (the nodes its text walk visits, the characters it keeps), and
     the same name is the outline's, the fingerprint's and the one shown; a
@@ -1244,9 +1252,11 @@ numbers are used everywhere now, and the old ones are given in brackets.
   frame located where the top viewport shows it; every test load completed
   as the host's own numbered navigation. In the app: a second
   `browser_navigate` while one is on its way — or while the open's first load
-  is — refused `busy`; an uncorrelated navigation answered at once and an
-  open waiting on it answered, not re-armed; a controller change answers a
-  waiting open.
+  is — refused `busy`; a navigation the engine never began answered
+  `uncorrelated` when its controller goes, and a waiting open answered, not
+  re-armed. On Windows: the first main-frame start after the call takes the
+  number, a user-initiated or a frame's start does not, and a number no start
+  took is let go of at the close.
 - Focus: no tool and no page message moves the window's focus.
 - An evidence run, on a machine with Playwright installed in its own folder:
   two agents in two tabs, each with a script against its own pane, run at once.

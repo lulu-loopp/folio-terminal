@@ -2172,6 +2172,11 @@ impl WebHost {
         Ok(())
     }
 
+    /// **Whether a navigation [`Self::navigate`] asks is this host's from the call itself**
+    /// (0.5.0 T-05-BROWSER-TOOLS): yes — the load hands back WebKit's handle, which every
+    /// completion names.
+    pub const NUMBERS_AT_THE_CALL: bool = true;
+
     /// **How many navigations [`Self::navigate`] has asked** (0.5.0 T-05-BROWSER-TOOLS): the
     /// number of the last one, which its [`WebEvent::NavigationStarting`] and
     /// [`WebEvent::NavigationCompleted`] carry as `issued`.
