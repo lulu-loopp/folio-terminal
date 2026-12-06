@@ -197,6 +197,8 @@ mod mac {
         window: Retained<NSWindow>,
         _compositor: Compositor,
         seen: Vec<WebEvent>,
+        /// The script's last answer as it said it, for the report.
+        said: String,
     }
 
     fn a_window(mtm: MainThreadMarker, at: f64) -> Retained<NSWindow> {
@@ -270,6 +272,7 @@ mod mac {
                 window,
                 _compositor: compositor,
                 seen: Vec::new(),
+                said: String::new(),
             };
             page.load(url)?;
             Ok(page)
@@ -289,7 +292,7 @@ mod mac {
             }) {
                 Ok(())
             } else {
-                Err(format!("{url} did not load"))
+                Err(format!("{url} did not load: {:?}", self.seen))
             }
         }
 
@@ -315,7 +318,9 @@ mod mac {
                 }
                 answer.is_some()
             });
-            PageToolAnswer::parse(&answer.ok_or_else(|| String::from("no answer"))??)
+            let said = answer.ok_or_else(|| String::from("no answer"))??;
+            self.said = said.chars().take(300).collect();
+            PageToolAnswer::parse(&said)
         }
 
         fn picture(&mut self, ask: u64, format: PictureFormat) -> Option<Vec<u8>> {
@@ -525,6 +530,7 @@ mod mac {
                 submit: false,
             },
         );
+        let typed_said = page_a.said.clone();
         let clicked = page_a.tool(4, &click(at(&read, &button)));
         let titled = turn_until(5.0, || page_a.title() == "clicked:one");
         report.verdict(
@@ -532,7 +538,11 @@ mod mac {
             matches!(typed, Ok(PageToolAnswer::Acted { .. }))
                 && matches!(clicked, Ok(PageToolAnswer::Acted { .. }))
                 && titled,
-            &format!("{typed:?} {clicked:?} title {:?}", page_a.title()),
+            &format!(
+                "{typed:?} {clicked:?} title {:?}; said {typed_said} / {}",
+                page_a.title(),
+                page_a.said
+            ),
         );
 
         // ③ A's storage is A's: B reads none, A after a reload reads its own.
@@ -608,7 +618,10 @@ mod mac {
                  Ok(PageToolAnswer::Located { rect: now, viewport: seen, .. }))
                 if rect[2] > 0.0 && rect == now && viewport == seen)
                 && matches!(performed, Ok(PageToolAnswer::Acted { .. })),
-            &format!("{located:?} / {again:?} / {performed:?}"),
+            &format!(
+                "{located:?} / {again:?} / {performed:?}; said {}",
+                page_a.said
+            ),
         );
 
         // ⑥ another document, then the same address loaded again.
@@ -625,7 +638,7 @@ mod mac {
         );
 
         // ⑦ the very node, and the read's address.
-        let _ = page_a.load(&format!("{origin}rows"));
+        let rows_loaded = page_a.load(&format!("{origin}rows"));
         let rows = page_a.tool(16, &PageToolRequest::Read { outline: false });
         let rows = rows.unwrap_or(PageToolAnswer::Refused {
             why: String::from("no read"),
@@ -658,7 +671,11 @@ mod mac {
                 && refused(&first)
                 && matches!(second, Ok(PageToolAnswer::Acted { .. }))
                 && deleted,
-            &format!("{first:?} / {second:?} / title {:?}", page_a.title()),
+            &format!(
+                "{first:?} / {second:?} / title {:?}; loaded {rows_loaded:?}; said {}",
+                page_a.title(),
+                page_a.said
+            ),
         );
         let fresh = page_a
             .tool(20, &PageToolRequest::Read { outline: false })

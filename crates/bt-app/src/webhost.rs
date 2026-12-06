@@ -3202,6 +3202,19 @@ impl WebSeat {
         self.controller_stamp
     }
 
+    /// **Whether a test's engine stands in for the browser** (0.5.0 T-05-BROWSER-TOOLS): it is
+    /// asked what the browser would be, and the browser nothing. Never, outside a test.
+    const fn engine_is_scripted(&self) -> bool {
+        #[cfg(test)]
+        {
+            self.scripted.is_some()
+        }
+        #[cfg(not(test))]
+        {
+            false
+        }
+    }
+
     /// **How many navigations this seat's engine has been asked** — the number of the last one,
     /// which its events carry as `issued`.
     fn navigations_asked(&self) -> u64 {
@@ -3210,6 +3223,56 @@ impl WebSeat {
             return page.borrow().navigated.len() as u64;
         }
         self.host.issued_navigations()
+    }
+
+    /// **Whether the navigation the seat is issuing to `url` is the agent's** (0.5.0
+    /// T-05-BROWSER-TOOLS): `Some(true)` when the agent's, asked and not issued yet, is to this
+    /// address; `Some(false)` when it waits and another address is issued first — which replaces
+    /// it, the seat's own blank page aside; `None` when none waits. Beside it, how many
+    /// navigations the engine had been asked before this one.
+    fn agents_navigation_is(
+        &mut self,
+        url: &str,
+        outcomes: &mut Vec<WebOutcome>,
+    ) -> (Option<bool>, u64) {
+        let agents = self
+            .agent_navigation
+            .as_ref()
+            .filter(|navigation| navigation.issued.is_none())
+            .map(|navigation| navigation.target == url);
+        if agents == Some(false) && !url.eq_ignore_ascii_case(BLANK_PAGE) {
+            self.agent_navigation_ends(AgentNavigationEnd::Superseded, outcomes);
+        }
+        (agents, self.navigations_asked())
+    }
+
+    /// **The seat's own door refused the agent's navigation** before the engine was asked.
+    fn agents_navigation_refused(
+        &mut self,
+        (agents, _): (Option<bool>, u64),
+        outcomes: &mut Vec<WebOutcome>,
+    ) {
+        if agents == Some(true) {
+            self.agent_navigation_ends(AgentNavigationEnd::Refused, outcomes);
+        }
+    }
+
+    /// **The navigation to `target` was asked of the engine**: when it was the agent's, it takes
+    /// the number the host gave it, which its events will carry (`asked` was the count before).
+    fn agents_navigation_issued(&mut self, (agents, asked): (Option<bool>, u64), target: &str) {
+        #[cfg(test)]
+        if let Some(page) = &self.scripted {
+            page.borrow_mut().navigated.push(target.to_owned());
+        }
+        let now = self.navigations_asked();
+        if agents == Some(true)
+            && now > asked
+            && let Some(navigation) = self.agent_navigation.as_mut()
+        {
+            navigation.issued = Some(now);
+        }
+        #[cfg(not(test))]
+        let _ = target;
     }
 
     /// **The agent's navigation ended**: said once, for its ask.
@@ -4152,23 +4215,12 @@ impl WebSeat {
                 } else {
                     Mint::Nothing
                 };
-                // **The agent's navigation, if this is it** (0.5.0 T-05-BROWSER-TOOLS): one asked
-                // and not issued yet is this one when the address is its own; another address
-                // issued first replaces it — the seat's own blank page aside.
-                let agents = self
-                    .agent_navigation
-                    .as_ref()
-                    .filter(|navigation| navigation.issued.is_none())
-                    .map(|navigation| navigation.target == *url);
-                if agents == Some(false) && !url.eq_ignore_ascii_case(BLANK_PAGE) {
-                    self.agent_navigation_ends(AgentNavigationEnd::Superseded, outcomes);
-                }
+                // The agent's navigation, if this is it (0.5.0 T-05-BROWSER-TOOLS).
+                let agents = self.agents_navigation_is(url, outcomes);
                 // **The third door** (`webnav` 6), asked of every navigation and
                 // no longer of the minted ones alone (§7.43).
                 let Some(target) = self.issue(url, &minted, outcomes)? else {
-                    if agents == Some(true) {
-                        self.agent_navigation_ends(AgentNavigationEnd::Refused, outcomes);
-                    }
+                    self.agents_navigation_refused(agents, outcomes);
                     return Ok(None);
                 };
                 crate::web_trace::line(|| {
@@ -4187,25 +4239,16 @@ impl WebSeat {
                 // two orderly; on Windows it is one line that does nothing.
                 self.host.set_request_rules(&content_rules(&minted))?;
                 *self.mint.borrow_mut() = minted;
-                let asked = self.navigations_asked();
-                hang_watch::during(
-                    hang_watch::Station::WebNavigate,
-                    || -> Result<(), String> {
-                        self.host.navigate(&target)?;
-                        Ok(())
-                    },
-                )?;
-                #[cfg(test)]
-                if let Some(page) = &self.scripted {
-                    page.borrow_mut().navigated.push(target.clone());
+                if !self.engine_is_scripted() {
+                    hang_watch::during(
+                        hang_watch::Station::WebNavigate,
+                        || -> Result<(), String> {
+                            self.host.navigate(&target)?;
+                            Ok(())
+                        },
+                    )?;
                 }
-                let now = self.navigations_asked();
-                if agents == Some(true)
-                    && now > asked
-                    && let Some(navigation) = self.agent_navigation.as_mut()
-                {
-                    navigation.issued = Some(now);
-                }
+                self.agents_navigation_issued(agents, &target);
                 Ok(None)
             }
             WebEffect::Reload => {

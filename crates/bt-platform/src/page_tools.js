@@ -314,18 +314,18 @@
   }
 
   // **Whether a kept element is still the one frozen**: the node itself, still in its document,
-  // its frame standing, shown, looking as it did, and going where it went.
-  function stillTheSame(kept) {
+  // its frame standing, shown, looking as it did, and going where it went. Answers what differs,
+  // or null.
+  function whatDiffers(kept) {
     var element = kept.element;
-    return element.isConnected
-      && element.ownerDocument === kept.frame.document
-      && frameStands(kept.frame)
-      && shown(element)
-      && fingerprintOf(element, kept.frame.name) === kept.fingerprint
-      && linkOf(element) === kept.link
-      && formOf(element) === kept.form
-      && sendsTo(kept.form) === kept.sends
-      && typeOf(element) === kept.type;
+    if (!element.isConnected || element.ownerDocument !== kept.frame.document) { return "gone"; }
+    if (!frameStands(kept.frame)) { return "frame"; }
+    if (!shown(element)) { return "hidden"; }
+    if (fingerprintOf(element, kept.frame.name) !== kept.fingerprint) { return "look"; }
+    if (linkOf(element) !== kept.link) { return "link"; }
+    if (formOf(element) !== kept.form || sendsTo(kept.form) !== kept.sends) { return "form"; }
+    if (typeOf(element) !== kept.type) { return "type"; }
+    return null;
   }
 
   function keep(element, frame, fingerprint) {
@@ -356,8 +356,9 @@
     return JSON.stringify(answer);
   }
 
-  function refuse(why) {
-    return said({ kind: "refused", why: why });
+  // A refusal: its word, and what the script found — said for the record, never acted on.
+  function refuse(why, because) {
+    return said({ kind: "refused", why: why, because: because || why });
   }
 
   // **The page's text, read from its rendered text nodes** — never `innerText` whole: the walk
@@ -487,18 +488,20 @@
   var kept = null;
   if (request.pin) {
     kept = store.pins[request.pin] || null;
-    if (!kept) { return refuse("page_changed"); }
+    if (!kept) { return refuse("page_changed", "no_kept_element"); }
   } else {
     var read = store.reads[request.read];
-    if (!read || read.href !== String(location.href)) { return refuse("page_changed"); }
+    if (!read) { return refuse("page_changed", "no_kept_read"); }
+    if (read.href !== String(location.href)) { return refuse("page_changed", "address"); }
     kept = read.named[request.element] || null;
     if (!kept) { return refuse("no_such_element"); }
     if (kept.fingerprint !== request.fingerprint) {
-      return refuse("page_changed");
+      return refuse("page_changed", "fingerprint");
     }
   }
-  if (!stillTheSame(kept)) {
-    return refuse("page_changed");
+  var differs = whatDiffers(kept);
+  if (differs) {
+    return refuse("page_changed", differs);
   }
   var element = kept.element;
 
