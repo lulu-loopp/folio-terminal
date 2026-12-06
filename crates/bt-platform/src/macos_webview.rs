@@ -253,40 +253,31 @@ struct Shared {
 
 /// **This host's own navigations and WebKit's handles for them** (0.5.0 T-05-BROWSER-TOOLS).
 ///
-/// [`WebHost::navigate`] numbers each navigation it asks; the load that performs it — now, or once
-/// the third door stands — hands back WebKit's `WKNavigation`, which every completion names, so a
-/// completion says which number it completes. The main frame's policy question names no handle:
-/// the first one asked after a load is that load's (WebKit asks it before anything else of the
-/// navigation), and a rewrite's substitute takes over the number of the navigation it replaces.
+/// [`WebHost::navigate`] numbers each navigation it asks, and the number travels with the load
+/// that performs it — now, or parked with it until the third door stands (the door keeps one
+/// destination, so a navigation superseded while it waited is never loaded under another's
+/// number). The load hands back WebKit's `WKNavigation`, which every completion names. The main
+/// frame's policy question names no handle: the first one asked after a load is that load's
+/// (WebKit asks it before anything else of the navigation), and a rewrite's substitute is loaded
+/// under the number of the navigation it replaces.
 #[derive(Default)]
 struct NavigationNumbers {
     asked: Cell<u64>,
-    /// Asked and not loaded yet, oldest first: each number and its address.
-    to_load: RefCell<VecDeque<(u64, String)>>,
     /// Loaded: WebKit's handle, the number, and whether its policy question has been asked.
     loaded: RefCell<VecDeque<(Retained<WKNavigation>, u64, bool)>>,
+    /// The number a rewrite's substitute is to be loaded under, between the policy answer that
+    /// cancels its navigation and the load that replaces it.
+    substitute: Cell<Option<u64>>,
 }
 
 impl NavigationNumbers {
     /// The most loaded navigations remembered; the oldest go first.
     const LOADED_KEPT: usize = 64;
 
-    fn ask(&self, url: &str) {
+    fn ask(&self) -> u64 {
         let number = self.asked.get() + 1;
         self.asked.set(number);
-        self.to_load
-            .borrow_mut()
-            .push_back((number, url.to_owned()));
-    }
-
-    /// The number of the asked navigation to `url` being loaded now; those asked before it were
-    /// replaced before they could be, and are let go of.
-    fn loading(&self, url: &str) -> Option<u64> {
-        let mut to_load = self.to_load.borrow_mut();
-        let at = to_load.iter().position(|(_, address)| address == url)?;
-        let number = to_load[at].0;
-        to_load.drain(..=at);
-        Some(number)
+        number
     }
 
     fn loaded(&self, navigation: Option<Retained<WKNavigation>>, number: Option<u64>) {
@@ -301,7 +292,7 @@ impl NavigationNumbers {
 
     /// The main frame's policy asked: the number of the oldest load not asked yet. A navigation
     /// cancelled here goes no further, and a rewrite hands its number to its substitute.
-    fn decided(&self, cancelled: bool, substitute: Option<&str>) -> Option<u64> {
+    fn decided(&self, cancelled: bool, rewritten: bool) -> Option<u64> {
         let mut loaded = self.loaded.borrow_mut();
         let at = loaded.iter().position(|(_, _, asked)| !asked)?;
         loaded[at].2 = true;
@@ -309,10 +300,8 @@ impl NavigationNumbers {
         if cancelled {
             loaded.remove(at);
         }
-        if let Some(substitute) = substitute {
-            self.to_load
-                .borrow_mut()
-                .push_front((number, substitute.to_owned()));
+        if rewritten {
+            self.substitute.set(Some(number));
         }
         Some(number)
     }
@@ -360,12 +349,16 @@ impl Shared {
     }
 
     /// A navigation that did not arrive, from either of the two callbacks that
-    /// can say so.
+    /// can say so. **`provisional`**: it failed before anything was displayed (0.5.0
+    /// T-05-BROWSER-TOOLS, rework 2) — a response WebKit had already been handed and then
+    /// cancelled, an attachment's, is no page the server put here, so it reports no HTTP status;
+    /// an error page the server sent is displayed, and finishes through `didFinishNavigation:`.
     fn navigation_failed(
         &self,
         web_view: &WKWebView,
         navigation: Option<&WKNavigation>,
         error: &NSError,
+        provisional: bool,
     ) {
         // SAFETY: a live view on the main thread.
         let uri = unsafe { web_view.URL() }
@@ -379,7 +372,11 @@ impl Shared {
             success: false,
             status: self.last_status.get(),
             issued: self.numbers.completed(navigation),
-            http_status: http_status_of(self.last_status.get()),
+            http_status: if provisional {
+                None
+            } else {
+                http_status_of(self.last_status.get())
+            },
         });
     }
 
@@ -392,8 +389,7 @@ impl Shared {
     /// rule list in the room, and no callback fired for either — which is why
     /// the folder half is not, and cannot be, a pattern in
     /// `webnav::content_rules`.
-    fn load(&self, web_view: &WKWebView, url: &str) {
-        let number = self.numbers.loading(url);
+    fn load(&self, web_view: &WKWebView, url: &str, number: Option<u64>) {
         let text = NSString::from_str(url);
         let Some(address) = NSURL::URLWithString(&text) else {
             crate::stderr_road::say(format!(
@@ -504,7 +500,9 @@ struct ThirdDoor {
     /// `navigate` is not somewhere this seat is going, and replaying it a
     /// compile round-trip later would take the reader off the document they
     /// asked for last.
-    parked: RefCell<Option<String>>,
+    /// With it, the number [`WebHost::navigate`] gave the navigation (0.5.0 T-05-BROWSER-TOOLS),
+    /// so the load it becomes carries that number and no superseded one.
+    parked: RefCell<Option<(String, Option<u64>)>>,
     compiling: Cell<bool>,
     /// Whether a list is on the page — which is the whole of what
     /// `WebGuards::resource_requests` means here.
@@ -570,12 +568,12 @@ impl ThirdDoor {
     /// compile round-trip later, in [`ThirdDoor::answer_what_waited`], which
     /// finds the door standing and navigates a reader who is reading their
     /// second report to the address they typed before it.
-    fn destined_for(&self, url: &str) -> bool {
+    fn destined_for(&self, url: &str, number: Option<u64>) -> bool {
         if self.settled() {
             *self.parked.borrow_mut() = None;
             return true;
         }
-        *self.parked.borrow_mut() = Some(url.to_owned());
+        *self.parked.borrow_mut() = Some((url.to_owned(), number));
         false
     }
 
@@ -651,21 +649,20 @@ impl ThirdDoor {
             self.shared.push(WebEvent::Controller { generation, error });
         }
         let parked = self.parked.borrow_mut().take();
-        let Some(url) = parked else {
+        let Some((url, number)) = parked else {
             return;
         };
         let page = self.page.borrow().clone();
         match (self.stands_for_this_mint(), page) {
-            (true, Some(page)) => self.shared.load(&page, &url),
+            (true, Some(page)) => self.shared.load(&page, &url, number),
             // **Fail closed, and say so.** A navigation that cannot be judged is
             // a navigation that does not happen, and the seat hears it as the
             // refusal it is rather than as a page that never arrived.
             _ => {
-                let issued = self.shared.numbers.loading(&url);
                 self.shared.push(WebEvent::NavigationStarting {
                     uri: url,
                     cancelled: true,
-                    issued,
+                    issued: number,
                 });
             }
         }
@@ -964,7 +961,9 @@ define_class!(
             // answered is asking it to run this callback inside itself.
             if let Some(target) = renavigate_to {
                 guarded("the substitute navigation", (), || {
-                    self.shared_state().load(web_view, &target);
+                    let shared = self.shared_state();
+                    let number = shared.numbers.substitute.take();
+                    shared.load(web_view, &target, number);
                 });
             }
         }
@@ -1068,7 +1067,7 @@ define_class!(
         ) {
             guarded("didFailProvisionalNavigation:", (), || {
                 self.shared_state()
-                    .navigation_failed(web_view, navigation, error);
+                    .navigation_failed(web_view, navigation, error, true);
             });
         }
 
@@ -1081,7 +1080,7 @@ define_class!(
         ) {
             guarded("didFailNavigation:", (), || {
                 self.shared_state()
-                    .navigation_failed(web_view, navigation, error);
+                    .navigation_failed(web_view, navigation, error, false);
             });
         }
 
@@ -1362,7 +1361,7 @@ impl Gate {
         // host's navigation.
         let issued = shared
             .numbers
-            .decided(cancelled, renavigate_to.as_deref())
+            .decided(cancelled, renavigate_to.is_some())
             .filter(|_| renavigate_to.is_none());
         shared.push(WebEvent::NavigationStarting {
             uri,
@@ -2174,11 +2173,11 @@ impl WebHost {
         let what = "going to an address";
         let view = self.view.as_ref().ok_or_else(|| no_page(what))?;
         window_thread(what)?;
-        self.shared.numbers.ask(url);
+        let number = self.shared.numbers.ask();
         // **One destination, and this is it** — whether it is loaded now or
         // waited for. See [`ThirdDoor::destined_for`].
-        if self.door.destined_for(url) {
-            self.shared.load(view, url);
+        if self.door.destined_for(url, Some(number)) {
+            self.shared.load(view, url, Some(number));
             return Ok(());
         }
         compile(&self.door);
@@ -3255,9 +3254,9 @@ mod door_tests {
 
         // Unsettled: the address waits.
         *door.wanted.borrow_mut() = String::from("[\"other\"]");
-        assert!(!door.destined_for("http://example.com/"));
+        assert!(!door.destined_for("http://example.com/", Some(1)));
         assert_eq!(
-            door.parked.borrow().as_deref(),
+            door.parked.borrow().as_ref().map(|(url, _)| url.as_str()),
             Some("http://example.com/"),
             "an address the door cannot judge yet is where the seat is going"
         );
@@ -3265,7 +3264,7 @@ mod door_tests {
         // Settled again, and a second address arrives: it loads now, and it is
         // the only place this seat is going.
         *door.wanted.borrow_mut() = String::from("[]");
-        assert!(door.destined_for("file:///D:/seat/open/report2.html"));
+        assert!(door.destined_for("file:///D:/seat/open/report2.html", Some(2)));
         assert!(
             door.parked.borrow().is_none(),
             "a superseded address is not still a destination"
@@ -3343,13 +3342,17 @@ mod door_tests {
     }
 
     /// **Fail closed**: a rule the compiler will not take leaves no door, and
-    /// the navigation that was waiting for it does not happen.
+    /// the navigation that was waiting for it does not happen — said under the number of the
+    /// navigation that waited last (0.5.0 T-05-BROWSER-TOOLS, rework 2): two navigations to the
+    /// same address while the rules compile, and the one that is refused is the second's, never
+    /// the superseded first's.
     #[test]
     fn a_rule_that_will_not_compile_cancels_what_was_parked_and_says_why() {
         let door = a_door("[this is not a rule list]");
         door.owed.set(Some(9));
         door.compiling.set(true);
-        *door.parked.borrow_mut() = Some(String::from("file:///tmp/a.html"));
+        assert!(!door.destined_for("file:///tmp/a.html", Some(4)));
+        assert!(!door.destined_for("file:///tmp/a.html", Some(5)));
         let mint = door.mint.get();
 
         land(
@@ -3379,7 +3382,7 @@ mod door_tests {
             WebEvent::NavigationStarting {
                 uri: String::from("file:///tmp/a.html"),
                 cancelled: true,
-                issued: None,
+                issued: Some(5),
             },
             "a navigation that cannot be judged does not happen, and the seat hears so"
         );

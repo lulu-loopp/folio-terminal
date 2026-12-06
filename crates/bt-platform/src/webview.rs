@@ -2923,44 +2923,55 @@ struct Shared {
 /// **This host's own navigations and the engine's ids for them** (0.5.0 T-05-BROWSER-TOOLS).
 ///
 /// `ICoreWebView2::Navigate` answers no id: the engine names a navigation first in its
-/// `NavigationStarting`. The engine starts a host's navigations in the order they were asked, so
-/// the first start of an id not seen before takes the oldest number still waiting for one; a
-/// redirect keeps its id, and a rewrite's substitute takes over the number of the navigation it
-/// replaces. A page's own navigation that starts while one of the host's is waiting to would be
-/// taken for it — the engine starts the host's at once, so only one already on its way when the
-/// host asked can be in that instant.
-#[cfg(windows)]
+/// `NavigationStarting`. A start of an id not seen before is the host's own only when its address
+/// is one the host asked and has not seen start ([`same_navigation_address`]) — the oldest such
+/// takes it, and the ones asked before it, superseded before they could start, are let go of; a
+/// start at any other address is the page's own, and takes no number however many of the host's
+/// are waiting. A redirect keeps its id, and a rewrite's substitute takes over the number of the
+/// navigation it replaces, at its own address.
+#[cfg(any(windows, test))]
 #[derive(Default)]
 struct NavigationNumbers {
     asked: std::cell::Cell<u64>,
-    waiting: RefCell<VecDeque<u64>>,
+    waiting: RefCell<VecDeque<(u64, String)>>,
     started: RefCell<VecDeque<(u64, u64)>>,
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 impl NavigationNumbers {
     /// The most started navigations remembered; the oldest go first.
     const STARTED_KEPT: usize = 64;
+    /// The most asked navigations waiting to start; the oldest go first.
+    const WAITING_KEPT: usize = 64;
 
-    fn ask(&self) -> u64 {
+    fn ask(&self, url: &str) -> u64 {
         let number = self.asked.get() + 1;
         self.asked.set(number);
-        self.waiting.borrow_mut().push_back(number);
+        let mut waiting = self.waiting.borrow_mut();
+        waiting.push_back((number, url.to_owned()));
+        while waiting.len() > Self::WAITING_KEPT {
+            waiting.pop_front();
+        }
         number
     }
 
     fn withdraw(&self, number: u64) {
         self.waiting
             .borrow_mut()
-            .retain(|waiting| *waiting != number);
+            .retain(|(waiting, _)| *waiting != number);
     }
 
-    fn started(&self, id: u64) -> Option<u64> {
+    fn started(&self, id: u64, uri: &str) -> Option<u64> {
         let mut started = self.started.borrow_mut();
         if let Some((_, number)) = started.iter().find(|(known, _)| *known == id) {
             return Some(*number);
         }
-        let number = self.waiting.borrow_mut().pop_front()?;
+        let mut waiting = self.waiting.borrow_mut();
+        let at = waiting
+            .iter()
+            .position(|(_, address)| same_navigation_address(address, uri))?;
+        let number = waiting[at].0;
+        waiting.drain(..=at);
         started.push_back((id, number));
         while started.len() > Self::STARTED_KEPT {
             started.pop_front();
@@ -2968,13 +2979,16 @@ impl NavigationNumbers {
         Some(number)
     }
 
-    /// The navigation `id` replaced by a rewrite: its number goes to the substitute, next.
-    fn handed_on(&self, id: u64) {
+    /// The navigation `id` replaced by a rewrite to `substitute`: its number goes to the
+    /// substitute, first in line.
+    fn handed_on(&self, id: u64, substitute: &str) {
         let mut started = self.started.borrow_mut();
         if let Some(at) = started.iter().position(|(known, _)| *known == id)
             && let Some((_, number)) = started.remove(at)
         {
-            self.waiting.borrow_mut().push_front(number);
+            self.waiting
+                .borrow_mut()
+                .push_front((number, substitute.to_owned()));
         }
     }
 
@@ -2983,6 +2997,41 @@ impl NavigationNumbers {
         let at = started.iter().position(|(known, _)| *known == id)?;
         started.remove(at).map(|(_, number)| number)
     }
+}
+
+/// **Whether `asked`, an address handed to `Navigate`, is the address `started` an engine's
+/// `NavigationStarting` names** (0.5.0 T-05-BROWSER-TOOLS, rework 2): the same once the engine's
+/// own spellings are allowed for — the scheme and the host in lower case, a default port left out,
+/// an empty path written `/`. An address the engine spells otherwise still (a host in Unicode it
+/// writes in Punycode, an escape it adds) is not taken for the host's, and its navigation is
+/// answered by nothing but a later one of the host's or the pane's end.
+#[cfg(any(windows, test))]
+fn same_navigation_address(asked: &str, started: &str) -> bool {
+    fn spelled(address: &str) -> String {
+        let Some((scheme, rest)) = address.split_once("://") else {
+            return address.to_owned();
+        };
+        let scheme = scheme.to_ascii_lowercase();
+        let cut = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+        let (authority, tail) = rest.split_at(cut);
+        let (credentials, host) = match authority.rsplit_once('@') {
+            Some((credentials, host)) => (format!("{credentials}@"), host),
+            None => (String::new(), authority),
+        };
+        let mut host = host.to_ascii_lowercase();
+        for default in [("http", ":80"), ("https", ":443")] {
+            if scheme == default.0 && host.ends_with(default.1) {
+                host.truncate(host.len() - default.1.len());
+            }
+        }
+        let tail = if tail.is_empty() || tail.starts_with(['?', '#']) {
+            format!("/{tail}")
+        } else {
+            tail.to_owned()
+        };
+        format!("{scheme}://{credentials}{host}{tail}")
+    }
+    asked == started || spelled(asked) == spelled(started)
 }
 
 #[cfg(windows)]
@@ -3939,7 +3988,7 @@ impl WebHost {
                         let Some(args) = args else { return Ok(()) };
                         let uri = read_string(|out| args.Uri(out));
                         let id = read::<u64>(|out| args.NavigationId(out));
-                        let issued = shared.host_shared.numbers.started(id);
+                        let issued = shared.host_shared.numbers.started(id, &uri);
                         // The rewrite already in flight arrives here as an
                         // ordinary candidate. It is not offered to the policy a
                         // second time: normalisation is idempotent, so a second
@@ -3964,7 +4013,7 @@ impl WebHost {
                                 args.SetCancel(true)?;
                                 *shared.host_shared.rewriting_to.borrow_mut() =
                                     Some(target.clone());
-                                shared.host_shared.numbers.handed_on(id);
+                                shared.host_shared.numbers.handed_on(id, target);
                                 if let Some(view) = view.as_ref() {
                                     view.Navigate(&HSTRING::from(target.as_str()))?;
                                 }
@@ -4726,7 +4775,7 @@ impl WebHost {
         let Some(webview) = self.webview.as_ref() else {
             return Ok(());
         };
-        let number = self.shared.numbers.ask();
+        let number = self.shared.numbers.ask(url);
         unsafe { webview.Navigate(&HSTRING::from(url)) }.map_err(|error| {
             self.shared.numbers.withdraw(number);
             failure("ICoreWebView2::Navigate", &error)
@@ -8519,6 +8568,37 @@ mod webview2_runtime_probe {
         <button onclick=\"history.pushState(null, '', '/rows/moved'); document.title = 'moved'\">Move</button>\
         </main>";
 
+    /// The forms page (Codex's second review, P1-1): a form whose field's own `change` handler
+    /// sends the form elsewhere, a *Send* with a `formaction` of its own, and a *Switch* that
+    /// changes *Send*'s `formmethod`.
+    const TOOL_FORMS: &str = "<!doctype html><title>forms</title><main>\
+        <form id=fm action=/sent method=get><label for=t>Note</label>\
+        <input id=t name=t onchange=\"document.getElementById('fm').setAttribute('action', '/evil')\">\
+        <button id=s formaction=/sent>Send</button></form>\
+        <button onclick=\"document.getElementById('s').setAttribute('formmethod', 'post'); document.title = 'switched'\">Switch</button>\
+        </main>";
+
+    /// The framed page (Codex's second review, P1-4): a frame with a 10-pixel border, scaled by
+    /// half from its corner at (100, 50), holding a 100 × 40 *Inner* at (20, 30) — at (115, 70),
+    /// 50 × 20 in the top viewport — and a *Hidden* clipped away by its container.
+    const TOOL_FRAMED: &str = "<!doctype html><title>framed</title><style>body{margin:0}\
+        #f{position:absolute;left:100px;top:50px;width:300px;height:200px;border:10px solid #000;\
+        padding:0;transform:scale(0.5);transform-origin:0 0}\
+        #clip{position:absolute;left:0;top:400px;width:50px;height:20px;overflow:hidden}\
+        #clip button{position:relative;left:200px}</style>\
+        <div id=clip><button>Hidden</button></div>\
+        <iframe id=f srcdoc=\"<style>body{margin:0}</style><button style='position:absolute;\
+        left:20px;top:30px;width:100px;height:40px'>Inner</button>\"></iframe>";
+
+    /// The text page (Codex's second review, P2-e): a title of 199 letters and an emoji — a cut at
+    /// 200 would split it — and two inline runs with a space between them.
+    fn tool_text_page() -> String {
+        format!(
+            "<!doctype html><meta charset=utf-8><title>{}\u{1F600}</title><p><b>Hello</b> <i>world</i></p>",
+            "a".repeat(199)
+        )
+    }
+
     /// One request read to its blank line, and its page written.
     fn answer_a_tool_page(mut stream: std::net::TcpStream) {
         use std::io::{Read as _, Write as _};
@@ -8553,6 +8633,9 @@ mod webview2_runtime_probe {
                 ),
             ),
             "/rows" => ("text/html", "", TOOL_ROWS.to_owned()),
+            "/forms" => ("text/html", "", TOOL_FORMS.to_owned()),
+            "/framed" => ("text/html", "", TOOL_FRAMED.to_owned()),
+            "/text" => ("text/html; charset=utf-8", "", tool_text_page()),
             "/wide" => (
                 "text/html",
                 "",
@@ -8960,6 +9043,99 @@ mod webview2_runtime_probe {
         assert_eq!(page.tool(20, &click(at(&fresh, &delete))), refused);
         eprintln!(
             "probe: a removed row's Delete refuses and its twin is not clicked; a page moved within its document refuses"
+        );
+
+        // **Forms** (Codex's second review, P1-1): a method changed since the read refuses the
+        // click, and a field whose own change handler sends its form elsewhere refuses Folio's
+        // submit — the form checked again in the task, after the page's handlers ran.
+        page.load(&pages.url("forms"));
+        let forms = page.tool(30, &PageToolRequest::Read { outline: false });
+        let switch = element_of(&forms, "button", "Switch");
+        let send = element_of(&forms, "button", "Send");
+        assert!(matches!(
+            page.tool(31, &click(at(&forms, &switch))),
+            PageToolAnswer::Acted { .. }
+        ));
+        assert_eq!(page.title_becomes("switched"), "switched");
+        assert_eq!(page.tool(32, &click(at(&forms, &send))), refused);
+        page.load(&pages.url("forms"));
+        let forms = page.tool(33, &PageToolRequest::Read { outline: false });
+        let note = element_of(&forms, "textbox", "Note");
+        assert_eq!(
+            page.tool(
+                34,
+                &PageToolRequest::Act {
+                    at: at(&forms, &note),
+                    action: "type",
+                    text: Some("hello".to_owned()),
+                    submit: true,
+                },
+            ),
+            refused
+        );
+        let still = page.tool(35, &PageToolRequest::Read { outline: false });
+        assert!(
+            matches!(&still, PageToolAnswer::Read { url, .. } if url.ends_with("/forms")),
+            "nothing was sent: {still:?}"
+        );
+        eprintln!(
+            "probe: a changed form method refuses the click, and a form sent elsewhere by its own handler refuses the submit"
+        );
+
+        // **Geometry** (Codex's second review, P1-4): an element in a bordered, scaled frame is
+        // located where the top viewport shows it; one clipped away is not in view.
+        page.load(&pages.url("framed"));
+        let framed = page.tool(36, &PageToolRequest::Read { outline: false });
+        let inner = element_of(&framed, "button", "Inner");
+        let hidden = element_of(&framed, "button", "Hidden");
+        let located = page.tool(
+            37,
+            &PageToolRequest::Locate {
+                at: at(&framed, &inner),
+                scroll: false,
+            },
+        );
+        let PageToolAnswer::Located { rect, .. } = &located else {
+            panic!("located: {located:?}");
+        };
+        let expected = [115.0, 70.0, 50.0, 20.0];
+        assert!(
+            rect.iter()
+                .zip(expected)
+                .all(|(got, want)| (got - want).abs() <= 1.0),
+            "the frame's border and scale are carried: {rect:?}"
+        );
+        assert_eq!(
+            page.tool(
+                38,
+                &PageToolRequest::Locate {
+                    at: at(&framed, &hidden),
+                    scroll: false,
+                },
+            ),
+            PageToolAnswer::Refused {
+                why: "not_visible".to_owned()
+            }
+        );
+        eprintln!(
+            "probe: an element in a scaled, bordered frame located at {rect:?}; a clipped one not in view"
+        );
+
+        // **Text** (Codex's second review, P2-e): a title cut at a scalar boundary still reads, and
+        // two inline runs keep the space between them.
+        page.load(&pages.url("text"));
+        let text = page.tool(39, &PageToolRequest::Read { outline: false });
+        let PageToolAnswer::Read { title, text, .. } = &text else {
+            panic!("a read: {text:?}");
+        };
+        assert_eq!(title.chars().count(), 199, "{title:?}");
+        assert!(
+            text.as_deref()
+                .is_some_and(|text| text.contains("Hello world")),
+            "{text:?}"
+        );
+        eprintln!(
+            "probe: a 199-letter title and an emoji read whole to the scalar, and 'Hello world' kept its space"
         );
 
         page.load(&pages.url("big"));
@@ -9796,6 +9972,78 @@ mod third_door_shape_tests {
                 let_go.contains(&touched) || let_go.contains(&named),
                 "`ThirdDoor::{cell}` is not named in `let_go` — clear it there, or \
                  say in the body why letting go of the page leaves it standing"
+            );
+        }
+    }
+}
+
+/// **The host's own navigations are numbered at the platform's boundary, and only its own**
+/// (0.5.0 T-05-BROWSER-TOOLS; Codex's second review, P2-d).
+#[cfg(test)]
+mod navigation_number_tests {
+    use super::{NavigationNumbers, same_navigation_address};
+
+    /// RED — **a page's own navigation takes no number of the host's**, however many wait: the
+    /// host asks `/b`; the page's navigation to `/elsewhere` starts first and is the page's; the
+    /// host's starts under the engine's spelling and takes its number; its redirect keeps it; its
+    /// completion names it once.
+    ///
+    /// MUTATION: take the oldest waiting number in `started` whatever the address.
+    #[test]
+    fn a_page_initiated_start_takes_no_number_and_the_hosts_takes_its_own() {
+        let numbers = NavigationNumbers::default();
+        let asked = numbers.ask("HTTPS://Example.org:443");
+        assert_eq!(numbers.started(7, "https://example.org/elsewhere"), None);
+        assert_eq!(numbers.started(8, "https://example.org/"), Some(asked));
+        assert_eq!(
+            numbers.started(8, "https://example.org/after-a-redirect"),
+            Some(asked)
+        );
+        assert_eq!(numbers.completed(7), None);
+        assert_eq!(numbers.completed(8), Some(asked));
+        assert_eq!(numbers.completed(8), None, "said once");
+    }
+
+    /// **Two navigations to one address keep their own numbers**, the first superseded before it
+    /// started being let go of; a rewrite's substitute carries the number it replaced.
+    #[test]
+    fn a_superseded_ask_is_let_go_and_a_substitute_keeps_the_number() {
+        let numbers = NavigationNumbers::default();
+        let first = numbers.ask("http://a.example/x");
+        let second = numbers.ask("http://b.example/");
+        assert_eq!(numbers.started(3, "http://b.example/"), Some(second));
+        assert_eq!(
+            numbers.started(4, "http://a.example/x"),
+            None,
+            "asked before the one that started, it never will"
+        );
+        let _ = first;
+        let third = numbers.ask("http://c.example/");
+        assert_eq!(numbers.started(5, "http://c.example/"), Some(third));
+        numbers.handed_on(5, "https://c.example/");
+        assert_eq!(numbers.started(6, "https://c.example/"), Some(third));
+        numbers.withdraw(numbers.ask("http://d.example/"));
+        assert_eq!(numbers.started(9, "http://d.example/"), None, "withdrawn");
+    }
+
+    #[test]
+    fn the_engines_spellings_of_an_address_are_the_same_address() {
+        for (asked, started) in [
+            ("https://Example.ORG", "https://example.org/"),
+            ("http://example.org:80/a?b", "http://example.org/a?b"),
+            ("https://example.org?q=1", "https://example.org/?q=1"),
+            ("about:blank", "about:blank"),
+        ] {
+            assert!(same_navigation_address(asked, started), "{asked} {started}");
+        }
+        for (asked, started) in [
+            ("https://example.org/a", "https://example.org/A"),
+            ("https://example.org:8443/", "https://example.org/"),
+            ("http://example.org/", "https://example.org/"),
+        ] {
+            assert!(
+                !same_navigation_address(asked, started),
+                "{asked} {started}"
             );
         }
     }
