@@ -50,20 +50,23 @@ pub(crate) const PROPOSAL_PAGE_CHANGED: &str =
 /// What a proposal is refused with when its element moved while its picture was taken.
 pub(crate) const PROPOSAL_MOVED: &str =
     "The page moved while its picture was taken, so nothing was proposed: propose again.";
-/// What a proposal is refused with when no part of its element is in view — scrolled out, clipped
-/// away, or placed by a rotated or skewed frame its outline cannot be drawn through.
-pub(crate) const PROPOSAL_NOT_VISIBLE: &str =
-    "The element is not in view on the page, so nothing was proposed.";
-/// What a proposal is refused with when something else is drawn at its element's centre.
+/// What an act or a proposal is refused with when no part of its element is in view — scrolled
+/// out, clipped away, or in a frame that is not visible.
+pub(crate) const NOT_VISIBLE: &str = "The element is not in view on the page, so nothing was done.";
+/// What an act or a proposal is refused with when something else is drawn at its element's centre.
 pub(crate) const OBSCURED: &str =
-    "Something else is drawn over the element's centre, so nothing was proposed.";
+    "Something else is drawn over the element's centre, so nothing was done.";
 /// What a shape Folio does not establish in 0.5.0 is refused with (BMI §6, the narrowed contract).
-pub(crate) const NOT_SUPPORTED: &str = "Folio's browser tools do not do this: a submit control is \
-     clicked, never submitted by Folio, and an element in a slot or in a rotated, skewed or moving \
-     frame is not proposed.";
+pub(crate) const NOT_SUPPORTED: &str = "Folio's browser tools do not do this: Folio submits only \
+     a field a form owns (a submit control is clicked, never submitted by Folio), and an element in \
+     a slot or in a rotated, skewed, 3-D or moving frame is not proposed or acted on.";
 /// What a navigation asked while another of the pane is on its way is refused with.
 pub(crate) const BUSY: &str =
     "Another navigation of this pane is on its way: wait for its answer, then ask again.";
+/// What a navigation another — the person's — interrupted on its way is answered.
+pub(crate) const INTERRUPTED: &str = "The page was sent somewhere else while this navigation was on its way: read it, then ask again.";
+/// What a navigation the engine failed is answered, before the engine's own words.
+pub(crate) const NAVIGATION_FAILED: &str = "The browser could not make this navigation: ";
 /// What a navigation the engine never began before its browser went is answered.
 pub(crate) const UNCORRELATED: &str =
     "The browser went before it began this navigation, so nothing answers it: ask again.";
@@ -507,7 +510,7 @@ fn refused(refusal: CallRefusal, detail: &str) -> BrowserRefused {
 /// The refusal a script's `why` says: a proposal's — prepared or performed — in its own words.
 fn script_refusal(why: &str, proposal: bool) -> BrowserRefused {
     match why {
-        "not_visible" => refused(CallRefusal::PageChanged, PROPOSAL_NOT_VISIBLE),
+        "not_visible" => refused(CallRefusal::NotVisible, NOT_VISIBLE),
         "obscured" => refused(CallRefusal::Obscured, OBSCURED),
         "not_supported" => refused(CallRefusal::NotSupported, NOT_SUPPORTED),
         "no_such_element" if !proposal => refused(CallRefusal::NoSuchElement, NO_SUCH_ELEMENT),
@@ -963,6 +966,12 @@ impl<B: Backend> crate::Runtime<'_, B> {
                     webhost::AgentNavigationEnd::Uncorrelated => {
                         BrowserAnswer::Refused(refused(CallRefusal::Uncorrelated, UNCORRELATED))
                     }
+                    webhost::AgentNavigationEnd::Interrupted => {
+                        BrowserAnswer::Refused(refused(CallRefusal::Interrupted, INTERRUPTED))
+                    }
+                    webhost::AgentNavigationEnd::Failed { error } => BrowserAnswer::Failed {
+                        detail: format!("{NAVIGATION_FAILED}{error}"),
+                    },
                 };
                 tools.answer(navigation.operation, answer);
             }
@@ -1264,8 +1273,8 @@ impl<B: Backend> crate::Runtime<'_, B> {
             && element[1] + element[3] <= 1.0 + 1e-9;
         if !inside {
             return Some(BrowserAnswer::Refused(refused(
-                CallRefusal::PageChanged,
-                PROPOSAL_NOT_VISIBLE,
+                CallRefusal::NotVisible,
+                NOT_VISIBLE,
             )));
         }
         let record = ProposalRecord {

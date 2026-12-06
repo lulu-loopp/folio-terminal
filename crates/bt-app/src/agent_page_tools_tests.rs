@@ -1082,7 +1082,7 @@ fn an_element_not_in_view_raises_no_card() {
     assert!(matches!(
         answers(&mut application).as_slice(),
         [(held, BrowserAnswer::Refused(refused))]
-            if *held == ops[1] && refused.detail == PROPOSAL_NOT_VISIBLE
+            if *held == ops[1] && refused.detail == NOT_VISIBLE
     ));
     let outside = ("p2", [900.0, 160.0, 96.0, 32.0], [960.0, 640.0]);
     prepare_up_to_the_decode(
@@ -1096,24 +1096,26 @@ fn an_element_not_in_view_raises_no_card() {
     assert!(matches!(
         answers(&mut application).as_slice(),
         [(held, BrowserAnswer::Refused(refused))]
-            if *held == ops[2] && refused.detail == PROPOSAL_NOT_VISIBLE
+            if *held == ops[2] && refused.detail == NOT_VISIBLE
     ));
 }
 
 /// RED — **the narrowed contract's refusals reach the agent in their own words** (BMI §6): the
 /// proposal's Locate carries whether Folio would submit, so the script can refuse a submit
-/// control's submit before any card; its `obscured` and `not_supported` are said as such.
+/// control's submit before any card; its `obscured`, `not_supported` and `not_visible` are said
+/// as such.
 ///
-/// MUTATION: map `obscured` to `page_changed` in `script_refusal`.
+/// MUTATION: map `not_visible` to `page_changed` in `script_refusal`.
 #[test]
 fn the_narrowed_contracts_refusals_are_said_in_their_own_words() {
     let (mut application, caller, leaf, page) =
         a_callers_pane("page-tools-narrowed", false, "https://news.example.org/");
-    let ops = operations(3);
+    let ops = operations(4);
     read_it(&mut application, &caller, leaf, &page, ops[0]);
     for (operation, submit, why, refusal) in [
         (ops[1], true, "not_supported", CallRefusal::NotSupported),
         (ops[2], false, "obscured", CallRefusal::Obscured),
+        (ops[3], false, "not_visible", CallRefusal::NotVisible),
     ] {
         application
             .folio
@@ -1210,7 +1212,7 @@ fn a_navigation_is_an_address_answered_by_its_own_end() {
     use crate::webhost::AgentNavigationEnd;
     let (mut application, caller, leaf, _) =
         a_callers_pane("page-tools-navigate", false, "https://news.example.org/");
-    let ops = operations(5);
+    let ops = operations(7);
     assert_eq!(
         application
             .folio
@@ -1295,6 +1297,35 @@ fn a_navigation_is_an_address_answered_by_its_own_end() {
     assert!(matches!(
         answers(&mut application).as_slice(),
         [(held, BrowserAnswer::Failed { detail })] if *held == ops[4] && detail == PAGE_DID_NOT_LOAD
+    ));
+    // Codex's fifth review: a person's navigation interrupts it (P2-a), and an engine failure is
+    // said with the engine's words (P1-d).
+    let fifth = navigate(&mut application, ops[5], "https://example.org/z");
+    navigation_ends(
+        &mut application,
+        leaf,
+        fifth,
+        AgentNavigationEnd::Interrupted,
+    );
+    assert!(matches!(
+        answers(&mut application).as_slice(),
+        [(held, BrowserAnswer::Refused(refused))]
+            if *held == ops[5] && refused.refusal == CallRefusal::Interrupted
+                && refused.refusal.word() == "interrupted"
+    ));
+    let sixth = navigate(&mut application, ops[6], "https://example.org/w");
+    navigation_ends(
+        &mut application,
+        leaf,
+        sixth,
+        AgentNavigationEnd::Failed {
+            error: "E_FAIL".to_owned(),
+        },
+    );
+    assert!(matches!(
+        answers(&mut application).as_slice(),
+        [(held, BrowserAnswer::Failed { detail })]
+            if *held == ops[6] && *detail == format!("{NAVIGATION_FAILED}E_FAIL")
     ));
 }
 

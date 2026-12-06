@@ -606,11 +606,17 @@ pub enum CallRefusal {
     /// (WebView2 names it at the first start after the call): nothing will answer it; the agent
     /// asks again.
     Uncorrelated,
+    /// Another navigation of the pane — the person's — was asked while the agent's was on its way.
+    Interrupted,
     /// A shape Folio does not establish in 0.5.0: a submit control asked for Folio's submit, an
     /// element reached through a slot, a frame placed by anything but a plain scale.
     NotSupported,
-    /// Something else is drawn at the element's centre: no picture of it is offered.
+    /// Something else is drawn at the element's centre: no picture of it is offered, and no act
+    /// lands on it.
     Obscured,
+    /// No part of the element is in view — scrolled out, clipped away, in a frame that is not
+    /// visible: nothing is proposed or done.
+    NotVisible,
     /// The grant door refused it ([`grant_door`]): the person's Deny, a stale generation, a root
     /// that moved, a revoke, a record that changed, a hosted write 0.5.0 does not offer.
     Door(DoorRefusal),
@@ -661,8 +667,10 @@ impl CallRefusal {
             Self::BrowserFailed => "browser_failed",
             Self::Busy => "busy",
             Self::Uncorrelated => "uncorrelated",
+            Self::Interrupted => "interrupted",
             Self::NotSupported => "not_supported",
             Self::Obscured => "obscured",
+            Self::NotVisible => "not_visible",
         }
     }
 }

@@ -785,6 +785,25 @@ impl<B: Backend> Runtime<'_, B> {
                         }
                     }
                 }
+                // **The open's first navigation failed in the engine** (Codex's fifth review,
+                // P1-d): the open fails with the engine's words, and its pane is closed.
+                webhost::WebOutcome::OpenFailed { detail } => {
+                    if let Some(web) = self.window.web.get(&leaf)
+                        && web.opener().is_some()
+                        && !web.asks_an_endpoint()
+                    {
+                        let pane = web.browser_pane();
+                        let opened = bt_workbench::tool_face::BrowserOpened::Failed {
+                            detail: format!(
+                                "{}{detail}",
+                                crate::agent_page_tools::NAVIGATION_FAILED
+                            ),
+                        };
+                        if self.app.answer_agent_open(pane, opened) {
+                            self.close_an_agent_browser(leaf)?;
+                        }
+                    }
+                }
                 // **What a browser tool waits on** (0.5.0 T-05-BROWSER-TOOLS): a script's answer,
                 // a picture, an agent's own navigation ended.
                 webhost::WebOutcome::PageTool { .. }

@@ -2191,6 +2191,9 @@ pub(crate) enum WebOutcome {
     /// T-05-BROWSER-TOOLS; Codex's second review, P2-d): whether its page arrived — what an
     /// endpoint-free `browser_open` waiting on this seat is answered, and nothing else is.
     Opened { arrived: bool },
+    /// **The first navigation an agent's pane was opened with failed in the engine** (Codex's
+    /// fifth review, P1-d): the open is answered failed, with the engine's words.
+    OpenFailed { detail: String },
     /// **A browser tool's script answered** (0.5.0 T-05-BROWSER-TOOLS), for its ask.
     PageTool {
         ask: u64,
@@ -2216,6 +2219,12 @@ pub(crate) enum AgentNavigationEnd {
     /// The engine never tied it to a start of its own before its controller went: its caller asks
     /// again.
     Uncorrelated,
+    /// Another navigation of the pane — the person's, from the address bar — was asked while it was
+    /// on its way (Codex's fifth review, P2-a).
+    Interrupted,
+    /// The engine failed it — its call, its load or its rules — with the engine's words (Codex's
+    /// fifth review, P1-d).
+    Failed { error: String },
 }
 
 /// **The agent's navigation of this pane, from its ask to its end** (0.5.0 T-05-BROWSER-TOOLS):
@@ -2243,6 +2252,8 @@ pub(crate) struct ScriptedPage {
     pub(crate) asked: Vec<(u64, Option<String>)>,
     /// The addresses the seat asked its engine to go to, in order: the `n`-th is navigation `n`.
     pub(crate) navigated: Vec<String>,
+    /// What the engine's `Navigate` call fails with, when it does.
+    pub(crate) fails_navigation: Option<String>,
 }
 
 /// Why the driver is waiting for a browser process to go.
@@ -3284,6 +3295,22 @@ impl WebSeat {
         if agents == Some(false) && !url.eq_ignore_ascii_case(BLANK_PAGE) {
             self.agent_navigation_ends(AgentNavigationEnd::Superseded, outcomes);
         }
+        // **One on its way, and another asked** (Codex's fifth review, P2-a): the agent's is
+        // answered — the person navigated — never left for the other's start or end to answer;
+        // the open's first load, likewise, did not arrive.
+        if !url.eq_ignore_ascii_case(BLANK_PAGE) {
+            if self
+                .agent_navigation
+                .as_ref()
+                .is_some_and(|navigation| navigation.issued.is_some())
+            {
+                self.agent_navigation_ends(AgentNavigationEnd::Interrupted, outcomes);
+            }
+            if matches!(self.opening, Some(Some(_))) {
+                self.opening = None;
+                outcomes.push(WebOutcome::Opened { arrived: false });
+            }
+        }
         (agents, self.navigations_asked())
     }
 
@@ -3320,6 +3347,40 @@ impl WebSeat {
         if let Some(opening @ None) = self.opening.as_mut() {
             *opening = Some(now);
         }
+    }
+
+    /// **One of the host's navigations failed in the engine** (Codex's fifth review, P1-d): the
+    /// agent's, by its number, is answered failed; the open's first load fails the open.
+    fn host_navigation_failed(&mut self, issued: u64, error: &str, outcomes: &mut Vec<WebOutcome>) {
+        if self
+            .agent_navigation
+            .as_ref()
+            .is_some_and(|navigation| navigation.issued == Some(issued))
+        {
+            self.agent_navigation_ends(
+                AgentNavigationEnd::Failed {
+                    error: error.to_owned(),
+                },
+                outcomes,
+            );
+        }
+        if self.opening == Some(Some(issued)) {
+            self.opening = None;
+            outcomes.push(WebOutcome::OpenFailed {
+                detail: error.to_owned(),
+            });
+        }
+    }
+
+    /// **What a test's engine says to a `Navigate` call**: its failure, when it has one.
+    fn scripted_navigation(&self) -> Result<(), String> {
+        #[cfg(test)]
+        if let Some(page) = &self.scripted
+            && let Some(error) = page.borrow().fails_navigation.clone()
+        {
+            return Err(error);
+        }
+        Ok(())
     }
 
     /// **The agent's navigation ended**: said once, for its ask.
@@ -4024,6 +4085,32 @@ impl WebSeat {
             // **One of the host's navigations will never be begun** (the narrowed contract):
             // displaced while it waited for the third door (WebKit). The agent's is answered so; the
             // open's first load ends the open, which did not arrive.
+            // **A host navigation that moved the page within its document** (WebView2, a fragment;
+            // Codex's fifth review, P1-c): the page is there — the same document.
+            WebEvent::NavigationWithinDocument { uri, issued } => {
+                if self.opening == Some(Some(*issued)) {
+                    self.opening = None;
+                    outcomes.push(WebOutcome::Opened { arrived: true });
+                }
+                if self
+                    .agent_navigation
+                    .as_ref()
+                    .is_some_and(|navigation| navigation.issued == Some(*issued))
+                {
+                    self.agent_navigation_ends(
+                        AgentNavigationEnd::Loaded {
+                            uri: uri.clone(),
+                            arrived: true,
+                        },
+                        outcomes,
+                    );
+                }
+                WebEffect::Ignore
+            }
+            WebEvent::NavigationFailed { issued, error } => {
+                self.host_navigation_failed(*issued, error, outcomes);
+                WebEffect::Ignore
+            }
             WebEvent::NavigationSuperseded { issued } => {
                 if self
                     .agent_navigation
@@ -4327,16 +4414,26 @@ impl WebSeat {
                 // two orderly; on Windows it is one line that does nothing.
                 self.host.set_request_rules(&content_rules(&minted))?;
                 *self.mint.borrow_mut() = minted;
-                if !self.engine_is_scripted() {
+                let navigated = if self.engine_is_scripted() {
+                    self.scripted_navigation()
+                } else {
                     hang_watch::during(
                         hang_watch::Station::WebNavigate,
                         || -> Result<(), String> {
                             self.host.navigate(&target)?;
                             Ok(())
                         },
-                    )?;
-                }
+                    )
+                };
+                // Numbered either way: the host gave the call its number before making it.
                 self.agents_navigation_issued(agents, &target);
+                if let Err(error) = navigated {
+                    // **The call itself failed** (Codex's fifth review, P1-d): what waited on it
+                    // is answered failed here, not left to a fault that answers nobody.
+                    let issued = self.navigations_asked();
+                    self.host_navigation_failed(issued, &error, outcomes);
+                    return Err(error);
+                }
                 Ok(None)
             }
             WebEffect::Reload => {
@@ -9851,6 +9948,114 @@ mod agent_navigation_tests {
         assert!(
             opened(&web.heard(&completed(Some(1), true))).is_empty(),
             "once"
+        );
+    }
+
+    /// RED — **a host navigation that moved the page within its document answers the agent's**
+    /// (Codex's fifth review, P1-c): WebView2 raised no start for it, and the page is there — the
+    /// same document; the open waiting on one is answered arrived.
+    ///
+    /// MUTATION: drop the agent's arm from `NavigationWithinDocument` in `digest`.
+    #[test]
+    fn a_move_within_the_document_answers_the_agents_navigation() {
+        let (mut web, _page) = a_seat();
+        let _ = navigate(&mut web, "https://example.org/b#part", 1);
+        assert_eq!(
+            ends(&web.heard(&WebEvent::NavigationWithinDocument {
+                uri: "https://example.org/b#part".to_owned(),
+                issued: 1,
+            })),
+            [(
+                1,
+                AgentNavigationEnd::Loaded {
+                    uri: "https://example.org/b#part".to_owned(),
+                    arrived: true,
+                }
+            )]
+        );
+        assert!(!web.agent_navigation_pending());
+        web.opening = Some(Some(2));
+        let said = web.heard(&WebEvent::NavigationWithinDocument {
+            uri: "https://example.org/b#other".to_owned(),
+            issued: 2,
+        });
+        assert!(
+            said.iter()
+                .any(|outcome| matches!(outcome, WebOutcome::Opened { arrived: true }))
+        );
+        assert_eq!(web.opening, None);
+    }
+
+    /// RED — **an engine failure answers what waited on it, with the engine's words** (Codex's
+    /// fifth review, P1-d): the `Navigate` call's own failure answers the agent's at once — not a
+    /// fault that answers nobody — and a failure the engine says later (a rewrite's substitute, a
+    /// load with no handle, rules that would not compile) answers it, or fails the open.
+    ///
+    /// MUTATION: drop `host_navigation_failed` from the Navigate step's error road.
+    #[test]
+    fn an_engine_failure_answers_the_agents_navigation_and_the_open() {
+        let (mut web, page) = a_seat();
+        page.borrow_mut().fails_navigation = Some("E_FAIL: the call".to_owned());
+        let said = navigate(&mut web, "https://example.org/b", 1);
+        assert_eq!(
+            ends(&said),
+            [(
+                1,
+                AgentNavigationEnd::Failed {
+                    error: "E_FAIL: the call".to_owned()
+                }
+            )]
+        );
+        assert!(!web.agent_navigation_pending());
+        page.borrow_mut().fails_navigation = None;
+        let _ = navigate(&mut web, "https://example.org/c", 2);
+        assert_eq!(
+            ends(&web.heard(&WebEvent::NavigationFailed {
+                issued: 2,
+                error: "the substitute".to_owned(),
+            })),
+            [(
+                2,
+                AgentNavigationEnd::Failed {
+                    error: "the substitute".to_owned()
+                }
+            )]
+        );
+        web.opening = Some(Some(3));
+        let failed = web.heard(&WebEvent::NavigationFailed {
+            issued: 3,
+            error: "the rules".to_owned(),
+        });
+        assert!(
+            failed.iter().any(
+                |outcome| matches!(outcome, WebOutcome::OpenFailed { detail } if detail == "the rules")
+            ),
+            "{failed:?}"
+        );
+        assert_eq!(web.opening, None);
+    }
+
+    /// RED — **a person's navigation while the agent's is on its way answers it `interrupted`**
+    /// (Codex's fifth review, P2-a): never left for the person's start or end to answer.
+    ///
+    /// MUTATION: drop the `Interrupted` end from `agents_navigation_is`.
+    #[test]
+    fn a_persons_navigation_interrupts_the_agents() {
+        let (mut web, page) = a_seat();
+        let _ = navigate(&mut web, "https://example.org/b", 1);
+        let said = web.go(
+            "https://example.org/person",
+            Mint::Nothing,
+            &crate::headless::HeadlessCompositor::recording_alone(),
+        );
+        assert_eq!(ends(&said), [(1, AgentNavigationEnd::Interrupted)]);
+        assert_eq!(
+            page.borrow().navigated,
+            ["https://example.org/b", "https://example.org/person"]
+        );
+        assert!(
+            ends(&web.heard(&completed(Some(2), true))).is_empty(),
+            "the person's own end answers nobody's"
         );
     }
 

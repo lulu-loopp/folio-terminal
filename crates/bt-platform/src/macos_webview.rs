@@ -311,6 +311,14 @@ impl Shared {
         (self.wake)();
     }
 
+    /// **A host navigation that will never start or complete** (Codex's fifth review, P1-d):
+    /// its number said failed, with what went wrong, so its caller is answered.
+    fn navigation_failed(&self, number: Option<u64>, error: String) {
+        if let Some(issued) = number {
+            self.push(WebEvent::NavigationFailed { issued, error });
+        }
+    }
+
     /// The address, the title and the two history booleans, read off the view at
     /// the one moment WebKit has them settled.
     ///
@@ -384,6 +392,10 @@ impl Shared {
             crate::stderr_road::say(format!(
                 "BT_MAC_WEB an address Foundation would not parse: {url}"
             ));
+            self.navigation_failed(
+                number,
+                format!("an address Foundation would not parse: {url}"),
+            );
             return;
         };
         if address.isFileURL() {
@@ -393,24 +405,41 @@ impl Shared {
             // `loadFileURL:` wants.
             let Some(path) = address.path() else {
                 crate::stderr_road::say(format!("BT_MAC_WEB a file URL with no path: {url}"));
+                self.navigation_failed(number, format!("a file URL with no path: {url}"));
                 return;
             };
             let file = NSURL::fileURLWithPath(&path);
             let Some(folder) = file.URLByDeletingLastPathComponent() else {
                 crate::stderr_road::say(format!("BT_MAC_WEB a file URL with no folder: {url}"));
+                self.navigation_failed(number, format!("a file URL with no folder: {url}"));
                 return;
             };
             // SAFETY: a live view and two live file URLs, on the main thread.
             let navigation =
                 unsafe { web_view.loadFileURL_allowingReadAccessToURL(&file, &folder) };
-            self.numbers.loaded(navigation, number);
+            self.loaded_or_failed(navigation, number, url);
             return;
         }
         let request = NSURLRequest::requestWithURL(&address);
         // SAFETY: a live view and a request this call just made, on the main
         // thread.
         let navigation = unsafe { web_view.loadRequest(&request) };
-        self.numbers.loaded(navigation, number);
+        self.loaded_or_failed(navigation, number, url);
+    }
+
+    /// **A load WebKit handed a handle back for is numbered by it; one it did not is failed**: no
+    /// completion will ever name it (Codex's fifth review, P1-d).
+    fn loaded_or_failed(
+        &self,
+        navigation: Option<Retained<WKNavigation>>,
+        number: Option<u64>,
+        url: &str,
+    ) {
+        if navigation.is_some() {
+            self.numbers.loaded(navigation, number);
+        } else {
+            self.navigation_failed(number, format!("WebKit started no load for {url}"));
+        }
     }
 }
 
@@ -652,13 +681,26 @@ impl ThirdDoor {
             (true, Some(page)) => self.shared.load(&page, &url, number),
             // **Fail closed, and say so.** A navigation that cannot be judged is
             // a navigation that does not happen, and the seat hears it as the
-            // refusal it is rather than as a page that never arrived.
-            _ => {
+            // refusal it is rather than as a page that never arrived — and the
+            // host navigation it was, as failed: no completion will follow the
+            // cancelled start (Codex's fifth review, P1-d).
+            (stands, _) => {
+                let error = if stands {
+                    String::from("the page went before its resource rules stood")
+                } else {
+                    match self.refused.borrow().as_deref() {
+                        Some(said) => {
+                            format!("the page's resource rules would not compile: {said}")
+                        }
+                        None => String::from("the page's resource rules would not compile"),
+                    }
+                };
                 self.shared.push(WebEvent::NavigationStarting {
                     uri: url,
                     cancelled: true,
                     issued: number,
                 });
+                self.shared.navigation_failed(number, error);
             }
         }
     }
@@ -3370,7 +3412,7 @@ mod door_tests {
             "the first parked navigation, displaced, is said superseded"
         );
         events.remove(0);
-        assert_eq!(events.len(), 2, "{events:?}");
+        assert_eq!(events.len(), 3, "{events:?}");
         match &events[0] {
             WebEvent::Controller {
                 generation: 9,
@@ -3389,6 +3431,36 @@ mod door_tests {
                 issued: Some(5),
             },
             "a navigation that cannot be judged does not happen, and the seat hears so"
+        );
+        // RED — **and its number is said failed, with the compiler's words** (Codex's fifth
+        // review, P1-d): no completion follows a cancelled start, so its caller is answered here.
+        // MUTATION: drop `navigation_failed` from `answer_what_waited`.
+        assert!(
+            matches!(&events[2], WebEvent::NavigationFailed { issued: 5, error }
+                if error.contains("rule list parse error")),
+            "{:?}",
+            events[2]
+        );
+    }
+
+    /// RED — **a load WebKit handed no handle back for is said failed** (Codex's fifth review,
+    /// P1-d): no completion will ever name it, so its number is answered at once; an unnumbered
+    /// one (a page's, a rewrite's substitute) says nothing.
+    ///
+    /// MUTATION: record the load in `loaded_or_failed` whether or not WebKit answered a handle.
+    #[test]
+    fn a_load_with_no_handle_is_said_failed() {
+        let door = a_door("[]");
+        door.shared
+            .loaded_or_failed(None, Some(3), "https://example.org/");
+        door.shared
+            .loaded_or_failed(None, None, "https://example.org/");
+        assert_eq!(
+            said(&door),
+            [WebEvent::NavigationFailed {
+                issued: 3,
+                error: String::from("WebKit started no load for https://example.org/"),
+            }]
         );
     }
 

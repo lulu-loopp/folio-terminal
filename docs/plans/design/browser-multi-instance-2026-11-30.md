@@ -956,8 +956,12 @@ The door is C5's (the MCP note, §5). For the browser:
     events, Folio looks its form up again, compares that form's own four
     settings (where it sends, how, its encoding, its target — each read through
     the browser's own getters, field by field) with the read's, and sends it
-    with `requestSubmit()` and no submitter. A submit control with
-    `submit: true` is refused `not_supported`.
+    with `requestSubmit()` and no submitter. `submit: true` is for a field
+    only — an input that is no button of any kind, a text area, a select —
+    that a form owns; anything else with `submit: true` (a submit control, a
+    `type=button` or reset button, an element that is no field) is refused
+    `not_supported` before any card is prepared and before any click
+    (Codex's fifth review, P1-b).
   - **The picture's outline.** A proposal is located by the element's box,
     clipped by each frame it is in and mapped out through each frame's plain
     scale; one hit test at the box's centre must find the element (or what it
@@ -967,11 +971,24 @@ The door is C5's (the MCP note, §5). For the browser:
     negative or 3-D scale, the `rotate` property or a motion path), is refused
     `not_supported`; a frame the browser says is not visible (an `opacity: 0`
     one, say), or an element wholly outside the viewport, `not_visible`. The
-    card's ring is drawn inset, inside the box.
+    individual `scale`, `rotate` and `translate` properties are read with the
+    matrix: a `scale` with a depth other than 1, any `rotate`, a `translate`
+    in depth are refused `not_supported` (Codex's fifth review, P2-b). The
+    card's ring is drawn inset, inside the box. **The same check runs in the
+    task that acts** — a direct `browser_act` (its element brought into view
+    first) and a proposal's Allow (where its card showed it, unmoved) —
+    so an act whose centre hits something else is refused `obscured`, and
+    nothing is clicked (P1-a). Each of the three words reaches the agent as
+    itself: `obscured`, `not_supported`, `not_visible` (P2-c). **What a slot
+    check cannot see:** a light-DOM element projected through a *closed*
+    shadow root has no `assignedSlot` the page's scripts can read, so Folio
+    cannot tell it is slotted; such content is treated as ordinary light DOM
+    (its box and its centre hit test still apply).
   - **One agent navigation per pane at a time.** A `browser_navigate` asked
     while the pane's agent navigation — or `browser_open`'s first load — is on
     its way is refused `busy`. Each is answered by its own navigation's end,
-    never by another's, and nothing is matched by address. On Windows,
+    never by another's (but for the Windows attribution window below), and
+    nothing is matched by address. On Windows,
     WebView2 raises a navigation's start after `Navigate` returns (measured on
     runtime 158, every time), so the agent's navigation is the first
     main-frame start after the call (a start inside the call would be taken
@@ -985,11 +1002,26 @@ The door is C5's (the MCP note, §5). For the browser:
     macOS it is the handle of the load the host issued (or parked until the
     third door stands). The pane closing, or its controller changing, also
     answers it — `uncorrelated` when the engine never began it; a navigation
-    the page starts never does.
+    the page starts never does, but for one taken in the Windows attribution
+    window above. Every other end is terminal too (Codex's fifth review): a
+    host navigation WebView2 raises no start for but that moves the page
+    within its document (a fragment) answers the agent's — the page is there,
+    the same document; an engine failure — the `Navigate` call's own, a
+    rewrite's substitute the engine refused, a WebKit load with no handle,
+    rules that would not compile while a load waited — answers it failed,
+    with the engine's words, and fails a first open the same way; a person's
+    navigation of the pane while the agent's is on its way answers it
+    `interrupted`, and a number still waiting is said displaced, never
+    overwritten. The engine's navigation ids are its controller's: a new
+    controller starts with none.
   - **Names.** An element's name is computed once per answer, under a budget
     of its own (the nodes its text walk visits, the characters it keeps), and
     the same name is the outline's, the fingerprint's and the one shown; a
-    name, a list of label ids or a text cut short sets `truncated`.
+    name, a list of label ids or a text cut short sets `truncated`. The name's
+    walk is charged for every node it crosses (comments included), an
+    element's labels are read once and past sixteen said cut, and a text node
+    cut before its whitespace is collapsed says so (Codex's fifth review,
+    P2-d, P2-e).
 - **The grant's lifetime and revoke** follow the MCP note §5: Allow on a named
   profile holds for the pane it opens (open: the owner's packet Q9), and a
   revoke stops new calls, cancels those not yet sent and closes the panes the
