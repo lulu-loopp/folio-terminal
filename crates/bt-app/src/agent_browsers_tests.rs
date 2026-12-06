@@ -32,7 +32,8 @@ fn browser_pane(n: u8) -> BrowserPaneId {
 
 /// **Operation ids as the tool face mints them** — one `browser_open` each, arriving at a face of
 /// the test's own whose host admits every open: the ids the application's answers are keyed by.
-fn operations(count: usize) -> Vec<OperationId> {
+/// `count` operations, as the face mints them.
+pub(crate) fn operations(count: usize) -> Vec<OperationId> {
     struct Admits;
     impl bt_workbench::tool_face::grant_door::DoorFacts for Admits {
         fn generation_now(

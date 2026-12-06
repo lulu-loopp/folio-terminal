@@ -671,4 +671,4 @@ impl<B: Backend> FolioApp<B> {
 
 #[cfg(test)]
 #[path = "agent_browsers_tests.rs"]
-mod tests;
+pub(crate) mod tests;

@@ -1066,6 +1066,13 @@ impl<B: Backend> Runtime<'_, B> {
         let Some(operation) = self.question_shown_on(seat) else {
             return Ok(());
         };
+        // **One field holds the keys at a time** (Codex's part-2 review, P2-8): the search
+        // capsule lets its caret go as the question's field takes the keyboard, whichever door
+        // focused it.
+        if self.window.search.is_focused() {
+            self.window.search.blur();
+            self.after_search_change()?;
+        }
         match self.window.question_field.as_mut() {
             Some(hold) if hold.operation == operation => {
                 hold.seat = seat;

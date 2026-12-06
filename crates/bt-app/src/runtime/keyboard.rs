@@ -770,7 +770,7 @@ impl<B: Backend> Runtime<'_, B> {
                     .find(|(verb, _)| *verb == crate::notice::NoticeVerb::QuestionField)?
                     .1;
                 let caret = bar.field.as_ref()?.1?;
-                let x = field[0] + crate::notice::question_field_pad(scale) + caret;
+                let x = crate::notice::question_field_caret_x(field, caret, scale);
                 [x, field[1], x + 1.0, field[3]]
             }
             // The very rectangle the painter struck the caret in — one

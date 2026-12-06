@@ -176,6 +176,23 @@ pub fn question_field_pad(scale: f32) -> f32 {
     (VERB_PADDING_X_LOGICAL_PX * scale).round()
 }
 
+/// **How far the question field's line is drawn left of its box** so its caret stays inside: no
+/// shift while the caret is within the box, then the caret's overrun. One reading for the painter
+/// and the IME's caret (Codex's part-2 review, P2-9), so a candidate list follows the letters.
+#[must_use]
+pub fn question_field_shift(caret: f32, inside_width: f32) -> f32 {
+    (caret - inside_width.max(0.0)).max(0.0)
+}
+
+/// **The question field's caret, in window pixels**, for a field box `field` and a caret `caret`
+/// pixels into its line: inside its padding, shifted by [`question_field_shift`].
+#[must_use]
+pub fn question_field_caret_x(field: [f32; 4], caret: f32, scale: f32) -> f32 {
+    let pad = question_field_pad(scale);
+    let inside_width = (field[2] - pad) - (field[0] + pad);
+    field[0] + pad + caret - question_field_shift(caret, inside_width)
+}
+
 /// The question strip's text field's width inside its padding, in logical pixels: room for a
 /// short line, which scrolls with its caret past that.
 const QUESTION_FIELD_LOGICAL_PX: f32 = 180.0;
@@ -908,6 +925,7 @@ pub fn lay_out(strip: [f32; 4], say: NoticeSay<'_>, widths: &[f32], scale: f32) 
         }
     }
     let mut verbs: Vec<(NoticeVerb, [f32; 4])> = Vec::new();
+    let verbs_right = right;
     let mut placed = 0;
     for (verb, width) in offered.iter().rev() {
         let box_width = verb_box_width(*width, scale);
@@ -930,11 +948,26 @@ pub fn lay_out(strip: [f32; 4], say: NoticeSay<'_>, widths: &[f32], scale: f32) 
         .collect();
     let all_placed = unplaced.is_empty();
     dropped.splice(0..0, unplaced);
-    // **Every verb or none** on a question strip: a row that cannot hold all of the agent's
-    // choices offers none of them, and the sentence keeps the row.
+    // **Every verb, always, on a question strip** (Codex's part-2 review, P2-9): a row too narrow
+    // for all of the agent's choices at their words' width gives the sentence's room to them, and
+    // they share the row in equal boxes, each word clipped to its own — every choice still
+    // pressable and still its own index, and a text card's field and *Answer* still there. Only
+    // a row with no width at all offers nothing.
     if say.drops == NoticeDrops::Together && !all_placed {
         verbs.clear();
-        dropped = offered.iter().map(|(verb, _)| *verb).collect();
+        let count = offered.len() as f32;
+        let share = ((verbs_right - text_left) - gap * (count - 1.0)) / count;
+        if share >= 1.0 {
+            dropped.clear();
+            let mut box_right = verbs_right;
+            for (verb, _) in offered.iter().rev() {
+                verbs.push((*verb, [box_right - share, verb_top, box_right, verb_bottom]));
+                box_right -= share + gap;
+            }
+            right = text_left + gap;
+        } else {
+            dropped = offered.iter().map(|(verb, _)| *verb).collect();
+        }
     }
     // A word had to be dropped, so the row is already narrower than the strip's
     // own furniture: the sentence is gone rather than creeping back into the
@@ -1197,11 +1230,14 @@ pub fn build(
             let pad = question_field_pad(scale);
             let inside = [box_[0] + pad, box_[1], box_[2] - pad, box_[3]];
             if let Some((line, caret)) = &bar.field {
+                let shift = caret.map_or(0.0, |caret| {
+                    question_field_shift(caret, inside[2] - inside[0])
+                });
                 if !line.is_empty() {
                     labels.push(ChromeLabel {
                         mono: false,
                         text: line.clone(),
-                        rect: inside,
+                        rect: [inside[0] - shift, inside[1], inside[2], inside[3]],
                         font_size_px: px(FONT_LOGICAL_PX),
                         color: palette.title_text_hover,
                         align_right: false,
@@ -1213,7 +1249,7 @@ pub fn build(
                     });
                 }
                 if let Some(caret) = caret {
-                    let x = (inside[0] + caret).min(inside[2]).round();
+                    let x = question_field_caret_x(*box_, *caret, scale).round();
                     let inset = px(4.0).round();
                     quads.push(OverlayQuad {
                         rect: [x, box_[1] + inset, x + border, box_[3] - inset],
@@ -2094,5 +2130,56 @@ mod tests {
                 "{height} px: inside the body exactly from the first height that fits"
             );
         }
+    }
+
+    /// RED (Codex's part-2 review, P2-9) — **a narrow question strip keeps every choice**: four
+    /// choices too wide for the row at their words' width share it, in their order, each box
+    /// inside the strip and none overlapping; a wide strip lays them at their own widths as before.
+    /// The field's line and its caret are shifted by one reading, so the caret stays inside.
+    ///
+    /// MUTATION: clear the verbs of a `Together` strip that does not fit — no choice is offered.
+    #[test]
+    fn a_narrow_question_strip_keeps_every_choice() {
+        let verbs = [
+            NoticeVerb::QuestionChoice(0),
+            NoticeVerb::QuestionChoice(1),
+            NoticeVerb::QuestionChoice(2),
+            NoticeVerb::QuestionChoice(3),
+        ];
+        let words: Vec<String> = ["Ship it now", "Not yet", "Ask again later", "Never"]
+            .iter()
+            .map(|word| (*word).to_owned())
+            .collect();
+        for (width, narrow) in [(1_200.0, false), (220.0, true)] {
+            let strip = [0.0, 0.0, width, 32.0];
+            let bar = lay_out(
+                strip,
+                NoticeSay::question("Deploy?", &verbs, &words, None, true),
+                &[90.0, 60.0, 120.0, 50.0],
+                1.0,
+            );
+            let placed: Vec<NoticeVerb> = bar.verbs.iter().map(|(verb, _)| *verb).collect();
+            assert_eq!(placed, verbs, "{width}: every choice, in its order");
+            for pair in bar.verbs.windows(2) {
+                assert!(pair[0].1[2] <= pair[1].1[0], "{width}: no overlap");
+            }
+            for (_, box_) in &bar.verbs {
+                assert!(
+                    box_[0] >= strip[0] && box_[2] <= strip[2],
+                    "{width}: inside"
+                );
+            }
+            let shared = bar.verbs[0].1[2] - bar.verbs[0].1[0];
+            assert_eq!(
+                narrow,
+                (shared - (bar.verbs[3].1[2] - bar.verbs[3].1[0])).abs() < 0.5,
+                "{width}: equal boxes only when narrow"
+            );
+        }
+        assert_eq!(question_field_shift(40.0, 100.0), 0.0);
+        assert_eq!(question_field_shift(140.0, 100.0), 40.0);
+        let field = [10.0, 0.0, 130.0, 20.0];
+        let x = question_field_caret_x(field, 500.0, 1.0);
+        assert!(x <= field[2], "the caret stays in its box: {x}");
     }
 }

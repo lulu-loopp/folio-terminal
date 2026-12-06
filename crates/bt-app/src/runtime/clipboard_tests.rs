@@ -222,7 +222,7 @@ fn paste_into(field: crate::TextFieldSeat, road: PasteRoad) -> (String, bool) {
         match field {
             TextFieldSeat::FindBar => runtime.open_search(seat).expect("the find bar opens"),
             // Its own test raises a question first (`question_strip_tests`).
-            TextFieldSeat::QuestionField => unreachable!("not on this test's list"),
+            crate::TextFieldSeat::QuestionField => unreachable!("not on this test's list"),
             TextFieldSeat::Palette => runtime.open_command_palette().expect("the palette opens"),
             TextFieldSeat::TabName => {
                 runtime.window.rename = Some(crate::TabRename::open(tab, None));
@@ -295,7 +295,7 @@ fn paste_into(field: crate::TextFieldSeat, road: PasteRoad) -> (String, bool) {
     let mut runtime = folio.runtime();
     let text = match field {
         TextFieldSeat::FindBar => runtime.window.search.query().to_string(),
-        TextFieldSeat::QuestionField => unreachable!("not on this test's list"),
+        crate::TextFieldSeat::QuestionField => unreachable!("not on this test's list"),
         TextFieldSeat::Palette => runtime
             .window
             .palette
@@ -2610,4 +2610,59 @@ fn a_promise_whose_source_stalls_is_given_up_and_leaves_nothing() {
         "nothing was pasted"
     );
     let _ = std::fs::remove_dir_all(&staging);
+}
+
+/// RED (Codex's part-2 review, P2-8) — **one field holds the keys at a time, and a question's
+/// paste is that question's**: a question's field holding the keyboard lets it go when the find
+/// bar opens, and the find bar's caret goes when a question's field is clicked into; a paste asked
+/// in question A's field no longer lands once question B's field holds the keyboard.
+///
+/// MUTATION: leave `holds_keyboard` alone in `open_search` — the question's field and the capsule
+/// both hold the keyboard; drop the operation from `PasteInto::Field` — A's paste lands in B.
+#[test]
+fn one_field_holds_the_keys_and_a_questions_paste_is_that_questions() {
+    let minted = crate::agent_browsers::tests::operations(2);
+    let mut folio = HeadlessFolio::with_tabs(
+        "question-field-owner",
+        vec![tab_holding(leaf_saying("x"))],
+        0,
+    );
+    folio.draw();
+    let mut runtime = folio.runtime();
+    let seat = runtime.seats.identity();
+    let hold = |operation: usize| crate::question_card::QuestionFieldHold {
+        operation: minted[operation - 1],
+        seat,
+        field: crate::text_field::TextField::default(),
+        holds_keyboard: true,
+    };
+    runtime.window.question_field = Some(hold(1));
+    assert_eq!(
+        runtime.question_of_field(crate::TextFieldSeat::QuestionField),
+        Some(minted[0])
+    );
+    runtime.open_search(seat).expect("the find bar opens");
+    assert!(
+        !runtime
+            .window
+            .question_field
+            .as_ref()
+            .is_some_and(|hold| hold.holds_keyboard),
+        "the question's field let the keyboard go"
+    );
+    assert_eq!(
+        crate::ime_owner(runtime.keyboard_owner()),
+        crate::ImeOwner::Search
+    );
+
+    // A paste asked in question A's field, then question B's field takes the keyboard.
+    runtime.window.search.blur();
+    runtime.window.question_field = Some(hold(1));
+    let asked_in = runtime.question_of_field(crate::TextFieldSeat::QuestionField);
+    runtime.window.question_field = Some(hold(2));
+    assert!(
+        !runtime.field_still_holds(crate::TextFieldSeat::QuestionField, asked_in),
+        "A's paste does not land in B"
+    );
+    assert!(runtime.field_still_holds(crate::TextFieldSeat::QuestionField, Some(minted[1])));
 }

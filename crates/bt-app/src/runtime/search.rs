@@ -138,6 +138,12 @@ impl<B: Backend> Runtime<'_, B> {
             self.clear_search_highlights(previous);
         }
         self.window.search.open(seat);
+        // **One field holds the keys at a time** (Codex's part-2 review, P2-8): a question's field
+        // lets the keyboard go as the capsule takes it, so keys, the IME and a paste all find the
+        // capsule — the line typed in the question stays.
+        if let Some(hold) = self.window.question_field.as_mut() {
+            hold.holds_keyboard = false;
+        }
         // Which kind of host is under it, so the counter knows whether an empty
         // tally means "none" or "nobody has been asked".
         self.window
