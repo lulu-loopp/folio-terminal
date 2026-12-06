@@ -1009,7 +1009,7 @@ enum ReadCall {
     },
     /// A proposal, prepared: its record, asked on the card every time, and performed as it is.
     BrowserPerform {
-        record: ProposalRecord,
+        record: Box<ProposalRecord>,
         description: String,
     },
     BrowserList,
@@ -1085,6 +1085,8 @@ struct PrepareWait {
     caller: ToolCaller,
     credential: ToolVerifier,
     description: String,
+    /// The pane proposed on: a revoke that closes it ends the preparation.
+    pane: BrowserPaneId,
 }
 
 /// **A call waiting on its grant card**: everything its admission needs again when the answer
@@ -1507,7 +1509,7 @@ impl ToolFace {
                     &caller,
                     operation,
                     pane,
-                    BrowserPageCall::Perform(Box::new(record)),
+                    BrowserPageCall::Perform(record),
                     reserved,
                 );
             }
@@ -1714,7 +1716,20 @@ impl ToolFace {
         let mut reached: Vec<OperationId> = revoked.running.clone();
         reached.extend(revoked.queued.iter().copied());
         reached.extend(revoked.asked.iter().copied());
+        // A proposal still being prepared on a pane the revoke closes ends with the pane: it was
+        // never admitted, so the door holds nothing of it.
+        reached.extend(
+            self.waiting
+                .iter()
+                .filter_map(|(operation, waiting)| match &waiting.on {
+                    WaitsOn::Preparing(wait) if revoked.panes.contains(&wait.pane) => {
+                        Some(*operation)
+                    }
+                    _ => None,
+                }),
+        );
         reached.sort_unstable();
+        reached.dedup();
         for operation in reached {
             let Some(WaitingCall { reserved, on, .. }) = self.waiting.remove(&operation) else {
                 continue;
@@ -2047,6 +2062,7 @@ impl ToolFace {
                     caller,
                     credential,
                     description,
+                    pane,
                 })),
             },
         );
@@ -2072,6 +2088,7 @@ impl ToolFace {
             caller,
             credential,
             description,
+            ..
         } = *wait;
         let record = match answer {
             BrowserAnswer::Prepared(record) => record,
@@ -2103,7 +2120,7 @@ impl ToolFace {
             return Some(CallProgress::Replied(settle_refused(reserved, refusal)));
         }
         let call = ReadCall::BrowserPerform {
-            record,
+            record: Box::new(record),
             description,
         };
         let ask = match door_ask_of(registry, host, &caller, operation, &call) {

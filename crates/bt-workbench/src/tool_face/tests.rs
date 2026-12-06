@@ -3236,6 +3236,7 @@ fn prepared(pane: BrowserPaneId, profile: Option<ResourceId>) -> ProposalRecord 
         role: "button".to_owned(),
         name: "Like".to_owned(),
         fingerprint: "0|button|button|Like".to_owned(),
+        pin: "5e0d".to_owned(),
         action: ActKind::Click,
         text: None,
         submit: false,
@@ -3597,9 +3598,11 @@ fn a_proposal_that_could_not_be_prepared_or_was_cancelled_is_not_executed() {
     assert!(scene.host.grant_cards.is_empty());
 }
 
-/// **A revoke reaches a named profile's pane and its calls in flight** (T3b): the pane the grant
-/// opened is named to the host to close, and a read admitted under the row and waiting on the page
-/// ends `outcome_unknown:revoked`.
+/// **A revoke reaches a named profile's pane and its calls in flight** (T3b; the rework of Codex's
+/// review, P2-b): the pane the grant opened is named to the host to close, and every call on that
+/// pane ends with it, whatever key it waits under — an act admitted under the row and waiting on
+/// the page ends `outcome_unknown:revoked`, a read waiting on its own card and a proposal still
+/// being prepared end refused `revoked`.
 #[test]
 fn a_revoke_closes_the_named_pane_its_grant_opened_and_ends_its_calls() {
     let pane = browser_pane(1);
@@ -3632,14 +3635,26 @@ fn a_revoke_closes_the_named_pane_its_grant_opened_and_ends_its_calls() {
         .pane_profiles
         .push((pane, PaneProfileFacts::Named(canvas())));
     let acting = waiting_on(scene.call("browser_act", &act_arguments(pane)));
-    let ended = scene.face.revoke_access(&mut scene.host, &key);
-    assert_eq!(ended.len(), 1);
-    assert!(
-        ended[0].1.first_line().expect("a line").contains("revoked"),
-        "{:?}",
-        ended[0]
+    let reading = waiting_on(scene.call("browser_read", &pane_arguments(pane, &[])));
+    assert_eq!(
+        scene.host.grant_cards.len(),
+        1,
+        "the read asks its own card"
     );
-    assert_eq!(ended[0].0, acting);
+    let proposing = waiting_on(scene.call("browser_propose", &propose_arguments(pane)));
+    let ended = scene.face.revoke_access(&mut scene.host, &key);
+    let mut ended_calls: Vec<OperationId> = ended.iter().map(|(operation, _)| *operation).collect();
+    ended_calls.sort_unstable();
+    let mut expected = vec![acting, reading, proposing];
+    expected.sort_unstable();
+    assert_eq!(ended_calls, expected, "{ended:?}");
+    for (_, reply) in &ended {
+        assert!(
+            reply.first_line().expect("a line").contains("revoked"),
+            "{reply:?}"
+        );
+    }
     assert_eq!(scene.host.ended.last().expect("told").panes, [pane]);
-    assert_eq!(scene.host.withdrawn_pages, [acting]);
+    assert!(scene.host.withdrawn_pages.contains(&acting));
+    assert!(scene.host.withdrawn_pages.contains(&proposing));
 }

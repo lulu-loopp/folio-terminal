@@ -131,8 +131,9 @@ pub enum BrowserPageCall {
 
 /// **A proposal's execution record** (BMI §6, *frozen on the card*; MCN §5): the profile (none on
 /// a Blank), the pane, the page's address and the document it read, the element — its read and
-/// name, its role and accessible name, the frame it is in and its fingerprint — the action and
-/// its text, and the picture's digest. The card is drawn from it and it is what runs.
+/// name, its role and accessible name, the frame it is in, its fingerprint and the token the page
+/// tools' world keeps the very node under (`pin`) — the action and its text, and the picture's
+/// digest. The card is drawn from it and it is what runs.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct ProposalRecord {
     pub pane: BrowserPaneId,
@@ -145,6 +146,7 @@ pub struct ProposalRecord {
     pub role: String,
     pub name: String,
     pub fingerprint: String,
+    pub pin: String,
     pub action: ActKind,
     pub text: Option<String>,
     pub submit: bool,
@@ -180,6 +182,7 @@ pub fn execution_record(operation: OperationId, record: &ProposalRecord) -> Exec
         .with_revision("read", &record.read)
         .with_revision("ref", &record.element)
         .with_revision("fingerprint", &record.fingerprint)
+        .with_revision("pin", &record.pin)
         .with_revision("picture", &record.picture)
 }
 

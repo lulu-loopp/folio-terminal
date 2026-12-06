@@ -290,7 +290,23 @@ fn allow_lifetime(
     marks: ProfileMarks,
 ) -> Option<(HeldFor, Vec<OperationClass>)> {
     let class = request.operation().class();
-    if request.asks_every_time() || class == OperationClass::Write {
+    if class == OperationClass::Write {
+        return None;
+    }
+    if request.resource().id().kind() == ResourceKind::Profile {
+        // The pane's reads, clicks and typing (Q9) — its acts only when the profile is marked
+        // neither *Ask before acting* nor *Social sites*, whose acts are asked every time. An
+        // open on a marked profile is asked every time itself, and its Allow still lets the pane
+        // be read (BMI §6: such a profile "is read freely through `browser_read` and
+        // `browser_screenshot`").
+        let classes = if marks.ask_before_acting || marks.social || request.asks_every_time() {
+            vec![OperationClass::Read]
+        } else {
+            vec![OperationClass::Read, OperationClass::Operate]
+        };
+        return pane.map(|pane| (HeldFor::Pane(pane), classes));
+    }
+    if request.asks_every_time() {
         return None;
     }
     match (request.resource().id().kind(), class) {
@@ -298,16 +314,6 @@ fn allow_lifetime(
             ResourceKind::Tier | ResourceKind::Mail | ResourceKind::Calendar | ResourceKind::Server,
             OperationClass::Read,
         ) => Some((HeldFor::Run, vec![OperationClass::Read])),
-        (ResourceKind::Profile, _) => {
-            // The pane's reads, clicks and typing (Q9) — its acts only when the profile does not
-            // ask before acting, since such an act is asked every time.
-            let classes = if marks.ask_before_acting {
-                vec![OperationClass::Read]
-            } else {
-                vec![OperationClass::Read, OperationClass::Operate]
-            };
-            pane.map(|pane| (HeldFor::Pane(pane), classes))
-        }
         _ => None,
     }
 }
@@ -358,6 +364,8 @@ struct AdmittedCall {
     running: bool,
     /// Revoked before its effect: its execution is refused.
     revoked: bool,
+    /// The browser pane it acts on, if any — a revoke that closes the pane ends it too.
+    pane: Option<BrowserPaneId>,
 }
 
 /// **A call waiting on its card**: the request the card shows (as the door shaped it), and the
@@ -366,6 +374,8 @@ struct AdmittedCall {
 struct PendingAsk {
     request: GrantRequest,
     asked: Option<AskId>,
+    /// The browser pane the call acts on, if any.
+    pane: Option<BrowserPaneId>,
 }
 
 /// **Whose grant admitted something** — the key a revoke reaches it by: the request's own key, as
@@ -415,9 +425,10 @@ impl GrantDoor {
         self.hosted_writes
     }
 
-    /// **The request as the door asks it**: a profile the person marked social marks the request
-    /// social; an act on a profile marked *Ask before acting* (or social, which brings it) is asked
-    /// every time; a hosted server's write, where the owner lets one through, is asked every time.
+    /// **The request as the door asks it**: a profile the person marked social marks every request
+    /// on it but a read social — its pages are read freely once it is open (BMI §6); an act on a
+    /// profile marked *Ask before acting* (or social, which brings it) is asked every time; a
+    /// hosted server's write, where the owner lets one through, is asked every time.
     #[must_use]
     pub fn door_shaped(&self, request: &GrantRequest, facts: &impl DoorFacts) -> GrantRequest {
         let mut shaped = request.clone();
@@ -426,7 +437,7 @@ impl GrantDoor {
         match id.kind() {
             ResourceKind::Profile => {
                 let marks = facts.marks_of_profile(id);
-                if marks.social {
+                if marks.social && class != OperationClass::Read {
                     shaped = shaped.with_social_resource();
                 }
                 if (marks.ask_before_acting || marks.social) && class != OperationClass::Read {
@@ -518,7 +529,7 @@ impl GrantDoor {
         if !(request.resource().is_social() || request.asks_every_time())
             && let Some(by) = self.standing(&request, ask.pane, facts)
         {
-            self.admit(operation, request, by, facts);
+            self.admit(operation, request, by, ask.pane, facts);
             return DoorDecision::Admitted(by);
         }
         self.asking.insert(
@@ -526,6 +537,7 @@ impl GrantDoor {
             PendingAsk {
                 request: request.clone(),
                 asked: None,
+                pane: ask.pane,
             },
         );
         DoorDecision::Ask(Box::new(request))
@@ -592,8 +604,11 @@ impl GrantDoor {
         by: AdmittedBy,
         facts: &impl DoorFacts,
     ) {
-        self.asking.remove(&operation);
-        self.admit(operation, request, by, facts);
+        let pane = self
+            .asking
+            .remove(&operation)
+            .and_then(|pending| pending.pane);
+        self.admit(operation, request, by, pane, facts);
     }
 
     /// **The card's answer, applied once** to the call `operation` it was asked for. Deny and a
@@ -640,7 +655,7 @@ impl GrantDoor {
         if let Some((held_for, classes)) = allow_lifetime(&request, ask.pane, marks) {
             self.hold(&request, held_for, classes);
         }
-        self.admit(operation, request, AdmittedBy::Card, facts);
+        self.admit(operation, request, AdmittedBy::Card, ask.pane, facts);
         Ok(AdmittedBy::Card)
     }
 
@@ -663,6 +678,7 @@ impl GrantDoor {
         operation: OperationId,
         request: GrantRequest,
         by: AdmittedBy,
+        pane: Option<BrowserPaneId>,
         facts: &impl DoorFacts,
     ) {
         let marks = marks_of(&request, facts);
@@ -674,6 +690,7 @@ impl GrantDoor {
                 marks,
                 running: false,
                 revoked: false,
+                pane,
             },
         );
     }
@@ -774,7 +791,9 @@ impl GrantDoor {
         self.opened_panes.push((reach_key(&request), pane));
     }
 
-    /// **A named-profile pane closed**: the Allows that held for it go.
+    /// **A named-profile pane closed — or handed to the person, its agent's run over** (ruling 5 on
+    /// ticket 25): the Allows that held for it go, and so does what opened it, so no revoke closes
+    /// a pane that is the person's now.
     pub fn pane_closed(&mut self, pane: BrowserPaneId) {
         self.held
             .retain(|held| held.held_for != HeldFor::Pane(pane));
@@ -795,12 +814,27 @@ impl GrantDoor {
     /// under it is handed back to be ended `outcome_unknown:revoked`; and the panes and hosted
     /// instances it admitted are named for the host to close and stop.
     pub fn revoke_access(&mut self, key: &GrantKey) -> DoorRevoked {
-        self.held.retain(|held| !held.held_under(key));
         let mut revoked = DoorRevoked::default();
-        // Every card still asked under the key is void: its answer, given or on its way, admits
-        // nothing, and the call's next try asks afresh.
+        // The panes the grant opened close, so what runs on them — under this key or under the
+        // pane's own Allow, a read or a proposal — ends with them.
+        self.opened_panes.retain(|(by, pane)| {
+            let reached = by.as_ref() == Some(key);
+            if reached && !revoked.panes.contains(pane) {
+                revoked.panes.push(*pane);
+            }
+            !reached
+        });
+        let panes = revoked.panes.clone();
+        let closing = |pane: Option<BrowserPaneId>| pane.is_some_and(|pane| panes.contains(&pane));
+        self.held.retain(|held| {
+            !(held.held_under(key)
+                || matches!(held.held_for, HeldFor::Pane(pane) if closing(Some(pane))))
+        });
+        // Every card still asked under the key or on a closing pane is void: its answer, given or
+        // on its way, admits nothing, and the call's next try asks afresh.
         self.asking.retain(|operation, pending| {
-            let reached = reach_key(&pending.request).as_ref() == Some(key);
+            let reached =
+                reach_key(&pending.request).as_ref() == Some(key) || closing(pending.pane);
             if reached {
                 revoked.asked.push(*operation);
             }
@@ -808,7 +842,7 @@ impl GrantDoor {
         });
         let mut gone = Vec::new();
         for (operation, call) in &mut self.admitted {
-            if reach_key(&call.request).as_ref() != Some(key) {
+            if reach_key(&call.request).as_ref() != Some(key) && !closing(call.pane) {
                 continue;
             }
             if call.running {
@@ -822,13 +856,6 @@ impl GrantDoor {
         for operation in gone {
             self.admitted.remove(&operation);
         }
-        self.opened_panes.retain(|(by, pane)| {
-            let reached = by.as_ref() == Some(key);
-            if reached && !revoked.panes.contains(pane) {
-                revoked.panes.push(*pane);
-            }
-            !reached
-        });
         self.instances.retain(|(by, requester, server)| {
             let reached = by == key;
             if reached {

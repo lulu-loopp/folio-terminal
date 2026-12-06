@@ -345,7 +345,8 @@ pub fn folio_source_reply(tool: &str, source: &WireValue) -> ToolReply {
 /// T-05-BROWSER-TOOLS): the envelope, `outcome` ok, and after it the picture as an MCP `image`
 /// block that `attached` names — what an image shows is source too, under the same notice. A
 /// picture that is not the type it says, or past [`IMAGE_DATA_BOUND`] once encoded, is not
-/// forwarded: `source.image` says why instead.
+/// forwarded: `source.image` says why instead. The bound is asked of the picture's size before
+/// anything is encoded, so a picture past it is never copied into base64.
 #[must_use]
 pub fn folio_image_reply(
     tool: &str,
@@ -353,23 +354,30 @@ pub fn folio_image_reply(
     image: &[u8],
     mime_type: &str,
 ) -> ToolReply {
-    let data = base64(image);
+    let encoded = image.len().div_ceil(3) * 4;
+    let data = (encoded <= IMAGE_DATA_BOUND).then(|| base64(image));
     let mut members = match source {
         WireValue::Object(members) => members,
         other => vec![("value".to_owned(), other)],
     };
-    let (attached, blocks) = match image_refusal(&data, mime_type) {
-        None => (
+    let refusal = data
+        .as_deref()
+        .map_or(Some("too large"), |data| image_refusal(data, mime_type));
+    let (attached, blocks) = match (refusal, data) {
+        (None, Some(data)) => (
             vec![(1, "image")],
             vec![ContentBlock::Image {
                 data,
                 mime_type: mime_type.to_owned(),
             }],
         ),
-        Some(why) => {
+        (why, _) => {
             members.push((
                 "image".to_owned(),
-                WireValue::Object(vec![("omitted".to_owned(), WireValue::text(why))]),
+                WireValue::Object(vec![(
+                    "omitted".to_owned(),
+                    WireValue::text(why.unwrap_or("too large")),
+                )]),
             ));
             (Vec::new(), Vec::new())
         }

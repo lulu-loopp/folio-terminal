@@ -2,7 +2,7 @@
 //! record a proposal freezes, and a read's bounds — a huge page cut, with the envelope's mark.
 
 use super::*;
-use crate::tool_face::source_envelope::{ContentBlock, base64};
+use crate::tool_face::source_envelope::{ContentBlock, IMAGE_DATA_BOUND, base64};
 
 fn object(members: &[(&str, WireValue)]) -> Vec<(String, WireValue)> {
     members
@@ -152,6 +152,7 @@ fn record() -> ProposalRecord {
         role: "button".to_owned(),
         name: "Post".to_owned(),
         fingerprint: "0|button|button|Post".to_owned(),
+        pin: "9c1f".to_owned(),
         action: ActKind::Click,
         text: None,
         submit: false,
@@ -174,12 +175,13 @@ fn a_proposals_record_holds_every_field_it_depends_on() {
         ]
     );
     assert_eq!(frozen, execution_record(operation, &record()));
-    let changes: [fn(&mut ProposalRecord); 9] = [
+    let changes: [fn(&mut ProposalRecord); 10] = [
         |r| r.address.push('x'),
         |r| r.document += 1,
         |r| r.frame.push('1'),
         |r| r.element = "e5".to_owned(),
         |r| r.fingerprint.push('x'),
+        |r| r.pin.push('0'),
         |r| r.action = ActKind::Type,
         |r| r.text = Some("hi".to_owned()),
         |r| r.picture.push('0'),
@@ -279,6 +281,28 @@ fn a_picture_follows_its_envelope_or_says_why_not() {
     assert!(
         matches!(&refused.content[0], ContentBlock::Text(line) if line.contains("not the declared type"))
     );
+    // **Past the bound, judged by its size before anything is encoded** (the rework, P2-e): the
+    // largest picture that encodes within the bound is forwarded, one byte more is not.
+    let largest = IMAGE_DATA_BOUND / 4 * 3;
+    for (size, forwarded) in [(largest, true), (largest + 1, false)] {
+        let mut picture = png.clone();
+        picture.resize(size, 0);
+        let ToolReply::Result(result) =
+            shot_reply("https://example.org/", "t", &picture, "image/png")
+        else {
+            panic!("a result");
+        };
+        assert_eq!(
+            result.content.len(),
+            if forwarded { 2 } else { 1 },
+            "{size}"
+        );
+        if !forwarded {
+            assert!(
+                matches!(&result.content[0], ContentBlock::Text(line) if line.contains("too large"))
+            );
+        }
+    }
 }
 
 /// RFC 4648's own vectors.
