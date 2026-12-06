@@ -200,6 +200,32 @@ list (coordinator, 2026-12-04). Beyond the five refusals (codes -32001 to -32005
 answers `folio_gone` (-32006), `no_answer` (-32007), `unreadable_answer` (-32008) and
 `frame_too_long` (-32600), each with one sentence stating the fact.
 
+**As built, 2026-12-05 (T-05-MCP-PANE-TOOLS, ticket 24: Folio's side of the endpoint).** The
+data directory's writer opens the endpoint third, behind the same claim as the attention and
+launch endpoints (`crates/bt-app/src/tool_wire.rs`). Its **name is made from the data directory's
+claim** in `main`, before the loop (the claim's tag on Unix, so no file is asked; the logon
+session's tag and 128 fresh bits on Windows, no process id), and recorded on the window thread at
+once, so every pane born from then on — the restored session's among them — is told
+`FOLIO_TOOL_CAP` and `FOLIO_TOOL_PIPE`; the listener is started on a worker of its own
+(coordinator, 2026-12-05). **For the moment between the two** a `folio mcp` that connects finds
+nothing listening and answers that one request `folio_not_running`; its next request connects
+again. A listener that cannot start withdraws the name from every later birth. The endpoint lives
+for the process's life, as its two siblings do (its retire door is for tests alone; its drop only
+signals). Each connection is two threads from the thread door (a reader and a writer); every frame
+is carried to the window thread, where the session registry and the tool face live, and every
+answer goes back through a channel that never waits. **A call's line is reserved before the call
+is parked**, so a call whose line cannot be reserved reaches the face with the refusal and is
+answered `not_executed`, `log_unavailable`, running nothing. A refused hello ends its connection
+from Folio's side. **The bounds, as they behave:** a connection past 64 is let go before its
+hello with no frame, and a connection holds its place until its end is heard; a call past 32
+outstanding on its connection is answered `too_many_in_flight` (-32010) before anything is
+reserved; a list past 256 waiting for the window is answered `busy` (-32011) at once, and a call
+meets that bound when its reservation comes back and is answered `busy`, its slot let go writing
+nothing; a cancel is carried once and only for a call outstanding. A closed connection is taken
+out of the session registry (`Registry::disconnect`). Publishing the hosted servers' tools
+(`App::publish_hosted_tools`, the hosting's road, ticket 28) changes the next `tools/list` and
+sends `notifications/tools/list_changed` to every welcomed connection.
+
 ## 3. Who is calling: identity and routing (C6)
 
 - **The credential.** A pane born with tools enabled carries `FOLIO_TOOL_CAP`,
@@ -488,6 +514,58 @@ its own, and *send* is asked per target pane and never always-allowed (§5).
 `card_ask` returns `answered` with the choice or text, `withdrawn` when the
 agent cancels, or `gone` when its session ends first; a card is never answered
 by Folio for the person.
+
+**As built, 2026-12-05 (T-05-MCP-PANE-TOOLS, ticket 24).** Where the build
+departs from or fills in the table above:
+
+- **Pane ids.** A pane is named by one 32-hex-digit id whatever its kind: a
+  terminal by its session, a browser pane by its id, a preview pane by 128
+  random bits minted when the pane is made and kept in a boot-lifetime issued
+  set (never reused in a boot), apart from the session registry. A pane keeps
+  its id across a move, and `pane_read` across a move keeps its revision.
+- **Files and Git panes are not listed** by `pane_list`: no verb targets them.
+- **Other tabs** are reached through *read other* by argument:
+  `pane_list {"tabs":"all"}` (every tab, at most 256 panes, `truncated` past
+  that) and `recent_files {"tab":…}`; `pane_read` of a pane in another tab asks
+  it too. Naming the caller's own tab asks nothing.
+- **`pane_open` into another tab is a write**: its card shows the launch frozen
+  (the target tab, the kind, the profile, the folder, the file, unfocused), the
+  record is composed again and compared at the effect, so the record shown is
+  the record executed; an Allow holds for that call only, and an *Always allow*
+  row for it lives under the write class of the *operate* tier. In the
+  caller's own tab it raises no card. A preview opens a real preview pane
+  beside the caller by the drop's door, with no focus moved, and is not
+  recorded as the person's open in the tab's activity.
+  The launch is frozen as it will start (2026-12-06, the part-2 review): a
+  profile or folder the call left out is read in the target tab before the
+  card is painted, shown on it, and the pane opens only while the tab still
+  resolves to it — changed meanwhile, nothing opens and the answer says why. A
+  page's file is asked of the disk on a worker, never on the window thread;
+  its open is answered once the page or the disk's card has landed, by the id
+  `pane_list` names it by.
+- **`pane_open {"kind":"agent"}` on macOS and other Unix is refused
+  `no_such_profile`** (2026-12-06): those builds ship no agent profile rows
+  (`profiles::unix_shipped`: shells only), so there is no agent's launch to
+  open. Agent profiles for macOS are a later ticket; until then the refusal is
+  the build's honest answer, and the end-to-end test asserts it where the row
+  is missing.
+- **`pane_focus` is a card every time**, a standing *Always allow* row
+  included; its Allow takes the road a click on the pane's notification takes
+  for the window and the tab, then focuses the pane whatever it is — a
+  terminal, a browser, a preview — and the call is answered after the move,
+  from where the focus is then (2026-12-06).
+- **An *Always allow* keeps its row only once its call stands again**
+  (2026-12-06): the press carries the proposed row with the answer, and the
+  row reaches `grants.json` after the caller, the root hop and the consent
+  stood again at the door — a call refused then (`root_moved`, for one) keeps
+  nothing.
+- **No mute.** `card_ask`'s "muted per agent" is not built in 0.5.0: the only
+  mute is V5's/V9b's, which silences a notification, and a question card has
+  none (a deviation from the table, dated here).
+- **A download an agent's browser began and Folio's rule did not cancel** is a
+  line of its own in the action log (`tool=browser_download`, the opener's
+  session, child and run, `outcome=download:landed`, `download:not_cancelled` or
+  `download:outcome_unknown`), with no path.
 
 ## 5. The grant door (C5)
 

@@ -1058,6 +1058,7 @@ impl<B: Backend> Runtime<'_, B> {
         // window is gone from every other at its next settle.
         let mut presence = std::collections::BTreeSet::new();
         let mut grants = std::collections::BTreeMap::new();
+        let mut questions = std::collections::BTreeMap::new();
         let mut offers = std::collections::BTreeMap::new();
         // *Always allow* is offered only while `grants.json` can keep it (the fix round of
         // 2026-12-04): a refused file asks every time.
@@ -1069,6 +1070,12 @@ impl<B: Backend> Runtime<'_, B> {
             if let Some(strip) = self.app.grant_desk.grant_strip_of(pane.identity, keeps) {
                 presence.insert(seat);
                 grants.insert(seat, strip);
+            } else if let Some(strip) = self.app.question_desk.question_strip_of(pane.identity) {
+                // **And its agent's own question** (`card_ask`, the coordinator's ruling of
+                // 2026-12-05): on the same band, when no grant card of its agent is up — Folio's
+                // own question holds the agent's call, so it is answered first.
+                presence.insert(seat);
+                questions.insert(seat, strip);
             } else if let Some(strip) = self.app.mcp_offers.strip_of(pane.identity) {
                 // **The offer of Folio's MCP entry** (0.5.0 T-05-REGISTRATION): on the band of a
                 // pane whose agent reported the folder, behind any question an agent asks there.
@@ -1077,6 +1084,14 @@ impl<B: Backend> Runtime<'_, B> {
             }
         }
         self.close_grant_record_unless_shown(&grants);
+        // A field holds the keyboard only while its question is still on its seat's strip.
+        if self.window.question_field.as_ref().is_some_and(|hold| {
+            questions
+                .get(&hold.seat)
+                .is_none_or(|strip| strip.operation != hold.operation || strip.put_away)
+        }) {
+            self.window.question_field = None;
+        }
         let mut states: std::collections::BTreeMap<NoticeHost, notice::Notice> =
             std::collections::BTreeMap::new();
         // **And the previews, on exactly the same terms** (user ruling
@@ -1132,9 +1147,11 @@ impl<B: Backend> Runtime<'_, B> {
         let geometry_moved = self.seats.set_notices(presence);
         let content_changed = self.window.notice_states != states
             || self.window.grant_strips != grants
+            || self.window.question_strips != questions
             || self.window.offer_strips != offers;
         self.window.notice_states = states;
         self.window.grant_strips = grants;
+        self.window.question_strips = questions;
         self.window.offer_strips = offers;
         if geometry_moved {
             self.commit_seat_geometry()?;
@@ -1169,6 +1186,16 @@ impl<B: Backend> Runtime<'_, B> {
                 return Ok(());
             }
             return self.press_grant_strip(seat, crate::grant_card::GrantVerb::PutAway);
+        }
+        // **A question strip's `×` and `Escape`** put the question away: it keeps waiting and its
+        // asker hears nothing. (`Escape` in a field holding the keyboard is the field's first.)
+        if let NoticeHost::Seat(seat) = host
+            && let Some(strip) = self.window.question_strips.get(&seat)
+        {
+            if strip.put_away {
+                return Ok(());
+            }
+            return self.put_away_question_strip(seat);
         }
         let surface = self.notice_surface(host);
         if !self

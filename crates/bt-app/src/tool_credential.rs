@@ -20,14 +20,14 @@
 //! pair is put in. When no endpoint is open both are absent. Tool availability does not depend on
 //! the attention endpoint.
 //!
-//! **No endpoint opens yet**: the tool pipe (`bt_platform::tool_pipe`) and `folio mcp` are ticket
-//! 23's (T-05-MCP-SERVER); opening the endpoint at Folio's start — and recording its name here
-//! ([`tool_endpoint_opened`]) — is ticket 24's (T-05-MCP-PANE-TOOLS), with the host its calls
-//! need. Until then every child is born without tools and both names are taken off its
-//! environment.
+//! **The endpoint opens at Folio's start** (`crate::tool_wire::open`, 0.5.0 T-05-MCP-PANE-TOOLS):
+//! its name is recorded here ([`tool_endpoint_opened`]) before the first shell is born, and taken
+//! back ([`tool_endpoint_failed`]) if its listener cannot start. Without a name every child is born
+//! without tools and both names are taken off its environment.
 
 use std::ffi::OsString;
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use bt_workbench::session::{FreshCredentials, ToolCap, ToolVerifier};
 
@@ -47,21 +47,32 @@ pub(crate) fn tool_variables_of_this_process() -> (Option<OsString>, Option<OsSt
     )
 }
 
-/// The tool endpoint's name, once it is open.
+/// The tool endpoint's name, once it is minted.
 static TOOL_ENDPOINT: OnceLock<&'static str> = OnceLock::new();
 
-/// **The tool endpoint opened under `name`**: every child born from now on is tool-enabled.
-#[allow(
-    dead_code,
-    reason = "T-05-MCP-PANE-TOOLS until 2027-01-31: ticket 24 opens the tool endpoint at Folio's start and records its name here"
-)]
+/// Whether the endpoint's listener could not be started under the name minted.
+static TOOL_ENDPOINT_FAILED: AtomicBool = AtomicBool::new(false);
+
+/// **The tool endpoint's name minted** (`crate::tool_wire::open`, on the window thread, before its
+/// listener is started on a worker): every child born from now on is tool-enabled. `false` for a
+/// second name in one process, which is not recorded.
 pub(crate) fn tool_endpoint_opened(name: &'static str) -> bool {
     TOOL_ENDPOINT.set(name).is_ok()
 }
 
-/// **The tool endpoint's name**, while it is open; `None` until ticket 24 opens it.
+/// **The endpoint's listener could not be started**: no child born from now on is told the name.
+/// The few already told keep a name nothing answers at, and their calls say Folio is not running.
+pub(crate) fn tool_endpoint_failed() {
+    TOOL_ENDPOINT_FAILED.store(true, Ordering::Release);
+}
+
+/// **The tool endpoint's name**, while it stands; `None` before it is minted and after its
+/// listener failed to start.
 #[must_use]
 pub(crate) fn tool_endpoint_name() -> Option<&'static str> {
+    if TOOL_ENDPOINT_FAILED.load(Ordering::Acquire) {
+        return None;
+    }
     TOOL_ENDPOINT.get().copied()
 }
 

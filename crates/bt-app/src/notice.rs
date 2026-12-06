@@ -97,6 +97,18 @@ pub enum NoticeVerb {
     /// **The strip a pane wears while every question its agent asked was put away**: *Show*, the
     /// person's way back to the oldest of them (the fix round of 2026-12-04).
     GrantReopen,
+    /// **One of the agent's choices on a question strip** (`card_ask`; 0.5.0 T-05-MCP-PANE-TOOLS,
+    /// the coordinator's ruling of 2026-12-05): the `n`th, counted from 0, in the agent's own
+    /// words — which the strip carries ([`NoticeSay::words`]), never this table.
+    QuestionChoice(u8),
+    /// **A question strip's text field**: it takes the keyboard only when the person clicks into
+    /// it. Drawn as a field holding what was typed, not as a word.
+    QuestionField,
+    /// **A question strip's *Answer***: the field's line, sent — as `Enter` in the field sends it.
+    QuestionAnswer,
+    /// **The question strip a pane wears while every question its agent asked was put away**:
+    /// *Show*, the grant strip's word for the same way back.
+    QuestionReopen,
     /// The record's pager, one page back. A chevron, turned to the left.
     RecordEarlier,
     /// The record's pager, one page on. A chevron, turned to the right.
@@ -117,7 +129,10 @@ impl NoticeVerb {
             Self::Grant(verb) => {
                 <crate::grant_card::GrantVerb as crate::update_card::Verbs>::text(verb)
             }
-            Self::GrantReopen => Text::GrantStripShow.text(),
+            Self::GrantReopen | Self::QuestionReopen => Text::GrantStripShow.text(),
+            Self::QuestionAnswer => Text::QuestionAnswer.text(),
+            // The agent's words and the field's line are the strip's ([`NoticeBar::word`]).
+            Self::QuestionChoice(_) | Self::QuestionField => "",
             Self::Offer(verb) => verb.text(),
             Self::GrantRecord | Self::RecordEarlier | Self::RecordLater => "",
         }
@@ -146,6 +161,41 @@ impl NoticeVerb {
         }
     }
 }
+
+/// **The width a question strip's text field is measured as**, in physical pixels: a word's
+/// width, which [`verb_box_width`] pads as it pads a word.
+#[must_use]
+pub fn question_field_width(scale: f32) -> f32 {
+    (QUESTION_FIELD_LOGICAL_PX * scale).round()
+}
+
+/// **The padding inside a question strip's field**, in physical pixels: where its line starts and
+/// where the caret's offset is counted from — the painter's and the IME's one answer.
+#[must_use]
+pub fn question_field_pad(scale: f32) -> f32 {
+    (VERB_PADDING_X_LOGICAL_PX * scale).round()
+}
+
+/// **How far the question field's line is drawn left of its box** so its caret stays inside: no
+/// shift while the caret is within the box, then the caret's overrun. One reading for the painter
+/// and the IME's caret (Codex's part-2 review, P2-9), so a candidate list follows the letters.
+#[must_use]
+pub fn question_field_shift(caret: f32, inside_width: f32) -> f32 {
+    (caret - inside_width.max(0.0)).max(0.0)
+}
+
+/// **The question field's caret, in window pixels**, for a field box `field` and a caret `caret`
+/// pixels into its line: inside its padding, shifted by [`question_field_shift`].
+#[must_use]
+pub fn question_field_caret_x(field: [f32; 4], caret: f32, scale: f32) -> f32 {
+    let pad = question_field_pad(scale);
+    let inside_width = (field[2] - pad) - (field[0] + pad);
+    field[0] + pad + caret - question_field_shift(caret, inside_width)
+}
+
+/// The question strip's text field's width inside its padding, in logical pixels: room for a
+/// short line, which scrolls with its caret past that.
+const QUESTION_FIELD_LOGICAL_PX: f32 = 180.0;
 
 /// **The width a mark-sized verb is measured as** (the grant strip's `⌄`), in physical pixels:
 /// what [`verb_box_width`] pads out to the close tool's own 22 px box.
@@ -509,15 +559,29 @@ pub enum NoticeShape {
 /// cannot be a variant of an enum. So the layout is handed the sentence and the
 /// verbs rather than deriving them, and [`Self::band`] is how the fixed states
 /// still say themselves once.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct NoticeSay<'a> {
     pub text: &'a str,
     pub verbs: &'a [NoticeVerb],
+    /// The words [`NoticeVerb::QuestionChoice`]`(n)` draws, `words[n]` — the agent's; empty on
+    /// every strip but a question's.
+    pub words: &'a [String],
+    /// What a question strip's text field shows; `None` on every other strip.
+    pub field: Option<NoticeField<'a>>,
     pub shape: NoticeShape,
     /// Whether a band wears its `×`. A pill never does, whatever this says.
     pub closable: bool,
     /// What gives way when the row is too narrow for everything on it.
     pub drops: NoticeDrops,
+}
+
+/// **What a question strip's field shows**: the line as typed (a composition included), and, while
+/// the field holds the keyboard, where its caret stands — the width of what is before it, in
+/// physical pixels, measured by the caller against the font that draws it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct NoticeField<'a> {
+    pub text: &'a str,
+    pub caret: Option<f32>,
 }
 
 /// **What gives way on a row too narrow for it**, in what order.
@@ -532,6 +596,11 @@ pub enum NoticeDrops {
     /// the record its `⌄` opens. The `⌄` stays while it has something to open: the record
     /// (`opens_record`) or an answer the row dropped.
     ByRank { opens_record: bool },
+    /// **A question strip's order** (0.5.0 T-05-MCP-PANE-TOOLS): the sentence gives way first; a
+    /// row that still cannot hold every verb offers none of them and gives the sentence back. A
+    /// row that offered some of the agent's choices and not the others would lean the person
+    /// towards those it kept.
+    Together,
 }
 
 impl<'a> NoticeSay<'a> {
@@ -541,6 +610,8 @@ impl<'a> NoticeSay<'a> {
         Self {
             text: notice.text(),
             verbs: notice.verbs(),
+            words: &[],
+            field: None,
             shape: NoticeShape::Band,
             closable: true,
             drops: NoticeDrops::LeftmostFirst,
@@ -561,9 +632,46 @@ impl<'a> NoticeSay<'a> {
         Self {
             text,
             verbs,
+            words: &[],
+            field: None,
             shape: NoticeShape::Band,
             closable,
             drops: NoticeDrops::ByRank { opens_record },
+        }
+    }
+
+    /// **A question strip** (`card_ask`; the coordinator's ruling of 2026-12-05): the band, with
+    /// the agent's question as its sentence, its choices as `words`, or its text field; every verb
+    /// or none ([`NoticeDrops::Together`]). `closable` is false on the strip that only says the
+    /// agent is waiting.
+    #[must_use]
+    pub fn question(
+        text: &'a str,
+        verbs: &'a [NoticeVerb],
+        words: &'a [String],
+        field: Option<NoticeField<'a>>,
+        closable: bool,
+    ) -> Self {
+        Self {
+            text,
+            verbs,
+            words,
+            field,
+            shape: NoticeShape::Band,
+            closable,
+            drops: NoticeDrops::Together,
+        }
+    }
+
+    /// **The word `verb` draws on this strip**: an agent's choice from [`Self::words`], every
+    /// other verb's from the table.
+    #[must_use]
+    pub fn word(&self, verb: NoticeVerb) -> &'a str {
+        match verb {
+            NoticeVerb::QuestionChoice(n) => {
+                self.words.get(usize::from(n)).map_or("", String::as_str)
+            }
+            _ => verb.text(),
         }
     }
 
@@ -573,6 +681,8 @@ impl<'a> NoticeSay<'a> {
         Self {
             text,
             verbs,
+            words: &[],
+            field: None,
             shape: NoticeShape::Pill,
             closable: false,
             drops: NoticeDrops::LeftmostFirst,
@@ -616,6 +726,45 @@ pub struct NoticeBar {
     /// **The verbs the row had no room for**, in the order they were given. On a grant strip they
     /// stand in the foot of the record its `⌄` opens.
     pub dropped: Vec<NoticeVerb>,
+    /// The agent's choices a question strip's verbs draw ([`NoticeSay::words`]).
+    pub words: Vec<String>,
+    /// A question strip's field: its line, and its caret's offset while it holds the keyboard.
+    pub field: Option<(String, Option<f32>)>,
+}
+
+impl NoticeBar {
+    /// **What a question strip's choices say past their boxes** (Codex's part-2 r2 review, P2-6):
+    /// on a strip whose sentence gave its room to the choices — each choice in an equal box, its
+    /// word clipped to it — every choice's tip says the question and that choice whole, so two
+    /// choices clipped alike are told apart before one is pressed. Nothing on a strip that shows
+    /// its sentence: there the choices stand at their own width. Each tip is the choice's index,
+    /// its box and its words.
+    #[must_use]
+    pub fn question_choice_tips(&self, question: &str) -> Vec<(u8, [f32; 4], String)> {
+        if self.text[2] > self.text[0] {
+            return Vec::new();
+        }
+        self.verbs
+            .iter()
+            .filter_map(|(verb, box_)| match verb {
+                NoticeVerb::QuestionChoice(n) => {
+                    Some((*n, *box_, format!("{question}\n{}", self.word(*verb))))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// **The word `verb` draws on this bar** — [`NoticeSay::word`], kept with the bar.
+    #[must_use]
+    pub fn word(&self, verb: NoticeVerb) -> &str {
+        match verb {
+            NoticeVerb::QuestionChoice(n) => {
+                self.words.get(usize::from(n)).map_or("", String::as_str)
+            }
+            _ => verb.text(),
+        }
+    }
 }
 
 /// The gap between two things on a notice, in physical pixels — a whole number,
@@ -798,6 +947,7 @@ pub fn lay_out(strip: [f32; 4], say: NoticeSay<'_>, widths: &[f32], scale: f32) 
         }
     }
     let mut verbs: Vec<(NoticeVerb, [f32; 4])> = Vec::new();
+    let verbs_right = right;
     let mut placed = 0;
     for (verb, width) in offered.iter().rev() {
         let box_width = verb_box_width(*width, scale);
@@ -820,6 +970,27 @@ pub fn lay_out(strip: [f32; 4], say: NoticeSay<'_>, widths: &[f32], scale: f32) 
         .collect();
     let all_placed = unplaced.is_empty();
     dropped.splice(0..0, unplaced);
+    // **Every verb, always, on a question strip** (Codex's part-2 review, P2-9): a row too narrow
+    // for all of the agent's choices at their words' width gives the sentence's room to them, and
+    // they share the row in equal boxes, each word clipped to its own — every choice still
+    // pressable and still its own index, and a text card's field and *Answer* still there. Only
+    // a row with no width at all offers nothing.
+    if say.drops == NoticeDrops::Together && !all_placed {
+        verbs.clear();
+        let count = offered.len() as f32;
+        let share = ((verbs_right - text_left) - gap * (count - 1.0)) / count;
+        if share >= 1.0 {
+            dropped.clear();
+            let mut box_right = verbs_right;
+            for (verb, _) in offered.iter().rev() {
+                verbs.push((*verb, [box_right - share, verb_top, box_right, verb_bottom]));
+                box_right -= share + gap;
+            }
+            right = text_left + gap;
+        } else {
+            dropped = offered.iter().map(|(verb, _)| *verb).collect();
+        }
+    }
     // A word had to be dropped, so the row is already narrower than the strip's
     // own furniture: the sentence is gone rather than creeping back into the
     // space the dropped word left, which would be a notice that grows its prose
@@ -827,7 +998,7 @@ pub fn lay_out(strip: [f32; 4], say: NoticeSay<'_>, widths: &[f32], scale: f32) 
     // dropped so that it could.
     let all_offered = match say.drops {
         NoticeDrops::LeftmostFirst => all_placed,
-        NoticeDrops::ByRank { .. } => true,
+        NoticeDrops::ByRank { .. } | NoticeDrops::Together => true,
     };
     // Laid out right to left and read left to right, which is the order the
     // caller's `widths` are in and the order a hit test walks.
@@ -862,6 +1033,8 @@ pub fn lay_out(strip: [f32; 4], say: NoticeSay<'_>, widths: &[f32], scale: f32) 
         close,
         record: None,
         dropped,
+        words: say.words.to_vec(),
+        field: say.field.map(|field| (field.text.to_owned(), field.caret)),
     }
 }
 
@@ -1056,9 +1229,62 @@ pub fn build(
             ));
             continue;
         }
+        // **A question strip's field**: a box on the band holding the line as typed, and its caret
+        // while it holds the keyboard. The ring and the raised ground a menu wears, so it reads as
+        // a place to type and not as a word to press.
+        if *verb == NoticeVerb::QuestionField {
+            let border = px(1.0).round().max(1.0);
+            quads.push(OverlayQuad {
+                rect: *box_,
+                color: palette.menu_border,
+                alpha: alpha(palette.menu_border_alpha),
+            });
+            quads.push(OverlayQuad {
+                rect: [
+                    box_[0] + border,
+                    box_[1] + border,
+                    box_[2] - border,
+                    box_[3] - border,
+                ],
+                color: palette.menu_surface,
+                alpha: 1.0,
+            });
+            let pad = question_field_pad(scale);
+            let inside = [box_[0] + pad, box_[1], box_[2] - pad, box_[3]];
+            if let Some((line, caret)) = &bar.field {
+                let shift = caret.map_or(0.0, |caret| {
+                    question_field_shift(caret, inside[2] - inside[0])
+                });
+                if !line.is_empty() {
+                    labels.push(ChromeLabel {
+                        mono: false,
+                        text: line.clone(),
+                        rect: [inside[0] - shift, inside[1], inside[2], inside[3]],
+                        font_size_px: px(FONT_LOGICAL_PX),
+                        color: palette.title_text_hover,
+                        align_right: false,
+                        align_center: false,
+                        letter_spacing_em: 0.0,
+                        weight: ChromeLabelWeight::Regular,
+                        tabular_numerals: false,
+                        clip: Some(inside),
+                    });
+                }
+                if let Some(caret) = caret {
+                    let x = question_field_caret_x(*box_, *caret, scale).round();
+                    let inset = px(4.0).round();
+                    quads.push(OverlayQuad {
+                        rect: [x, box_[1] + inset, x + border, box_[3] - inset],
+                        color: palette.title_text_hover,
+                        alpha: 1.0,
+                    });
+                }
+            }
+            continue;
+        }
         labels.push(ChromeLabel {
             mono: false,
-            text: verb.text().to_owned(),
+            text: bar.word(*verb).to_owned(),
             rect: *box_,
             font_size_px: px(FONT_LOGICAL_PX),
             // The full ink of this ground against the sentence's muted one, at
@@ -1174,7 +1400,7 @@ pub fn build(
             }
             labels.push(ChromeLabel {
                 mono: false,
-                text: verb.text().to_owned(),
+                text: bar.word(*verb).to_owned(),
                 rect: *box_,
                 font_size_px: px(FONT_LOGICAL_PX),
                 color: palette.title_text_hover,
@@ -1926,5 +2152,83 @@ mod tests {
                 "{height} px: inside the body exactly from the first height that fits"
             );
         }
+    }
+
+    /// RED (Codex's part-2 review, P2-9) — **a narrow question strip keeps every choice**: four
+    /// choices too wide for the row at their words' width share it, in their order, each box
+    /// inside the strip and none overlapping; a wide strip lays them at their own widths as before.
+    /// The field's line and its caret are shifted by one reading, so the caret stays inside.
+    ///
+    /// MUTATION: clear the verbs of a `Together` strip that does not fit — no choice is offered.
+    #[test]
+    fn a_narrow_question_strip_keeps_every_choice() {
+        let verbs = [
+            NoticeVerb::QuestionChoice(0),
+            NoticeVerb::QuestionChoice(1),
+            NoticeVerb::QuestionChoice(2),
+            NoticeVerb::QuestionChoice(3),
+        ];
+        let words: Vec<String> = ["Ship it now", "Not yet", "Ask again later", "Never"]
+            .iter()
+            .map(|word| (*word).to_owned())
+            .collect();
+        for (width, narrow) in [(1_200.0, false), (220.0, true)] {
+            let strip = [0.0, 0.0, width, 32.0];
+            let bar = lay_out(
+                strip,
+                NoticeSay::question("Deploy?", &verbs, &words, None, true),
+                &[90.0, 60.0, 120.0, 50.0],
+                1.0,
+            );
+            let placed: Vec<NoticeVerb> = bar.verbs.iter().map(|(verb, _)| *verb).collect();
+            assert_eq!(placed, verbs, "{width}: every choice, in its order");
+            for pair in bar.verbs.windows(2) {
+                assert!(pair[0].1[2] <= pair[1].1[0], "{width}: no overlap");
+            }
+            for (_, box_) in &bar.verbs {
+                assert!(
+                    box_[0] >= strip[0] && box_[2] <= strip[2],
+                    "{width}: inside"
+                );
+            }
+            let shared = bar.verbs[0].1[2] - bar.verbs[0].1[0];
+            assert_eq!(
+                narrow,
+                (shared - (bar.verbs[3].1[2] - bar.verbs[3].1[0])).abs() < 0.5,
+                "{width}: equal boxes only when narrow"
+            );
+        }
+        // Two choices that differ only past the clip are told apart by their tips, which carry
+        // the question too (Codex's part-2 r2 review, P2-6); a wide strip needs none.
+        let alike: Vec<String> = ["Deploy to staging now", "Deploy to staging later"]
+            .iter()
+            .map(|word| (*word).to_owned())
+            .collect();
+        let two = [NoticeVerb::QuestionChoice(0), NoticeVerb::QuestionChoice(1)];
+        let narrow = lay_out(
+            [0.0, 0.0, 120.0, 32.0],
+            NoticeSay::question("Where?", &two, &alike, None, true),
+            &[150.0, 155.0],
+            1.0,
+        );
+        let tips = narrow.question_choice_tips("Where?");
+        assert_eq!(tips.len(), 2, "a tip on each clipped choice");
+        assert_eq!(tips[0].0, 0);
+        assert_eq!(tips[1].0, 1);
+        assert_ne!(tips[0].2, tips[1].2, "the two choices are told apart");
+        assert!(tips[0].2.contains("Where?") && tips[0].2.ends_with("now"));
+        assert!(tips[1].2.ends_with("later"));
+        let wide = lay_out(
+            [0.0, 0.0, 1_200.0, 32.0],
+            NoticeSay::question("Where?", &two, &alike, None, true),
+            &[150.0, 155.0],
+            1.0,
+        );
+        assert!(wide.question_choice_tips("Where?").is_empty());
+        assert_eq!(question_field_shift(40.0, 100.0), 0.0);
+        assert_eq!(question_field_shift(140.0, 100.0), 40.0);
+        let field = [10.0, 0.0, 130.0, 20.0];
+        let x = question_field_caret_x(field, 500.0, 1.0);
+        assert!(x <= field[2], "the caret stays in its box: {x}");
     }
 }

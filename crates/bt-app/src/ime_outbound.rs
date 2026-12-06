@@ -70,6 +70,7 @@ fn origin_kind(origin: &CompositionOrigin) -> ImeOwner {
         CompositionOrigin::Preview(_) => ImeOwner::Preview,
         CompositionOrigin::GraphSearch(_) => ImeOwner::GraphSearch,
         CompositionOrigin::Search(_) => ImeOwner::Search,
+        CompositionOrigin::QuestionField(_) => ImeOwner::QuestionField,
         CompositionOrigin::FilesTree(_) => ImeOwner::FilesTree,
         CompositionOrigin::Rename(_) => ImeOwner::Rename,
         CompositionOrigin::GitPrompt => ImeOwner::GitPrompt,

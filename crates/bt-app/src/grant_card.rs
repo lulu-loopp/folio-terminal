@@ -303,7 +303,13 @@ pub(crate) fn grant_reminder_strip(id: AskId, request: &GrantRequest, count: usi
 /// **The agent as the card names it**: its product's name when this build knows the program, the
 /// program as its hook named it otherwise, and *An agent* when no program is established.
 fn agent_named(requester: &Requester) -> String {
-    match requester.program() {
+    agent_named_by(requester.program())
+}
+
+/// **The agent as a card names it, from the program its hook named** — [`agent_named`]'s answer
+/// for a question that is not a grant request (`card_ask`'s strip, [`crate::question_card`]).
+pub(crate) fn agent_named_by(program: Option<&bt_workbench::grant::ProgramName>) -> String {
+    match program {
         Some(program) => {
             let name: &str = match crate::agent_resume::vendor(program.as_str()) {
                 Some(vendor) => vendor.title,
@@ -348,11 +354,6 @@ impl GrantDesk {
     /// card already waiting, and `reply` is called exactly once — with the person's answer, or with
     /// [`GrantReply::NoLongerAsked`] when the asker withdraws or goes. Nothing here touches a
     /// window, its focus or its keyboard.
-    #[allow(
-        dead_code,
-        reason = "T-05-MCP-SERVER until 2027-01-31: the tool host's `raise_grant_card` asks through \
-                  this seam once the transport (ticket 23) carries a call to the face"
-    )]
     pub(crate) fn ask_grant(
         &mut self,
         request: GrantRequest,
@@ -380,6 +381,14 @@ impl GrantDesk {
                 .retain(|verb| *verb != NoticeVerb::Grant(GrantVerb::AlwaysAllow));
         }
         Some(strip)
+    }
+
+    /// **The request the card `session`'s pane shows asks**, as the door composed it.
+    #[cfg(test)]
+    pub(crate) fn shown_request_of(&self, session: SessionId) -> Option<&GrantRequest> {
+        self.asks
+            .shown_ask_of(session)
+            .map(|(_, request, _)| request)
     }
 
     /// **The oldest question `session` put away, shown again** in its own place in the queue. Its
@@ -415,11 +424,6 @@ impl GrantDesk {
 
     /// **The asker withdrew its question**: the card reads *No longer asked* and the asker hears
     /// so. Answers whether it was waiting.
-    #[allow(
-        dead_code,
-        reason = "T-05-MCP-SERVER until 2027-01-31: the tool host's `withdraw_grant_card` reaches \
-                  the desk once the transport (ticket 23) carries a call to the face"
-    )]
     pub(crate) fn withdraw_grant_ask(&mut self, id: AskId) -> bool {
         if !self.asks.withdraw_ask(id) {
             return false;
@@ -442,16 +446,16 @@ impl GrantDesk {
 
     /// **A press on the card**, wherever it is shown: `verb` on ask `id`. The asks are settled
     /// against `live` first, so a card whose asker went answers nothing and records nothing. Put
-    /// away folds the card (or retires one no longer asked); an answer is taken once, its asker
-    /// hears it, and an *Always allow* hands its row to `store` with `granted_at` (seconds since
-    /// 1970). Answers whether the card changed.
+    /// away folds the card (or retires one no longer asked); an answer is taken once and its asker
+    /// hears it. An *Always allow* is taken only while `store` keeps grants, and its row rides
+    /// with the answer: the face keeps it once the call stands again at the door (its caller, its
+    /// root, its consent), never here. Answers whether the card changed.
     pub(crate) fn press_grant_verb(
         &mut self,
         id: AskId,
         verb: GrantVerb,
         live: impl Fn(&Requester) -> bool,
-        store: &mut GrantStore,
-        granted_at: u64,
+        store: &GrantStore,
     ) -> bool {
         let _ = self.settle_gone(live);
         let Some(choice) = verb.choice() else {
@@ -466,8 +470,7 @@ impl GrantDesk {
             Ok(Answered::Allowed(consent)) => self.reply(id, GrantReply::Allowed(consent)),
             Ok(Answered::Denied) => self.reply(id, GrantReply::Denied(id)),
             Ok(Answered::AlwaysAllowed(consent, record)) => {
-                store.record_always(&record, granted_at);
-                self.reply(id, GrantReply::AlwaysAllowed(consent));
+                self.reply(id, GrantReply::AlwaysAllowed(consent, record));
             }
             Err(NotAnswered::NotAsked | NotAnswered::NoLongerAsked | NotAnswered::NotOffered) => {
                 return false;

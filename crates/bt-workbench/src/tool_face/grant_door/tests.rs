@@ -148,7 +148,7 @@ fn answer_in(
     door.card_raised(at, asked);
     match asks.answer_grant(asked, choice).expect("answered") {
         Answered::Allowed(consent) => GrantAnswer::Allowed(consent),
-        Answered::AlwaysAllowed(consent, _) => GrantAnswer::AlwaysAllowed(consent),
+        Answered::AlwaysAllowed(consent, record) => GrantAnswer::AlwaysAllowed(consent, record),
         Answered::Denied => GrantAnswer::Denied(asked),
     }
 }
@@ -1345,6 +1345,15 @@ fn the_profile_marks_read_through_the_seam_decide_what_is_asked() {
         match answer(&mut door, operation(5), &post, GrantChoice::Allow) {
             GrantAnswer::Allowed(consent) => consent,
             _ => unreachable!("allowed"),
+        },
+        AlwaysRecord {
+            key: GrantKey {
+                program: ProgramName::recognised("codex").expect("a name"),
+                root: ConfigRoot::resolved("/home/someone/.codex").expect("a root"),
+                resource: post.resource().id().clone(),
+                class: OperationClass::Write,
+            },
+            generation: post.resource().generation(),
         },
     );
     assert_eq!(

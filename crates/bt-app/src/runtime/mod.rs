@@ -36,6 +36,7 @@ pub(crate) mod search;
 mod settings;
 mod storage;
 pub(crate) mod tabs;
+pub(crate) use agent_panes::AgentPreview;
 pub(crate) use windows::{AfterTheWait, FullScreenWait};
 // The contrast theme's two readers outside this module: the boot's first reading and the
 // preference notice's (T-HIGH-CONTRAST).

@@ -2615,9 +2615,9 @@ impl<B: Backend> Runtime<'_, B> {
     /// The anchor list is one flat list of every tippable box, so a control
     /// hidden under a surface inside a pane is still in it. The router says
     /// which layer the hand is on: on the capsule only the capsule's own
-    /// controls speak, on a strip nothing does (it has no tips, and what it
-    /// covers is covered), and anywhere else a capsule control cannot be the
-    /// one under the hand.
+    /// controls speak, on a strip only a question's clipped choice does (the
+    /// one tip a strip has — P2-6; what it covers is covered), and anywhere
+    /// else neither can be the one under the hand.
     pub(in crate::runtime) fn owned_tooltip_anchor_at(
         &mut self,
         position: PhysicalPosition<f64>,
@@ -2625,10 +2625,11 @@ impl<B: Backend> Runtime<'_, B> {
         let owner = self.in_pane_surface_at(position);
         self.tooltip_anchor_at(position).filter(|(id, _)| {
             let capsule_control = matches!(id, tooltip::TooltipAnchorId::SearchControl(_));
+            let strip_choice = matches!(id, tooltip::TooltipAnchorId::QuestionChoice(..));
             match owner {
                 Some(InPaneSurface::SearchCapsule) => capsule_control,
-                Some(InPaneSurface::NoticeStrip) => false,
-                None => !capsule_control,
+                Some(InPaneSurface::NoticeStrip) => strip_choice,
+                None => !capsule_control && !strip_choice,
             }
         })
     }
@@ -4353,6 +4354,9 @@ impl<B: Backend> Runtime<'_, B> {
                 self.window.search.blur();
                 self.after_search_change()?;
             }
+            // **And a question strip's field** (`card_ask`) gives the keyboard back to a press
+            // anywhere but on itself or its *Answer* ([`Self::question_field_click_away`]).
+            self.question_field_click_away()?;
         }
         // **The slot answers every button before any surface does**
         // (T-POINTER-CAPTURE R-5, R-6, R-8), below only the press's window-wide
@@ -7040,6 +7044,16 @@ impl<B: Backend> Runtime<'_, B> {
     /// [`Self::paste_offer_kept`], which is not consulted here at all — where
     /// the bytes go is settled before this runs and this cannot reach it.
     pub(crate) fn focus_the_pane_a_path_landed_in(&mut self, seat: SeatId) -> Result<()> {
+        self.release_the_keyboard_to_the_tree()?;
+        self.focus_seat(seat)
+    }
+
+    /// **Every surface that holds the keyboard outside the tree's focus lets it go** — the files
+    /// column, a live preview editor, the search capsule's field, a question strip's field, a
+    /// torn-off float — each through its own door; the modal owners are left standing. The first
+    /// half of [`Self::focus_the_pane_a_path_landed_in`], and of an agent's `pane_focus`
+    /// (Codex's part-2 r2 review, P2-1): a seat focused under any of these does not get the keys.
+    pub(crate) fn release_the_keyboard_to_the_tree(&mut self) -> Result<()> {
         // **Every surface that could be holding the keyboard instead has to
         // give it up, not just the column** (review 2026-09-17 P1-a). Moving
         // the tree's focus resolves exactly one of the four rungs
@@ -7076,10 +7090,13 @@ impl<B: Backend> Runtime<'_, B> {
             self.window.search.blur();
             self.after_search_change()?;
         }
+        if let Some(hold) = self.window.question_field.as_mut() {
+            hold.holds_keyboard = false;
+        }
         if self.window.float.blur() && self.refresh_overlay() {
             self.present_chrome_change()?;
         }
-        self.focus_seat(seat)
+        Ok(())
     }
 
     /// The layout half: the tree's own focus, and everything that hangs off it.

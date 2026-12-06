@@ -2106,6 +2106,13 @@ const AGENT_IDS: [&str; 7] = [
     "claude", "codex", "copilot", "kimi", "pi", "hermes", "opencode",
 ];
 
+/// **Whether `id` is one of the built-in agents' profiles** ([`AGENT_IDS`]) — what `pane_open`
+/// calls an agent, every other profile being a shell (0.5.0 T-05-MCP-PANE-TOOLS).
+#[must_use]
+pub(crate) fn is_agent_id(id: &str) -> bool {
+    AGENT_IDS.contains(&id)
+}
+
 /// What a reader types to start this agent, or `None` if the row is not one of
 /// the built-in agents.
 ///
@@ -6190,6 +6197,32 @@ impl ProfilePrograms {
                                 program: available
                                     .contains(&index)
                                     .then(|| OsString::from(format!("C:\\fake\\{index}.exe"))),
+                                shell: ShellProgram::Native,
+                            },
+                        )
+                    })
+                    .collect()
+            }),
+        }
+    }
+
+    /// **Only row `id` answered, with `program`** — every other row absent: a test's stub program
+    /// standing for a profile's, so that a pane of that profile starts it and nothing else.
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn with_program(id: &str, program: OsString) -> Self {
+        Self {
+            answers: with_table(|table| {
+                table
+                    .profiles
+                    .iter()
+                    .map(|profile| {
+                        (
+                            profile.id.clone(),
+                            RowAnswer {
+                                source: profile.program.clone(),
+                                generation: 0,
+                                program: (profile.id == id).then(|| program.clone()),
                                 shell: ShellProgram::Native,
                             },
                         )

@@ -559,24 +559,68 @@ impl<B: Backend> Runtime<'_, B> {
                 NoticeHost::Seat(seat) if !floats => self.window.grant_strips.get(&seat).cloned(),
                 NoticeHost::Seat(_) | NoticeHost::Float(_) => None,
             };
+            // **Or its agent's own question** (`card_ask`, the coordinator's ruling of 2026-12-05),
+            // when no grant card of its agent is up.
+            let question = match host {
+                NoticeHost::Seat(seat) if !floats => {
+                    self.window.question_strips.get(&seat).cloned()
+                }
+                NoticeHost::Seat(_) | NoticeHost::Float(_) => None,
+            };
+            // The field's line, and its caret's offset while it holds the keyboard: measured here,
+            // against the font that draws it.
+            let field_line = question.as_ref().and_then(|strip| {
+                let hold = self
+                    .window
+                    .question_field
+                    .as_ref()
+                    .filter(|hold| hold.operation == strip.operation)?;
+                let before = format!("{}{}", hold.field.before_caret(), hold.field.preedit());
+                let caret =
+                    self.window
+                        .renderer
+                        .measure_chrome_text(&mut self.app.gpu, &before, font);
+                Some((
+                    hold.field.composed().into_owned(),
+                    hold.holds_keyboard.then_some(caret),
+                ))
+            });
+            // **Or the offer of Folio's MCP entry** (0.5.0 T-05-REGISTRATION), behind any
+            // question an agent asks there.
             let offer = match host {
                 NoticeHost::Seat(seat) if !floats && grant.is_none() => {
                     self.window.offer_strips.get(&seat).cloned()
                 }
                 NoticeHost::Seat(_) | NoticeHost::Float(_) => None,
             };
-            let saying = match (&floating, standing, &grant) {
-                (Some((words, verbs)), _, _) => notice::NoticeSay::pill(words, verbs),
-                (None, Some(state), _) => notice::NoticeSay::band(state),
-                (None, None, Some(strip)) => notice::NoticeSay::grant(
+            let saying = match (&floating, standing, &grant, &question) {
+                (Some((words, verbs)), _, _, _) => notice::NoticeSay::pill(words, verbs),
+                (None, Some(state), _, _) => notice::NoticeSay::band(state),
+                (None, None, Some(strip), _) => notice::NoticeSay::grant(
                     &strip.sentence,
                     &strip.verbs,
                     !strip.record.is_empty(),
                     !strip.put_away,
                 ),
+                (None, None, None, Some(strip)) => notice::NoticeSay::question(
+                    &strip.sentence,
+                    &strip.verbs,
+                    &strip.choices,
+                    Some(match &field_line {
+                        Some((line, caret)) => notice::NoticeField {
+                            text: line,
+                            caret: *caret,
+                        },
+                        None => notice::NoticeField {
+                            text: "",
+                            caret: None,
+                        },
+                    }),
+                    !strip.put_away,
+                ),
                 // **The offer of Folio's MCP entry** (0.5.0 T-05-REGISTRATION): its two answers, no
                 // record and no `×`.
-                (None, None, None) => match &offer {
+                (None, None, None, None) => match &offer {
                     Some(strip) => {
                         notice::NoticeSay::grant(&strip.sentence, &strip.verbs, false, false)
                     }
@@ -595,10 +639,13 @@ impl<B: Backend> Runtime<'_, B> {
                     if verb.is_mark() {
                         // A mark, not a word: the close tool's own box.
                         notice::tool_verb_width(scale)
+                    } else if *verb == notice::NoticeVerb::QuestionField {
+                        // A place to type, as wide as a short line whatever it holds.
+                        notice::question_field_width(scale)
                     } else {
                         self.window.renderer.measure_chrome_text(
                             &mut self.app.gpu,
-                            verb.text(),
+                            saying.word(*verb),
                             font,
                         )
                     }
@@ -835,6 +882,32 @@ impl<B: Backend> Runtime<'_, B> {
                     self.reopen_grant_strip(seat)?;
                 }
             }
+            // **A question strip** (`card_ask`, the coordinator's ruling of 2026-12-05): a choice is
+            // the answer, pressed once; the field takes the keyboard because it was clicked into;
+            // *Answer* sends its line; *Show* brings back what was put away.
+            notice::NoticeElement::Verb(notice::NoticeVerb::QuestionChoice(n)) => {
+                if let NoticeHost::Seat(seat) = host {
+                    self.answer_question_strip(
+                        seat,
+                        bt_workbench::tool_face::CardAnswer::Chosen(usize::from(n)),
+                    )?;
+                }
+            }
+            notice::NoticeElement::Verb(notice::NoticeVerb::QuestionField) => {
+                if let NoticeHost::Seat(seat) = host {
+                    self.click_into_question_field(seat)?;
+                }
+            }
+            notice::NoticeElement::Verb(notice::NoticeVerb::QuestionAnswer) => {
+                if let NoticeHost::Seat(seat) = host {
+                    self.send_question_field(seat)?;
+                }
+            }
+            notice::NoticeElement::Verb(notice::NoticeVerb::QuestionReopen) => {
+                if let NoticeHost::Seat(seat) = host {
+                    self.reopen_question_strip(seat)?;
+                }
+            }
             notice::NoticeElement::Verb(notice::NoticeVerb::ReloadFromDisk) => {
                 self.reload_preview_from_disk(host)?;
             }
@@ -900,6 +973,44 @@ impl<B: Backend> Runtime<'_, B> {
         self.settle_pane_notices()
     }
 
+    /// **The question this seat's strip shows, while it asks** — `None` on a strip that only says
+    /// its agent is waiting.
+    fn question_shown_on(&self, seat: SeatId) -> Option<bt_workbench::tool_face::OperationId> {
+        self.window
+            .question_strips
+            .get(&seat)
+            .filter(|strip| !strip.put_away)
+            .map(|strip| strip.operation)
+    }
+
+    /// **The person answered the question this seat's strip shows** with `answer`, through the
+    /// process's desk — the one road to an answer, taken once: the desk forgets the question as it
+    /// takes the answer, so a second press finds nothing. An answer the card does not offer is not
+    /// taken. The strips are settled again, which takes it off the row in this window; another
+    /// window showing it meets the answer at its own next settle. The tool face hears it at the
+    /// turn's end (`serve_tools_turn`).
+    pub(in crate::runtime) fn answer_question_strip(
+        &mut self,
+        seat: SeatId,
+        answer: bt_workbench::tool_face::CardAnswer,
+    ) -> Result<()> {
+        let Some(operation) = self.question_shown_on(seat) else {
+            return Ok(());
+        };
+        let registry = &self.app.session_registry;
+        if self.app.question_desk.answer(operation, answer, |caller| {
+            crate::tool_desk::caller_stands(registry, caller)
+        }) && self
+            .window
+            .question_field
+            .as_ref()
+            .is_some_and(|hold| hold.operation == operation)
+        {
+            self.window.question_field = None;
+        }
+        self.settle_pane_notices()
+    }
+
     /// **A press on a pane's offer of Folio's MCP entry** (0.5.0 T-05-REGISTRATION): `verb` on the
     /// offer that pane shows, through the process's offers — *Add* writes the entry as this copy,
     /// *Not now* records the folder — and the strips settled again. An answer that took effect takes
@@ -931,6 +1042,129 @@ impl<B: Backend> Runtime<'_, B> {
             ));
         }
         self.settle_pane_notices()
+    }
+
+    /// **The field's line, sent** — *Answer*, and `Enter` in the field. An empty line is no answer.
+    pub(in crate::runtime) fn send_question_field(&mut self, seat: SeatId) -> Result<()> {
+        let Some(operation) = self.question_shown_on(seat) else {
+            return Ok(());
+        };
+        let line = self
+            .window
+            .question_field
+            .as_ref()
+            .filter(|hold| hold.operation == operation)
+            .map(|hold| hold.field.text().to_owned())
+            .unwrap_or_default();
+        self.answer_question_strip(seat, bt_workbench::tool_face::CardAnswer::Typed(line))
+    }
+
+    /// **The person clicked into this seat's question field**: it takes the keyboard now, and
+    /// only now — the line typed before stays. The search capsule's caret was given back by the
+    /// same press (the button router's click-away).
+    pub(in crate::runtime) fn click_into_question_field(&mut self, seat: SeatId) -> Result<()> {
+        let Some(operation) = self.question_shown_on(seat) else {
+            return Ok(());
+        };
+        // **One field holds the keys at a time** (Codex's part-2 review, P2-8): the search
+        // capsule lets its caret go as the question's field takes the keyboard, whichever door
+        // focused it.
+        if self.window.search.is_focused() {
+            self.window.search.blur();
+            self.after_search_change()?;
+        }
+        match self.window.question_field.as_mut() {
+            Some(hold) if hold.operation == operation => {
+                hold.seat = seat;
+                hold.holds_keyboard = true;
+            }
+            _ => {
+                self.window.question_field = Some(crate::question_card::QuestionFieldHold {
+                    operation,
+                    seat,
+                    field: crate::text_field::TextField::default(),
+                    holds_keyboard: true,
+                });
+            }
+        }
+        if self.refresh_overlay() {
+            self.present_chrome_change()?;
+        }
+        Ok(())
+    }
+
+    /// **The `×` or `Escape` on this seat's question strip**: the question is put away and keeps
+    /// waiting; its asker hears nothing. A field on it lets the keyboard go.
+    pub(in crate::runtime) fn put_away_question_strip(&mut self, seat: SeatId) -> Result<()> {
+        let Some(operation) = self.question_shown_on(seat) else {
+            return Ok(());
+        };
+        let _ = self.app.question_desk.put_away(operation);
+        self.settle_pane_notices()
+    }
+
+    /// **The person asks for the questions this pane's agent put away**: the oldest comes back in
+    /// its own place in the queue. Its asker hears nothing.
+    pub(in crate::runtime) fn reopen_question_strip(&mut self, seat: SeatId) -> Result<()> {
+        let Some(session) = self.sessions.get(&seat).map(|pane| pane.identity) else {
+            return Ok(());
+        };
+        let _ = self.app.question_desk.reopen(session);
+        self.settle_pane_notices()
+    }
+
+    /// **One key into the question field that holds the keyboard**, and whether it was the
+    /// field's: `Enter` sends the line; the editing keys every one-line field shares edit it;
+    /// every other key is swallowed — while the caret is in the field, no key is the shell's.
+    pub(in crate::runtime) fn question_field_key(
+        &mut self,
+        event: &crate::input::Keystroke,
+    ) -> Result<bool> {
+        let modifiers = self.window.modifiers;
+        let Some(hold) = self
+            .window
+            .question_field
+            .as_mut()
+            .filter(|hold| hold.holds_keyboard)
+        else {
+            return Ok(false);
+        };
+        if let winit::keyboard::Key::Named(winit::keyboard::NamedKey::Enter) = &event.logical_key {
+            if !event.repeat {
+                let seat = hold.seat;
+                self.send_question_field(seat)?;
+            }
+            return Ok(true);
+        }
+        let _ = crate::input::one_line_field_key(&mut hold.field, &event.logical_key, modifiers);
+        if self.refresh_overlay() {
+            self.present_chrome_change()?;
+        }
+        Ok(true)
+    }
+
+    /// **A composition into the question field that holds the keyboard**: a pre-edit is drawn at
+    /// its caret and is not in the line; a commit is an ordinary insert.
+    pub(in crate::runtime) fn question_ime(&mut self, event: &winit::event::Ime) -> Result<()> {
+        let Some(hold) = self
+            .window
+            .question_field
+            .as_mut()
+            .filter(|hold| hold.holds_keyboard)
+        else {
+            return Ok(());
+        };
+        match event {
+            winit::event::Ime::Preedit(text, _) => hold.field.set_preedit(text),
+            winit::event::Ime::Commit(text) => {
+                let _ = hold.field.insert(text);
+            }
+            winit::event::Ime::Enabled | winit::event::Ime::Disabled => return Ok(()),
+        }
+        if self.refresh_overlay() {
+            self.present_chrome_change()?;
+        }
+        Ok(())
     }
 
     /// **Which strip — and which part of it — owns this point**, asked of the
@@ -1344,8 +1578,14 @@ impl<B: Backend> Runtime<'_, B> {
         self.open_the_route(route, "dock")
     }
 
-    /// The walk of [`Self::open_from_notification`], its `open` line saying `by` which door.
-    fn open_the_route(&mut self, route: notify::NotificationRoute, by: &str) -> Result<()> {
+    /// **The first half of a route's walk**: this window restored and brought forward, the
+    /// route's tab selected. Answers the tab's index and whether the window was restored; `None`
+    /// when no tab of this window is the route's. Shared by a notification's click and an
+    /// agent's `pane_focus` (`Self::focus_for_an_agent`), which then focus the seat each its way.
+    pub(in crate::runtime) fn bring_the_routes_tab_forward(
+        &mut self,
+        route: notify::NotificationRoute,
+    ) -> Result<Option<(usize, bool)>> {
         let launch = route.launch();
         let Some(index) = self
             .window
@@ -1354,7 +1594,7 @@ impl<B: Backend> Runtime<'_, B> {
             .position(|tab| tab.id.0 == route.tab)
         else {
             attention_trace::line(|| format!("open route={launch} leave=no-tab"));
-            return Ok(());
+            return Ok(None);
         };
         // Un-minimised first: `focus_window` on an iconified window brings it forward without
         // restoring it on some configurations, and a restored window that never came forward is
@@ -1369,6 +1609,18 @@ impl<B: Backend> Runtime<'_, B> {
             |token| crate::owner_door::focus_window(token, &self.window.window),
         );
         self.activate_tab(index, false)?;
+        Ok(Some((index, restored)))
+    }
+
+    /// The walk of [`Self::open_from_notification`], its `open` line saying `by` which door.
+    pub(in crate::runtime) fn open_the_route(
+        &mut self,
+        route: notify::NotificationRoute,
+        by: &str,
+    ) -> Result<()> {
+        let Some((index, restored)) = self.bring_the_routes_tab_forward(route)? else {
+            return Ok(());
+        };
         let seat = route.seat_id();
         if !self.window.tabs[index].sessions.contains_key(&seat) {
             attention_trace::line(|| {

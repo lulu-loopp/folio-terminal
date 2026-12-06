@@ -43,6 +43,17 @@ impl<B: Backend> App<B> {
         self.grant_store.ask_reread();
     }
 
+    /// **The grants `grants.json` took away since the last turn** — an edit beside Folio, a file
+    /// refused — handed to their revocation owner, the tool face, by the turn that carries them
+    /// (`FolioApp::serve_tools_turn`, 0.5.0 T-05-MCP-PANE-TOOLS), here so the store keeps its one
+    /// writer module.
+    pub(crate) fn take_withdrawn_grants(
+        &mut self,
+        ends: &mut dyn crate::grant_records::EndsAccess,
+    ) {
+        self.grant_store.hand_withdrawn_grants(ends);
+    }
+
     /// **One drain's answers, every asker's, in admission order**: the lane's earliest request
     /// still owed, read once (`persist::StorageLane::drain_mark`); each asker's answers below
     /// it — the five stores', the preview desk's and the hand-over's; merged by the order the

@@ -65,10 +65,6 @@ pub(crate) trait EndsAccess {
 /// already have acted* — and refuses the next; its host is asked to stop the hosted instances and
 /// close the named-profile panes the grant admitted. What each ended call's agent is told waits in
 /// [`Self::ended`] for the transport that carries it.
-#[allow(
-    dead_code,
-    reason = "T-05-MCP-SERVER until 2027-01-31: the transport (ticket 23) holds the tool face and its host, and sends what a revoke ended"
-)]
 pub(crate) struct RevokeAtFace<'a, H: ToolHost> {
     pub(crate) face: &'a mut ToolFace,
     pub(crate) host: &'a mut H,
@@ -199,10 +195,6 @@ impl GrantStore {
     /// recorded, given under the resource's current generation — and never for a request an
     /// *Always allow* is barred from ([`GrantRequest::may_use_a_grant`]), nor while the file is
     /// refused.
-    #[allow(
-        dead_code,
-        reason = "T-05-MCP-PANE-TOOLS until 2027-01-31: the tool host (ticket 24) answers the grant door's `always_allowed` from the table"
-    )]
     pub(crate) fn grant_matches(&self, request: &GrantRequest) -> bool {
         !self.refused
             && self.document.projection().grants.iter().any(|row| {
@@ -420,10 +412,6 @@ impl GrantStore {
     /// **The grants the file took away or changed, handed to the revocation owner**: `ends` is
     /// told each key once, as a revoke tells it, so what the grant admitted ends. Nothing new is
     /// admitted under them already — the table in force no longer holds them.
-    #[allow(
-        dead_code,
-        reason = "T-05-MCP-SERVER until 2027-01-31: the transport (ticket 23) holds the tool face and drains this into it each turn"
-    )]
     pub(crate) fn hand_withdrawn_grants(&mut self, ends: &mut dyn EndsAccess) {
         for key in std::mem::take(&mut self.withdrawn) {
             ends.revoked_access(&key);

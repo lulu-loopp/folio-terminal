@@ -53,8 +53,8 @@
 use std::collections::BTreeMap;
 
 use crate::grant::{
-    AskId, ConfigRoot, Consent, Generation, GrantKey, GrantRequest, OperationClass, Requester,
-    ResourceId, ResourceKind, SpendRefusal,
+    AlwaysRecord, AskId, ConfigRoot, Consent, Generation, GrantKey, GrantRequest, OperationClass,
+    Requester, ResourceId, ResourceKind, SpendRefusal,
 };
 use crate::session::SessionId;
 
@@ -235,8 +235,10 @@ pub enum GrantAnswer {
     Allowed(Consent),
     /// Deny, on card `AskId`.
     Denied(AskId),
-    /// *Always allow*: this operation; the row is `grants.json`'s owner's to keep.
-    AlwaysAllowed(Consent),
+    /// *Always allow*: this operation, and the row the press proposes — kept in `grants.json`
+    /// only once the call stands again at the door (its caller, its root, its consent), never
+    /// at the press ([`super::ToolHost::keep_always`]).
+    AlwaysAllowed(Consent, AlwaysRecord),
     /// Card `AskId` went unanswered: its asker withdrew or went.
     NoLongerAsked(AskId),
 }
@@ -246,7 +248,7 @@ impl GrantAnswer {
     #[must_use]
     pub const fn answers(&self) -> AskId {
         match self {
-            Self::Allowed(consent) | Self::AlwaysAllowed(consent) => consent.ask(),
+            Self::Allowed(consent) | Self::AlwaysAllowed(consent, _) => consent.ask(),
             Self::Denied(asked) | Self::NoLongerAsked(asked) => *asked,
         }
     }
@@ -601,7 +603,7 @@ impl GrantDoor {
     /// stands now — the deny step asked again first (the resource, its generation, the root), and
     /// then the consent compared with the request whole (the caller, the resource, the
     /// generation, the operation and a write's record). An Allow then holds as long as Q9 says;
-    /// an *Always allow*'s row is `grants.json`'s owner's, recorded by the card's press.
+    /// an *Always allow*'s row is kept by the face once this answers `Ok`, never before.
     ///
     /// # Errors
     ///
@@ -621,7 +623,7 @@ impl GrantDoor {
         let consent = match answer {
             GrantAnswer::Denied(_) => return Err(DoorRefusal::Denied),
             GrantAnswer::NoLongerAsked(_) => return Err(DoorRefusal::NoLongerAsked),
-            GrantAnswer::Allowed(consent) | GrantAnswer::AlwaysAllowed(consent) => consent,
+            GrantAnswer::Allowed(consent) | GrantAnswer::AlwaysAllowed(consent, _) => consent,
         };
         let request = self.door_shaped(&ask.request, facts);
         if let Some(refusal) = self.denied(&request, ask.root_now.as_ref(), facts) {

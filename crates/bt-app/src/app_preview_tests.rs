@@ -7453,7 +7453,7 @@ fn the_disk_news_reaches_the_glass_by_both_roads() {
     );
     // The other two doors a picture arrives by. Both are gestures, and both
     // are moments this window is about to draw a file it has not looked at.
-    for door in ["open_preview_image_on", "request_revived_previews"] {
+    for door in ["open_preview_image_by", "request_revived_previews"] {
         assert!(
             method_body("Runtime", door).contains("self.forget_the_picture_in("),
             "`{door}` draws a picture out of memory instead of off the disk"
@@ -7477,7 +7477,8 @@ fn the_disk_news_reaches_the_glass_by_both_roads() {
         .is_empty(),
         "a window given focus asks about the files no kernel speaks for"
     );
-    let land = method_body("Runtime", "land_preview_source_on");
+    // The person's landing; an agent's open brings nothing to the front (relay 8, P2-4).
+    let land = method_body("Runtime", "land_preview_source_by");
     assert!(
         land.contains("self.ask_the_unwatched_preview_files()?;"),
         "and so does a document being brought to the front"
@@ -8460,10 +8461,10 @@ fn every_door_that_lands_a_source_opens_a_page_as_a_page() {
     // that is a fact about this file rather than about a value — the same
     // reason `both_preview_openers_write_a_line_when_nothing_opens` reads the
     // source it is about.
-    let door = method_body("Runtime", "open_preview_source_on");
+    let door = method_body("Runtime", "open_preview_source_by");
     assert!(
         door.contains("source_opens_as_a_page(&source)")
-            && door.contains("self.open_preview_web_file_on(surface, path)"),
+            && door.contains("self.open_preview_web_file_by(surface, path, by)"),
         "the pool's own door does not turn a page-named source back onto the \
              engine's lane, so a `.html` can still land as a document:\n{door}"
     );

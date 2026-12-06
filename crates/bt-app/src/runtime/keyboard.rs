@@ -694,6 +694,10 @@ impl<B: Backend> Runtime<'_, B> {
             preview: self.preview_keyboard_surface().is_some(),
             // The search capsule, and only while the caret is in it.
             search: self.window.search.is_focused(),
+            // A question strip's field, and only after the person clicked into it.
+            question_field: crate::question_card::QuestionFieldHold::holds(
+                self.window.question_field.as_ref(),
+            ),
             palette: self.window.palette.is_some(),
             // A text field of the settings dialog, in the key ladder's own words.
             settings_field: self.settings_field_holds_the_keyboard(),
@@ -755,6 +759,19 @@ impl<B: Backend> Runtime<'_, B> {
                 let capsule = self.search_capsule()?;
                 let (_, _, caret_x) = self.search_field_look();
                 capsule.caret_line(caret_x, scale)
+            }
+            // The strip's recorded field box and the caret offset its painter drew at.
+            ImeOwner::QuestionField => {
+                let seat = self.window.question_field.as_ref()?.seat;
+                let bar = &self.window.notice_layouts.get(&NoticeHost::Seat(seat))?.bar;
+                let field = bar
+                    .verbs
+                    .iter()
+                    .find(|(verb, _)| *verb == crate::notice::NoticeVerb::QuestionField)?
+                    .1;
+                let caret = bar.field.as_ref()?.1?;
+                let x = crate::notice::question_field_caret_x(field, caret, scale);
+                [x, field[1], x + 1.0, field[3]]
             }
             // The very rectangle the painter struck the caret in — one
             // derivation, read twice, which is what stops a candidate list from
@@ -1864,6 +1881,21 @@ impl<B: Backend> Runtime<'_, B> {
         // surface with a mode nobody can see; B81's second stance — search open,
         // hands back on the terminal — still has an Escape that means "put it
         // away".
+        // **A question strip's field holding the keyboard** (`card_ask`, 0.5.0
+        // T-05-MCP-PANE-TOOLS) gives it back, above the capsule: the person clicked into it last,
+        // and the keys are its own. Its line stays; the next `Escape` puts the question away.
+        if matches!(event.logical_key, Key::Named(NamedKey::Escape))
+            && !event.repeat
+            && crate::question_card::QuestionFieldHold::holds(self.window.question_field.as_ref())
+        {
+            if let Some(hold) = self.window.question_field.as_mut() {
+                hold.holds_keyboard = false;
+            }
+            if self.refresh_overlay() {
+                self.present_chrome_change()?;
+            }
+            return Ok(());
+        }
         if matches!(event.logical_key, Key::Named(NamedKey::Escape))
             && !event.repeat
             && self.close_search()?
@@ -2102,6 +2134,11 @@ impl<B: Backend> Runtime<'_, B> {
         //
         // Its Escape was answered far above, at the ladder's own rung for it.
         if self.search_field_key(event)? {
+            return Ok(());
+        }
+        // **A question strip's field**, on the capsule's terms: it holds the keyboard only after
+        // the person clicked into it, and then every key is its own. Its Escape was answered above.
+        if self.question_field_key(event)? {
             return Ok(());
         }
         // A tab with no shell has no cursor mode and, one line down, nowhere for
@@ -2485,6 +2522,11 @@ impl<B: Backend> Runtime<'_, B> {
                     self.search_ime(event)?;
                     return Ok(());
                 }
+                // A question strip's field, through the same two doors.
+                ImeOwner::QuestionField => {
+                    self.question_ime(event)?;
+                    return Ok(());
+                }
                 // The palette's field, through the same two doors: a pre-edit
                 // is drawn at its caret and is **not** in the query, and a
                 // commit is an ordinary insert that asks the list again.
@@ -2664,6 +2706,11 @@ impl<B: Backend> Runtime<'_, B> {
             || self
                 .window
                 .grant_strips
+                .get(&self.focused_leaf)
+                .is_some_and(|strip| !strip.put_away)
+            || self
+                .window
+                .question_strips
                 .get(&self.focused_leaf)
                 .is_some_and(|strip| !strip.put_away)
     }
@@ -2943,6 +2990,12 @@ impl<B: Backend> Runtime<'_, B> {
             ImeOwner::Search => CompositionOrigin::Search(
                 self.window.search.seat().map(|seat| self.leaf_here(seat)),
             ),
+            ImeOwner::QuestionField => CompositionOrigin::QuestionField(
+                self.window
+                    .question_field
+                    .as_ref()
+                    .map(|hold| hold.operation),
+            ),
             ImeOwner::Shell => CompositionOrigin::Shell(self.paste_target(self.focused_leaf)),
         }
     }
@@ -3015,6 +3068,7 @@ impl<B: Backend> Runtime<'_, B> {
             ImeOwner::GitPrompt => "git_prompt",
             ImeOwner::Preview => "preview",
             ImeOwner::Search => "search",
+            ImeOwner::QuestionField => "question_field",
             ImeOwner::Palette => "palette",
             ImeOwner::SettingsField => "settings_field",
             ImeOwner::FilesTree => "files_tree",
@@ -3154,6 +3208,8 @@ pub(crate) fn ime_owner(owner: KeyboardOwner) -> ImeOwner {
         ImeOwner::GraphSearch
     } else if owner.preview {
         ImeOwner::Preview
+    } else if owner.question_field {
+        ImeOwner::QuestionField
     } else if owner.search {
         ImeOwner::Search
     } else {
@@ -3227,6 +3283,7 @@ pub(crate) fn ime_caret_source(owner: ImeOwner) -> ImeCaretSource {
         | ImeOwner::GitPrompt
         | ImeOwner::Preview
         | ImeOwner::Search
+        | ImeOwner::QuestionField
         | ImeOwner::Palette
         | ImeOwner::SettingsField => ImeCaretSource::Field,
         ImeOwner::Modal | ImeOwner::FilesTree => ImeCaretSource::Nowhere,
