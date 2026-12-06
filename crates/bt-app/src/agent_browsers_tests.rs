@@ -1058,3 +1058,37 @@ fn a_queued_ready_is_answered_again_when_its_pane_goes_before_it_is_taken() {
         "no endpoint that went is handed over"
     );
 }
+
+/// RED (Codex's part-2 review, P2-12) — **a terminal open that fails before its session is in the
+/// tab takes its seat back**: in the tab behind and in the tab in front, a shell's birth that
+/// fails after its split leaves the tab's seats and sessions as they were — every terminal seat
+/// with its session, none without.
+///
+/// MUTATION: return the birth's error without closing the seat in `split_for_an_agents_shell` —
+/// the tab keeps a seat no session stands on.
+#[test]
+fn a_failed_shell_birth_takes_its_seat_back() {
+    for (tag, index) in [("behind", 1), ("front", 0)] {
+        let (mut folio, _) = the_caller_behind(&format!("agent-shell-fails-{tag}"));
+        let mut runtime = folio.runtime();
+        let beside = *runtime.window.tabs[index].panes().next().expect("a pane").0;
+        let before = (
+            runtime.window.tabs[index].seats.pane_count(),
+            runtime.window.tabs[index].sessions.len(),
+        );
+        runtime.fail_the_next_shell_birth();
+        let seed = crate::SplitSeed::Inherit.applied(crate::profiles::fallback_profile_id(), None);
+        assert!(
+            runtime
+                .split_for_an_agents_shell(index, beside, seed)
+                .is_err(),
+            "{tag}: the birth failed"
+        );
+        let tab = &runtime.window.tabs[index];
+        assert_eq!(
+            (tab.seats.pane_count(), tab.sessions.len()),
+            before,
+            "{tag}: the tab's seats and sessions are as they were"
+        );
+    }
+}

@@ -997,12 +997,14 @@ impl<B: Backend> Runtime<'_, B> {
         let Some(operation) = self.question_shown_on(seat) else {
             return Ok(());
         };
-        if self.app.question_desk.answer(operation, answer)
-            && self
-                .window
-                .question_field
-                .as_ref()
-                .is_some_and(|hold| hold.operation == operation)
+        let registry = &self.app.session_registry;
+        if self.app.question_desk.answer(operation, answer, |caller| {
+            crate::tool_desk::caller_stands(registry, caller)
+        }) && self
+            .window
+            .question_field
+            .as_ref()
+            .is_some_and(|hold| hold.operation == operation)
         {
             self.window.question_field = None;
         }

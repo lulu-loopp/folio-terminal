@@ -816,7 +816,7 @@ fn card_ask_waits_for_the_person_and_gets_the_answer() {
         bench
             .app()
             .question_desk
-            .answer(asked, CardAnswer::Chosen(1))
+            .answer(asked, CardAnswer::Chosen(1), |_| true)
     );
     bench.folio.folio.serve_tools_turn();
     let answered = envelope(&bench.next());

@@ -386,3 +386,40 @@ fn the_strip_goes_when_its_question_is_withdrawn_or_gone() {
     bench.serve_until(|app| app.tool_desk.connections.is_empty());
     let _ = bench.finish();
 }
+
+/// RED (Codex's part-2 review, P2-7) — **a press after its asker went answers `gone`**: the
+/// question is drawn, then its session ends in the registry; before the turn's sweep, the person
+/// presses a choice. The press settles the questions first, so the asker hears `gone` — never
+/// `answered` — and the strip goes.
+///
+/// MUTATION: take the answer without settling against the registry in `QuestionDesk::answer` —
+/// the call is answered `answered` for an asker that is gone.
+#[test]
+fn a_press_after_its_asker_went_answers_gone() {
+    let mut bench = Bench::start("question-press-gone", LogKind::Own);
+    let mut mcp = bench.mcp();
+    mcp.initialize(&mut bench);
+    let seat = callers_seat(&mut bench);
+    asked(
+        &mut bench,
+        &mut mcp,
+        1,
+        &json!({"title": "Which?", "lines": ["Pick one."], "choices": ["A", "B"]}),
+    );
+    let first = middle_of(
+        &mut bench,
+        seat,
+        NoticeElement::Verb(NoticeVerb::QuestionChoice(0)),
+    );
+    let session = bench.session;
+    assert!(bench.app().session_registry.end(session));
+    click(&mut bench, first);
+    bench.folio.folio.serve_tools_turn();
+    let answered = envelope(&bench.next());
+    assert_eq!(answered["source"]["answer"], "gone", "{answered}");
+    settle_and_draw(&mut bench);
+    assert!(drawn(&mut bench, seat).is_empty(), "gone: the strip goes");
+    mcp.close();
+    bench.serve_until(|app| app.tool_desk.connections.is_empty());
+    let _ = bench.finish();
+}

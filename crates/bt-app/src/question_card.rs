@@ -121,7 +121,16 @@ impl QuestionDesk {
     /// **The person answered `operation`'s question** with `answer`; `false` when it no longer
     /// waits (answered elsewhere, gone, withdrawn) or the answer is not one this card offers (a
     /// choice it does not have, text to a card of choices, an empty line) — then nothing is taken.
-    pub(crate) fn answer(&mut self, operation: OperationId, answer: CardAnswer) -> bool {
+    /// The questions are settled against `live` first (the session registry's word, as a grant
+    /// card's press is): a press after its asker went finds the question gone, and its asker hears
+    /// `gone`, never this answer.
+    pub(crate) fn answer(
+        &mut self,
+        operation: OperationId,
+        answer: CardAnswer,
+        live: impl Fn(&ToolCaller) -> bool,
+    ) -> bool {
+        self.settle_gone(live);
         let Some(at) = self.asks.iter().position(|ask| ask.operation == operation) else {
             return false;
         };

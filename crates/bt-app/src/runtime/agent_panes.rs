@@ -285,6 +285,13 @@ impl<B: Backend> Runtime<'_, B> {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// **The next agent's shell fails at its birth**, after its seat, its geometry and its view
+    /// and before its session — the test's stand-in for a session that could not be made.
+    static FAIL_NEXT_SHELL_BIRTH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// **An agent's terminal panes** (`pane_open`, `pane_focus`; 0.5.0 T-05-MCP-PANE-TOOLS): opened
 /// beside a pane without the focus, and brought forward only on the person's Allow, by the road a
 /// notification's click takes.
@@ -328,6 +335,44 @@ impl<B: Backend> Runtime<'_, B> {
         else {
             return Ok(None);
         };
+        // **Every way the pane is not born takes its seat back** (Codex's part-2 review, P2-12):
+        // no body to give it, or a geometry, view or session that failed before its session was
+        // in the tab — a terminal seat with no session is never left behind.
+        let born = self.seat_an_agents_shell(index, arriving, in_front, seed);
+        if !matches!(born, Ok(Some(_))) {
+            self.window.tabs[index].seats.close_seat(&metrics, arriving);
+            if in_front {
+                self.commit_seat_geometry()?;
+            }
+            return born;
+        }
+        if in_front {
+            self.settle_seat_set_change()?;
+            self.refresh_chrome();
+            self.publish_frame(bt_render::FrameTrigger {
+                occurred_at: std::time::Instant::now(),
+                source: bt_render::FrameSource::Expose,
+            })?;
+        }
+        born
+    }
+
+    /// **The next agent's shell born on this thread fails** after its seat, geometry and view.
+    #[cfg(test)]
+    pub(crate) fn fail_the_next_shell_birth(&self) {
+        FAIL_NEXT_SHELL_BIRTH.with(|fail| fail.set(true));
+    }
+
+    /// **The session of the new seat `arriving` of tab `index`, born and put in the tab** — or
+    /// `None` when the seat has no body to give it; an error before the session is in the tab
+    /// leaves the tab as it was but for the seat, which the caller takes back.
+    fn seat_an_agents_shell(
+        &mut self,
+        index: usize,
+        arriving: SeatId,
+        in_front: bool,
+        seed: crate::LeafSeed,
+    ) -> Result<Option<bt_workbench::session::SessionId>> {
         let scale = self.window.renderer.scale_factor() as f32;
         let body = if in_front {
             self.commit_seat_geometry()?;
@@ -351,10 +396,6 @@ impl<B: Backend> Runtime<'_, B> {
             )
         };
         let Some(body) = body else {
-            self.window.tabs[index].seats.close_seat(&metrics, arriving);
-            if in_front {
-                self.commit_seat_geometry()?;
-            }
             return Ok(None);
         };
         let seed = crate::born_in_tab(seed, self.window.tabs[index].carried_environment.as_ref());
@@ -366,6 +407,10 @@ impl<B: Backend> Runtime<'_, B> {
             &self.window.renderer,
             crate::TextScale::ACTUAL,
         )?;
+        #[cfg(test)]
+        if FAIL_NEXT_SHELL_BIRTH.with(|fail| fail.replace(false)) {
+            anyhow::bail!("the test failed this shell's birth");
+        }
         let leaf = crate::create_leaf_session(
             view,
             body,
@@ -387,14 +432,6 @@ impl<B: Backend> Runtime<'_, B> {
         )?;
         let session = leaf.identity;
         self.window.tabs[index].sessions.insert(arriving, leaf);
-        if in_front {
-            self.settle_seat_set_change()?;
-            self.refresh_chrome();
-            self.publish_frame(bt_render::FrameTrigger {
-                occurred_at: std::time::Instant::now(),
-                source: bt_render::FrameSource::Expose,
-            })?;
-        }
         Ok(Some(session))
     }
 
