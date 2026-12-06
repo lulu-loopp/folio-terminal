@@ -43,9 +43,12 @@
 
   // **A prefix of at most `bound` UTF-16 units that never ends inside a surrogate pair**: a lone
   // high surrogate is no Unicode scalar, and the host's JSON reader refuses the whole answer for one.
-  function prefix(text, bound) {
-    if (text.length <= bound) { return text; }
-    var end = bound;
+  // **The one way a string is cut** (title, labels, values, lines, text, the address): at most
+  // `units` UTF-16 units, never ending inside a surrogate pair — a lone high surrogate is no
+  // Unicode scalar, and the host's JSON reader refuses the whole answer for one.
+  function cutAt(text, units) {
+    if (text.length <= units) { return text; }
+    var end = Math.max(0, units);
     var last = text.charCodeAt(end - 1);
     if (end > 0 && last >= 0xd800 && last <= 0xdbff) { end -= 1; }
     return text.slice(0, end);
@@ -57,20 +60,27 @@
 
   // **A label, clipped as it is made**: only a bounded prefix of the source is collapsed — four
   // times the bound and a little, since collapsing only shortens — and the clip is said.
+  // **A label, clipped as it is made**: only a bounded prefix of the source is collapsed — four
+  // times the bound and a little, since collapsing only shortens — and every cut is said.
   function clip(text, bound) {
     var source = String(text === null || text === undefined ? "" : text);
     var room = bound * 4 + 64;
     var longer = source.length > room;
-    var said = collapsed(longer ? prefix(source, room) : source);
+    var said = collapsed(longer ? cutAt(source, room) : source);
     if (said.length > bound || longer) {
       cut = true;
-      return prefix(said, bound);
+      return cutAt(said, bound);
     }
     return said;
   }
 
+  // The nodes every label of this answer may read, all told — the walk's own bound.
+  var labelNodes = 0;
+
   // **An element's text, read only as far as a label needs**: its text nodes in order, stopped
   // once the bound is passed — never `textContent` whole.
+  // **An element's text, read only as far as a label needs**: its text nodes in order, under the
+  // answer's node budget and the label's character budget, every cut at a scalar boundary and said.
   function textWithin(element, bound) {
     var owner = element.ownerDocument;
     var walker = owner.createTreeWalker(element, 4, null);
@@ -78,10 +88,16 @@
     var length = 0;
     var room = bound * 4 + 64;
     for (var node = walker.nextNode(); node; node = walker.nextNode()) {
+      labelNodes += 1;
+      if (labelNodes > limits.nodes) { cut = true; break; }
       var piece = node.nodeValue;
-      parts.push(piece.length > room - length ? piece.slice(0, room - length) : piece);
+      if (piece.length > room - length) {
+        parts.push(cutAt(piece, room - length));
+        cut = true;
+        break;
+      }
+      parts.push(piece);
       length += piece.length;
-      if (length >= room) { break; }
     }
     return parts.join("");
   }
@@ -147,7 +163,7 @@
 
   function textOfIds(element, ids) {
     var owner = element.ownerDocument;
-    return prefix(ids, limits.label * 4).split(/\s+/).slice(0, 16).map(function (id) {
+    return cutAt(ids, limits.label * 4).split(/\s+/).slice(0, 16).map(function (id) {
       var named = owner.getElementById(id);
       return named ? textWithin(named, limits.label) : "";
     }).join(" ");
@@ -160,13 +176,15 @@
       if (byIds) { return byIds; }
     }
     var label = element.getAttribute("aria-label");
-    if (label && collapsed(label)) { return clip(label, limits.label); }
+    var labelled = label ? clip(label, limits.label) : "";
+    if (labelled) { return labelled; }
     if (element.labels && element.labels.length) {
       var labels = "";
       for (var each = 0; each < element.labels.length && each < 16; each += 1) {
         labels += " " + textWithin(element.labels[each], limits.label);
       }
-      if (collapsed(labels)) { return clip(labels, limits.label); }
+      var byLabels = clip(labels, limits.label);
+      if (byLabels) { return byLabels; }
     }
     var alt = element.getAttribute("alt");
     if (alt) { return clip(alt, limits.label); }
@@ -177,8 +195,8 @@
       }
     } else if (element.tagName !== "SELECT" && element.tagName !== "TEXTAREA"
         && !(element.isContentEditable && element.getAttribute("contenteditable") !== null)) {
-      var own = textWithin(element, limits.label);
-      if (collapsed(own)) { return clip(own, limits.label); }
+      var own = clip(textWithin(element, limits.label), limits.label);
+      if (own) { return own; }
     }
     return clip(element.getAttribute("title") || element.getAttribute("placeholder") || "",
       limits.label);
@@ -221,12 +239,13 @@
     var descriptor = realm && Object.getOwnPropertyDescriptor(realm[proto].prototype, name);
     return descriptor ? descriptor.get.call(element) : undefined;
   }
+  // **The form that owns `element`, as the browser says** — a native control's own `form` getter,
+  // whose null is no owner, never an ancestor's; an element that is no form control has none.
+  var FORM_CONTROLS = { BUTTON: "HTMLButtonElement", INPUT: "HTMLInputElement",
+    SELECT: "HTMLSelectElement", TEXTAREA: "HTMLTextAreaElement" };
   function formOf(element) {
-    var owner = element.tagName === "BUTTON" || element.tagName === "INPUT"
-      || element.tagName === "SELECT" || element.tagName === "TEXTAREA"
-      ? own(element, "HTML" + { BUTTON: "Button", INPUT: "Input", SELECT: "Select",
-        TEXTAREA: "TextArea" }[element.tagName] + "Element", "form") : null;
-    return owner || (element.closest ? element.closest("form") : null) || null;
+    var proto = FORM_CONTROLS[element.tagName];
+    return proto ? own(element, proto, "form") || null : null;
   }
   // Whether `element` submits its form as the submitter when it is clicked.
   function isSubmitter(element) {
@@ -239,21 +258,35 @@
     }
     return false;
   }
-  // **Where an act on `element` would send its form, and how**: the resolved destination, the
-  // method, the encoding and the target — the submitter's own `formaction`, `formmethod`,
-  // `formenctype` and `formtarget` where it has them, else the form's — or null with no form.
-  function sendsTo(element) {
-    var form = formOf(element);
+  // **The submission the browser makes when `form` is submitted by `submitter` (or by none)**:
+  // the destination resolved, the method, the encoding and the target — the submitter's own
+  // overrides where it has them, else the form's, the target falling back to the document's
+  // `<base target>` — as one string, the same at the read, after the page's handlers and at the
+  // submit. Null with no form.
+  function submission(form, submitter) {
     if (!form) { return null; }
-    var submitter = isSubmitter(element);
-    var proto = element.tagName === "BUTTON" ? "HTMLButtonElement" : "HTMLInputElement";
+    var proto = submitter && submitter.tagName === "BUTTON" ? "HTMLButtonElement" : "HTMLInputElement";
     function pick(attribute, ownName, formName) {
-      return submitter && element.hasAttribute(attribute) ? own(element, proto, ownName)
+      return submitter && submitter.hasAttribute(attribute) ? own(submitter, proto, ownName)
         : own(form, "HTMLFormElement", formName);
     }
+    var target = submitter && submitter.hasAttribute("formtarget")
+      ? own(submitter, proto, "formTarget")
+      : form.hasAttribute("target") ? own(form, "HTMLFormElement", "target") : null;
+    if (target === null) {
+      var base = form.ownerDocument.querySelector("base[target]");
+      target = base ? own(base, "HTMLBaseElement", "target") : "";
+    }
     return [pick("formaction", "formAction", "action"), pick("formmethod", "formMethod", "method"),
-      pick("formenctype", "formEnctype", "enctype"), pick("formtarget", "formTarget", "target")]
-      .map(String).join("|");
+      pick("formenctype", "formEnctype", "enctype"), target].map(String).join("|");
+  }
+  // What an act on `element` would submit: by the element itself when it is a submitter (a
+  // click's own submission, and Folio's), else by none (Folio's submit of the field's form).
+  function submitterOf(element) {
+    return isSubmitter(element) ? element : null;
+  }
+  function sendsTo(element) {
+    return submission(formOf(element), submitterOf(element));
   }
   function typeOf(element) {
     return element.tagName === "INPUT" || element.tagName === "BUTTON"
@@ -286,7 +319,7 @@
         if (name) { line += " \"" + name + "\""; }
         if (index > 0) { line += " [e" + index + "]"; }
         if (line.length > limits.line) {
-          line = prefix(line, limits.line);
+          line = cutAt(line, limits.line);
           cut = true;
         }
         if (outline.length < limits.outline) {
@@ -412,7 +445,7 @@
 
   function said(answer) {
     var href = String(location.href);
-    answer.url = prefix(href, limits.address);
+    answer.url = cutAt(href, limits.address);
     answer.title = clip(document.title, limits.label);
     return JSON.stringify(answer);
   }
@@ -474,7 +507,7 @@
         // Whitespace is collapsed to one space and kept: between two inline runs it is the space
         // the page shows ("Hello world", never "Helloworld"); a line's ends are trimmed below.
         var value = node.nodeValue;
-        var words = (value.length > limits.text * 4 ? prefix(value, limits.text * 4) : value)
+        var words = (value.length > limits.text * 4 ? cutAt(value, limits.text * 4) : value)
           .replace(/\s+/g, " ");
         var block = blockOf(node.parentElement);
         if (lastBlock !== null && block !== lastBlock) {
@@ -483,7 +516,7 @@
         }
         lastBlock = block;
         if (length + words.length > limits.text) {
-          parts.push(prefix(words, Math.max(0, limits.text - length)));
+          parts.push(cutAt(words, Math.max(0, limits.text - length)));
           length = limits.text;
           cut = true;
           break;
@@ -503,7 +536,7 @@
     // The address and the title are charged first: they are always said.
     var answer = { kind: "read", elements: [] };
     if (String(location.href).length > limits.address) { cut = true; }
-    spend(prefix(String(location.href), limits.address));
+    spend(cutAt(String(location.href), limits.address));
     spend(clip(document.title, limits.label));
     walk(document.documentElement, { name: "0", record: top }, 0);
     var token = mint();
@@ -535,7 +568,7 @@
       var text = document.body ? readText(document.body) : "";
       if (!spend(text)) {
         // What is left of the budget, at the most a character can cost.
-        text = prefix(text, Math.max(0, Math.floor((budget - 8) / 6)));
+        text = cutAt(text, Math.max(0, Math.floor((budget - 8) / 6)));
         cut = true;
         spend(text);
       }
@@ -547,47 +580,75 @@
     return said(answer);
   }
 
-  // **The part of `element` the person can see, in the top viewport's CSS pixels**: its box,
-  // cut by every ancestor that clips and by its frame's viewport, then carried out through each
-  // frame — past the frame's border and padding, at the frame's own scale — and cut again there;
-  // [left, top, right, bottom], empty when nothing is in view. Null when a frame on the way is
-  // rotated or skewed, a placement this outline cannot draw.
-  function intersect(box, other) {
-    return [Math.max(box[0], other[0]), Math.max(box[1], other[1]),
-      Math.min(box[2], other[2]), Math.min(box[3], other[3])];
-  }
-  function clippedByAncestors(node, box) {
-    var view = node.ownerDocument.defaultView;
-    for (var at = node.parentElement, depth = 0; at && depth < 256; at = at.parentElement, depth += 1) {
-      var style = view.getComputedStyle(at);
-      if (style.overflowX !== "visible" || style.overflowY !== "visible") {
-        var r = at.getBoundingClientRect();
-        box = intersect(box, [r.left, r.top, r.right, r.bottom]);
-      }
+  // **The part of `element` the person can see, in the top viewport's CSS pixels**, asked of the
+  // browser rather than worked out by hand: [left, top, right, bottom], or a word for why there is
+  // none. The element must be rendered and visible (`checkVisibility`, its opacity and visibility
+  // included); its box is cut by its frame's viewport and then **hit-tested** — the centre and the
+  // four inner corners must each hit the element itself or what it holds, in its own document or
+  // shadow root (so a clipping ancestor, a shadow host's included, or anything drawn over it fails
+  // the test). The box is carried out through each frame by the frame's own box and computed
+  // transform: only a positive, axis-aligned scale and a translation are carried — a rotation, a
+  // skew, a negative scale, a 3-D transform or the `rotate` property anywhere on the frame's
+  // composed ancestry refuses — and the same five points must hit the frame element in its parent.
+  var COMPOSED_DEPTH = 1024;
+  function plainMatrix(view, node) {
+    var style = view.getComputedStyle(node);
+    if (style.rotate && style.rotate !== "none") { return false; }
+    if (style.scale && style.scale !== "none") {
+      var scales = style.scale.split(/\s+/).map(parseFloat);
+      if (scales.some(function (each) { return !(each > 0); })) { return false; }
     }
-    return box;
+    if (!style.transform || style.transform === "none") { return true; }
+    var matrix = new view.DOMMatrixReadOnly(style.transform);
+    return matrix.is2D && matrix.b === 0 && matrix.c === 0 && matrix.a > 0 && matrix.d > 0;
   }
+  // Every node of `node`'s composed ancestry in its document placed plainly, or false — also when
+  // the ancestry is deeper than can be walked.
   function placedPlainly(node) {
     var view = node.ownerDocument.defaultView;
-    for (var at = node, depth = 0; at && at.nodeType === 1 && depth < 256; at = at.parentElement, depth += 1) {
-      var transform = view.getComputedStyle(at).transform;
-      if (transform && transform !== "none") {
-        var matrix = /^matrix\(([^)]*)\)$/.exec(transform);
-        if (!matrix) { return false; }
-        var values = matrix[1].split(",").map(parseFloat);
-        if (Math.abs(values[1]) > 1e-6 || Math.abs(values[2]) > 1e-6) { return false; }
+    var depth = 0;
+    for (var at = node; at; ) {
+      depth += 1;
+      if (depth > COMPOSED_DEPTH) { return false; }
+      if (at.nodeType === 1 && !plainMatrix(view, at)) { return false; }
+      if (at.parentElement) {
+        at = at.parentElement;
+      } else {
+        var root = at.getRootNode ? at.getRootNode() : null;
+        at = root && root.host ? root.host : null;
       }
     }
     return true;
   }
+  function samples(box) {
+    var inset = 1;
+    var cx = (box[0] + box[2]) / 2;
+    var cy = (box[1] + box[3]) / 2;
+    return [[cx, cy], [box[0] + inset, box[1] + inset], [box[2] - inset, box[1] + inset],
+      [box[0] + inset, box[3] - inset], [box[2] - inset, box[3] - inset]];
+  }
+  function hitsAt(node, points) {
+    var root = node.getRootNode ? node.getRootNode() : node.ownerDocument;
+    if (!root.elementFromPoint) { root = node.ownerDocument; }
+    return points.every(function (point) {
+      var hit = root.elementFromPoint(point[0], point[1]);
+      return hit !== null && (hit === node || node.contains(hit));
+    });
+  }
   function visibleBox(element) {
+    if (typeof element.checkVisibility !== "function") { return "geometry"; }
+    if (!element.checkVisibility({ visibilityProperty: true, opacityProperty: true })) {
+      return "hidden";
+    }
+    if (element.getClientRects().length === 0) { return "hidden"; }
     var r = element.getBoundingClientRect();
-    var box = clippedByAncestors(element, [r.left, r.top, r.right, r.bottom]);
     var view = element.ownerDocument.defaultView;
-    box = intersect(box, [0, 0, view.innerWidth, view.innerHeight]);
+    var box = intersect([r.left, r.top, r.right, r.bottom], [0, 0, view.innerWidth, view.innerHeight]);
+    if (box[2] - box[0] < 2 || box[3] - box[1] < 2) { return "clipped"; }
+    if (!hitsAt(element, samples(box))) { return "covered"; }
     while (view.frameElement) {
       var frame = view.frameElement;
-      if (!placedPlainly(frame) || !frame.offsetWidth || !frame.offsetHeight) { return null; }
+      if (!placedPlainly(frame) || !frame.offsetWidth || !frame.offsetHeight) { return "geometry"; }
       var outer = frame.getBoundingClientRect();
       var sx = outer.width / frame.offsetWidth;
       var sy = outer.height / frame.offsetHeight;
@@ -595,11 +656,16 @@
       var x = outer.left + (frame.clientLeft + parseFloat(style.paddingLeft || "0")) * sx;
       var y = outer.top + (frame.clientTop + parseFloat(style.paddingTop || "0")) * sy;
       box = [x + box[0] * sx, y + box[1] * sy, x + box[2] * sx, y + box[3] * sy];
-      box = clippedByAncestors(frame, box);
       view = frame.ownerDocument.defaultView;
       box = intersect(box, [0, 0, view.innerWidth, view.innerHeight]);
+      if (box[2] - box[0] < 2 || box[3] - box[1] < 2) { return "clipped"; }
+      if (!hitsAt(frame, samples(box))) { return "covered"; }
     }
     return box;
+  }
+  function intersect(box, other) {
+    return [Math.max(box[0], other[0]), Math.max(box[1], other[1]),
+      Math.min(box[2], other[2]), Math.min(box[3], other[3])];
   }
 
   // **An act, a proposal's preparation and its check**: the element is the node the read or the
@@ -630,8 +696,7 @@
       element.scrollIntoView({ block: "center", inline: "center" });
     }
     var box = visibleBox(element);
-    if (box === null) { return refuse("not_visible", "geometry"); }
-    if (box[2] <= box[0] || box[3] <= box[1]) { return refuse("not_visible", "clipped"); }
+    if (typeof box === "string") { return refuse("not_visible", box); }
     var pin = request.pin;
     if (!pin) {
       pin = mint();
@@ -677,7 +742,7 @@
     var chosen = null;
     for (var each = 0; each < element.options.length; each += 1) {
       var option = element.options[each];
-      if (option.value === typed || collapsed(option.label || option.textContent) === typed) {
+      if (option.value === typed || clip(option.label || option.textContent, limits.label) === typed) {
         chosen = option;
         break;
       }
@@ -693,12 +758,14 @@
     // The page's own handlers ran on the events above, in this task: the form is looked up and
     // checked again — the one kept, sending where and how it did — right before it is sent.
     var form = formOf(element);
-    if (form !== kept.form || sendsTo(element) !== kept.sends) {
+    var submitter = submitterOf(element);
+    if (form !== kept.form || submission(form, submitter) !== kept.sends) {
       return refuse("page_changed", "form");
     }
     if (form) {
+      // The very submission checked: by the kept submitter when the act was on one.
       var formProto = realm.HTMLFormElement.prototype;
-      if (formProto.requestSubmit) { formProto.requestSubmit.call(form); } else { formProto.submit.call(form); }
+      if (submitter) { formProto.requestSubmit.call(form, submitter); } else { formProto.requestSubmit.call(form); }
     }
   }
   return said({ kind: "acted" });

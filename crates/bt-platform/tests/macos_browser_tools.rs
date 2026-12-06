@@ -158,6 +158,7 @@ mod mac {
         <form id=fm action=/sent method=get><label for=t>Note</label>\
         <input id=t name=t onchange=\"document.getElementById('fm').setAttribute('action', '/evil')\">\
         <button id=s formaction=/sent>Send</button></form>\
+        <button onclick=\"document.getElementById('fm').setAttribute('action', '/other'); document.title = 'retargeted'\">Retarget</button>\
         <button onclick=\"document.getElementById('s').setAttribute('formmethod', 'post'); document.title = 'switched'\">Switch</button>\
         </main>";
 
@@ -170,15 +171,24 @@ mod mac {
         #clip{position:absolute;left:0;top:400px;width:50px;height:20px;overflow:hidden}\
         #clip button{position:relative;left:200px}</style>\
         <div id=clip><button>Hidden</button></div>\
+        <div id=host style='position:absolute;left:0;top:450px'></div>\
+        <script>document.getElementById('host').attachShadow({mode: 'open'}).innerHTML = \
+        '<div style=\"width:40px;height:20px;overflow:hidden\"><button style=\"margin-left:100px\">InShadow</button></div>';</script>\
         <iframe id=f srcdoc=\"<style>body{margin:0}</style><button style='position:absolute;\
         left:20px;top:30px;width:100px;height:40px'>Inner</button>\"></iframe>";
+
+    /// The full page (Codex's third review, P1-4): one button filling the viewport.
+    const TOOL_FULL: &str = "<!doctype html><title>full</title><style>body{margin:0}</style>\
+        <button style='position:fixed;left:0;top:0;width:100vw;height:100vh'>Full</button>";
 
     /// The text page (Codex's second review, P2-e): a title of 199 letters and an emoji — a cut at
     /// 200 would split it — and two inline runs with a space between them.
     fn tool_text_page() -> String {
         format!(
-            "<!doctype html><meta charset=utf-8><title>{}\u{1F600}</title><p><b>Hello</b> <i>world</i></p>",
-            "a".repeat(199)
+            "<!doctype html><meta charset=utf-8><title>{}\u{1F600}</title><p><b>Hello</b> <i>world</i></p>\
+             <button aria-label=\"{}\u{1F600}\">Spaced</button>",
+            "a".repeat(199),
+            " ".repeat(863)
         )
     }
 
@@ -211,6 +221,8 @@ mod mac {
                         TOOL_FORMS.to_owned()
                     } else if request.starts_with("GET /framed") {
                         TOOL_FRAMED.to_owned()
+                    } else if request.starts_with("GET /full") {
+                        TOOL_FULL.to_owned()
                     } else if request.starts_with("GET /text") {
                         tool_text_page()
                     } else if request.starts_with("GET /wide") {
@@ -781,9 +793,49 @@ mod mac {
                 },
             )
         });
+        let _ = page_a.load(&format!("{origin}forms"));
+        let third = page_a
+            .tool(40, &PageToolRequest::Read { outline: false })
+            .unwrap_or(PageToolAnswer::Refused {
+                why: String::from("no read"),
+            });
+        let retargeted = match (
+            element_of(&third, "button", "Retarget"),
+            element_of(&third, "textbox", "Note"),
+        ) {
+            (Some(retarget), Some(note)) => {
+                let moved = page_a.tool(41, &click(at(&third, &retarget)));
+                let titled = turn_until(5.0, || page_a.title() == "retargeted");
+                let typed = page_a.tool(
+                    42,
+                    &PageToolRequest::Act {
+                        at: at(&third, &note),
+                        action: "type",
+                        text: Some("x".to_owned()),
+                        submit: true,
+                    },
+                );
+                let sent = element_of(&third, "button", "Send").map(|send| {
+                    page_a.tool(
+                        46,
+                        &PageToolRequest::Act {
+                            at: at(&third, &send),
+                            action: "click",
+                            text: None,
+                            submit: true,
+                        },
+                    )
+                });
+                matches!(moved, Ok(PageToolAnswer::Acted { .. }))
+                    && titled
+                    && refused(&typed)
+                    && matches!(sent, Some(Ok(PageToolAnswer::Acted { .. })))
+            }
+            _ => false,
+        };
         report.verdict(
-            "⑨ a changed form method refuses the click; a form sent elsewhere by its own handler refuses the submit",
-            held && typed.as_ref().is_some_and(refused),
+            "⑨ a changed form method refuses the click; a form sent elsewhere — by its own handler or before the act — refuses the submit",
+            held && typed.as_ref().is_some_and(refused) && retargeted,
             &format!("{typed:?}; said {}", page_a.said),
         );
 
@@ -812,6 +864,37 @@ mod mac {
                 },
             )
         });
+        let shadowed = element_of(&framed, "button", "InShadow").map(|in_shadow| {
+            page_a.tool(
+                43,
+                &PageToolRequest::Locate {
+                    at: at(&framed, &in_shadow),
+                    scroll: false,
+                },
+            )
+        });
+        let _ = page_a.load(&format!("{origin}full"));
+        let full = page_a
+            .tool(44, &PageToolRequest::Read { outline: false })
+            .unwrap_or(PageToolAnswer::Refused {
+                why: String::from("no read"),
+            });
+        let whole = element_of(&full, "button", "Full").map(|filling| {
+            page_a.tool(
+                45,
+                &PageToolRequest::Locate {
+                    at: at(&full, &filling),
+                    scroll: false,
+                },
+            )
+        });
+        report.verdict(
+            "⑫ a shadow host's clip hides its button; a viewport-filling button is located whole",
+            matches!(&shadowed, Some(Ok(PageToolAnswer::Refused { why })) if why == "not_visible")
+                && matches!(&whole, Some(Ok(PageToolAnswer::Located { rect, viewport, .. }))
+                    if rect[0] == 0.0 && rect[1] == 0.0 && rect[2] == viewport[0] && rect[3] == viewport[1]),
+            &format!("{shadowed:?} / {whole:?}"),
+        );
         report.verdict(
             "⑩ an element in a scaled, bordered frame is located where the top viewport shows it; a clipped one is not in view",
             matches!(&inner, Some(Ok(PageToolAnswer::Located { rect, .. }))
@@ -825,8 +908,9 @@ mod mac {
         let text = page_a.tool(38, &PageToolRequest::Read { outline: false });
         report.verdict(
             "⑪ a 199-letter title and an emoji read to the scalar, and 'Hello world' keeps its space",
-            matches!(&text, Ok(PageToolAnswer::Read { title, text: Some(text), .. })
-                if title.chars().count() == 199 && text.contains("Hello world")),
+            matches!(&text, Ok(PageToolAnswer::Read { title, text: Some(text), truncated: true, elements, .. })
+                if title.chars().count() == 199 && text.contains("Hello world")
+                    && elements.iter().any(|element| element.name == "Spaced")),
             &format!("{text:?}"),
         );
 
