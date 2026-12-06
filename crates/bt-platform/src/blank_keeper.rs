@@ -547,12 +547,15 @@ impl KeptProcess for KeptBrowser {
     }
 
     fn ending_or_ended(&self, worker: &WorkerCtx) -> bool {
+        if self.exited_within(worker, Duration::ZERO) {
+            return true;
+        }
         let mut code = 0u32;
-        self.exited_within(worker, Duration::ZERO)
-            // SAFETY: the kept handle is live and has query rights; `code` is
-            // writable for the call.
-            || unsafe { GetExitCodeProcess(self.raw(), &raw mut code) }
-                .is_ok_and(|()| code != STILL_ACTIVE.0.cast_unsigned())
+        // SAFETY: the kept handle is live and has query rights; `code` is
+        // writable for the call.
+        let read: windows::core::Result<()> =
+            unsafe { GetExitCodeProcess(self.raw(), &raw mut code) };
+        read.is_ok() && code != i32::cast_unsigned(STILL_ACTIVE.0)
     }
 }
 
