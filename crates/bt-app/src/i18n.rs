@@ -7354,8 +7354,8 @@ impl Text {
             Self::RowMailPassword => pick(lang, "App password", "应用密码"),
             Self::DescMailPassword => pick(
                 lang,
-                "Issued by the provider for mail programs. Never shown. An organization's account may offer no app password; such an account cannot be added here. Changing the account's password may end its app password.",
-                "由邮件服务商为邮件程序生成。始终不显示。组织的账户可能不提供应用密码，这样的账户无法在此添加。更改账户密码可能使应用密码失效。",
+                "Issued by the provider for mail programs. Never shown. Changing the account's password may end its app password.",
+                "由邮件服务商为邮件程序生成。始终不显示。更改账户密码可能使应用密码失效。",
             ),
             Self::MailAddVerb => pick(lang, "Add", "添加"),
             Self::MailNoteAdding => pick(lang, "Adding…", "正在添加…"),
