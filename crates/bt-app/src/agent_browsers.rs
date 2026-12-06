@@ -223,14 +223,11 @@ pub(crate) fn stands<B: Backend>(
     !web.is_closing() && (in_its_tree || floated)
 }
 
-/// The windows a browser verb reads.
-type AllWindows<B> = crate::Windows<WindowId, crate::WindowRuntime<B>>;
-
 /// **Where the caller's own pane is**: the window, the tab's index in it and the seat whose pane
 /// shows the caller's session with its committed child — found now, never stored (RS §4.7), so a
 /// tab moved since is found where it is.
 fn callers_pane_in<B: Backend>(
-    windows: &AllWindows<B>,
+    windows: &crate::Windows<WindowId, crate::WindowRuntime<B>>,
     opener: &BrowserOpener,
 ) -> Option<(WindowId, usize, SeatId)> {
     windows
@@ -250,7 +247,7 @@ fn callers_pane_in<B: Backend>(
 
 /// **The window and leaf of browser pane `pane`**, a seat that is not closing.
 fn browser_seat_in<B: Backend>(
-    windows: &AllWindows<B>,
+    windows: &crate::Windows<WindowId, crate::WindowRuntime<B>>,
     pane: BrowserPaneId,
 ) -> Option<(WindowId, LeafId)> {
     windows.in_order().find_map(|(id, window)| {
@@ -284,7 +281,7 @@ pub(crate) enum PreparedOpen {
 ///
 /// Why no pane is made.
 pub(crate) fn prepare_agent_browser<B: Backend>(
-    windows: &AllWindows<B>,
+    windows: &crate::Windows<WindowId, crate::WindowRuntime<B>>,
     platform: bt_platform::HostPlatform,
     folders: &browser_profiles::ProfileFolders,
     caller: &ToolCaller,
@@ -333,7 +330,7 @@ pub(crate) fn prepare_agent_browser<B: Backend>(
 /// to another; each its id, its profile's kind, and — on the caller's own alone — its endpoint
 /// (ruling 10). `None` when the caller's pane is in no tab.
 pub(crate) fn agent_browser_panes_in<B: Backend>(
-    windows: &AllWindows<B>,
+    windows: &crate::Windows<WindowId, crate::WindowRuntime<B>>,
     caller: &ToolCaller,
 ) -> Option<Vec<BrowserPaneFacts>> {
     let opener = caller.opener();
@@ -367,7 +364,7 @@ pub(crate) fn agent_browser_panes_in<B: Backend>(
 /// `no_such_pane` for an id no standing pane has; `not_yours` for a person's pane, another
 /// agent's, or one whose opener's run has ended.
 pub(crate) fn may_close_agent_browser<B: Backend>(
-    windows: &AllWindows<B>,
+    windows: &crate::Windows<WindowId, crate::WindowRuntime<B>>,
     caller: &ToolCaller,
     pane: BrowserPaneId,
 ) -> Result<(), CallRefusal> {

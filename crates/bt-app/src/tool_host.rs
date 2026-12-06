@@ -369,7 +369,7 @@ impl<B: Backend> ToolHost for ProductHost<'_, B> {
         launch: &PaneLaunch,
         tab: TabRef,
     ) -> Result<(), CallRefusal> {
-        let held = self
+        let held: &TabState = self
             .windows
             .in_order()
             .flat_map(|(_, window)| window.tabs.iter())
