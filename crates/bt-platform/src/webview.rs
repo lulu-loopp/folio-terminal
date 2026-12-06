@@ -2932,14 +2932,15 @@ struct Shared {
 /// `ICoreWebView2::Navigate` answers no id: the engine names a navigation first in its
 /// `NavigationStarting`, and (measured on runtime 158, ticket 25's guest run) raises it **after**
 /// the call returns, every time. A host navigation is therefore numbered by **the first main-frame
-/// start after its call that the page's user did not initiate** — or by one raised inside the call,
-/// should the engine ever raise it there. Nothing is matched by address. A user-initiated start (a
-/// click in the page) and a sub-frame's start never take the number. The limit, accepted (the
-/// coordinator's ruling of 2026-12-06): a navigation the page itself starts in the instant between
-/// the call and the engine's start is taken for the host's — `busy` keeps one agent navigation in
-/// flight, and the host's `Navigate` cancels any page navigation then pending. A redirect keeps its
-/// id; a rewrite's substitute takes the number of the navigation it replaces, by the same rule.
-/// A number no start took is let go of when the controller closes ([`Self::abandon`]).
+/// start after its call** — or by one raised inside the call, should the engine ever raise it
+/// there. Nothing is matched by address, and `IsUserInitiated` is not read: the engine reports the
+/// host's own call as user-initiated (measured on runtime 158), so it cannot tell the two apart. A
+/// sub-frame's start never takes the number. The limit, accepted (the coordinator's ruling of
+/// 2026-12-06): a navigation the page itself starts, or a person's click starts, in the instant
+/// between the call and the engine's start is taken for the host's — `busy` keeps one agent
+/// navigation in flight, and the host's `Navigate` cancels any page navigation then pending. A
+/// redirect keeps its id; a rewrite's substitute takes the number of the navigation it replaces, by
+/// the same rule. A number no start took is let go of when the controller closes ([`Self::abandon`]).
 #[cfg(windows)]
 #[derive(Default)]
 struct NavigationNumbers {
@@ -2955,8 +2956,8 @@ struct NavigationNumbers {
 #[cfg(windows)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Start {
-    /// The main frame's, and whether the page's user initiated it (a click in the page).
-    MainFrame { user_initiated: bool },
+    /// The main frame's, whoever began it.
+    MainFrame,
     /// A frame's inside the document.
     SubFrame,
 }
@@ -2993,17 +2994,14 @@ impl NavigationNumbers {
 
     /// The engine began navigation `id`: the host's number it carries, if any.
     fn started(&self, id: u64, start: Start) -> Option<u64> {
-        let Start::MainFrame { user_initiated } = start else {
+        if start == Start::SubFrame {
             return None;
-        };
+        }
         let mut started = self.started.borrow_mut();
         if let Some((_, number)) = started.iter().find(|(known, _)| *known == id) {
             return Some(*number);
         }
-        let number = self
-            .issuing
-            .take()
-            .or_else(|| (!user_initiated).then(|| self.waiting.take()).flatten())?;
+        let number = self.issuing.take().or_else(|| self.waiting.take())?;
         started.push_back((id, number));
         while started.len() > Self::STARTED_KEPT {
             started.pop_front();
@@ -3986,12 +3984,7 @@ impl WebHost {
                         let Some(args) = args else { return Ok(()) };
                         let uri = read_string(|out| args.Uri(out));
                         let id = read::<u64>(|out| args.NavigationId(out));
-                        let issued = shared.host_shared.numbers.started(
-                            id,
-                            Start::MainFrame {
-                                user_initiated: read_bool(|out| args.IsUserInitiated(out)),
-                            },
-                        );
+                        let issued = shared.host_shared.numbers.started(id, Start::MainFrame);
                         // The rewrite already in flight arrives here as an
                         // ordinary candidate. It is not offered to the policy a
                         // second time: normalisation is idempotent, so a second
@@ -10196,9 +10189,7 @@ mod third_door_shape_tests {
 mod navigation_number_tests {
     use super::{NavigationNumbers, Start};
 
-    const PAGE: Start = Start::MainFrame {
-        user_initiated: false,
-    };
+    const PAGE: Start = Start::MainFrame;
 
     /// RED — **the first main-frame start after the call is the host's**, its redirect keeps the
     /// number, its completion names it once; a start before any ask, or after the number was
@@ -10227,27 +10218,23 @@ mod navigation_number_tests {
         assert_eq!(numbers.started(11, PAGE), None, "nothing left to wait");
     }
 
-    /// RED — **a start the page's user initiated, or a frame's, does not take the number**: the
-    /// next main-frame start the user did not initiate does.
+    /// RED — **a user-initiated main-frame start is taken when it is the first** (the coordinator's
+    /// ruling of 2026-12-06, option (a)): the engine reports the host's own `Navigate` as
+    /// user-initiated, so who began a main-frame start is not asked — the numbering is given no
+    /// such fact; a frame's start never takes the number, and the main frame's after it does.
     ///
-    /// MUTATION: drop `!user_initiated` from `started`.
+    /// MUTATION: let a frame's start take the number (drop the `SubFrame` return in `started`).
     #[test]
-    fn a_user_initiated_or_a_frames_start_is_skipped() {
+    fn a_user_initiated_main_frame_start_is_taken_when_it_is_the_first() {
         let numbers = NavigationNumbers::default();
         let asked = numbers.ask();
         numbers.returned();
-        assert_eq!(
-            numbers.started(
-                4,
-                Start::MainFrame {
-                    user_initiated: true
-                }
-            ),
-            None,
-            "a click in the page"
-        );
         assert_eq!(numbers.started(5, Start::SubFrame), None, "a frame's");
-        assert_eq!(numbers.started(6, PAGE), Some(asked));
+        assert_eq!(
+            numbers.started(6, Start::MainFrame),
+            Some(asked),
+            "the first main-frame start, which the engine calls user-initiated"
+        );
     }
 
     /// **No start before the controller closes: the number is let go of** — a later controller's

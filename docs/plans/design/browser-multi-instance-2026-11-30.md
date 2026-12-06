@@ -974,13 +974,14 @@ The door is C5's (the MCP note, §5). For the browser:
     never by another's, and nothing is matched by address. On Windows,
     WebView2 raises a navigation's start after `Navigate` returns (measured on
     runtime 158, every time), so the agent's navigation is the first
-    main-frame start after the call that the page's user did not initiate (a
-    start inside the call would be taken too; a click in the page or a
-    frame's start never is). A navigation the page itself starts in the
-    instant between the host's call and the engine's start is taken for the
-    agent's; Folio accepts this because `busy` guarantees one agent
-    navigation in flight and the host's `Navigate` cancels any page
-    navigation then pending (the coordinator's ruling of 2026-12-06). On
+    main-frame start after the call (a start inside the call would be taken
+    too; a frame's start never is). A navigation the page itself starts in
+    the instant between the host's call and the engine's start is taken for
+    the agent's, and since the engine reports the host's own call as
+    user-initiated, so is a person's click in that instant; Folio accepts
+    this because `busy` guarantees one agent navigation in flight and the
+    host's `Navigate` cancels any page navigation then pending (the
+    coordinator's ruling of 2026-12-06, option (a)). On
     macOS it is the handle of the load the host issued (or parked until the
     third door stands). The pane closing, or its controller changing, also
     answers it — `uncorrelated` when the engine never began it; a navigation
@@ -1255,8 +1256,8 @@ numbers are used everywhere now, and the old ones are given in brackets.
   is — refused `busy`; a navigation the engine never began answered
   `uncorrelated` when its controller goes, and a waiting open answered, not
   re-armed. On Windows: the first main-frame start after the call takes the
-  number, a user-initiated or a frame's start does not, and a number no start
-  took is let go of at the close.
+  number, user-initiated or not, a frame's start does not, and a number no
+  start took is let go of at the close.
 - Focus: no tool and no page message moves the window's focus.
 - An evidence run, on a machine with Playwright installed in its own folder:
   two agents in two tabs, each with a script against its own pane, run at once.
