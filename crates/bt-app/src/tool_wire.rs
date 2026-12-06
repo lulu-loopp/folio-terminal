@@ -403,7 +403,8 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// The listener's hand-over of one client (see [`ToolEndpoint::accept`]).
+/// The listener's hand-over of one client: [`open`]'s listener's, or a test's through
+/// `ToolEndpoint::accept`.
 fn accept(shared: &Arc<Shared>, link: ToolLink) {
     let link = Arc::new(link);
     let (say, said) = mpsc::channel::<Say>();
