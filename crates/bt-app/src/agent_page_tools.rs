@@ -305,10 +305,16 @@ impl PageTools {
     /// **A proposal's picture decoded** by the shrinker, for the call whose number is `ticket`:
     /// kept beside its bytes for the card, and its record answered — the card can be raised now.
     /// One that would not decode answers [`PICTURE_UNSHOWN`] and goes, and no card is raised.
+    ///
+    /// `controller_now` is the controller the seat stands on as the picture is handed over — the
+    /// same drive that decoded it can have rebuilt the controller (Codex's third review, P2-c):
+    /// a record prepared on another one is answered [`PAGE_ENGINE_CHANGED`] (or [`PANE_CLOSED`]
+    /// with no seat) and raises no card.
     pub(crate) fn picture_decoded(
         &mut self,
         ticket: u64,
         decoded: Option<crate::web_thumb::Picture>,
+        controller_now: Option<u64>,
     ) {
         let Some(at) = self
             .decoding
@@ -317,7 +323,22 @@ impl PageTools {
         else {
             return;
         };
-        let (operation, record, _) = self.decoding.remove(at);
+        let (operation, record, controller) = self.decoding.remove(at);
+        if controller_now != Some(controller) {
+            self.pictures.retain(|(held, _)| *held != operation);
+            let detail = if controller_now.is_none() {
+                PANE_CLOSED
+            } else {
+                PAGE_ENGINE_CHANGED
+            };
+            self.answer(
+                operation,
+                BrowserAnswer::Failed {
+                    detail: detail.to_owned(),
+                },
+            );
+            return;
+        }
         let kept = self
             .pictures
             .iter_mut()

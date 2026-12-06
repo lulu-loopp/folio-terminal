@@ -2208,27 +2208,36 @@ fn proposal_picture_layers(
     {
         return Vec::new();
     }
-    let ring = 2.0 * border;
+    // **The ring is drawn inside the element's box** (Codex's third review, P1-4): four strips
+    // along its inner edges, so a box that fills the picture still shows its outline; one with no
+    // strip left after the picture's clip draws nothing at all — and offers no Allow.
+    let ring = (2.0 * border)
+        .min((right - left) / 2.0)
+        .min((bottom - top) / 2.0);
+    let quads: Vec<bt_render::OverlayQuad> = [
+        [left, top, right, top + ring],
+        [left, bottom - ring, right, bottom],
+        [left, top, left + ring, bottom],
+        [right - ring, top, right, bottom],
+    ]
+    .into_iter()
+    .map(|side| bt_render::OverlayQuad {
+        rect: [
+            side[0].max(rect[0]),
+            side[1].max(rect[1]),
+            side[2].min(rect[2]),
+            side[3].min(rect[3]),
+        ],
+        color: palette.accent,
+        alpha: 1.0,
+    })
+    .filter(|quad| quad.rect[2] > quad.rect[0] && quad.rect[3] > quad.rect[1])
+    .collect();
+    if quads.len() < 4 {
+        return Vec::new();
+    }
     let outline = marks::OverlayLayer {
-        quads: [
-            [left - ring, top - ring, right + ring, top],
-            [left - ring, bottom, right + ring, bottom + ring],
-            [left - ring, top, left, bottom],
-            [right, top, right + ring, bottom],
-        ]
-        .into_iter()
-        .map(|side| bt_render::OverlayQuad {
-            rect: [
-                side[0].max(rect[0]),
-                side[1].max(rect[1]),
-                side[2].min(rect[2]),
-                side[3].min(rect[3]),
-            ],
-            color: palette.accent,
-            alpha: 1.0,
-        })
-        .filter(|quad| quad.rect[2] > quad.rect[0] && quad.rect[3] > quad.rect[1])
-        .collect(),
+        quads,
         ..marks::OverlayLayer::default()
     };
     vec![ground, outline]

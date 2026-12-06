@@ -3974,6 +3974,21 @@ impl WebSeat {
             // to, at what size, and which card draws them are `web_thumb`'s, and
             // a failed capture travels as a `None` so that the store can let go
             // of the slot it was holding for it.
+            // **One of the host's navigations ended without a start of its own** (rework 3): the
+            // agent's, answered superseded; the open's first, the next one the seat issues.
+            WebEvent::NavigationSuperseded { issued } => {
+                if self
+                    .agent_navigation
+                    .as_ref()
+                    .is_some_and(|navigation| navigation.issued == Some(*issued))
+                {
+                    self.agent_navigation_ends(AgentNavigationEnd::Superseded, outcomes);
+                }
+                if self.opening == Some(Some(*issued)) {
+                    self.opening = Some(None);
+                }
+                WebEffect::Ignore
+            }
             WebEvent::PageTool { ask, answer } => {
                 outcomes.push(WebOutcome::PageTool {
                     ask: *ask,
@@ -9795,6 +9810,23 @@ mod agent_navigation_tests {
             opened(&web.heard(&completed(Some(1), true))).is_empty(),
             "once"
         );
+    }
+
+    /// **A navigation the host said superseded answers its agent, and re-arms the open** (rework
+    /// 3, P2-d): never a silent wait.
+    #[test]
+    fn a_superseded_navigation_answers_its_agent_and_rearms_the_open() {
+        let (mut web, _page) = a_seat();
+        web.opening = Some(None);
+        let _ = navigate(&mut web, "https://example.org/a", 1);
+        assert_eq!(web.opening, Some(Some(1)));
+        assert_eq!(
+            ends(&web.heard(&WebEvent::NavigationSuperseded { issued: 1 })),
+            [(1, AgentNavigationEnd::Superseded)]
+        );
+        assert_eq!(web.opening, Some(None), "the next navigation is the open's");
+        let _ = navigate(&mut web, "https://example.org/b", 2);
+        assert_eq!(web.opening, Some(Some(2)));
     }
 
     /// RED — **a rebuild — a crash's, a new runtime's — counts the controller and forgets the

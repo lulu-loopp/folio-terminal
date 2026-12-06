@@ -1083,3 +1083,41 @@ fn a_proposals_allow_is_offered_only_while_its_own_picture_is_drawn() {
     assert!(!offers_allow(&folio), "the picture not drawn, no Allow");
     assert!(heard.borrow().is_empty());
 }
+
+/// RED (plant P15; Codex's third review, P1-4) — **the outline is drawn inside the element's box**:
+/// an element that fills its picture still shows all four sides of its ring, inside the picture;
+/// one with no part inside the picture draws nothing, so its card offers no Allow.
+///
+/// MUTATION: draw the ring's strips outside the box again.
+#[test]
+fn a_picture_filling_element_shows_its_ring_inside_and_an_absent_one_none() {
+    let picture = crate::web_thumb::Picture {
+        key: "ring".to_owned(),
+        rgba: vec![0; 100 * 50 * 4].into(),
+        width_px: 100,
+        height_px: 50,
+    };
+    let palette = bt_render::chrome_palette();
+    let under = [0.0, 0.0, 400.0, 20.0];
+    let body = [0.0, 0.0, 400.0, 300.0];
+    let layers =
+        super::proposal_picture_layers(under, body, &picture, [0.0, 0.0, 1.0, 1.0], &palette, 1.0);
+    let [_, outline] = layers.as_slice() else {
+        panic!("a picture and its outline: {layers:?}");
+    };
+    assert_eq!(outline.quads.len(), 4, "all four sides");
+    let drawn = layers[0].images[0].rect;
+    for quad in &outline.quads {
+        assert!(
+            quad.rect[0] >= drawn[0]
+                && quad.rect[1] >= drawn[1]
+                && quad.rect[2] <= drawn[2]
+                && quad.rect[3] <= drawn[3],
+            "{quad:?} inside {drawn:?}"
+        );
+    }
+    assert!(
+        super::proposal_picture_layers(under, body, &picture, [1.5, 0.2, 0.1, 0.1], &palette, 1.0)
+            .is_empty()
+    );
+}

@@ -15024,7 +15024,14 @@ impl<B: Backend> Runtime<'_, B> {
                             width_px,
                             height_px,
                         });
-                self.app.page_tools.picture_decoded(picture.ticket, decoded);
+                let controller_now = self
+                    .window
+                    .web
+                    .get(&picture.leaf)
+                    .map(crate::webhost::WebSeat::controller_stamp);
+                self.app
+                    .page_tools
+                    .picture_decoded(picture.ticket, decoded, controller_now);
                 changed = true;
                 continue;
             }

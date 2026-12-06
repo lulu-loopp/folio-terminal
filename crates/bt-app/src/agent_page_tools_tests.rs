@@ -337,6 +337,13 @@ fn a_png(width: u32, height: u32) -> Vec<u8> {
 /// **The shrinker's answer for `operation`'s picture**, as the window's turn hands it over: the
 /// picture decoded into the box the card draws it in, by the proposals' own decode.
 fn decoded(application: &mut HeadlessApplication, operation: OperationId, png: &[u8]) {
+    let controller_now = application
+        .runtime()
+        .window
+        .web
+        .values()
+        .next()
+        .map(crate::webhost::WebSeat::controller_stamp);
     let size = image::ImageReader::new(std::io::Cursor::new(png))
         .with_guessed_format()
         .expect("a picture")
@@ -357,7 +364,7 @@ fn decoded(application: &mut HeadlessApplication, operation: OperationId, png: &
         .as_mut()
         .expect("the application")
         .page_tools
-        .picture_decoded(operation.get(), picture);
+        .picture_decoded(operation.get(), picture, controller_now);
 }
 
 /// **A proposal on the caller's pane, up to its picture's decode**: the element located —
@@ -1230,5 +1237,42 @@ fn a_navigation_is_an_address_answered_by_its_own_end() {
     assert!(matches!(
         answers(&mut application).as_slice(),
         [(held, BrowserAnswer::Failed { detail })] if *held == ops[4] && detail == PAGE_DID_NOT_LOAD
+    ));
+}
+
+/// RED — **a decode that completes in the drive that rebuilt the controller raises no card**
+/// (Codex's third review, P2-c): no turn settled in between; the picture is handed over and the
+/// live seat's controller is compared there.
+///
+/// MUTATION: drop the comparison with `controller_now` from `picture_decoded`.
+#[test]
+fn a_decode_after_a_rebuild_with_no_turn_between_raises_no_card() {
+    let (mut application, caller, leaf, page) = a_callers_pane(
+        "page-tools-decode-rebuild",
+        false,
+        "https://news.example.org/",
+    );
+    let ops = operations(2);
+    read_it(&mut application, &caller, leaf, &page, ops[0]);
+    let png = a_png(960, 640);
+    prepare_up_to_the_decode(
+        &mut application,
+        (&caller, leaf, &page),
+        ops[1],
+        ORDINARY,
+        &png,
+        ORDINARY.1,
+    );
+    application
+        .runtime()
+        .window
+        .web
+        .get_mut(&leaf)
+        .expect("the seat")
+        .leave_its_controller();
+    decoded(&mut application, ops[1], &png);
+    assert!(matches!(
+        answers(&mut application).as_slice(),
+        [(held, BrowserAnswer::Failed { detail })] if *held == ops[1] && detail == PAGE_ENGINE_CHANGED
     ));
 }
