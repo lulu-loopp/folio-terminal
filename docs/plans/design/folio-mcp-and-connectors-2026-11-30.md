@@ -844,6 +844,13 @@ is current. A tool takes an optional account; without it, the current one is
 used. Switching the current account is one change in one place, for every
 agent.
 
+**As built (2026-12-05, T-05-AGENTS-PAGE, the coordinator's ruling Q4):** the
+mail accounts and the calendars are added and removed on Settings ▸ Connectors
+(tickets 11b and 16), whose mail rows say that an organization's account may
+offer no app password and cannot be added there, and that changing the
+account's password may end its app password; Settings ▸ Agents carries one row
+that opens that page.
+
 ### 6.2 Where the tokens are, and what an agent can reach
 
 Here a *token* is every secret a connector holds: an app password, an ICS
