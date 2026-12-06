@@ -182,7 +182,7 @@ fn folder_line(
 }
 
 /// The one line a list holds when it holds nothing.
-fn none_line() -> (settings::MailAccountLine, Option<AgentLineAction>) {
+fn empty_list_line() -> (settings::MailAccountLine, Option<AgentLineAction>) {
     (
         settings::MailAccountLine {
             name: Text::AgentsListNone.text().to_owned(),
@@ -203,7 +203,7 @@ pub(crate) struct ResourceNames<'a> {
 
 impl ResourceNames<'_> {
     /// The resource's name, or *Removed* when its record is gone.
-    pub(crate) fn name_of(&self, kind: ResourceKind, id: &str) -> String {
+    pub(crate) fn resource_name_of(&self, kind: ResourceKind, id: &str) -> String {
         let named = match kind {
             ResourceKind::Tier => Some(Text::GrantResourceOtherTabs.text().to_owned()),
             ResourceKind::Profile => self
@@ -282,7 +282,7 @@ pub(crate) fn grant_lines(
                 settings::MailAccountLine {
                     name: format!(
                         "{agent} \u{b7} {}",
-                        names.name_of(key.resource.kind(), key.resource.id())
+                        names.resource_name_of(key.resource.kind(), key.resource.id())
                     ),
                     detail,
                     busy: false,
@@ -293,7 +293,7 @@ pub(crate) fn grant_lines(
         })
         .collect();
     if lines.is_empty() && store.keeps_grants() {
-        lines.push(none_line());
+        lines.push(empty_list_line());
     }
     lines
 }
@@ -303,7 +303,7 @@ pub(crate) fn grant_lines(
 pub(crate) fn server_lines(servers: Option<&HostedServersRead>) -> AgentLines {
     match servers {
         None | Some(HostedServersRead::Unreadable) => AgentLines::new(),
-        Some(HostedServersRead::Listed(servers)) if servers.is_empty() => vec![none_line()],
+        Some(HostedServersRead::Listed(servers)) if servers.is_empty() => vec![empty_list_line()],
         Some(HostedServersRead::Listed(servers)) => servers
             .iter()
             .map(|server| {
@@ -386,7 +386,7 @@ impl<B: Backend> Runtime<'_, B> {
     /// **The Agents page's values**, read from their owners for this frame.
     pub(crate) fn agents_rows_values(&self) -> settings::AgentsPage {
         let entries = self.app.mcp_entries.as_ref();
-        let lines = |list| {
+        let list_lines = |list| {
             self.agent_lines(list)
                 .into_iter()
                 .map(|(line, _)| line)
@@ -396,10 +396,10 @@ impl<B: Backend> Runtime<'_, B> {
             entries: McpAgent::ALL.map(|agent| {
                 entry_switch(agent, entries.map(|entries| &entries.agents[agent.index()]))
             }),
-            claude: lines(settings::ConnectorList::ClaudeEntries),
-            codex: lines(settings::ConnectorList::CodexEntries),
-            approval: lines(settings::ConnectorList::Approval),
-            authorized: lines(settings::ConnectorList::Authorized),
+            claude: list_lines(settings::ConnectorList::ClaudeEntries),
+            codex: list_lines(settings::ConnectorList::CodexEntries),
+            approval: list_lines(settings::ConnectorList::Approval),
+            authorized: list_lines(settings::ConnectorList::Authorized),
             grants_fault: (!self.app.grant_store.keeps_grants()).then(|| {
                 i18n::intern(i18n::grants_file_unreadable(
                     grant_records::GRANTS_FILE_NAME,
@@ -410,7 +410,7 @@ impl<B: Backend> Runtime<'_, B> {
                 .settings_store
                 .loaded()
                 .signed_in_profiles_always_allowed,
-            servers: lines(settings::ConnectorList::HostedServers),
+            servers: list_lines(settings::ConnectorList::HostedServers),
             servers_fault: entries
                 .is_some_and(|entries| entries.servers == HostedServersRead::Unreadable)
                 .then(|| Text::HostedServersUnreadable.text()),

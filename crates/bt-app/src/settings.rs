@@ -6923,7 +6923,7 @@ pub enum LineVerb {
 impl LineVerb {
     /// The verb's word.
     #[must_use]
-    pub fn label(self) -> &'static str {
+    pub fn verb_word(self) -> &'static str {
         match self {
             Self::Add => Text::McpOfferAdd.text(),
             Self::Remove => Text::MailRemove.text(),
@@ -10697,10 +10697,10 @@ fn account_lines_showing<'a>(
     category: SettingsCategory,
     list: ConnectorList,
 ) -> &'a [MailAccountLine] {
-    if category != list.category() || content.sub_view(category) {
+    if category != list.page_of_list() || content.sub_view(category) {
         return &[];
     }
-    list.lines(content.values)
+    list.lines_of_list(content.values)
 }
 
 /// **Which list a line stands in**: the Connectors page's two (0.5.0 T-05-ICS-READER), and the
@@ -10745,7 +10745,7 @@ impl ConnectorList {
     }
 
     /// The page the list is on.
-    const fn category(self) -> SettingsCategory {
+    const fn page_of_list(self) -> SettingsCategory {
         if self.tests_and_removes() {
             SettingsCategory::Connectors
         } else {
@@ -10754,7 +10754,7 @@ impl ConnectorList {
     }
 
     /// The list's lines in `values`.
-    fn lines(self, values: &SettingsValues) -> &[MailAccountLine] {
+    fn lines_of_list(self, values: &SettingsValues) -> &[MailAccountLine] {
         match self {
             Self::Mail => &values.connectors.accounts,
             Self::Calendars => &values.connectors.calendars,
@@ -14067,7 +14067,7 @@ pub fn layout_for_menus(
                         None,
                         line_of
                             .and_then(|line| line.verb)
-                            .map(|line_verb| verb(line_verb.label(), row_right)),
+                            .map(|line_verb| verb(line_verb.verb_word(), row_right)),
                     )
                 } else {
                     let remove = verb(Text::MailRemove.text(), row_right);
@@ -17749,7 +17749,7 @@ fn push_connector_page(
     }
     let px = |value: f32| value * scale;
     for placed in &layout.mail_lines {
-        let Some(line) = placed.list.lines(values).get(placed.index) else {
+        let Some(line) = placed.list.lines_of_list(values).get(placed.index) else {
             continue;
         };
         for (rect, text, size, color) in [
@@ -17788,7 +17788,8 @@ fn push_connector_page(
             ),
             (
                 placed.remove,
-                line.verb.map_or(Text::MailRemove.text(), LineVerb::label),
+                line.verb
+                    .map_or(Text::MailRemove.text(), LineVerb::verb_word),
                 placed.list.remove_target(placed.index),
             ),
         ] {

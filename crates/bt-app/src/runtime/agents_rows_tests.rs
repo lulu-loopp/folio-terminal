@@ -331,9 +331,12 @@ fn no_line_shows_a_servers_values_or_its_secret_names() {
         settings: &settings,
         servers: Some(&servers),
     };
-    assert_eq!(names.name_of(ResourceKind::Server, "files"), "Files");
     assert_eq!(
-        names.name_of(ResourceKind::Server, "gone"),
+        names.resource_name_of(ResourceKind::Server, "files"),
+        "Files"
+    );
+    assert_eq!(
+        names.resource_name_of(ResourceKind::Server, "gone"),
         Text::GrantResourceRemoved.text()
     );
     assert_eq!(
@@ -384,14 +387,17 @@ fn a_grants_resource_is_named_from_its_record() {
         settings: &settings,
         servers: None,
     };
-    assert_eq!(names.name_of(ResourceKind::Calendar, "c1"), "Team");
-    assert_eq!(names.name_of(ResourceKind::Profile, "p1"), "school Canvas");
+    assert_eq!(names.resource_name_of(ResourceKind::Calendar, "c1"), "Team");
     assert_eq!(
-        names.name_of(ResourceKind::Tier, "read_other"),
+        names.resource_name_of(ResourceKind::Profile, "p1"),
+        "school Canvas"
+    );
+    assert_eq!(
+        names.resource_name_of(ResourceKind::Tier, "read_other"),
         Text::GrantResourceOtherTabs.text()
     );
     assert_eq!(
-        names.name_of(ResourceKind::Mail, "m9"),
+        names.resource_name_of(ResourceKind::Mail, "m9"),
         Text::GrantResourceRemoved.text()
     );
 }
