@@ -199,6 +199,29 @@ impl McpOffers {
         changed
     }
 
+    /// **Settings ▸ Agents answered for `agent`'s `folder`** (0.5.0 T-05-AGENTS-PAGE, Codex's review
+    /// of ticket 26 P2-3): an entry written or taken out there from the page, so the offer standing
+    /// for that folder goes from every pane, and so does any report still waiting for it — the
+    /// page's answer is the folder's answer. `step`'s offers found and not yet adopted for it go
+    /// too. Answers whether a strip changed.
+    pub(crate) fn answered_in_settings(
+        &mut self,
+        step: &McpEntryStep,
+        agent: McpAgent,
+        folder: &Path,
+    ) -> bool {
+        let same = |held: McpAgent, path: &Path| {
+            held == agent && crate::explorer_menu::same_path(path, folder)
+        };
+        step.withdraw_offers(agent, folder);
+        self.waiting
+            .retain(|waiting| !same(waiting.agent, &waiting.folder));
+        let before = self.standing.len();
+        self.standing
+            .retain(|standing| !same(standing.agent, &standing.folder));
+        before != self.standing.len()
+    }
+
     /// **The strip `session`'s pane wears**: the oldest offer that session's agent reported.
     #[must_use]
     pub(crate) fn strip_of(&self, session: SessionId) -> Option<OfferStrip> {

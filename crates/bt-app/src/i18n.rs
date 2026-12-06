@@ -3812,6 +3812,22 @@ text_entries! {
     RowAgentAccounts,
     /// Its sentence.
     DescAgentAccounts,
+    // ── The fix round of Codex's review (2026-12-06) ──
+    /// A press found another living Folio's entry: what a second press within 30 seconds does; the
+    /// copies follow, one a line.
+    McpEntryTakeOver,
+    /// A removal left another living Folio's entry; the copies follow.
+    McpEntryLeftOther,
+    /// The entry was written or taken out, and Folio's record of the folder could not follow.
+    McpEntryNotRecorded,
+    /// An entry named `folio` with no command (a URL server): not Folio's, the URL never shown.
+    McpEntryNotFolios,
+    /// An entry of Folio's whose program the machine would not say about: the writer refuses it.
+    McpEntryOwnerUnknown,
+    /// A hosted server's grant before the servers' list has been read.
+    GrantResourceNotRead,
+    /// A hosted server's grant while the servers' list will not read.
+    GrantResourceUnreadable,
 }
 
 impl Text {
@@ -7555,14 +7571,14 @@ impl Text {
             Self::RowMcpClaude => pick(lang, "Claude Code MCP entry", "Claude Code 的 MCP 条目"),
             Self::DescMcpClaude => pick(
                 lang,
-                "Lets Claude Code use Folio's tools. Adds an entry named folio to ~/.claude.json, or CLAUDE_CONFIG_DIR.",
-                "让 Claude Code 使用 Folio 的工具。在 ~/.claude.json 或 CLAUDE_CONFIG_DIR 中添加名为 folio 的条目。",
+                "Lets Claude Code use Folio's tools. Adds an entry named folio to ~/.claude.json, or $CLAUDE_CONFIG_DIR/.claude.json.",
+                "让 Claude Code 使用 Folio 的工具。在 ~/.claude.json 或 $CLAUDE_CONFIG_DIR/.claude.json 中添加名为 folio 的条目。",
             ),
             Self::RowMcpCodex => pick(lang, "Codex MCP entry", "Codex 的 MCP 条目"),
             Self::DescMcpCodex => pick(
                 lang,
-                "Lets Codex use Folio's tools. Adds an entry named folio to ~/.codex/config.toml, or CODEX_HOME.",
-                "让 Codex 使用 Folio 的工具。在 ~/.codex/config.toml 或 CODEX_HOME 中添加名为 folio 的条目。",
+                "Lets Codex use Folio's tools. Adds an entry named folio to ~/.codex/config.toml, or $CODEX_HOME/config.toml.",
+                "让 Codex 使用 Folio 的工具。在 ~/.codex/config.toml 或 $CODEX_HOME/config.toml 中添加名为 folio 的条目。",
             ),
             Self::McpEntryTheirs => pick(
                 lang,
@@ -7635,6 +7651,33 @@ impl Text {
                 "无法读取 mcp-servers.json。",
             ),
             Self::AgentsListNone => pick(lang, "None.", "无。"),
+            Self::McpEntryTakeOver => pick(
+                lang,
+                "Another Folio owns this entry. Press again within 30 seconds to use this copy:",
+                "此条目属于另一个 Folio 副本。30 秒内再按一次，即可改用此副本：",
+            ),
+            Self::McpEntryLeftOther => pick(
+                lang,
+                "Entry kept for another Folio:",
+                "已为另一个 Folio 副本保留条目：",
+            ),
+            Self::McpEntryNotRecorded => pick(
+                lang,
+                "The entry changed, but Folio could not record it.",
+                "条目已更改，但 Folio 未能记录。",
+            ),
+            Self::McpEntryNotFolios => pick(
+                lang,
+                "The entry named folio here is not Folio's. Folio does not change it.",
+                "此处名为 folio 的条目不属于 Folio。Folio 不改动它。",
+            ),
+            Self::McpEntryOwnerUnknown => pick(
+                lang,
+                "Folio could not verify which program this entry runs. Folio does not change it.",
+                "Folio 无法确认此条目运行的程序。Folio 不改动它。",
+            ),
+            Self::GrantResourceNotRead => pick(lang, "Not read yet", "尚未读取"),
+            Self::GrantResourceUnreadable => pick(lang, "Unreadable", "无法读取"),
             Self::RowAgentAccounts => pick(lang, "Accounts", "账户"),
             Self::DescAgentAccounts => pick(
                 lang,
@@ -8633,6 +8676,27 @@ pub(crate) fn agent_hooks_other_copy_line(owners: &[std::path::PathBuf]) -> &'st
 /// T-05-AGENTS-PAGE): `program` is what its `command` says. Interned: one per distinct program read.
 pub(crate) fn mcp_entry_theirs_line(program: &str) -> &'static str {
     intern(Text::McpEntryTheirs.text().replace("{program}", program))
+}
+
+/// **What a press on an MCP entry says of another living copy's entry** (0.5.0 T-05-AGENTS-PAGE,
+/// Codex's review P1-1): on an install, that a second press within 30 seconds replaces it, and the
+/// copies this press found, one a line; on a removal, that it was kept for them.
+/// [`agent_owner_notice`]'s shape, in the entry's words.
+pub(crate) fn mcp_entry_owner_notice(install: bool, owners: &[std::path::PathBuf]) -> String {
+    let text = if install {
+        Text::McpEntryTakeOver
+    } else {
+        Text::McpEntryLeftOther
+    };
+    format!(
+        "{}\n{}",
+        text.text(),
+        owners
+            .iter()
+            .map(|path| path.display().to_string())
+            .collect::<Vec<_>>()
+            .join("\n")
+    )
 }
 
 /// **An MCP entry row's line over another living copy's entry** (0.5.0 T-05-AGENTS-PAGE), the

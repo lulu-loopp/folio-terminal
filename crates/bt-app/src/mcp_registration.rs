@@ -1615,24 +1615,27 @@ pub(crate) struct EntriesSnapshot {
     pub(crate) servers: crate::hosted_servers::HostedServersRead,
 }
 
-/// **Codex's approval mode for Folio's tools in `text`** (MCPSURVEY §2): the Folio table's
-/// `default_tools_approval_mode` as written, Codex's default `auto` when the table has none, and
-/// `None` when the file has no Folio table.
+/// **Codex's approval modes for MCP tools** (MCPSURVEY §2, `AppToolApproval`): the four a server's
+/// `default_tools_approval_mode` may name.
+const CODEX_APPROVAL_MODES: [&str; 4] = ["auto", "prompt", "writes", "approve"];
+
+/// **Codex's approval mode for Folio's tools in `text`**: read only where registration finds Folio's
+/// entry ([`codex_table`]: an explicit `[mcp_servers.folio]` table — the implicit parent of the
+/// person's `[mcp_servers.folio.tools.<tool>]` tables is none, Codex's review of ticket 26 P2-8).
+/// The table's `default_tools_approval_mode` when it is one of Codex's four, Codex's default `auto`
+/// when the key is omitted, and `None` for no entry, a file that does not read, or a value Codex
+/// would not take.
 #[must_use]
 pub(crate) fn codex_approval_mode(text: &str) -> Option<String> {
-    let document = text.parse::<DocumentMut>().ok()?;
-    let entry = document
-        .get(CODEX_SERVERS)
-        .and_then(Item::as_table_like)
-        .and_then(|servers| servers.get(ENTRY_NAME))
-        .and_then(Item::as_table_like)?;
-    Some(
-        entry
-            .get("default_tools_approval_mode")
-            .and_then(Item::as_str)
-            .unwrap_or("auto")
-            .to_owned(),
-    )
+    let document = ImDocument::parse(text).ok()?;
+    let entry = codex_table(document.as_table()).ok()??;
+    match entry.get("default_tools_approval_mode") {
+        None => Some("auto".to_owned()),
+        Some(item) => item
+            .as_str()
+            .filter(|mode| CODEX_APPROVAL_MODES.contains(mode))
+            .map(str::to_owned),
+    }
 }
 
 /// **An offer the carry pass found due**: a folder a hook reported whose file holds no entry named
@@ -1678,6 +1681,17 @@ impl McpEntryStep {
             places: Mutex::new(Vec::new()),
             snapshot: Mutex::new(None),
         }
+    }
+
+    /// **The offers found for `agent`'s `folder` and not yet taken by the window, withdrawn** —
+    /// Settings ▸ Agents answered for that folder meanwhile (0.5.0 T-05-AGENTS-PAGE).
+    pub(crate) fn withdraw_offers(&self, agent: McpAgent, folder: &Path) {
+        self.offered
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|offer| {
+                !(offer.agent == agent && crate::explorer_menu::same_path(&offer.folder, folder))
+            });
     }
 
     /// The newest run's answer for Settings ▸ Agents, when one came since the window last took it.
@@ -1765,15 +1779,17 @@ impl McpEntryStep {
         if record.is_err() {
             say("BT_MCP_ENTRY record unreadable: nothing is offered this run".to_owned());
         }
-        let mut folders: Vec<(McpAgent, PathBuf)> = Vec::new();
-        let mut add = |agent: McpAgent, folder: &Path| {
-            if !folders
-                .iter()
-                .any(|(held, path)| *held == agent && crate::explorer_menu::same_path(path, folder))
-            {
-                folders.push((agent, folder.to_path_buf()));
-            }
+        // Each folder once, with whether a repair may write there: every folder but one only a
+        // *Not now* names, which is read for what stands there and never written.
+        let mut folders: Vec<(McpAgent, PathBuf, bool)> = Vec::new();
+        let mut add_folder = |agent: McpAgent, folder: &Path, repairs: bool| match folders
+            .iter_mut()
+            .find(|(held, path, _)| *held == agent && crate::explorer_menu::same_path(path, folder))
+        {
+            Some((_, _, held)) => *held |= repairs,
+            None => folders.push((agent, folder.to_path_buf(), repairs)),
         };
+        let mut add = |agent: McpAgent, folder: &Path| add_folder(agent, folder, true);
         for agent in McpAgent::ALL {
             if let Some(folder) = &accounts[agent.index()] {
                 add(agent, folder);
@@ -1816,10 +1832,24 @@ impl McpEntryStep {
                 Some((place, folder))
             })
             .collect();
+        // The places hooks reported before this run, and the folders answered *Not now*, are read
+        // too (Codex's review of ticket 26, P2-2): a project shadow at a folder Folio never wrote
+        // stays seen while it stands, and a declined folder the person has since put an entry in
+        // is listed as what it holds, never offered *Add* over it. One file per folder, no walk.
+        for (place, folder) in &kept {
+            add(place.agent, folder);
+        }
+        if let Ok(record) = &record {
+            for agent in McpAgent::ALL {
+                for folder in record.not_now.of(agent) {
+                    add_folder(agent, folder, false);
+                }
+            }
+        }
         let mut held = None;
         let mut checks = 0;
         let mut changed = 0;
-        for (agent, folder) in folders {
+        for (agent, folder, repairs) in folders {
             let file = entry_file(agent, &folder);
             let config = match Config::resolve(&file) {
                 // One read for the run: what is classified is what a repair edits, and a press that
@@ -1856,7 +1886,7 @@ impl McpEntryStep {
             let mut found = scan_resolved(agent, &config, exe, look);
             let mut repaired = String::new();
             let mut repair_held = false;
-            if found.wants_repair() {
+            if repairs && found.wants_repair() {
                 let how = if *held.get_or_insert_with(|| defer(Writer::AgentHooksRepair)) {
                     repair_held = true;
                     "held".to_owned()

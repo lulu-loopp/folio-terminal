@@ -6956,6 +6956,11 @@ pub struct MailAccountLine {
     /// **The one verb of a line of the Agents page** (0.5.0 T-05-AGENTS-PAGE); `None` on the
     /// Connectors page's lines, whose two verbs are their list's, and on a line that only states.
     pub verb: Option<LineVerb>,
+    /// **What the verb acts on, as an identity** (the grant's key, or the agent, folder and verb,
+    /// hashed): the press and the focus are bound to it, so a line that moved is not pressed in
+    /// another's place and a verb whose action went takes no Enter. `0` on the Connectors page's
+    /// lines, whose verbs go by place.
+    pub ident: u64,
 }
 
 /// **The add form's facts**: the two pickers' answers and what the form's rows say.
@@ -10652,13 +10657,14 @@ pub fn page_order(
                 match account_lines_showing(content, category, list).get(index) {
                     None => Vec::new(),
                     Some(line) if line.busy => Vec::new(),
-                    Some(_) if list.tests_and_removes() => {
-                        vec![list.test_target(index), list.remove_target(index)]
-                    }
+                    Some(line) if list.tests_and_removes() => vec![
+                        list.test_target(index, line.ident),
+                        list.remove_target(index, line.ident),
+                    ],
                     // An Agents page's line: its one verb, when it carries one.
                     Some(line) => line
                         .verb
-                        .map(|_| list.remove_target(index))
+                        .map(|_| list.remove_target(index, line.ident))
                         .into_iter()
                         .collect(),
                 }
@@ -10775,21 +10781,22 @@ impl ConnectorList {
         }
     }
 
-    /// A line's `Test`; the Agents page's lines have none.
-    fn test_target(self, index: usize) -> SettingsTarget {
+    /// A line's `Test`, by its place; the Agents page's lines have none (their one verb, by the
+    /// line's `ident`, is all they answer).
+    fn test_target(self, index: usize, ident: u64) -> SettingsTarget {
         match self {
             Self::Mail => SettingsTarget::MailTest(index),
             Self::Calendars => SettingsTarget::CalendarTest(index),
-            _ => SettingsTarget::AgentLine(self, index),
+            _ => SettingsTarget::AgentLine(self, ident),
         }
     }
 
-    /// A line's `Remove`, or the one verb of an Agents page's line.
-    fn remove_target(self, index: usize) -> SettingsTarget {
+    /// A line's `Remove`, by its place, or the one verb of an Agents page's line, by its `ident`.
+    fn remove_target(self, index: usize, ident: u64) -> SettingsTarget {
         match self {
             Self::Mail => SettingsTarget::MailRemove(index),
             Self::Calendars => SettingsTarget::CalendarRemove(index),
-            _ => SettingsTarget::AgentLine(self, index),
+            _ => SettingsTarget::AgentLine(self, ident),
         }
     }
 }
@@ -11096,9 +11103,11 @@ pub enum SettingsTarget {
     CalendarTest(usize),
     /// One calendar's `Remove`, by its place in its list.
     CalendarRemove(usize),
-    /// **The one verb of a line on the Agents page** (0.5.0 T-05-AGENTS-PAGE), by its list and its
-    /// place: *Add* or *Remove* on a folder of an agent's entry, *Revoke* on an *Always allow*.
-    AgentLine(ConnectorList, usize),
+    /// **The one verb of a line on the Agents page** (0.5.0 T-05-AGENTS-PAGE), by its list and the
+    /// identity of what it acts on ([`MailAccountLine::ident`]) — never its place, which a live
+    /// refresh moves another line into (Codex's review of ticket 26, P2-4): *Add* or *Remove* on a
+    /// folder of an agent's entry, *Revoke* on an *Always allow*.
+    AgentLine(ConnectorList, u64),
 }
 
 /// **Every popup this dialog raises over its own page** — the window's `Popup`
@@ -12119,9 +12128,11 @@ impl SettingsLayout {
             SettingsTarget::CalendarTest(index) | SettingsTarget::CalendarRemove(index) => self
                 .account_line(ConnectorList::Calendars, index)
                 .map(|line| line.band),
-            SettingsTarget::AgentLine(list, index) => {
-                self.account_line(list, index).map(|line| line.band)
-            }
+            SettingsTarget::AgentLine(list, ident) => self
+                .mail_lines
+                .iter()
+                .find(|line| line.list == list && line.ident == ident)
+                .map(|line| line.band),
             SettingsTarget::EditorRestore | SettingsTarget::EditorDelete => self.editor_foot,
             SettingsTarget::Advanced(_) => self.advanced.map(|group| group.band),
             SettingsTarget::ResetAdvanced(_) => self.reset_advanced,
@@ -14104,6 +14115,7 @@ pub fn layout_for_menus(
                 placed_mail.push(MailLineLayout {
                     list,
                     index,
+                    ident: line_of.map_or(0, |line| line.ident),
                     band,
                     title,
                     desc,
@@ -14862,6 +14874,8 @@ pub(crate) struct MailLineLayout {
     pub list: ConnectorList,
     /// The account's place in its list.
     pub index: usize,
+    /// What the line's verb acts on ([`MailAccountLine::ident`]).
+    pub ident: u64,
     /// The whole line.
     pub band: [f32; 4],
     /// The name.
@@ -15962,8 +15976,8 @@ fn content_presses(
     }
     for line in &layout.mail_lines {
         for (verb, target) in [
-            (line.test, line.list.test_target(line.index)),
-            (line.remove, line.list.remove_target(line.index)),
+            (line.test, line.list.test_target(line.index, line.ident)),
+            (line.remove, line.list.remove_target(line.index, line.ident)),
         ] {
             if let Some(verb) = verb {
                 presses.push((verb, target));
@@ -17793,13 +17807,13 @@ fn push_connector_page(
             (
                 placed.test,
                 Text::MailTest.text(),
-                placed.list.test_target(placed.index),
+                placed.list.test_target(placed.index, placed.ident),
             ),
             (
                 placed.remove,
                 line.verb
                     .map_or(Text::MailRemove.text(), LineVerb::verb_word),
-                placed.list.remove_target(placed.index),
+                placed.list.remove_target(placed.index, placed.ident),
             ),
         ] {
             let Some(verb) = verb else { continue };
@@ -38358,6 +38372,7 @@ mod tests {
             detail: format!("{name}@example.com"),
             busy,
             verb: None,
+            ident: 0,
         }
     }
 
@@ -38469,6 +38484,7 @@ mod tests {
             detail: String::new(),
             busy: false,
             verb,
+            ident: name.len() as u64,
         };
         let values: &'static SettingsValues = Box::leak(Box::new(SettingsValues {
             agents: AgentsPage {
@@ -38529,7 +38545,8 @@ mod tests {
         let (x, y) = middle(remove);
         assert_eq!(
             hit(&layout, values, x, y),
-            SettingsTarget::AgentLine(ConnectorList::ClaudeEntries, 0)
+            SettingsTarget::AgentLine(ConnectorList::ClaudeEntries, "C:/work".len() as u64),
+            "the verb is bound to what it acts on, not to its place"
         );
         let codex = layout
             .row(SettingsRow::McpEntryCodex)
@@ -38539,9 +38556,18 @@ mod tests {
             "Claude Code's lines, then Codex's row"
         );
         let order = page_order(content, SettingsCategory::Agents, &[]);
-        assert!(order.contains(&SettingsTarget::AgentLine(ConnectorList::ClaudeEntries, 0)));
-        assert!(!order.contains(&SettingsTarget::AgentLine(ConnectorList::ClaudeEntries, 1)));
-        assert!(order.contains(&SettingsTarget::AgentLine(ConnectorList::Authorized, 0)));
+        assert!(order.contains(&SettingsTarget::AgentLine(
+            ConnectorList::ClaudeEntries,
+            "C:/work".len() as u64
+        )));
+        assert!(!order.contains(&SettingsTarget::AgentLine(
+            ConnectorList::ClaudeEntries,
+            "In C:/project, a project's own entry".len() as u64
+        )));
+        assert!(order.contains(&SettingsTarget::AgentLine(
+            ConnectorList::Authorized,
+            "Claude Code · Work mail".len() as u64
+        )));
         assert!(
             layout
                 .account_line(ConnectorList::Authorized, 0)
@@ -38562,6 +38588,78 @@ mod tests {
             "nothing ticked before a read answered"
         );
         assert!(!SettingsRow::McpEntryCodex.option_enabled(0, values));
+    }
+
+    /// PIN (0.5.0 T-05-AGENTS-PAGE, Codex's review P2-7) — **a long folder is what an Authorized
+    /// line cuts, never its note**: the line's detail is its notes, then its class and folder, and
+    /// the drawn label keeps *Saving…* whole while the folder runs past the line's edge.
+    ///
+    /// MUTATION: put the folder before the note (as first built) — the note is what is cut.
+    #[test]
+    fn a_long_folder_is_cut_before_an_authorized_lines_note() {
+        let rows: &'static [SettingsRow] =
+            Box::leak(visible_rows(TabLayoutMode::Vertical).into_boxed_slice());
+        let root = format!(
+            "C:\\Users\\someone\\{}\\.claude",
+            "a-long-folder-name".repeat(8)
+        );
+        let detail = format!(
+            "{} \u{b7} {} \u{b7} {root}",
+            Text::GrantNoteSaving.text(),
+            Text::GrantClassRead.text()
+        );
+        let values: &'static SettingsValues = Box::leak(Box::new(SettingsValues {
+            // In the first list under the page's rows, so it stands on the unscrolled page; every
+            // list's lines are laid out and drawn alike.
+            agents: AgentsPage {
+                claude: vec![MailAccountLine {
+                    name: "Claude Code \u{b7} Work mail".to_owned(),
+                    detail: detail.clone(),
+                    busy: false,
+                    verb: Some(LineVerb::Revoke),
+                    ident: 7,
+                }],
+                ..AgentsPage::default()
+            },
+            ..values()
+        }));
+        let content = SettingsContent {
+            rows,
+            shortcuts: &[],
+            profiles: &[],
+            scheme_files: &[],
+            advanced: AdvancedOpen::default(),
+            advanced_reveal: None,
+            editor: None,
+            values,
+        };
+        let mut measure = |text: &str, size: f32| text.chars().count() as f32 * size * 0.5;
+        let layout = layout_for_menu(
+            SURFACE.0,
+            SURFACE.1,
+            1.0,
+            None,
+            None,
+            content,
+            SettingsCategory::Agents,
+            UNSCROLLED,
+            MENU_UNSCROLLED,
+            &mut measure,
+        )
+        .expect("the settings dialog fits");
+        let placed = layout
+            .account_line(ConnectorList::ClaudeEntries, 0)
+            .expect("the line");
+        let drawn = labels_of(&layout, None, values)
+            .into_iter()
+            .find(|label| label.rect == placed.desc)
+            .expect("the line's detail is drawn");
+        assert_ne!(drawn.text, detail, "the folder is too long for the line");
+        assert!(
+            drawn.text.starts_with(Text::GrantNoteSaving.text()),
+            "{}",
+            drawn.text
+        );
     }
 
     /// PIN — **the add form replaces the list**: the crumb is its heading, its eight rows are

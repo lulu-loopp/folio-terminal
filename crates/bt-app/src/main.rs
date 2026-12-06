@@ -37050,6 +37050,10 @@ impl<B: Backend> Runtime<'_, B> {
                 fault,
             )?;
         }
+        // And `grants.json`'s, a write that will not land said once on the same card (0.5.0
+        // T-05-AGENTS-PAGE, Codex's review P2-5): Settings ▸ Agents shows its rows *Saving…* or
+        // *Revoking…* until the file holds them, and this is why they stay so.
+        self.announce_grants_fault()?;
         self.take_kept_news(heard.settings, heard.keybindings)?;
         self.merge_documents()?;
         self.take_profiles_news(heard.profiles)?;
@@ -50389,7 +50393,26 @@ impl<B: Backend> FolioApp<B> {
         // file now holds (0.5.0 T-05-CONNECTOR-ACCOUNTS, Codex review P1), and the browser
         // profiles too (T-05-BROWSER-PROFILES, Codex review P1).
         self.answer_connectors()?;
-        self.answer_browser_profiles()
+        self.answer_browser_profiles()?;
+        // And an answer about `grants.json` alone moves the Authorized lines' *Saving…* and
+        // *Revoking…*: every window whose Settings stands on Agents is redrawn from the store
+        // (0.5.0 T-05-AGENTS-PAGE, Codex's review P2-5).
+        self.redraw_the_agents_pages()
+    }
+
+    /// **Every window whose Settings stands on the Agents page, redrawn** if what it shows moved —
+    /// the page reads its values from their owners on every draw, so a redraw is all it is owed.
+    fn redraw_the_agents_pages(&mut self) -> Result<()> {
+        self.for_each_window(|runtime| {
+            if runtime.window.settings.is_open()
+                && runtime.window.settings.category() == settings::SettingsCategory::Agents
+                && runtime.refresh_chrome()
+            {
+                runtime.present_chrome_change()
+            } else {
+                Ok(())
+            }
+        })
     }
 
     /// **What the storage worker answered the four documents, said by the first standing

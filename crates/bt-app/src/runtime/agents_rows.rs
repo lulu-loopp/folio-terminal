@@ -35,7 +35,7 @@ use crate::window_seam::prelude::*;
 use crate::{Runtime, carry_pass, settings, toast};
 
 /// **What a press on a line of the Agents page does** — derived beside the line it stands on.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub(crate) enum AgentLineAction {
     /// Write Folio's entry into `agent`'s file in the folder.
     Add(McpAgent, PathBuf),
@@ -43,6 +43,108 @@ pub(crate) enum AgentLineAction {
     Remove(McpAgent, PathBuf),
     /// Revoke the *Always allow* under the key.
     Revoke(GrantKey),
+}
+
+impl AgentLineAction {
+    /// **The action as an identity** ([`settings::MailAccountLine::ident`]): its verb and what it
+    /// acts on, hashed — the grant's key, or the agent and folder — so a press or a focused verb
+    /// reaches this action and never another line's that moved into its place (Codex's review of
+    /// ticket 26, P2-4). `0` is no action's.
+    pub(crate) fn ident(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::hash::DefaultHasher::new();
+        self.hash(&mut hasher);
+        hasher.finish().max(1)
+    }
+
+    /// The verb the line wears.
+    fn verb(&self) -> settings::LineVerb {
+        match self {
+            Self::Add(..) => settings::LineVerb::Add,
+            Self::Remove(..) => settings::LineVerb::Remove,
+            Self::Revoke(_) => settings::LineVerb::Revoke,
+        }
+    }
+}
+
+/// **A line of the Agents page**: its words, and its verb and identity from the action it carries.
+fn agent_line(
+    name: String,
+    detail: String,
+    action: Option<AgentLineAction>,
+) -> (settings::MailAccountLine, Option<AgentLineAction>) {
+    (
+        settings::MailAccountLine {
+            name,
+            detail,
+            busy: false,
+            verb: action.as_ref().map(AgentLineAction::verb),
+            ident: action.as_ref().map_or(0, AgentLineAction::ident),
+        },
+        action,
+    )
+}
+
+/// **The sentence for an entry named `folio` that is not Folio's** — the program it runs, or, for
+/// an entry with no command (a URL server), only that it is not Folio's: the URL is never shown.
+fn theirs_line(program: &str) -> &'static str {
+    if program.is_empty() {
+        Text::McpEntryNotFolios.text()
+    } else {
+        i18n::mcp_entry_theirs_line(program)
+    }
+}
+
+/// **One press on `agent`'s entry in `file`, under the take-over consent `takeover` holds** (the
+/// hooks' rule, `attention_ownership::next_decision`): a press that meets a living other copy's
+/// entry writes nothing and leaves the consent for exactly the copies it found, for 30 seconds; a
+/// second press on the same file within them replaces those copies' entry and no other — a copy
+/// found in their place since is asked about again, by name (Codex's review of ticket 26, P1-1).
+pub(crate) fn press_entry_at(
+    takeover: &mut Option<ownership::Pending>,
+    agent: McpAgent,
+    file: &std::path::Path,
+    install: bool,
+    exe: &std::path::Path,
+    data: &std::path::Path,
+    now: std::time::Instant,
+) -> EntryOutcome {
+    let decision = ownership::next_decision(takeover, install, Some(file), now);
+    let outcome = registration::apply_at(agent, file, decision, exe, data);
+    if let EntryOutcome::TakeOverRequired(owners) = &outcome {
+        *takeover = ownership::Pending::new(Some(file.to_path_buf()), owners.clone(), now);
+    }
+    outcome
+}
+
+/// **What the notice says after a press on an entry** (Codex's review of ticket 26, P1-1 and P2-3),
+/// `None` when the press did what it asked and the record holds it. A living other copy's entry
+/// names that copy, from this press's own outcome, and says that a second press within 30 seconds
+/// replaces it — the hooks' consent (`first_run.rs`), so the copy the person consents to replace
+/// is the one the writer found, never one the last scan showed; a written entry whose record could
+/// not follow is said as such, not as a press that did nothing.
+pub(crate) fn entry_press_notice(
+    install: bool,
+    outcome: &EntryOutcome,
+    recorded: bool,
+) -> Option<String> {
+    let took_effect = match outcome {
+        EntryOutcome::Installed | EntryOutcome::Unchanged => install,
+        EntryOutcome::Removed => !install,
+        EntryOutcome::TakeOverRequired(owners) => {
+            return Some(i18n::mcp_entry_owner_notice(true, owners));
+        }
+        EntryOutcome::LeftOther(owners) => {
+            return Some(i18n::mcp_entry_owner_notice(false, owners));
+        }
+        EntryOutcome::LeftTheirs(_) | EntryOutcome::Refused(_) => false,
+    } || (!install && *outcome == EntryOutcome::Unchanged);
+    match (took_effect, recorded) {
+        (true, true) => None,
+        (true, false) => Some(Text::McpEntryNotRecorded.text().to_owned()),
+        (false, _) if install => Some(Text::McpOfferNotAdded.text().to_owned()),
+        (false, _) => Some(Text::McpEntryNotRemoved.text().to_owned()),
+    }
 }
 
 /// One list's lines, each with what a press on its verb does.
@@ -76,7 +178,7 @@ pub(crate) fn entry_switch(agent: McpAgent, part: Option<&AgentEntries>) -> sett
         return settings::EntrySwitch::default();
     };
     let (on, enabled, line) = match &place.found {
-        EntryFound::Theirs(program) => (false, false, Some(i18n::mcp_entry_theirs_line(program))),
+        EntryFound::Theirs(program) => (false, false, Some(theirs_line(program))),
         EntryFound::Found(found) => {
             let on = matches!(
                 found,
@@ -89,6 +191,8 @@ pub(crate) fn entry_switch(agent: McpAgent, part: Option<&AgentEntries>) -> sett
                     McpAgent::Codex => Text::CodexConfigUnreadable.text(),
                 }),
                 HooksFound::Unclassified => Some(Text::AgentHooksUnclassified.text()),
+                // The writer refuses an entry whose program the machine will not say about.
+                HooksFound::OwnerUnknown => Some(Text::McpEntryOwnerUnknown.text()),
                 _ => None,
             };
             let line = refused.or_else(|| match found {
@@ -112,17 +216,25 @@ pub(crate) fn entry_switch(agent: McpAgent, part: Option<&AgentEntries>) -> sett
 pub(crate) fn entry_lines(agent: McpAgent, part: &AgentEntries) -> AgentLines {
     let mut lines = AgentLines::new();
     for place in &part.others {
+        // *Remove* only on an entry the writer takes out: this copy's or a gone copy's — never a
+        // living other copy's, one whose owner the machine will not say about, or a file it will
+        // not read or edit.
         let ours = matches!(
             &place.found,
-            EntryFound::Found(found) if !matches!(
-                found,
-                HooksFound::Refused(_) | HooksFound::Unreadable | HooksFound::Unclassified
+            EntryFound::Found(
+                HooksFound::Current
+                    | HooksFound::Placed(_)
+                    | HooksFound::Drifted
+                    | HooksFound::Dead(_)
             )
-        ) && !matches!(&place.found, EntryFound::Found(HooksFound::OtherCopy(_)));
+        );
         let detail = match &place.found {
-            EntryFound::Theirs(program) => i18n::mcp_entry_theirs_line(program).to_owned(),
+            EntryFound::Theirs(program) => theirs_line(program).to_owned(),
             EntryFound::Found(HooksFound::OtherCopy(owners)) => {
                 i18n::mcp_entry_other_copy_line(owners).to_owned()
+            }
+            EntryFound::Found(HooksFound::OwnerUnknown) => {
+                Text::McpEntryOwnerUnknown.text().to_owned()
             }
             EntryFound::Found(HooksFound::Refused(reason)) => (*reason).to_owned(),
             _ => place.file.display().to_string(),
@@ -134,26 +246,18 @@ pub(crate) fn entry_lines(agent: McpAgent, part: &AgentEntries) -> AgentLines {
         ));
     }
     for folder in &part.not_now {
-        lines.push((
-            settings::MailAccountLine {
-                name: folder.display().to_string(),
-                detail: registration::entry_file(agent, folder)
-                    .display()
-                    .to_string(),
-                busy: false,
-                verb: Some(settings::LineVerb::Add),
-            },
+        lines.push(agent_line(
+            folder.display().to_string(),
+            registration::entry_file(agent, folder)
+                .display()
+                .to_string(),
             Some(AgentLineAction::Add(agent, folder.clone())),
         ));
     }
     for shadow in &part.shadows {
-        lines.push((
-            settings::MailAccountLine {
-                name: i18n::mcp_entry_shadowed_line(shadow),
-                detail: String::new(),
-                busy: false,
-                verb: None,
-            },
+        lines.push(agent_line(
+            i18n::mcp_entry_shadowed_line(shadow),
+            String::new(),
             None,
         ));
     }
@@ -166,32 +270,12 @@ fn folder_line(
     detail: String,
     action: Option<AgentLineAction>,
 ) -> (settings::MailAccountLine, Option<AgentLineAction>) {
-    (
-        settings::MailAccountLine {
-            name: place.folder.display().to_string(),
-            detail,
-            busy: false,
-            verb: action.as_ref().map(|action| match action {
-                AgentLineAction::Add(..) => settings::LineVerb::Add,
-                AgentLineAction::Remove(..) => settings::LineVerb::Remove,
-                AgentLineAction::Revoke(_) => settings::LineVerb::Revoke,
-            }),
-        },
-        action,
-    )
+    agent_line(place.folder.display().to_string(), detail, action)
 }
 
 /// The one line a list holds when it holds nothing.
 fn empty_list_line() -> (settings::MailAccountLine, Option<AgentLineAction>) {
-    (
-        settings::MailAccountLine {
-            name: Text::AgentsListNone.text().to_owned(),
-            detail: String::new(),
-            busy: false,
-            verb: None,
-        },
-        None,
-    )
+    agent_line(Text::AgentsListNone.text().to_owned(), String::new(), None)
 }
 
 /// **What the records name a grant's resource by**, read as the page is drawn — never an address
@@ -202,7 +286,9 @@ pub(crate) struct ResourceNames<'a> {
 }
 
 impl ResourceNames<'_> {
-    /// The resource's name, or *Removed* when its record is gone.
+    /// **The resource's name**; *Removed* only once a read established that its record is gone —
+    /// a hosted server's list not read yet, or unreadable, says so instead (Codex's review of
+    /// ticket 26, P2-6).
     pub(crate) fn resource_name_of(&self, kind: ResourceKind, id: &str) -> String {
         let named = match kind {
             ResourceKind::Tier => Some(Text::GrantResourceOtherTabs.text().to_owned()),
@@ -232,10 +318,28 @@ impl ResourceNames<'_> {
                     .iter()
                     .find(|server| server.id == id)
                     .map(|server| server.name.clone()),
-                _ => None,
+                Some(HostedServersRead::Unreadable) => {
+                    Some(Text::GrantResourceUnreadable.text().to_owned())
+                }
+                None => Some(Text::GrantResourceNotRead.text().to_owned()),
             },
         };
         named.unwrap_or_else(|| Text::GrantResourceRemoved.text().to_owned())
+    }
+
+    /// **Whether the master switch admits `class` on named profile `id` without a card** — the
+    /// grant door's own rule (`GrantDoor::door_decides`): the profile is there, not marked as a
+    /// social site's, and, when it is marked *Ask before acting*, only its reads (Codex's review of
+    /// ticket 26, P2-6).
+    fn switch_admits(&self, id: &str, class: OperationClass) -> bool {
+        self.settings
+            .browser
+            .profiles
+            .iter()
+            .find(|profile| profile.id == id)
+            .is_some_and(|profile| {
+                !profile.social && (!profile.ask_before_acting || class == OperationClass::Read)
+            })
     }
 }
 
@@ -249,9 +353,10 @@ fn class_word(class: OperationClass) -> &'static str {
 }
 
 /// **The *Authorized* lines**: one per row of the table, `{agent} · {resource}` over
-/// `{class} · {folder}`, with *Revoke*; *Saving…* while the file does not hold a row yet,
-/// *Revoking…* (and no verb) while a revoke has not landed, and a named profile's row says it is
-/// still allowed while the master switch is on. *None.* when the table holds nothing.
+/// `{note} · {class} · {folder}`, with *Revoke*. The notes come first, so a long folder is what
+/// the line cuts (Codex's review of ticket 26, P2-7): *Saving…* while the file does not hold a row
+/// yet, *Revoking…* (and no verb) while a revoke has not landed, and *Still allowed…* on a named
+/// profile's row while the master switch admits it. *None.* when the table holds nothing.
 pub(crate) fn grant_lines(
     store: &GrantStore,
     names: &ResourceNames<'_>,
@@ -265,29 +370,29 @@ pub(crate) fn grant_lines(
             let program = key.program.as_str();
             let agent = McpAgent::of_family(program)
                 .map_or_else(|| program.to_owned(), |agent| agent.name().to_owned());
-            let mut detail = format!("{} \u{b7} {}", class_word(key.class), key.root.as_str());
             let note = match listed.state {
                 ListedState::Saved => None,
                 ListedState::Saving => Some(Text::GrantNoteSaving.text()),
                 ListedState::Revoking => Some(Text::GrantNoteRevoking.text()),
             };
-            let still = (master_switch && key.resource.kind() == ResourceKind::Profile)
-                .then(|| Text::GrantStillAllowed.text());
-            for said in note.into_iter().chain(still) {
-                detail = format!("{detail} \u{b7} {said}");
-            }
+            let still = (master_switch
+                && key.resource.kind() == ResourceKind::Profile
+                && names.switch_admits(key.resource.id(), key.class))
+            .then(|| Text::GrantStillAllowed.text());
+            let detail = note
+                .into_iter()
+                .chain(still)
+                .chain([class_word(key.class), key.root.as_str()])
+                .collect::<Vec<_>>()
+                .join(" \u{b7} ");
             let action = (listed.state != ListedState::Revoking)
                 .then(|| AgentLineAction::Revoke(key.clone()));
-            (
-                settings::MailAccountLine {
-                    name: format!(
-                        "{agent} \u{b7} {}",
-                        names.resource_name_of(key.resource.kind(), key.resource.id())
-                    ),
-                    detail,
-                    busy: false,
-                    verb: action.as_ref().map(|_| settings::LineVerb::Revoke),
-                },
+            agent_line(
+                format!(
+                    "{agent} \u{b7} {}",
+                    names.resource_name_of(key.resource.kind(), key.resource.id())
+                ),
+                detail,
                 action,
             )
         })
@@ -307,18 +412,14 @@ pub(crate) fn server_lines(servers: Option<&HostedServersRead>) -> AgentLines {
         Some(HostedServersRead::Listed(servers)) => servers
             .iter()
             .map(|server| {
-                (
-                    settings::MailAccountLine {
-                        name: server.name.clone(),
-                        detail: if server.trusted {
-                            Text::HostedTrusted.text()
-                        } else {
-                            Text::HostedNotTrusted.text()
-                        }
-                        .to_owned(),
-                        busy: false,
-                        verb: None,
-                    },
+                agent_line(
+                    server.name.clone(),
+                    if server.trusted {
+                        Text::HostedTrusted.text()
+                    } else {
+                        Text::HostedNotTrusted.text()
+                    }
+                    .to_owned(),
                     None,
                 )
             })
@@ -335,17 +436,7 @@ pub(crate) fn approval_lines(entries: Option<&EntriesSnapshot>) -> AgentLines {
                 .approval_mode
                 .as_deref()
         })
-        .map(|mode| {
-            (
-                settings::MailAccountLine {
-                    name: i18n::codex_approval_mode_line(mode),
-                    detail: String::new(),
-                    busy: false,
-                    verb: None,
-                },
-                None,
-            )
-        })
+        .map(|mode| agent_line(i18n::codex_approval_mode_line(mode), String::new(), None))
         .into_iter()
         .collect()
 }
@@ -423,7 +514,7 @@ impl<B: Backend> Runtime<'_, B> {
         if let Some((index, install)) = settings::mcp_entry_requested(target) {
             let agent = McpAgent::ALL[index];
             if let Some(folder) = registration::account_folder(agent) {
-                self.press_mcp_entry(agent, folder, install, true)?;
+                self.press_mcp_entry(agent, folder, install)?;
             }
         }
         if let Some(on) = settings::signed_in_profiles_requested(target) {
@@ -431,18 +522,20 @@ impl<B: Backend> Runtime<'_, B> {
             stored.signed_in_profiles_always_allowed = on;
             self.app.settings_store.store(stored);
         }
-        if let settings::SettingsTarget::AgentLine(list, index) = target {
+        if let settings::SettingsTarget::AgentLine(list, ident) = target {
+            // The action whose identity the press carries, wherever it stands now; none when it
+            // went (a live refresh took it away) — never the line that moved into its place.
             let action = self
                 .agent_lines(list)
                 .into_iter()
-                .nth(index)
-                .and_then(|(_, action)| action);
+                .filter_map(|(_, action)| action)
+                .find(|action| action.ident() == ident);
             match action {
                 Some(AgentLineAction::Add(agent, folder)) => {
-                    self.press_mcp_entry(agent, folder, true, false)?;
+                    self.press_mcp_entry(agent, folder, true)?;
                 }
                 Some(AgentLineAction::Remove(agent, folder)) => {
-                    self.press_mcp_entry(agent, folder, false, false)?;
+                    self.press_mcp_entry(agent, folder, false)?;
                 }
                 Some(AgentLineAction::Revoke(key)) => {
                     revoke_from_the_page(&mut self.app.grant_store, &key, &mut NothingAdmitted);
@@ -461,17 +554,13 @@ impl<B: Backend> Runtime<'_, B> {
 
     /// **Put Folio's entry in, or take it out, of `agent`'s file in `folder`**, from the page:
     /// through the registration's writer, holding the agent's latch (a repair holding it: nothing
-    /// written, said), with the hooks' take-over consent on the account's switch (`switch`). An
+    /// written, said), with the hooks' take-over consent: a living other copy's entry is named from
+    /// this press's own outcome, and the same press again on the same file within 30 seconds
+    /// replaces it ([`entry_press_notice`]). An
     /// entry put in takes back a *Not now* recorded for the folder; one taken out records it, so
     /// the offer strip does not ask again (the coordinator's ruling Q8). The agents' files are
     /// then read again on the carry pass's worker, and the page draws that answer.
-    fn press_mcp_entry(
-        &mut self,
-        agent: McpAgent,
-        folder: PathBuf,
-        install: bool,
-        switch: bool,
-    ) -> Result<()> {
+    fn press_mcp_entry(&mut self, agent: McpAgent, folder: PathBuf, install: bool) -> Result<()> {
         let data = crate::persist::storage_dir();
         let file = registration::entry_file(agent, &folder);
         let outcome = match (
@@ -480,36 +569,34 @@ impl<B: Backend> Runtime<'_, B> {
         ) {
             (None, _) => EntryOutcome::Refused(Text::AgentHooksExeUnknown.text()),
             (Some(_), None) => EntryOutcome::Refused(registration::REPAIR_HOLDS_THE_AGENT),
-            (Some(exe), Some(_latch)) => {
-                let decision = if switch {
-                    ownership::next_decision(
-                        &mut self.app.mcp_takeovers[agent.index()],
-                        install,
-                        Some(&file),
-                        std::time::Instant::now(),
-                    )
-                } else {
-                    install.into()
-                };
-                registration::apply_at(agent, &file, decision, &exe, &data)
-            }
-        };
-        if switch && let EntryOutcome::TakeOverRequired(owners) = &outcome {
-            self.app.mcp_takeovers[agent.index()] = ownership::Pending::new(
-                Some(file.clone()),
-                owners.clone(),
+            (Some(exe), Some(_latch)) => press_entry_at(
+                &mut self.app.mcp_takeovers[agent.index()],
+                agent,
+                &file,
+                install,
+                &exe,
+                &data,
                 std::time::Instant::now(),
-            );
-        }
-        let took_effect = match (&outcome, install) {
-            (EntryOutcome::Installed | EntryOutcome::Unchanged, true) => {
-                registration::clear_not_now(&data, agent, &folder).is_ok()
-            }
-            (EntryOutcome::Removed | EntryOutcome::Unchanged, false) => {
-                registration::note_not_now(&data, agent, &folder).is_ok()
-            }
-            _ => false,
+            ),
         };
+        let took_effect = matches!(
+            (&outcome, install),
+            (EntryOutcome::Installed | EntryOutcome::Unchanged, true)
+                | (EntryOutcome::Removed | EntryOutcome::Unchanged, false)
+        );
+        let recorded = !took_effect
+            || if install {
+                registration::clear_not_now(&data, agent, &folder).is_ok()
+            } else {
+                registration::note_not_now(&data, agent, &folder).is_ok()
+            };
+        // The page answered for this folder: an offer standing for it, or found and not yet
+        // adopted, goes from every pane (Codex's review of ticket 26, P2-3).
+        if took_effect {
+            self.app
+                .mcp_offers
+                .answered_in_settings(&registration::MCP_ENTRIES, agent, &folder);
+        }
         crate::diagnostics::stderr_line(format!(
             "BT_MCP_ENTRY {} page {}: {outcome:?} at={}",
             agent.tag(),
@@ -517,18 +604,16 @@ impl<B: Backend> Runtime<'_, B> {
             file.display()
         ));
         carry_pass::begin_carry_pass(carry_pass::CarryAsk::HOOKS);
-        if !took_effect {
-            let said = if install {
-                Text::McpOfferNotAdded
+        if let Some(said) = entry_press_notice(install, &outcome, recorded) {
+            let kind = if matches!(
+                outcome,
+                EntryOutcome::TakeOverRequired(_) | EntryOutcome::LeftOther(_)
+            ) {
+                toast::ToastKind::Error
             } else {
-                Text::McpEntryNotRemoved
+                toast::ToastKind::Info
             };
-            self.toast(
-                toast::ToastKind::Info,
-                toast::ToastAnchor::Window,
-                None,
-                said.text().to_owned(),
-            )?;
+            self.toast(kind, toast::ToastAnchor::Window, None, said)?;
         }
         Ok(())
     }

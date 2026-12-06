@@ -23,7 +23,7 @@
 //!   write landed only over the bytes the store last knew, an update's trial holding it back
 //!   ([`crate::update_trial::Writer::Grants`]). A file changed beside Folio is merged by the rows'
 //!   keys ([`merge_grants`]).
-//! - **Saved means the file holds it** ([`GrantStore::is_grant_saved`]): a row the person added or
+//! - **Saved means the file holds it** ([`GrantStore::listed`]): a row the person added or
 //!   revoked is not shown as saved before the write that carries it has landed (the note's §5).
 //! - **Revoke** ([`GrantStore::revoke_grant`]) takes every row of the key out of the table at once,
 //!   so nothing new is admitted under it, hands the table to the worker, and tells the grant door's
@@ -115,6 +115,13 @@ pub(crate) struct GrantStore {
     /// beside Folio, a deleted file, a file refused mid-run — waiting for the revocation owner
     /// ([`Self::hand_withdrawn_grants`]). Each key once.
     withdrawn: Vec<GrantKey>,
+    /// **Keys revoked from this process whose removal the file has not settled** (0.5.0
+    /// T-05-AGENTS-PAGE, Codex's review P1-2): a revoke pressed while the row's own add is still
+    /// on its way leaves the key in neither the table nor the file's last known revision, and the
+    /// add may yet land before the removal does. The key stays here until no write of the document
+    /// is in flight or owed and the file is known not to hold it, so Settings lists it as being
+    /// revoked, never as gone, while a write that restores it may still land.
+    revoked: Vec<GrantKey>,
 }
 
 impl GrantStore {
@@ -161,6 +168,7 @@ impl GrantStore {
             fault,
             refused,
             withdrawn: Vec::new(),
+            revoked: Vec::new(),
         }
     }
 
@@ -212,6 +220,7 @@ impl GrantStore {
             return false;
         }
         let row = grant_row_of(always, granted_at);
+        self.revoked.retain(|held| *held != always.key);
         let mut next = self.document.projection().clone();
         next.grants.retain(|held| held.key() != row.key());
         next.grants.push(row);
@@ -229,13 +238,18 @@ impl GrantStore {
             return false;
         }
         self.document.store(next, false);
+        if !self.revoked.contains(key) {
+            self.revoked.push(key.clone());
+        }
         ends.revoked_access(key);
         true
     }
 
     /// **Whether the file holds what the table says about `key`** — the row there, or its revoke
     /// landed. A row is shown as saved, and a revoke as done, only when this answers `true`; never
-    /// while the file is refused.
+    /// while the file is refused. The page reads the same rule for every row at once through
+    /// [`Self::listed`]; this one-key form is the tests'.
+    #[cfg(test)]
     pub(crate) fn is_grant_saved(&self, key: &GrantKey) -> bool {
         let row = |grants: &GrantsV1| -> Option<GrantRecordV1> {
             grants
@@ -248,29 +262,45 @@ impl GrantStore {
     }
 
     /// **The table as Settings ▸ Agents lists it** (0.5.0 T-05-AGENTS-PAGE), read each time it is
-    /// drawn: every row in force, *saved* once the file holds it, *saving* until then; and every
-    /// row the file still holds that the table no longer does — a revoke not landed yet —
-    /// *revoking*. Nothing while the file is refused: it stands for no grant, and the page says so.
-    /// A row with no key (an empty program, root or id) stands for nothing and is not listed.
+    /// drawn: every row in force, *saved* once the file holds it, *saving* until then; and, as
+    /// *revoking*, every row the file still holds that the table no longer does and every key
+    /// revoked here whose removal the file has not settled — a revoke pressed before its row's add
+    /// landed included, so the page never shows a grant as gone while a write that restores it
+    /// may still land (Codex's review P1-2). Nothing while the file is refused: it stands for no
+    /// grant, and the page says so. A row with no key (an empty program, root or id) stands for
+    /// nothing and is not listed. The two documents are indexed by key once per call (P2-9).
     pub(crate) fn listed(&self) -> Vec<ListedGrant> {
         if self.refused {
             return Vec::new();
         }
         let in_force = &self.document.projection().grants;
+        let on_file: std::collections::HashMap<_, &GrantRecordV1> = self
+            .document
+            .revision()
+            .document
+            .grants
+            .iter()
+            .map(|row| (row.key(), row))
+            .collect();
+        let forced: std::collections::HashSet<_> =
+            in_force.iter().map(GrantRecordV1::key).collect();
         let mut listed: Vec<ListedGrant> = in_force
             .iter()
-            .filter_map(key_of_grant_row)
-            .map(|key| ListedGrant {
-                state: if self.is_grant_saved(&key) {
-                    ListedState::Saved
-                } else {
-                    ListedState::Saving
-                },
-                key,
+            .filter_map(|row| {
+                let key = key_of_grant_row(row)?;
+                let saved = on_file.get(&row.key()).is_some_and(|held| *held == row);
+                Some(ListedGrant {
+                    state: if saved {
+                        ListedState::Saved
+                    } else {
+                        ListedState::Saving
+                    },
+                    key,
+                })
             })
             .collect();
         for row in &self.document.revision().document.grants {
-            if !in_force.iter().any(|held| held.key() == row.key())
+            if !forced.contains(&row.key())
                 && let Some(key) = key_of_grant_row(row)
             {
                 listed.push(ListedGrant {
@@ -279,7 +309,25 @@ impl GrantStore {
                 });
             }
         }
+        let settled = !self.document.write_in_flight();
+        for key in &self.revoked {
+            let shown = listed.iter().any(|row| row.key == *key);
+            if !shown && !settled {
+                listed.push(ListedGrant {
+                    key: key.clone(),
+                    state: ListedState::Revoking,
+                });
+            }
+        }
         listed
+    }
+
+    /// **The revokes the file has settled are let go** — no write in flight or owed: what the file
+    /// holds is then what the table says, and the rows are listed from the two alone.
+    fn settle_revoked(&mut self) {
+        if !self.document.write_in_flight() {
+            self.revoked.clear();
+        }
     }
 
     /// **Ask for the file to be read again, because the storage watch heard it** — the four
@@ -317,6 +365,7 @@ impl GrantStore {
     /// - every key whose grant left or changed is kept for the revocation owner;
     /// - what is owed is sent, unless the file is refused.
     pub(crate) fn answers_heard(&mut self) {
+        self.settle_revoked();
         let news = self.document.take_news();
         let before = self.document.projection().clone();
         let _ = self.document.merge_stored(merge_grants);
