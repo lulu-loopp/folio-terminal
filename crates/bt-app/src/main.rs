@@ -36619,6 +36619,7 @@ impl Runtime<'_, Native> {
             // loop. The product's alone — a window built for a test is handed a scratch folder.
             profile_folders: browser_profiles::ProfileFolders::new(
                 webhost::user_data_folder(),
+                browser_profiles::ProfileKeeping::kept_here(),
                 Box::new(browser_profiles::FolderWorker),
                 {
                     let proxy = proxy.clone();
@@ -50735,6 +50736,12 @@ impl<B: Backend> FolioApp<B> {
         let Some(app) = self.app.as_mut() else {
             return Ok(());
         };
+        // The start's sweep of a Mac's Blank stores, once its records are read (0.5.0
+        // T-05-BROWSER-PROFILES-MACOS).
+        browser_profiles::sweep_stores_read(
+            &app.profile_folders,
+            &app.settings_store.loaded().browser,
+        );
         let turned = browser_profiles::browser_profiles_turn(
             &mut app.settings_store,
             &mut app.browser_profile_rows,
@@ -50754,6 +50761,14 @@ impl<B: Backend> FolioApp<B> {
                 && let Some(form) = runtime.window.settings.browser_form_mut()
             {
                 form.refusal = Some(refusal);
+            }
+            for (window, page, id) in &turned.allocated {
+                if *window == here {
+                    runtime.move_web_page_to_profile(
+                        *page,
+                        &browser_profiles::PaneProfile::Named(id.clone()),
+                    )?;
+                }
             }
             if let Some((window, page, id)) = &turned.added
                 && *window == here
@@ -53639,6 +53654,10 @@ impl ApplicationHandler<AppEvent> for FolioApp {
         ) {
             Ok((app, window)) => {
                 let id = window.window.id();
+                // **The stores a Blank of a Folio that died left behind** (0.5.0
+                // T-05-BROWSER-PROFILES-MACOS): their records read on a worker, then swept on
+                // this thread — WebKit's — when the read is answered (`answer_browser_profiles`).
+                app.profile_folders.begin_store_sweep();
                 self.app = Some(app);
                 self.windows.insert(id, window);
                 // **And the Connectors page's accounts settled once** (0.5.0

@@ -1171,7 +1171,57 @@ impl<B: Backend> Runtime<'_, B> {
         let Some(web_folder) = self.app.profile_folders.web_folder().map(Path::to_path_buf) else {
             return Ok(());
         };
-        let request = match browser_profiles::environment_request(profile, &web_folder) {
+        // Every choice is the page's latest from here: a store's write still under way for an
+        // earlier one moves it nowhere (Codex's second pass on ticket 14, item 3).
+        let choice = self.note_profile_choice(leaf);
+        // A named profile's store is its record's (0.5.0 T-05-BROWSER-PROFILES-MACOS): read where
+        // profiles are stores, and handed over whatever this machine keeps them in. A record naming
+        // a deleted profile's store is never opened; one with no store yet — carried from before
+        // v46 — is given one through `settings.json`, and the page moves when the file holds it
+        // (`FolioApp::answer_browser_profiles`), never before.
+        let keeping = self.app.profile_folders.profile_keeping();
+        let store = match profile {
+            browser_profiles::PaneProfile::Named(id) => {
+                let browser = &self.app.settings_store.loaded().browser;
+                match browser_profiles::named_store_of(browser, id) {
+                    Ok(store) => store.map(str::to_owned),
+                    Err(error) => {
+                        crate::diagnostics::stderr_line(format!("BT_WEB {error}"));
+                        return Ok(());
+                    }
+                }
+            }
+            browser_profiles::PaneProfile::Own | browser_profiles::PaneProfile::Blank => None,
+        };
+        // **A store opens only once the file holds it** (Codex's second pass, item 1): a profile
+        // with no store is given one, and one whose store is still on its way to the file —
+        // given by an earlier choice — is waited for; either way the page moves on the turn the
+        // file holds it, never before.
+        if let (
+            browser_profiles::PaneProfile::Named(id),
+            browser_profiles::ProfileKeeping::Stores { .. },
+        ) = (profile, keeping)
+        {
+            let on_file = self
+                .app
+                .settings_store
+                .on_disk()
+                .browser
+                .profiles
+                .iter()
+                .find(|record| record.id == *id)
+                .and_then(|record| record.store.clone());
+            if store.is_none() || store != on_file {
+                self.give_a_profile_its_store(leaf, id, keeping, choice);
+                return Ok(());
+            }
+        }
+        let request = match browser_profiles::environment_request(
+            profile,
+            &web_folder,
+            keeping,
+            store.as_deref(),
+        ) {
             Ok(request) => request,
             Err(error) => {
                 crate::diagnostics::stderr_line(format!("BT_WEB {error}"));

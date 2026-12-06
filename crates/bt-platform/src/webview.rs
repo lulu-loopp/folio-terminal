@@ -1079,6 +1079,44 @@ pub fn pump_web_environments() {
     }
 }
 
+/// **Whether this machine keeps browser profiles** (0.5.0 T-05-BROWSER-PROFILES-MACOS): on
+/// Windows a profile is a folder of its own (ticket 10), which every Windows Folio runs on has.
+#[cfg(windows)]
+#[must_use]
+pub const fn browser_profile_stores_available() -> bool {
+    true
+}
+
+/// **A new store identifier** — none on Windows, whose profile is named by its folder, the
+/// profile's id.
+#[cfg(windows)]
+#[must_use]
+pub const fn mint_browser_store() -> Option<String> {
+    None
+}
+
+/// **Remove a profile's store** — there is none on Windows (its folder goes through
+/// `bt-app`'s folder remover), so `answer` is told it was not.
+#[cfg(windows)]
+pub fn remove_browser_store(profile: &BrowserProfile, store: &str, answer: crate::StoreAnswer) {
+    let _ = store;
+    answer(Err(crate::EnvironmentRefusal::NotOnThisPlatform(
+        profile.clone(),
+    )
+    .to_string()));
+}
+
+/// **The start's sweep of left-behind stores** — none on Windows: its Blank folders have their
+/// own sweep (`sweep_blank_browsers_at_start`).
+#[cfg(windows)]
+pub fn sweep_browser_stores(
+    records: Vec<(std::path::PathBuf, Result<crate::BlankStoreRecord, String>)>,
+    named: std::collections::BTreeSet<String>,
+    say: Box<dyn Fn(String)>,
+) {
+    let _ = (records, named, say);
+}
+
 /// **Take an owner's watch off the environment it was put on** — both its
 /// handlers, once the owner is done watching that environment. Every removal of
 /// an adopted environment's handler comes through here; the one other removal is
@@ -8485,9 +8523,10 @@ mod macos;
 
 #[cfg(target_os = "macos")]
 pub use macos::{
-    SpareParent, WebHost, agent_blank_admitted, forget_web_environment, may_remove_browser_profile,
-    pump_web_environments, retire_browser_profile, spare_parent, warm_web_environment,
-    web_environment_epoch, webview2_runtime_version,
+    SpareParent, WebHost, agent_blank_admitted, browser_profile_stores_available,
+    forget_web_environment, may_remove_browser_profile, mint_browser_store, pump_web_environments,
+    remove_browser_store, retire_browser_profile, spare_parent, sweep_browser_stores,
+    warm_web_environment, web_environment_epoch, webview2_runtime_version,
 };
 
 /// **The page host, on a platform whose engine has not been written yet.**
@@ -8505,9 +8544,10 @@ mod portable;
 
 #[cfg(all(not(windows), not(target_os = "macos")))]
 pub use portable::{
-    SpareParent, WebHost, agent_blank_admitted, forget_web_environment, may_remove_browser_profile,
-    pump_web_environments, retire_browser_profile, spare_parent, warm_web_environment,
-    web_environment_epoch, webview2_runtime_version,
+    SpareParent, WebHost, agent_blank_admitted, browser_profile_stores_available,
+    forget_web_environment, may_remove_browser_profile, mint_browser_store, pump_web_environments,
+    remove_browser_store, retire_browser_profile, spare_parent, sweep_browser_stores,
+    warm_web_environment, web_environment_epoch, webview2_runtime_version,
 };
 
 /// A controller's own visibility where that is a platform fact.

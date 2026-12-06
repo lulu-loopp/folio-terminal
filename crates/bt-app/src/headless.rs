@@ -2499,6 +2499,7 @@ pub(crate) fn headless_app(
         // own is named; a removal waits until the test answers it.
         profile_folders: browser_profiles::ProfileFolders::new(
             Some(root.join("web")),
+            browser_profiles::ProfileKeeping::Folders,
             Box::new(removals),
             wake(|| AppEvent::BrowserProfilesAnswered),
         ),

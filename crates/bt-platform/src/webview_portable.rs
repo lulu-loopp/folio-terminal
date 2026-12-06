@@ -391,6 +391,40 @@ pub fn retire_browser_profile(
     may_remove_browser_profile(profile)
 }
 
+/// **Whether this machine keeps browser profiles**: no engine here, so no.
+#[must_use]
+pub const fn browser_profile_stores_available() -> bool {
+    false
+}
+
+/// **A new store identifier**: none, there being no engine to keep one.
+#[must_use]
+pub const fn mint_browser_store() -> Option<String> {
+    None
+}
+
+/// **Remove a profile's store**: there is none here, so `answer` is told it was not.
+pub fn remove_browser_store(
+    profile: &crate::BrowserProfile,
+    store: &str,
+    answer: crate::StoreAnswer,
+) {
+    let _ = store;
+    answer(Err(crate::EnvironmentRefusal::NotOnThisPlatform(
+        profile.clone(),
+    )
+    .to_string()));
+}
+
+/// **The start's sweep of left-behind stores**: there are none here.
+pub fn sweep_browser_stores(
+    records: Vec<(std::path::PathBuf, Result<crate::BlankStoreRecord, String>)>,
+    named: std::collections::BTreeSet<String>,
+    say: Box<dyn Fn(String)>,
+) {
+    let _ = (records, named, say);
+}
+
 /// **Which environment the process has** (0.4.5 ticket 60). There is no process-wide environment
 /// on this platform, so there is nothing to move: always `0`.
 #[must_use]

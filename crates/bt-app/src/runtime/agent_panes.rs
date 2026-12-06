@@ -204,13 +204,21 @@ impl<B: Backend> Runtime<'_, B> {
     /// coordinator's ruling 5): the seat moves to a fresh Blank of the person's, with no endpoint
     /// ([`webhost::WebSeat::release_from_its_opener`]), so the agent's browser ends whole.
     pub(crate) fn release_an_agent_browser(&mut self, leaf: LeafId) -> Result<()> {
+        // A person's Blank, kept as this machine keeps profiles (ticket 14: a Mac's in a store of
+        // its own).
+        let keeping = self.app.profile_folders.profile_keeping();
         let fresh = self
             .app
             .profile_folders
             .web_folder()
             .ok_or_else(|| "this machine names no folder a web engine could be given".to_owned())
             .and_then(|folder| {
-                browser_profiles::environment_request(&browser_profiles::PaneProfile::Blank, folder)
+                browser_profiles::environment_request(
+                    &browser_profiles::PaneProfile::Blank,
+                    folder,
+                    keeping,
+                    None,
+                )
             });
         let Some(web) = self.window.web.get_mut(&leaf) else {
             return Ok(());

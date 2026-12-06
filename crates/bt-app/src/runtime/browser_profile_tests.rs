@@ -87,7 +87,7 @@ const BOUNDS: WebBounds = WebBounds {
 fn ready_profiles(runtime: &mut Runtime<'_, Headless>, names: &[&str]) {
     runtime.store_browser_profiles(|browser| {
         for name in names {
-            browser_profiles::add_profile(browser, name, 1).expect("a new name is added");
+            browser_profiles::add_profile(browser, name, 1, None).expect("a new name is added");
         }
         for record in &mut browser.profiles {
             record.state = BrowserProfileStateV1::Ready;
@@ -222,8 +222,8 @@ fn named_request(root: &Path, id: &str) -> bt_platform::EnvironmentRequest {
     bt_platform::EnvironmentRequest::named(id.to_owned(), named_folder_under(root, id))
 }
 
-/// **Where no profile opens, a page's menu offers none** (0.5.0 T-05-BROWSER-PROFILES; macOS
-/// until ticket 14): no section is laid out and no row is drawn.
+/// **Where no profile opens, a page's menu offers none** (0.5.0 T-05-BROWSER-PROFILES; a Mac
+/// before macOS 14): no section is laid out and no row is drawn.
 fn the_menu_offers_no_profile() {
     let (mut folio, _) = a_page_with_its_menu_up("browser-profiles-menu");
     let layout = folio
@@ -252,7 +252,7 @@ fn the_menu_offers_no_profile() {
 ///
 /// MUTATION: `preview_profile_section` answers `None` — no row is drawn and nothing is hit.
 ///
-/// Where this machine opens no profile but Folio's own (macOS until ticket 14), the menu has no
+/// Where this machine opens no profile but Folio's own (a Mac before macOS 14), the menu has no
 /// such row and nothing is drawn for it.
 ///
 /// Run on macOS too: `cargo test -p bt-app --bin folio -- browser_profile_tests::a_pages_menu_offers_its_browser_profiles_through_the_frame`.
@@ -382,8 +382,8 @@ fn the_menu_offers_the_profiles() {
     );
 }
 
-/// **Where no profile opens, Settings has no block** (0.5.0 T-05-BROWSER-PROFILES; macOS until
-/// ticket 14).
+/// **Where no profile opens, Settings has no block** (0.5.0 T-05-BROWSER-PROFILES; a Mac
+/// before macOS 14).
 fn settings_has_no_profile_block() {
     assert!(!browser_profiles::profiles_open_here());
     assert!(
@@ -411,7 +411,7 @@ fn settings_has_no_profile_block() {
 /// number. MUTATION: take the record at the mark (plant P6) — the record is gone while its folder
 /// is still being removed.
 ///
-/// Where no profile opens (macOS until ticket 14), the page has no such block.
+/// Where no profile opens (a Mac before macOS 14), the page has no such block.
 ///
 /// Run on macOS too: `cargo test -p bt-app --bin folio -- browser_profile_tests::the_settings_block_names_switches_and_deletes_a_profile_through_the_frame`.
 #[test]
@@ -851,6 +851,12 @@ fn a_folio_beside_the_writer_offers_adds_and_deletes_no_named_profile_where_prof
         folio.app.session_store.lane().clone(),
     );
     assert!(!folio.app.settings_store.writes_the_file());
+    // **The other Folio's file has its first-run card answered** (T-05-BROWSER-PROFILES-MACOS):
+    // a fresh file puts the card up wherever this machine offers it rows — a Mac with an agent on
+    // its `PATH` does — and the card holds the keyboard over the name form typed into below.
+    let mut answered = folio.app.settings_store.loaded().clone();
+    answered.first_run_card = bt_persist::FirstRunCardV1::Shown;
+    folio.app.settings_store.store(answered);
     ready_profiles(&mut folio.runtime(), &["school Canvas"]);
 
     folio
@@ -1242,5 +1248,141 @@ fn at_the_smallest_window_the_profile_list_fits_and_is_reached_where_profiles_op
     assert_eq!(
         folio.window.web.get(&leaf).map(WebSeat::pane_profile),
         Some(PaneProfile::Named("p10".to_owned()))
+    );
+}
+
+/// The stores a test's Mac profiles are given: a fresh UUID each, from a hasher's own random keys
+/// (no process global of the test's), so two profiles never share one.
+fn a_test_store() -> Option<String> {
+    use std::hash::BuildHasher as _;
+    let random = std::collections::hash_map::RandomState::new().hash_one(0_u8);
+    Some(format!(
+        "6f1c2a3b-4d5e-4f60-8a7b-{:012x}",
+        random & 0xffff_ffff_ffff
+    ))
+}
+
+/// What `settings.json` is known to hold as profile `id`'s store.
+fn file_store_of(runtime: &Runtime<'_, Headless>, id: &str) -> Option<String> {
+    runtime
+        .app
+        .settings_store
+        .on_disk()
+        .browser
+        .profiles
+        .iter()
+        .find(|record| record.id == id)
+        .and_then(|record| record.store.clone())
+}
+
+/// RED (Codex's second pass on ticket 14, items 1 and 3) — **a profile carried without a store
+/// opens, from any pane, only once the file holds the store it is given, and only for each page's
+/// latest choice**, through the runtime's own door with profiles kept as stores (a Mac's road, on
+/// any machine): with the write held, the page chooses the profile twice and a second pane once —
+/// nothing opens, and the store is in the records but not yet in the file; the turn the file
+/// holds it moves both pages. Then a page chooses another store-less profile and, while that
+/// write is held, Folio's own: the write lands and the page stays on Folio's own.
+///
+/// MUTATION: open a profile whose store the loaded records hold without asking the file (the
+/// `store != on_file` test in `move_web_page_to_profile`) — the second choice opens at once.
+/// MUTATION: drop the latest-choice check in `advance_browser_profiles` — the landed write pulls
+/// the page back to the profile it left.
+#[test]
+fn a_store_given_to_a_profile_opens_only_from_the_file_and_only_for_the_latest_choice() {
+    let (tab_one, seat_one) = tab_with_a_preview(1, vec![a_page_buffer()]);
+    let (tab_two, seat_two) = tab_with_a_preview(2, vec![a_page_buffer()]);
+    let mut folio =
+        HeadlessFolio::with_tabs("browser-profiles-allocation", vec![tab_one, tab_two], 0);
+    let one = LeafId {
+        tab: TabId(1),
+        seat: seat_one,
+    };
+    let two = LeafId {
+        tab: TabId(2),
+        seat: seat_two,
+    };
+    folio
+        .window
+        .web
+        .insert(one, WebSeat::shown_without_an_engine(BOUNDS));
+    folio
+        .window
+        .web
+        .insert(two, WebSeat::shown_without_an_engine(BOUNDS));
+    let web_folder = folio
+        .app
+        .profile_folders
+        .web_folder()
+        .expect("the scratch web folder")
+        .to_path_buf();
+    folio.app.profile_folders = browser_profiles::ProfileFolders::new(
+        Some(web_folder),
+        browser_profiles::ProfileKeeping::Stores { mint: a_test_store },
+        Box::new(browser_profiles::HeldRemovals::default()),
+        || {},
+    );
+    ready_profiles(&mut folio.runtime(), &["school Canvas", "home"]);
+    let mut application = HeadlessApplication::of(folio);
+    drain_profiles_until(
+        &mut application,
+        "the carried profiles in the file",
+        |app| file_state_of(&app.runtime(), "p2") == Some(BrowserProfileStateV1::Ready),
+    );
+    let p1 = PaneProfile::Named(String::from("p1"));
+    for leaf in [one, one, two] {
+        application
+            .runtime()
+            .move_web_page_to_profile(leaf, &p1)
+            .expect("the choice is answered");
+    }
+    {
+        let runtime = application.runtime();
+        assert_eq!(file_store_of(&runtime, "p1"), None, "the write is held");
+        for leaf in [one, two] {
+            assert_eq!(
+                runtime.window.web.get(&leaf).map(WebSeat::pane_profile),
+                Some(PaneProfile::Own),
+                "nothing opens before the file holds the store"
+            );
+        }
+    }
+    drain_profiles_until(
+        &mut application,
+        "the store in the file and both pages on it",
+        |app| {
+            let runtime = app.runtime();
+            [one, two].iter().all(|leaf| {
+                runtime.window.web.get(leaf).map(WebSeat::pane_profile) == Some(p1.clone())
+            })
+        },
+    );
+    let given = file_store_of(&application.runtime(), "p1");
+    assert!(
+        given.as_deref().is_some_and(bt_persist::is_browser_store),
+        "the file holds the store given: {given:?}"
+    );
+
+    let p2 = PaneProfile::Named(String::from("p2"));
+    application
+        .runtime()
+        .move_web_page_to_profile(one, &p2)
+        .expect("the choice is answered");
+    application
+        .runtime()
+        .move_web_page_to_profile(one, &PaneProfile::Own)
+        .expect("the newer choice is answered");
+    drain_profiles_until(&mut application, "p2's store in the file", |app| {
+        file_store_of(&app.runtime(), "p2").is_some()
+    });
+    profiles_turn(&mut application);
+    assert_eq!(
+        application
+            .runtime()
+            .window
+            .web
+            .get(&one)
+            .map(WebSeat::pane_profile),
+        Some(PaneProfile::Own),
+        "the landed write does not pull the page back"
     );
 }

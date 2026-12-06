@@ -790,14 +790,15 @@ pub(crate) fn blank_profiles_root_beside(web_folder: &Path) -> Option<PathBuf> {
         .map(|folio| folio.join("BrowserProfiles").join("Blank"))
 }
 
-/// The same, on this machine: on Windows, the only machine that opens a Blank
-/// profile yet (macOS: ticket 14).
+/// The same, on this machine: on Windows a Blank's folder and record are kept
+/// there, on macOS (0.5.0 T-05-BROWSER-PROFILES-MACOS) a Blank's store's record
+/// — the store itself is WebKit's.
 pub(crate) fn blank_profiles_root() -> Option<PathBuf> {
     match bt_platform::host_platform() {
-        bt_platform::HostPlatform::Windows => {
+        bt_platform::HostPlatform::Windows | bt_platform::HostPlatform::MacOs => {
             user_data_folder().and_then(|folder| blank_profiles_root_beside(&folder))
         }
-        bt_platform::HostPlatform::MacOs | bt_platform::HostPlatform::OtherUnix => None,
+        bt_platform::HostPlatform::OtherUnix => None,
     }
 }
 
@@ -825,6 +826,11 @@ pub(crate) fn blank_sweep_lines(report: &bt_platform::SweepReport) -> Vec<String
 /// an identity check, a folder deleted only when its record names it, the record
 /// removed last; a record of a Folio still running is left alone.
 pub(crate) fn sweep_blank_browsers_at_start() {
+    // A Mac's Blanks are stores, swept on the window thread once the records are
+    // read ([`sweep_browser_stores_at_start`]).
+    if bt_platform::host_platform() != bt_platform::HostPlatform::Windows {
+        return;
+    }
     let Some(root) = blank_profiles_root() else {
         return;
     };
