@@ -693,6 +693,28 @@ web environments; 20, the agent's Blank endpoint; 25, Folio's browser tools.
   exactly this: "Downloads in this pane are cancelled; a file that lands
   first is deleted. A download you redirect yourself through this endpoint is
   yours."
+- **Endpoint-free panes, as the engine does it** (2026-12-06, ticket 25's guest
+  runs on the clean Windows 11 guest, runtime 158; Codex's review of the
+  ticket). With no client attached, the handler governs alone and cancels, and
+  three facts qualify "no file" and "every trigger raises the event":
+  - **A cancelled download can leave the engine's intermediate for a moment.**
+    Chromium writes a `<guid>.tmp` into the account's Downloads folder before
+    the cancel reaches it; it was there at the moment of the check in some
+    runs and gone by the next listing in every run. No file ever lands under a
+    download's own name. What the contract promises for an endpoint-free pane
+    is that nothing is kept: the probe asserts the intermediate is gone once
+    the profile's browser has exited, not that the folder is never touched.
+    (§3's stronger statement — that a download lands only inside the Blank's
+    own folder — is the endpoint Blank's, whose download folder is set.)
+  - **A second download from the same page without a person's gesture is
+    denied silently.** It meets Chromium's multiple-downloads permission, which
+    the pane's permission handler denies: no file, and no `DownloadStarting`
+    to count.
+  - **A blob saved through an `<a download>` made by the page's own click
+    handler, clicked by the tools' script event, raised no `DownloadStarting`
+    and wrote no file** — the handler's click carries no person's activation.
+    This is an observation, kept out of the automated pass: an event that
+    never comes cannot end a test's wait.
 
 **Focus.** The pane does not take the keyboard focus from the person, whatever
 the page or the protocol asks. A focus change inside the page stays inside the
@@ -808,6 +830,24 @@ On Windows the tools after `browser_close` are implemented over WebView2's own
 calls, not over the debugging port, so they work in an environment without an
 endpoint — which every named profile's is in 0.5.0 (Q34).
 
+*(2026-12-06, ticket 25's rework of Codex's review: the element and the page an
+act is on.)* A read's elements are kept by the page tools' script **as the
+nodes themselves**, in Folio's own world for the document it read — never in
+the page, whose scripts do not share that world — under the read's token, with
+what an act on each depends on: where a link goes, the form it belongs to and
+where that sends, an input's type, and each frame's document and address. An
+act, and a proposal's Allow, acts only on **that node**, and only if, in the
+task that acts, it is still in its document, shown, looking and going as it
+did, every frame up to the top still holding the document it held at the
+address it had, and the top document still at the read's address; otherwise
+nothing is done. So a row removed under a read never lets its identical twin
+stand in for it, a reload of the same address — another document, another
+world — acts on nothing read before it, and a page moved within its document
+to another address refuses. A proposal's element is kept the same way under a
+token of its own, found again where the picture shows it before its card is
+raised, and its card offers *Allow* only while its own picture — kept under
+its own call, never found by its pixels — is drawn under its record.
+
 *(2026-12-05, ticket 25, the coordinator's ruling 2 on its §1: the classes.)*
 On a named profile `browser_read` and `browser_screenshot` are *read*,
 `browser_navigate` and `browser_act` are *operate* — an Allow holds for the
@@ -869,6 +909,16 @@ The door is C5's (the MCP note, §5). For the browser:
   said where it cannot be: in an agent's own windows on a Blank browser (§3)
   and inside a hosted server's own code (the MCP note §5), Folio cannot tell a
   post from a scroll.
+  *(2026-12-06, ticket 25's rework of Codex's review: "read freely" as built.)*
+  An open on a profile marked *Ask before acting* or *Social sites* is asked
+  every time, and its Allow holds for the pane it opened for *read* —
+  `browser_read` and `browser_screenshot` run without another card — while
+  each act is asked again. A social mark makes every call on the profile but a
+  read social. When an agent's run hands a named pane to the person (ruling 5)
+  the grant door lets go of it as of a closed pane, so no later revoke closes
+  the person's pane; a revoke that does close a pane ends every call on it —
+  a read, a proposal waiting on its card or still being prepared — whatever
+  key it waits under.
   *(2026-12-05, ticket 25, the coordinator's ruling 1: the list as built.)*
   The sites the person has listed as social are `settings.json`'s
   `browser.social_sites`, a list of host names matched by the page's host or
@@ -1116,6 +1166,12 @@ numbers are used everywhere now, and the old ones are given in brackets.
   Ticket 25 (no endpoint): with no client, the three triggers raise
   `DownloadStarting` and are cancelled, with no file in the account's
   Downloads folder and no bubble; a person's browser pane the same.
+  *(2026-12-06, ticket 25's rework: as run.)* The attachment and the
+  `<a download>`, each on a page of its own, raise `DownloadStarting` and are
+  cancelled; nothing new is in the account's Downloads folder once the
+  profile's browser has exited (an intermediate `<guid>.tmp` may stand there
+  before); the foreground does not move. The blob trigger is recorded, not
+  asserted (§3, *Endpoint-free panes*).
 - macOS: the profile's UUID round trip; removal with a view open refused with
   its reason; a removed UUID forgotten; the sweep removing an orphaned
   identifier; `localStorage` isolation between two profiles, in the app.
