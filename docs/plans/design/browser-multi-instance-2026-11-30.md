@@ -803,6 +803,19 @@ On Windows the tools after `browser_close` are implemented over WebView2's own
 calls, not over the debugging port, so they work in an environment without an
 endpoint — which every named profile's is in 0.5.0 (Q34).
 
+*(2026-12-05, ticket 25, the coordinator's ruling 2 on its §1: the classes.)*
+On a named profile `browser_read` and `browser_screenshot` are *read*,
+`browser_navigate` and `browser_act` are *operate* — an Allow holds for the
+pane it opened or acted on (the MCP note §5's table, "read, operate (read,
+click, type)", and the grant door's lifetime as ticket 22 built it) — and
+`browser_propose` is a *write* with its execution record, asked every time.
+The ticket's brief said *write* for navigate and act too; as a write, every
+click on an unmarked named profile would be a card of its own, against this
+table's "none, except on a profile marked *Ask before acting*". On a Blank
+nothing is asked but `browser_propose`, which is asked every time there too.
+The tools reach only the caller's own browser panes (those it opened); a
+person's own pane is reached by none.
+
 ## 6. Profiles and their door
 
 The door is C5's (the MCP note, §5). For the browser:
@@ -851,6 +864,17 @@ The door is C5's (the MCP note, §5). For the browser:
   said where it cannot be: in an agent's own windows on a Blank browser (§3)
   and inside a hosted server's own code (the MCP note §5), Folio cannot tell a
   post from a scroll.
+  *(2026-12-05, ticket 25, the coordinator's ruling 1: the list as built.)*
+  The sites the person has listed as social are `settings.json`'s
+  `browser.social_sites`, a list of host names matched by the page's host or
+  any subdomain of it (lowercase ASCII, no public-suffix list), shipped with a
+  seed (xiaohongshu.com, douyin.com, weibo.com, zhihu.com, bilibili.com, x.com,
+  twitter.com, facebook.com, instagram.com, threads.net, tiktok.com,
+  youtube.com, reddit.com, linkedin.com, mastodon.social) that goes to the
+  owner for approval; 0.5.0 has no editor for it but the file (ticket 26 or
+  0.5.1). The page's site is the address the host holds for the pane at the
+  moment of acting, never what a page script says; and the script that acts
+  checks, in the same task, that the page is still at that address.
 - **Frozen on the card.** A `browser_propose` card is rendered from the
   proposal's execution record (the MCP note §5, revision (l)): the profile, the
   pane and its page's address and frame, the element, the action and its text,

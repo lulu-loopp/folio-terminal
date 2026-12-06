@@ -618,6 +618,7 @@ impl<B: Backend> Runtime<'_, B> {
                 continue;
             };
             let mut bar = notice::lay_out(strip, saying, &widths, scale);
+            let mut picture_layers: Vec<marks::OverlayLayer> = Vec::new();
             // **The record its `⌄` opened**, under the strip and over the pane's body — only while
             // the `⌄` itself is still on the row, so a pane too narrow to offer it shows none. The
             // whole of the record, wrapped to the panel and paged (the fix round of 2026-12-04),
@@ -671,6 +672,22 @@ impl<B: Backend> Runtime<'_, B> {
                     if let Some(record) = &record {
                         view.page = record.page;
                     }
+                    // **A proposal's picture, under its record** (0.5.0 T-05-BROWSER-TOOLS, the
+                    // coordinator's ruling 3): the picture the record froze — named by its digest
+                    // — fitted under the panel within the pane's body, the element outlined.
+                    if let (Some(record), Some(digest)) = (&record, &strip.picture)
+                        && let Some(picture) = self.app.page_tools.picture_named(digest)
+                        && let Some(decoded) = &picture.decoded
+                    {
+                        picture_layers = proposal_picture_layers(
+                            record.frame,
+                            body,
+                            decoded,
+                            picture.element,
+                            &palette,
+                            scale,
+                        );
+                    }
                     bar.record = record;
                 }
             }
@@ -694,6 +711,7 @@ impl<B: Backend> Runtime<'_, B> {
                     .filter(|(hovered, _)| *hovered == host)
                     .map(|(_, element)| element);
                 layers.push(notice::build(&bar, &say, hover, &palette, scale));
+                layers.extend(picture_layers);
             }
             layouts.insert(host, NoticeStrip { bar, say });
         }
@@ -2019,3 +2037,90 @@ mod tests;
 #[cfg(test)]
 #[path = "grant_strip_tests.rs"]
 mod grant_strip_tests;
+
+/// **A proposal's picture and its element's outline, under the record panel `under`** (0.5.0
+/// T-05-BROWSER-TOOLS): the decoded picture fitted — never enlarged — into the width of the panel
+/// and the height of `body` left below it, on the panel's own ground, and above it a ring in the
+/// accent around `element` (fractions of the picture). Nothing when no room is left.
+fn proposal_picture_layers(
+    under: [f32; 4],
+    body: [f32; 4],
+    picture: &crate::web_thumb::Picture,
+    element: [f64; 4],
+    palette: &bt_render::ChromePalette,
+    scale: f32,
+) -> Vec<marks::OverlayLayer> {
+    let gap = (4.0 * scale).round();
+    let room = [under[0], under[3] + gap, under[2], body[3]];
+    if room[2] <= room[0] || room[3] <= room[1] {
+        return Vec::new();
+    }
+    let Some((width, height)) = bt_render::preview_image_extent(
+        (room[2] - room[0]).round().max(0.0) as u32,
+        (room[3] - room[1]).round().max(0.0) as u32,
+        picture.width_px,
+        picture.height_px,
+    ) else {
+        return Vec::new();
+    };
+    let rect = [
+        room[0],
+        room[1],
+        room[0] + width as f32,
+        room[1] + height as f32,
+    ];
+    let border = scale.round().max(1.0);
+    let ground = marks::OverlayLayer {
+        quads: vec![bt_render::OverlayQuad {
+            rect: [
+                rect[0] - border,
+                rect[1] - border,
+                rect[2] + border,
+                rect[3] + border,
+            ],
+            color: palette.menu_border,
+            alpha: 1.0,
+        }],
+        images: vec![bt_render::ChromeIcon {
+            key: picture.key.clone(),
+            rect,
+            rgba: std::sync::Arc::clone(&picture.rgba),
+            width_px: picture.width_px,
+            height_px: picture.height_px,
+            opacity: 1.0,
+            clip: Some(room),
+            above_text: false,
+        }],
+        ..marks::OverlayLayer::default()
+    };
+    let at = |fraction: f64, from: f32, span: f32| from + (fraction as f32) * span;
+    let (span_x, span_y) = (rect[2] - rect[0], rect[3] - rect[1]);
+    let left = at(element[0], rect[0], span_x);
+    let top = at(element[1], rect[1], span_y);
+    let right = at(element[0] + element[2], rect[0], span_x);
+    let bottom = at(element[1] + element[3], rect[1], span_y);
+    let ring = 2.0 * border;
+    let outline = marks::OverlayLayer {
+        quads: [
+            [left - ring, top - ring, right + ring, top],
+            [left - ring, bottom, right + ring, bottom + ring],
+            [left - ring, top, left, bottom],
+            [right, top, right + ring, bottom],
+        ]
+        .into_iter()
+        .map(|side| bt_render::OverlayQuad {
+            rect: [
+                side[0].max(rect[0]),
+                side[1].max(rect[1]),
+                side[2].min(rect[2]),
+                side[3].min(rect[3]),
+            ],
+            color: palette.accent,
+            alpha: 1.0,
+        })
+        .filter(|quad| quad.rect[2] > quad.rect[0] && quad.rect[3] > quad.rect[1])
+        .collect(),
+        ..marks::OverlayLayer::default()
+    };
+    vec![ground, outline]
+}

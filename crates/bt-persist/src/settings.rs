@@ -382,7 +382,16 @@ use serde::{Deserialize, Serialize};
 /// T-05-BROWSER-PROFILES-MACOS; the browser note §4) — see [`BrowserProfileV1::store`]. Optional
 /// and written only where there is one: no build before this one opened a named profile on macOS,
 /// and Windows names a profile's folder after its id.
-pub const SETTINGS_SCHEMA_VERSION: u32 = 46;
+///
+/// **v47 carries `browser.social_sites`**, the sites the person has listed as social (0.5.0
+/// T-05-BROWSER-TOOLS; the browser note §6): on a page of one of them, on any named profile, an
+/// agent's `browser_act` is refused and only `browser_propose` — asked every time — acts. See
+/// [`BrowserV1::social_sites`].
+///
+/// **It lands on the seed** ([`SOCIAL_SITES_SEED`], the coordinator's ruling of 2026-12-05, for
+/// the owner's approval): no earlier build had a list, and a list that landed empty would let an
+/// agent act on every social site until the person wrote one.
+pub const SETTINGS_SCHEMA_VERSION: u32 = 47;
 
 /// The profile id a `settings.json` that has never named one is read as.
 ///
@@ -2054,7 +2063,7 @@ pub enum MailSecurityV1 {
 /// `p<number>`, whose name is not one a reader could have typed, or whose id or name an earlier
 /// record already has, is dropped where the document is read, and `minted` is raised past every
 /// number a record carries.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(from = "BrowserRead")]
 pub struct BrowserV1 {
     /// The named profiles, in the order they were made.
@@ -2078,6 +2087,72 @@ pub struct BrowserV1 {
     /// removed set refuses every removed store regardless.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub retired_stores: Vec<String>,
+    /// **The sites the person has listed as social** (v47, 0.5.0 T-05-BROWSER-TOOLS; the browser
+    /// note §6): host names, lowercase ASCII, each matching itself and every subdomain of it. On
+    /// such a site, on any named profile, an agent acts only through a proposal the person
+    /// answers. No row edits it in 0.5.0; the file does.
+    #[serde(default = "social_sites_seed")]
+    pub social_sites: Vec<String>,
+}
+
+/// **No profile, no number handed out, no store retired, and the social sites' seed.**
+impl Default for BrowserV1 {
+    fn default() -> Self {
+        Self {
+            profiles: Vec::new(),
+            minted: 0,
+            retired_stores: Vec::new(),
+            social_sites: social_sites_seed(),
+        }
+    }
+}
+
+/// **The social sites a list starts with** (v47; the coordinator's ruling of 2026-12-05 — the
+/// owner approves it): the sites a person is likeliest to be signed into and post on.
+pub const SOCIAL_SITES_SEED: [&str; 15] = [
+    "xiaohongshu.com",
+    "douyin.com",
+    "weibo.com",
+    "zhihu.com",
+    "bilibili.com",
+    "x.com",
+    "twitter.com",
+    "facebook.com",
+    "instagram.com",
+    "threads.net",
+    "tiktok.com",
+    "youtube.com",
+    "reddit.com",
+    "linkedin.com",
+    "mastodon.social",
+];
+
+/// [`SOCIAL_SITES_SEED`], as a list.
+#[must_use]
+pub fn social_sites_seed() -> Vec<String> {
+    SOCIAL_SITES_SEED
+        .iter()
+        .map(|site| (*site).to_owned())
+        .collect()
+}
+
+/// **Whether `site` is one a list may hold**: a host name of dot-separated labels of ASCII letters,
+/// digits and hyphens, none empty, at least two labels — so a list entry can never be a scheme, a
+/// path, a port or a whole top-level domain.
+#[must_use]
+pub fn is_social_site_entry(site: &str) -> bool {
+    let labels: Vec<&str> = site.split('.').collect();
+    site.len() <= 253
+        && labels.len() >= 2
+        && labels.iter().all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+        })
 }
 
 /// **How many retired stores [`BrowserV1::retired_stores`] keeps**: the newest, by the order they
@@ -2093,6 +2168,8 @@ struct BrowserRead {
     minted: u64,
     #[serde(default)]
     retired_stores: Vec<String>,
+    #[serde(default = "social_sites_seed")]
+    social_sites: Vec<String>,
 }
 
 impl From<BrowserRead> for BrowserV1 {
@@ -2101,6 +2178,7 @@ impl From<BrowserRead> for BrowserV1 {
             profiles: read.profiles,
             minted: read.minted,
             retired_stores: read.retired_stores,
+            social_sites: read.social_sites,
         }
         .accepted()
     }
@@ -2139,7 +2217,28 @@ impl BrowserV1 {
             .len()
             .saturating_sub(BROWSER_RETIRED_STORES_KEPT);
         self.retired_stores.drain(..over);
+        // A site is written as the person wrote it, read lowercased; one that is no host name
+        // (`is_social_site_entry`) or repeats an earlier one is dropped.
+        let mut sites = std::collections::BTreeSet::new();
+        self.social_sites = std::mem::take(&mut self.social_sites)
+            .into_iter()
+            .map(|site| site.trim().trim_end_matches('.').to_ascii_lowercase())
+            .filter(|site| is_social_site_entry(site) && sites.insert(site.clone()))
+            .collect();
         self
+    }
+
+    /// **Whether `host` is on the person's list of social sites** (v47): the host itself, or a
+    /// subdomain of a listed site, compared without case and without a trailing dot.
+    #[must_use]
+    pub fn is_social_host(&self, host: &str) -> bool {
+        let host = host.trim_end_matches('.').to_ascii_lowercase();
+        self.social_sites.iter().any(|site| {
+            host == *site
+                || host
+                    .strip_suffix(site.as_str())
+                    .is_some_and(|rest| rest.ends_with('.'))
+        })
     }
 
     /// **Retire a deleted profile's store**: kept with the others, the oldest let go of past
@@ -2964,6 +3063,7 @@ mod tests {
             profiles: Vec::new(),
             minted: u64::MAX,
             retired_stores: Vec::new(),
+            social_sites: Vec::new(),
         };
         assert_eq!(exhausted.next_number(), None);
     }
@@ -2989,6 +3089,7 @@ mod tests {
                 profiles: vec![with("p1", "work", uuid), browser_profile("p2", "home")],
                 minted: 2,
                 retired_stores: vec![String::from("0b6e8f2a-1c3d-4e5f-9a8b-7c6d5e4f3a2b")],
+                social_sites: social_sites_seed(),
             },
             ..SettingsV1::default()
         };
@@ -3077,6 +3178,7 @@ mod tests {
                 profiles: vec![marked.clone(), browser_profile("p4", "school Canvas")],
                 minted: 4,
                 retired_stores: Vec::new(),
+                social_sites: social_sites_seed(),
             },
             ..SettingsV1::default()
         };

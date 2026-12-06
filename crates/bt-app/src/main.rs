@@ -45,6 +45,7 @@ use std::{
 mod action_log_file;
 mod agent_browsers;
 mod agent_hooks_step;
+mod agent_page_tools;
 mod agent_resume;
 mod agent_turns;
 mod animation;
@@ -9054,6 +9055,9 @@ struct App<B: Backend = Native> {
     /// **The agents' browser panes' opens waiting on their browser, and the answers the tools have
     /// not yet taken** (0.5.0 ticket 20) — on the application for `session_registry`'s reason.
     agent_browsers: agent_browsers::AgentBrowsers,
+    /// **The browser tools' asks of the agents' panes, their latest reads and their answers**
+    /// (0.5.0 T-05-BROWSER-TOOLS) — on the application for `session_registry`'s reason.
+    page_tools: agent_page_tools::PageTools,
     /// **The one counter that numbers playbacks of animated pictures**
     /// (adversarial review 2026-09-11, B3) — see [`AnimationEntry::Ready`] and
     /// [`Self::next_animation_serial`].
@@ -9932,6 +9936,7 @@ impl<B: Backend> App<B> {
             favicons: Rc::new(RefCell::new(favicon::Favicons::default())),
             favicons_changed: false,
             agent_browsers: agent_browsers::AgentBrowsers::default(),
+            page_tools: agent_page_tools::PageTools::default(),
             animation_serials: 0,
             git_watch: git_watch::GitWatch::default(),
             programs_ear: programs_ear::ProgramsEar::default(),
@@ -11665,6 +11670,10 @@ struct WindowRuntime<B: Backend = Native> {
     /// The grant strip whose `⌄` has its record open, if one has: which card, which page, and its
     /// lines as last wrapped.
     grant_record_open: Option<grant_card::GrantRecordView>,
+    /// **The proposals' cards whose record this window opened as they rose** (0.5.0
+    /// T-05-BROWSER-TOOLS, the coordinator's ruling 3): opened once, so the person's `⌄` closes it
+    /// for good.
+    proposals_shown: Vec<bt_workbench::grant::AskId>,
     /// **Who has just tried to edit a page that will not take it, and when**
     /// (owner's ruling 2026-09-12).
     ///
@@ -35163,6 +35172,7 @@ fn new_window_runtime<B: Backend>(parts: NewWindowParts<B>) -> WindowRuntime<B> 
         notice_states: std::collections::BTreeMap::new(),
         grant_strips: std::collections::BTreeMap::new(),
         grant_record_open: None,
+        proposals_shown: Vec::new(),
         preview_refusal: None,
         video_meta: std::collections::BTreeMap::new(),
         search_hover: None,
@@ -52594,6 +52604,9 @@ impl<B: Backend> FolioApp<B> {
             self.fail(event_loop, error);
             return;
         }
+        // **A browser tool's ask on a pane that went is answered** (0.5.0 T-05-BROWSER-TOOLS), on
+        // the same turn.
+        self.settle_agent_page_tools();
         // **The retirement's own turn, and nothing else's** (multiwindow slice
         // E2 phase ④). Past this point every window is hidden, its shells are
         // shut and its picture is on the disk; the only thing the loop is still

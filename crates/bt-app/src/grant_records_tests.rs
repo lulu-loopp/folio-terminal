@@ -673,7 +673,40 @@ impl ToolHost for RevokeHost {
         &mut self,
         _: &bt_workbench::tool_face::ToolCaller,
         _: OperationId,
+        _: Option<&bt_workbench::tool_face::browser_tools::NamedProfile>,
     ) -> Result<(), bt_workbench::tool_face::BrowserRefused> {
+        unreachable!("no browser verb is called here")
+    }
+
+    fn named_profile(
+        &self,
+        _: &str,
+    ) -> Option<bt_workbench::tool_face::browser_tools::NamedProfile> {
+        unreachable!("no browser verb is called here")
+    }
+
+    fn browser_pane_profile(
+        &self,
+        _: &bt_workbench::tool_face::ToolCaller,
+        _: bt_workbench::session::BrowserPaneId,
+    ) -> Result<
+        bt_workbench::tool_face::browser_tools::PaneProfileFacts,
+        bt_workbench::tool_face::CallRefusal,
+    > {
+        unreachable!("no browser verb is called here")
+    }
+
+    fn browser_page(
+        &mut self,
+        _: &bt_workbench::tool_face::ToolCaller,
+        _: OperationId,
+        _: bt_workbench::session::BrowserPaneId,
+        _: bt_workbench::tool_face::browser_tools::BrowserPageCall,
+    ) -> Result<(), bt_workbench::tool_face::BrowserRefused> {
+        unreachable!("no browser verb is called here")
+    }
+
+    fn withdraw_browser_page(&mut self, _: OperationId) {
         unreachable!("no browser verb is called here")
     }
 

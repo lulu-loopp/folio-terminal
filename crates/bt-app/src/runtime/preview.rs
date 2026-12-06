@@ -15012,6 +15012,22 @@ impl<B: Backend> Runtime<'_, B> {
         let finished = shrinker.collect();
         let mut changed = false;
         for picture in finished {
+            if picture.product == crate::web_thumb::Product::Proposal {
+                // **A proposal's picture, for its card** (0.5.0 T-05-BROWSER-TOOLS): keyed by its
+                // call, never by this window's thumbnails.
+                let decoded =
+                    picture
+                        .rgba
+                        .map(|(rgba, width_px, height_px)| crate::web_thumb::Picture {
+                            key: format!("proposal-picture:{}", picture.ticket),
+                            rgba: rgba.into(),
+                            width_px,
+                            height_px,
+                        });
+                self.app.page_tools.picture_decoded(picture.ticket, decoded);
+                changed = true;
+                continue;
+            }
             changed |= self.window.web_thumbs.settle(picture);
         }
         changed

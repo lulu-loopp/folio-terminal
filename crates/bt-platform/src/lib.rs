@@ -10398,6 +10398,9 @@ mod browser_stores;
 /// **A Blank browser's debugging endpoint** (0.5.0 ticket 6): the port file, its
 /// check, and the download rule of Folio's own CDP connection — the portable rules.
 mod devtools_endpoint;
+/// **Folio's own browser tools in a page** (0.5.0 T-05-BROWSER-TOOLS): the one script every
+/// engine runs in a world of Folio's own, the request it is handed and the answers it gives.
+mod page_tools;
 
 #[cfg(windows)]
 pub use blank_keeper::{
@@ -10434,12 +10437,18 @@ pub use devtools_endpoint::{
     devtools_port_file, is_browser_path, version_answer_matches,
 };
 
+pub use page_tools::{
+    ElementAt, PAGE_TOOL_ANSWER_CEILING, PAGE_TOOL_LIMITS, PAGE_TOOLS_SCRIPT, PAGE_TOOLS_WORLD,
+    PageToolAnswer, PageToolLimits, PageToolRequest, PictureFormat, ReadElement,
+};
+
 pub use web_environment::{
     ControllerSink, ControllerSlots, EnvironmentAnswer, EnvironmentAsk, EnvironmentSlot,
     SparePhase, SpareSlot, WebEnvironmentPhase, WebWarmUp,
 };
 /// **Whether an agent's Blank browser may be asked for now** (0.5.0 ticket 20): on Windows the
-/// cap, the policies and the runtime floor; on every other platform, never (the coordinator's
+/// cap, the policies and the runtime floor; on macOS 14 and later the cap (T-05-BROWSER-TOOLS: a
+/// Blank there is a store with no endpoint); on every other platform, never (the coordinator's
 /// ruling 7).
 pub use webview::agent_blank_admitted;
 pub use webview::{

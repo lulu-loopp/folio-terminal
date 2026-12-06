@@ -56,7 +56,7 @@ use crate::grant::{
     AskId, ConfigRoot, Consent, Generation, GrantKey, GrantRequest, OperationClass, Requester,
     ResourceId, ResourceKind, SpendRefusal,
 };
-use crate::session::SessionId;
+use crate::session::BrowserPaneId;
 
 use super::OperationId;
 
@@ -127,7 +127,7 @@ pub trait DoorFacts {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DoorAsk {
     pub request: GrantRequest,
-    pub pane: Option<SessionId>,
+    pub pane: Option<BrowserPaneId>,
     pub root_now: Option<ConfigRoot>,
 }
 
@@ -264,7 +264,7 @@ pub struct DoorRevoked {
     pub asked: Vec<OperationId>,
     pub queued: Vec<OperationId>,
     pub running: Vec<OperationId>,
-    pub panes: Vec<SessionId>,
+    pub panes: Vec<BrowserPaneId>,
     pub instances: Vec<(Requester, ResourceId)>,
 }
 
@@ -278,7 +278,7 @@ enum HeldFor {
     /// The agent run that asked (its session, child and run).
     Run,
     /// A named profile's pane, while it lives.
-    Pane(SessionId),
+    Pane(BrowserPaneId),
 }
 
 /// **How long an Allow on `request` holds, and for which classes** (the note's table, Q9
@@ -286,7 +286,7 @@ enum HeldFor {
 /// opened; `marks` the profile's.
 fn allow_lifetime(
     request: &GrantRequest,
-    pane: Option<SessionId>,
+    pane: Option<BrowserPaneId>,
     marks: ProfileMarks,
 ) -> Option<(HeldFor, Vec<OperationClass>)> {
     let class = request.operation().class();
@@ -326,7 +326,7 @@ struct HeldAllowance {
 impl HeldAllowance {
     /// Whether it stands for `request`, acting on `pane`: the same caller, resource, generation,
     /// one of its classes, and — for a pane's — that pane.
-    fn stands_for(&self, request: &GrantRequest, pane: Option<SessionId>) -> bool {
+    fn stands_for(&self, request: &GrantRequest, pane: Option<BrowserPaneId>) -> bool {
         self.requester == *request.requester()
             && self.resource == *request.resource().id()
             && self.generation == request.resource().generation()
@@ -394,7 +394,7 @@ pub struct GrantDoor {
     asking: BTreeMap<OperationId, PendingAsk>,
     admitted: BTreeMap<OperationId, AdmittedCall>,
     /// Named-profile panes opened under a grant: by whose key, for whom.
-    opened_panes: Vec<(Option<GrantKey>, SessionId)>,
+    opened_panes: Vec<(Option<GrantKey>, BrowserPaneId)>,
     /// Hosted servers a grant admitted a call to: by whose key, for which run.
     instances: Vec<(GrantKey, Requester, ResourceId)>,
 }
@@ -482,7 +482,7 @@ impl GrantDoor {
     fn standing(
         &self,
         request: &GrantRequest,
-        pane: Option<SessionId>,
+        pane: Option<BrowserPaneId>,
         facts: &impl DoorFacts,
     ) -> Option<AdmittedBy> {
         if request.grant_key_of().is_some() && facts.always_allowed(request) {
@@ -757,7 +757,7 @@ impl GrantDoor {
     /// **A named-profile pane `operation` opened** (`browser_open` on a named profile): an Allow
     /// that admitted it holds for that pane while it lives (Q9), and a revoke of the grant that
     /// admitted it closes it.
-    pub fn opened_pane(&mut self, operation: OperationId, pane: SessionId) {
+    pub fn opened_pane(&mut self, operation: OperationId, pane: BrowserPaneId) {
         let Some(call) = self.admitted.get(&operation) else {
             return;
         };
@@ -775,7 +775,7 @@ impl GrantDoor {
     }
 
     /// **A named-profile pane closed**: the Allows that held for it go.
-    pub fn pane_closed(&mut self, pane: SessionId) {
+    pub fn pane_closed(&mut self, pane: BrowserPaneId) {
         self.held
             .retain(|held| held.held_for != HeldFor::Pane(pane));
         self.opened_panes.retain(|(_, opened)| *opened != pane);

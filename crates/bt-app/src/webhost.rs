@@ -2187,6 +2187,25 @@ pub(crate) enum WebOutcome {
     /// is still a true fact about the server it was asked of, so it is kept
     /// rather than dropped.
     Favicon { site: String, png: Option<Vec<u8>> },
+    /// **A top-level navigation finished** (0.5.0 T-05-BROWSER-TOOLS): where, and whether a page
+    /// arrived — what a `browser_navigate` waiting on this seat is answered.
+    Loaded { uri: String, arrived: bool },
+    /// **A browser tool's script answered** (0.5.0 T-05-BROWSER-TOOLS), for its ask.
+    PageTool {
+        ask: u64,
+        answer: Result<String, String>,
+    },
+    /// **A browser tool's picture came back** (0.5.0 T-05-BROWSER-TOOLS), for its ask.
+    PagePicture { ask: u64, bytes: Option<Vec<u8>> },
+}
+
+/// **A test's engine for the browser tools** (0.5.0 T-05-BROWSER-TOOLS): the address the page is
+/// at, and each ask made of it — a script's request, or `None` for a picture — in order.
+#[cfg(test)]
+#[derive(Debug, Default)]
+pub(crate) struct ScriptedPage {
+    pub(crate) address: Option<String>,
+    pub(crate) asked: Vec<(u64, Option<String>)>,
 }
 
 /// Why the driver is waiting for a browser process to go.
@@ -2316,6 +2335,14 @@ pub(crate) struct WebSeat {
     /// never saved in the session's layout nor put in the tab's switcher (the coordinator's
     /// ruling 9 on ticket 20).
     opened_by_an_agent: bool,
+    /// **Which document the page is on, counted** (0.5.0 T-05-BROWSER-TOOLS): raised each time a
+    /// navigation completes and each time the page leaves its controller, so a browser tool's read
+    /// names the document it read and an act on it is refused once another is there.
+    document_stamp: u64,
+    /// **A test's engine for the browser tools** (0.5.0 T-05-BROWSER-TOOLS): the address it says
+    /// and the asks it was made, answered by the test through [`Self::digest`]'s own road.
+    #[cfg(test)]
+    scripted: Option<Rc<RefCell<ScriptedPage>>>,
     machine: WebMachine,
     host: WebHost,
     /// What this pane asked for. Shared with the navigation gate, which runs
@@ -2722,6 +2749,9 @@ impl WebSeat {
             pane,
             opened_by_an_agent: opener.is_some(),
             opener,
+            document_stamp: 0,
+            #[cfg(test)]
+            scripted: None,
             machine: WebMachine::new(),
             host,
             mint,
@@ -3098,7 +3128,11 @@ impl WebSeat {
     /// asks its browser for one — the rule [`Self::endpoint_for`] reads, apart from whether the
     /// browser has published it.
     fn tells_its_endpoint_to(&self, caller: &BrowserOpener) -> bool {
-        self.opener.as_ref() == Some(caller) && self.environment.endpoint()
+        // **Never a named profile's** (Q34; 0.5.0 T-05-BROWSER-TOOLS): its request asks no
+        // endpoint, and this reader would not tell one if a browser of it had one.
+        self.opener.as_ref() == Some(caller)
+            && self.environment.endpoint()
+            && self.environment.profile().is_blank()
     }
 
     /// **Its opener's run ended: the pane stays, its endpoint goes** (ticket 20, the coordinator's
@@ -3120,11 +3154,98 @@ impl WebSeat {
         self.opener = None;
     }
 
+    /// **The document the page is on, counted** (0.5.0 T-05-BROWSER-TOOLS).
+    pub(crate) const fn document_stamp(&self) -> u64 {
+        self.document_stamp
+    }
+
+    /// **Where the page is now, as the engine holds it** — read at the moment it is asked, for the
+    /// browser tools' check at the moment of acting (0.5.0 T-05-BROWSER-TOOLS). `None` with no
+    /// engine.
+    pub(crate) fn current_address(&self) -> Option<String> {
+        #[cfg(test)]
+        if let Some(page) = &self.scripted {
+            return page.borrow().address.clone();
+        }
+        self.host.current_address()
+    }
+
+    /// **Whether the page is on the glass** — the one state a picture can be taken in (a hidden
+    /// WebView2 never answers one).
+    pub(crate) fn on_the_glass(&self) -> bool {
+        matches!(self.presence, Some(WebPresence::Shown(_))) && !self.is_closing()
+    }
+
+    /// **Run a browser tool's script on the page** (0.5.0 T-05-BROWSER-TOOLS): its answer comes
+    /// back as [`WebOutcome::PageTool`] under `ask`.
+    pub(crate) fn ask_page_tool(&self, ask: u64, request: &str) -> Result<(), String> {
+        #[cfg(test)]
+        if let Some(page) = &self.scripted {
+            page.borrow_mut()
+                .asked
+                .push((ask, Some(request.to_owned())));
+            return Ok(());
+        }
+        self.host.run_page_tool(ask, request)
+    }
+
+    /// **Take a picture of the page for a browser tool**: it comes back as
+    /// [`WebOutcome::PagePicture`] under `ask`.
+    pub(crate) fn ask_page_picture(
+        &self,
+        ask: u64,
+        format: bt_platform::PictureFormat,
+    ) -> Result<(), String> {
+        #[cfg(test)]
+        if let Some(page) = &self.scripted {
+            page.borrow_mut().asked.push((ask, None));
+            return Ok(());
+        }
+        self.host.take_page_picture(ask, format)
+    }
+
+    /// **This seat given a test's engine for the browser tools** — `page`, which says its address
+    /// and keeps the asks.
+    #[cfg(test)]
+    pub(crate) fn script_the_page(&mut self, page: Rc<RefCell<ScriptedPage>>) {
+        self.scripted = Some(page);
+    }
+
+    /// **This seat put out of sight**, as a pane in a tab behind is.
+    #[cfg(test)]
+    pub(crate) fn put_out_of_sight(&mut self) {
+        self.presence = Some(WebPresence::Hidden);
+    }
+
+    /// **The test's own word that the page moved to another document** — a navigation's
+    /// completion, as a live seat digests it.
+    #[cfg(test)]
+    pub(crate) fn heard(&mut self, event: &WebEvent) -> Vec<WebOutcome> {
+        let mut outcomes = Vec::new();
+        let _ = self.digest(event, &mut outcomes);
+        outcomes
+    }
+
+    /// **Load `target` for the agent that opened this pane** (0.5.0 T-05-BROWSER-TOOLS) — an
+    /// address `webnav::address_bar` already took, through the machine as every navigation goes,
+    /// and so through this seat's navigation gate when the engine starts it.
+    pub(crate) fn navigate_for_its_agent(
+        &mut self,
+        target: &str,
+        compositor: &impl CompositorDoor,
+    ) -> Vec<WebOutcome> {
+        let effect = self.machine.request(target);
+        let mut outcomes = Vec::new();
+        self.apply(effect, compositor, &mut outcomes);
+        outcomes
+    }
+
     /// **Everything the seat kept of what its controller said, let go of** — a move to another
     /// profile's ([`Self::move_to_profile`]): what the controller was told and what it said
     /// ([`Self::the_controller_has_been_told_nothing`]), and the page's facts but its address,
     /// which the new controller opens again.
     fn the_page_left_its_controller(&mut self) {
+        self.document_stamp += 1;
         self.the_controller_has_been_told_nothing();
         self.page = PageFacts {
             url: std::mem::take(&mut self.page.url),
@@ -3397,6 +3518,13 @@ impl WebSeat {
                 // **A server that answered put its page here** (T-WEB-404-SAYS-UNKNOWN): the
                 // seat, the card and the machine all read it as the page it is.
                 let arrived = page_arrived(*success, *http_status);
+                // **Another document** for the browser tools (0.5.0 T-05-BROWSER-TOOLS): what a
+                // read named was the page before it.
+                self.document_stamp += 1;
+                outcomes.push(WebOutcome::Loaded {
+                    uri: uri.clone(),
+                    arrived,
+                });
                 self.page.loading = false;
                 self.page.loading_since = None;
                 // **The seat's own blank page has landed** (ticket 60, SW-5): what "parked" means
@@ -3636,6 +3764,20 @@ impl WebSeat {
             // to, at what size, and which card draws them are `web_thumb`'s, and
             // a failed capture travels as a `None` so that the store can let go
             // of the slot it was holding for it.
+            WebEvent::PageTool { ask, answer } => {
+                outcomes.push(WebOutcome::PageTool {
+                    ask: *ask,
+                    answer: answer.clone(),
+                });
+                WebEffect::Ignore
+            }
+            WebEvent::PagePicture { ask, bytes } => {
+                outcomes.push(WebOutcome::PagePicture {
+                    ask: *ask,
+                    bytes: bytes.clone(),
+                });
+                WebEffect::Ignore
+            }
             WebEvent::Captured { png } => {
                 self.capturing = false;
                 outcomes.push(WebOutcome::Captured {
@@ -4826,7 +4968,6 @@ impl WebSeat {
     }
 
     /// Whether this seat's environment asks its browser for a debugging endpoint.
-    #[cfg(test)]
     pub(crate) fn asks_an_endpoint(&self) -> bool {
         self.environment.endpoint()
     }
@@ -5772,6 +5913,9 @@ mod rehost_address_tests {
                 .expect("a test's pane id"),
             opener: None,
             opened_by_an_agent: false,
+            document_stamp: 0,
+            #[cfg(test)]
+            scripted: None,
             machine: WebMachine::new(),
             host: bt_platform::WebHost::new(
                 Box::new(|_| bt_platform::WebNavigationVerdict::Proceed),

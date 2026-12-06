@@ -184,6 +184,10 @@ pub(crate) struct GrantStrip {
     /// offers *Show* — the person's way back to the oldest of them — and wears no `×`, because
     /// there is nothing left to put away (the fix round of 2026-12-04).
     pub(crate) put_away: bool,
+    /// **A proposal's picture, by its digest** (0.5.0 T-05-BROWSER-TOOLS): a `browser_propose`
+    /// card's record names the picture it froze, and the record panel draws it, the element
+    /// outlined; the panel is open the moment the strip rises.
+    pub(crate) picture: Option<String>,
 }
 
 /// **The record a window has open under a grant strip** (the fix round of 2026-12-04): whose card
@@ -266,12 +270,23 @@ pub(crate) fn grant_strip(
                 .replace("{n}", &behind.to_string()),
         );
     }
+    let picture = match (shows, request.operation()) {
+        (AskShows::Asking, Operation::Write(written)) if written.tool() == "browser_propose" => {
+            written
+                .revisions()
+                .iter()
+                .find(|(name, _)| name == "picture")
+                .map(|(_, digest)| digest.clone())
+        }
+        _ => None,
+    };
     GrantStrip {
         id,
         sentence,
         verbs,
         record,
         put_away: false,
+        picture,
     }
 }
 
@@ -297,6 +312,7 @@ pub(crate) fn grant_reminder_strip(id: AskId, request: &GrantRequest, count: usi
         verbs: vec![NoticeVerb::GrantReopen],
         record: Vec::new(),
         put_away: true,
+        picture: None,
     }
 }
 

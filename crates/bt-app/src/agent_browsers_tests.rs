@@ -19,20 +19,20 @@ use bt_workbench::tool_face::{
     BrowserProfileKind, CallProgress, ToolFace, ToolPrincipal, ToolRequest,
 };
 
-const BOUNDS: WebBounds = WebBounds {
+pub(crate) const BOUNDS: WebBounds = WebBounds {
     x: 0,
     y: 0,
     width: 200,
     height: 200,
 };
 
-fn browser_pane(n: u8) -> BrowserPaneId {
+pub(crate) fn browser_pane(n: u8) -> BrowserPaneId {
     BrowserPaneId::parse(&format!("{:032x}", 0xa9e0_0000 + u128::from(n))).expect("an id")
 }
 
 /// **Operation ids as the tool face mints them** — one `browser_open` each, arriving at a face of
 /// the test's own whose host admits every open: the ids the application's answers are keyed by.
-fn operations(count: usize) -> Vec<OperationId> {
+pub(crate) fn operations(count: usize) -> Vec<OperationId> {
     struct Admits;
     impl bt_workbench::tool_face::grant_door::DoorFacts for Admits {
         fn generation_now(
@@ -124,8 +124,38 @@ fn operations(count: usize) -> Vec<OperationId> {
         fn cancel_hosted(&mut self, _: OperationId) {
             unreachable!("only browser_open is called")
         }
-        fn open_browser(&mut self, _: &ToolCaller, _: OperationId) -> Result<(), BrowserRefused> {
+        fn open_browser(
+            &mut self,
+            _: &ToolCaller,
+            _: OperationId,
+            _: Option<&bt_workbench::tool_face::browser_tools::NamedProfile>,
+        ) -> Result<(), BrowserRefused> {
             Ok(())
+        }
+        fn named_profile(
+            &self,
+            _: &str,
+        ) -> Option<bt_workbench::tool_face::browser_tools::NamedProfile> {
+            unreachable!("only browser_open is called")
+        }
+        fn browser_pane_profile(
+            &self,
+            _: &ToolCaller,
+            _: BrowserPaneId,
+        ) -> Result<bt_workbench::tool_face::browser_tools::PaneProfileFacts, CallRefusal> {
+            unreachable!("only browser_open is called")
+        }
+        fn browser_page(
+            &mut self,
+            _: &ToolCaller,
+            _: OperationId,
+            _: BrowserPaneId,
+            _: bt_workbench::tool_face::browser_tools::BrowserPageCall,
+        ) -> Result<(), BrowserRefused> {
+            unreachable!("only browser_open is called")
+        }
+        fn withdraw_browser_page(&mut self, _: OperationId) {
+            unreachable!("only browser_open is called")
         }
         fn withdraw_browser_open(&mut self, _: OperationId) {}
         fn browser_panes(&self, _: &ToolCaller) -> Option<Vec<BrowserPaneFacts>> {
@@ -197,7 +227,7 @@ fn caller_in(app: &mut crate::App<Headless>, tab: &mut TabState) -> ToolCaller {
 
 /// **Two tabs**: the person's in front (`TabId(1)`), the caller's behind it (`TabId(2)`), and
 /// the caller.
-fn the_caller_behind(tag: &str) -> (HeadlessFolio, ToolCaller) {
+pub(crate) fn the_caller_behind(tag: &str) -> (HeadlessFolio, ToolCaller) {
     let front = tab_holding(leaf_saying("person"));
     let mut behind = tab_holding(leaf_saying("agent"));
     behind.id = TabId(2);
@@ -207,14 +237,14 @@ fn the_caller_behind(tag: &str) -> (HeadlessFolio, ToolCaller) {
 }
 
 /// **One tab, the caller's, in front**, and the caller.
-fn the_caller_in_front(tag: &str) -> (HeadlessFolio, ToolCaller) {
+pub(crate) fn the_caller_in_front(tag: &str) -> (HeadlessFolio, ToolCaller) {
     let mut folio = HeadlessFolio::with_tabs(tag, vec![tab_holding(leaf_saying("agent"))], 0);
     let caller = caller_in(&mut folio.app, &mut folio.window.tabs[0]);
     (folio, caller)
 }
 
 /// The agent's Blank request for `opener`, under the application's web folder.
-fn agents_request(
+pub(crate) fn agents_request(
     runtime: &Runtime<'_, Headless>,
     opener: &BrowserOpener,
 ) -> bt_platform::EnvironmentRequest {
@@ -224,6 +254,7 @@ fn agents_request(
             .profile_folders
             .web_folder()
             .expect("a web folder"),
+        browser_profiles::ProfileKeeping::Folders,
         opener,
     )
     .expect("an agent's Blank")
@@ -231,7 +262,7 @@ fn agents_request(
 
 /// **An agent's browser seated beside `beside` in tab `index`** by the window's own roads — the
 /// split, then the seat — with `opener` and `pane`, and no engine behind it.
-fn seated(
+pub(crate) fn seated(
     runtime: &mut Runtime<'_, Headless>,
     index: usize,
     beside: SeatId,
@@ -255,7 +286,7 @@ fn seated(
 }
 
 /// The caller's own pane's seat in tab `index`.
-fn callers_seat(runtime: &Runtime<'_, Headless>, index: usize) -> SeatId {
+pub(crate) fn callers_seat(runtime: &Runtime<'_, Headless>, index: usize) -> SeatId {
     *runtime.window.tabs[index]
         .panes()
         .next()
@@ -606,12 +637,13 @@ fn list_names_the_callers_tab_and_close_closes_the_callers_own_alone() {
     assert_eq!(left, [browser_pane(2)]);
 }
 
-/// RED — **`browser_open` is refused before any pane exists** outside Windows, with its closed
-/// word and one sentence (ruling 7), and for a caller whose pane is in no tab.
+/// RED — **`browser_open` is refused before any pane exists** where the platform opens no agent
+/// pane — neither Windows nor macOS (a Mac opens one since T-05-BROWSER-TOOLS, with no endpoint)
+/// — with its closed word and one sentence (ruling 7), and for a caller whose pane is in no tab.
 ///
-/// MUTATION: drop the platform's check — macOS goes on to look for the caller's tab.
+/// MUTATION: drop the platform's check — another Unix goes on to look for the caller's tab.
 #[test]
-fn an_open_is_refused_outside_windows_and_for_a_caller_in_no_tab() {
+fn an_open_is_refused_where_no_agent_pane_opens_and_for_a_caller_in_no_tab() {
     let (folio, caller) = the_caller_in_front("agent-browser-refused");
     let mut application = HeadlessApplication::of(folio);
     let operation = operations(1)[0];
@@ -619,9 +651,11 @@ fn an_open_is_refused_outside_windows_and_for_a_caller_in_no_tab() {
         application.runtime().window.tabs[0].seats.pane_count()
     };
     let panes = seats(&mut application);
-    application.folio.platform = bt_platform::HostPlatform::MacOs;
+    application.folio.platform = bt_platform::HostPlatform::OtherUnix;
     assert_eq!(
-        application.folio.open_agent_browser(&caller, operation),
+        application
+            .folio
+            .open_agent_browser(&caller, operation, None),
         Err(BrowserRefused {
             refusal: CallRefusal::NotOnThisPlatform,
             detail: NOT_ON_THIS_PLATFORM.to_owned(),
@@ -641,7 +675,9 @@ fn an_open_is_refused_outside_windows_and_for_a_caller_in_no_tab() {
         ..caller
     };
     assert_eq!(
-        application.folio.open_agent_browser(&stranger, operation),
+        application
+            .folio
+            .open_agent_browser(&stranger, operation, None),
         Err(BrowserRefused {
             refusal: CallRefusal::NotInYourTab,
             detail: NO_CALLERS_TAB.to_owned(),

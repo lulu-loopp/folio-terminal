@@ -757,7 +757,32 @@ impl<B: Backend> Runtime<'_, B> {
                 // went and came back" is not otherwise visible from outside the
                 // process.
                 webhost::WebOutcome::Refused(uri) => {
-                    crate::diagnostics::stderr_line(format!("BT_WEB refused {uri}"))
+                    crate::diagnostics::stderr_line(format!("BT_WEB refused {uri}"));
+                    // A `browser_navigate` waiting on this pane is answered so (0.5.0
+                    // T-05-BROWSER-TOOLS).
+                    self.agent_page_heard(leaf, &webhost::WebOutcome::Refused(uri));
+                }
+                // **What a browser tool waits on** (0.5.0 T-05-BROWSER-TOOLS): a page loaded, a
+                // script's answer, a picture. A pane an agent opened without an endpoint — a named
+                // profile, a Mac's Blank — is ready when its first page has landed.
+                webhost::WebOutcome::Loaded { .. } => {
+                    if let Some(web) = self.window.web.get(&leaf)
+                        && web.opener().is_some()
+                        && !web.asks_an_endpoint()
+                    {
+                        let pane = web.browser_pane();
+                        self.app.answer_agent_open(
+                            pane,
+                            bt_workbench::tool_face::BrowserOpened::Ready {
+                                pane,
+                                endpoint: None,
+                            },
+                        );
+                    }
+                    self.agent_page_heard(leaf, &outcome);
+                }
+                webhost::WebOutcome::PageTool { .. } | webhost::WebOutcome::PagePicture { .. } => {
+                    self.agent_page_heard(leaf, &outcome);
                 }
                 // **A window the page asked for** (F-SWEEP-048, #27): a new web pane, or the
                 // refusal said where the page is — the line a refused link in a document gets.
@@ -2222,7 +2247,7 @@ impl<B: Backend> Runtime<'_, B> {
     /// Lazy because most windows never open a page and a thread that decodes
     /// nothing is still a thread; and per window for `web_thumbs`' reason — a
     /// seat id names a seat of *this* window.
-    fn page_shrinker(&mut self) -> &web_thumb::PageShrinker {
+    pub(crate) fn page_shrinker(&mut self) -> &web_thumb::PageShrinker {
         self.window.web_shrinker.get_or_insert_with(|| {
             let proxy = self.app.event_proxy.clone();
             web_thumb::PageShrinker::start(move || {

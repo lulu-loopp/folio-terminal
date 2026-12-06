@@ -1,0 +1,583 @@
+//! **Folio's own browser tools, asked of real WebKit inside a real `.app`** (0.5.0
+//! T-05-BROWSER-TOOLS; the macOS half of ticket 25): the product's own `WebHost` on two named
+//! profiles' `WKWebsiteDataStore`s, each page driven through the page tools' script in Folio's own
+//! content world and pictured through WebKit's snapshot — and the two kept apart.
+//!
+//! # Why a target of its own, and why a bundle
+//!
+//! `macos_browser_stores`' three reasons, unchanged: WebKit is the main thread's (`harness =
+//! false`); a store's area is the bundle's, so a run out of `target/debug/deps` would be about
+//! another area; and an ssh session reaches no window server, so on the Mac mini the binary is
+//! copied into a throwaway ad-hoc-signed `.app` with an identifier of its own and started with
+//! `open`. Outside a bundle it prints one line and exits, on every platform.
+//!
+//! # What it shows
+//!
+//! ① a read in Folio's world names the form's elements, and the outline its heading; ② a type and
+//! a click through the script reach the page — its own redefinition of `click` in its own world is
+//! never reached; ③ what that wrote into profile A's `localStorage` is absent from profile B's
+//! page, read by the same tools; ④ a picture in PNG and in JPEG; ⑤ a proposal's element located;
+//! ⑥ an act whose page changed since its read does nothing and says so; then both stores are
+//! removed. The report is written beside the bundle, at `tools-report.log`; every row says PASS
+//! or FAIL, and `ALL_DONE` ends it.
+
+#![allow(clippy::disallowed_methods)]
+
+#[cfg(target_os = "macos")]
+mod mac {
+    use std::ffi::c_void;
+    use std::io::{Read as _, Write as _};
+    use std::path::{Path, PathBuf};
+    use std::ptr::NonNull;
+    use std::time::Instant;
+
+    use bt_platform::admission::doors;
+    use bt_platform::{
+        Compositor, EnvironmentRequest, NativeWindow, PageToolAnswer, PageToolRequest, PageVisual,
+        PictureFormat, WebEvent, WebHost, WebNavigationVerdict, WebRequestVerdict,
+    };
+    use objc2::rc::{Retained, autoreleasepool};
+    use objc2::{MainThreadMarker, MainThreadOnly};
+    use objc2_app_kit::{
+        NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSWindow,
+        NSWindowStyleMask,
+    };
+    use objc2_foundation::{
+        NSBundle, NSDate, NSDefaultRunLoopMode, NSPoint, NSRect, NSRunLoop, NSSize, ns_string,
+    };
+
+    /// The throwaway bundle's identifier, which keys the store area this file may touch.
+    const PROBE_BUNDLE: &str = "dev.folio.t0525.tools";
+
+    fn admit<D: bt_platform::admission::Door, R>(
+        work: impl for<'scope> FnOnce(bt_platform::admission::WaitToken<'scope, D>) -> R,
+    ) -> R {
+        use bt_platform::admission::{Role, admitted, enter_window_thread, loop_running, role};
+        if role() != Role::Window {
+            assert!(
+                enter_window_thread(),
+                "this thread enters as the window thread"
+            );
+            assert!(loop_running(), "and its loop is running");
+        }
+        admitted::<D, R>(work).expect("admitted on the window thread")
+    }
+
+    struct Report {
+        file: std::fs::File,
+        started: Instant,
+        failures: usize,
+    }
+
+    impl Report {
+        fn at(path: &Path) -> Self {
+            let file = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+                .expect("the report is beside the bundle, which this process can write to");
+            Self {
+                file,
+                started: Instant::now(),
+                failures: 0,
+            }
+        }
+
+        fn say(&mut self, line: &str) {
+            let at = self.started.elapsed().as_millis();
+            let _ = writeln!(self.file, "[{at:>7}ms] {line}");
+            let _ = self.file.flush();
+        }
+
+        fn verdict(&mut self, row: &str, held: bool, detail: &str) {
+            if held {
+                self.say(&format!("PASS {row} — {detail}"));
+            } else {
+                self.failures += 1;
+                self.say(&format!("FAIL {row} — {detail}"));
+            }
+        }
+
+        fn done(&mut self) {
+            self.say(&format!("failures={}", self.failures));
+            self.say("ALL_DONE");
+        }
+    }
+
+    fn enclosing_bundle() -> Option<PathBuf> {
+        let exe = std::env::current_exe().ok()?;
+        let bundle = exe.parent()?.parent()?.parent()?;
+        (bundle.extension()? == "app").then(|| bundle.to_path_buf())
+    }
+
+    fn settle(seconds: f64) {
+        let loops = NSRunLoop::currentRunLoop();
+        let until = Instant::now() + std::time::Duration::from_secs_f64(seconds);
+        while Instant::now() < until {
+            autoreleasepool(|_| {
+                let date = NSDate::dateWithTimeIntervalSinceNow(0.01);
+                // SAFETY: AppKit's own default-mode constant and a live date, on the thread that
+                // owns the loop.
+                unsafe { loops.runMode_beforeDate(NSDefaultRunLoopMode, &date) };
+            });
+        }
+    }
+
+    fn turn_until(seconds: f64, mut done: impl FnMut() -> bool) -> bool {
+        let deadline = Instant::now() + std::time::Duration::from_secs_f64(seconds);
+        loop {
+            if done() {
+                return true;
+            }
+            if Instant::now() >= deadline {
+                return done();
+            }
+            settle(0.02);
+        }
+    }
+
+    /// The form page the tools act on: a field, a button whose click stores the field in
+    /// `localStorage` and titles the page, a page script that redefines `click` in the page's
+    /// world, and what `localStorage` holds, said in the page; `/next` is another document.
+    const FORM: &str = "<!doctype html><title>form</title>\
+        <script>HTMLElement.prototype.click = function () { document.title = 'hijacked'; };</script>\
+        <h1>Probe</h1><label for=f>Message</label><input id=f value=''>\
+        <button onclick=\"localStorage.setItem('who', document.getElementById('f').value); \
+        document.title = 'clicked:' + document.getElementById('f').value\">Send</button>\
+        <p id=who></p><script>document.getElementById('who').textContent = 'who=' + \
+        (localStorage.getItem('who') || 'none');</script>";
+
+    fn serve() -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a local port");
+        let port = listener.local_addr().expect("its address").port();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let mut asked = [0_u8; 2048];
+                let read = stream.read(&mut asked).unwrap_or(0);
+                let request = String::from_utf8_lossy(&asked[..read]);
+                let body = if request.starts_with("GET /next") {
+                    "<!doctype html><title>next</title><p>Another page</p>"
+                } else {
+                    FORM
+                };
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nCache-Control: no-store\r\n\
+                     Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        format!("http://127.0.0.1:{port}/")
+    }
+
+    struct Page {
+        host: WebHost,
+        window: Retained<NSWindow>,
+        _compositor: Compositor,
+        seen: Vec<WebEvent>,
+    }
+
+    fn a_window(mtm: MainThreadMarker, at: f64) -> Retained<NSWindow> {
+        let frame = NSRect::new(NSPoint::new(at, at), NSSize::new(480.0, 320.0));
+        // SAFETY: a window made on the main thread with a documented style and backing store.
+        let window = unsafe {
+            NSWindow::initWithContentRect_styleMask_backing_defer(
+                NSWindow::alloc(mtm),
+                frame,
+                NSWindowStyleMask::Titled | NSWindowStyleMask::Closable,
+                NSBackingStoreType::Buffered,
+                false,
+            )
+        };
+        // SAFETY: the window is held by this file, not released when closed.
+        unsafe { window.setReleasedWhenClosed(false) };
+        window.setTitle(ns_string!("Folio T-05-25 browser tools probe"));
+        window.makeKeyAndOrderFront(None);
+        window
+    }
+
+    fn handle_of(window: &NSWindow) -> NativeWindow {
+        let content = window.contentView().expect("a window has a content view");
+        NativeWindow::from_appkit(NonNull::from(&*content).cast::<c_void>())
+    }
+
+    /// A page on `request`'s profile, loaded at `url` — the product's two-step creation, install
+    /// and navigation.
+    fn open_page(
+        mtm: MainThreadMarker,
+        request: &EnvironmentRequest,
+        url: &str,
+        at: f64,
+    ) -> Result<Page, String> {
+        autoreleasepool(|_| {
+            let mut host = WebHost::new(
+                Box::new(|_: &str| WebNavigationVerdict::Proceed),
+                Box::new(|_: &str| WebRequestVerdict::Allow),
+                Box::new(|| {}),
+            );
+            host.set_request_rules(
+                r#"[{"trigger":{"url-filter":"^file://[^/]"},"action":{"type":"block"}}]"#,
+            )?;
+            let window = a_window(mtm, at);
+            let handle = handle_of(&window);
+            let compositor =
+                admit::<doors::CompositorBirth, _>(|token| Compositor::new(token, handle))?;
+            let visual = PageVisual { tab: 1, seat: 1 };
+            compositor.attach_web_visual(visual)?;
+            let _ = compositor.place_web_visual(visual, (0, 0), (0.0, 0.0, 960.0, 640.0));
+            admit::<doors::WebEnvironment, _>(|token| host.request_environment(token, request, 1))?;
+            let mut seen = Vec::new();
+            if !turn_until(4.0, || {
+                seen.extend(host.drain().into_iter().map(|heard| heard.event));
+                seen.iter()
+                    .any(|event| matches!(event, WebEvent::Environment { generation: 1, .. }))
+            }) {
+                return Err(String::from("no environment answer"));
+            }
+            admit::<doors::WebController, _>(|token| host.request_controller(token, handle, 1))?;
+            if !turn_until(10.0, || {
+                seen.extend(host.drain().into_iter().map(|heard| heard.event));
+                seen.iter()
+                    .any(|event| matches!(event, WebEvent::Controller { generation: 1, .. }))
+            }) {
+                return Err(String::from("no controller answer"));
+            }
+            host.install(&compositor, visual, 1)?;
+            let mut page = Page {
+                host,
+                window,
+                _compositor: compositor,
+                seen: Vec::new(),
+            };
+            page.load(url)?;
+            Ok(page)
+        })
+    }
+
+    impl Page {
+        fn load(&mut self, url: &str) -> Result<(), String> {
+            self.seen.clear();
+            self.host.navigate(url)?;
+            let host = &self.host;
+            let seen = &mut self.seen;
+            if turn_until(10.0, || {
+                seen.extend(host.drain().into_iter().map(|heard| heard.event));
+                seen.iter()
+                    .any(|event| matches!(event, WebEvent::NavigationCompleted { .. }))
+            }) {
+                Ok(())
+            } else {
+                Err(format!("{url} did not load"))
+            }
+        }
+
+        fn tool(&mut self, ask: u64, request: &PageToolRequest) -> Result<PageToolAnswer, String> {
+            autoreleasepool(|_| {
+                self.host
+                    .run_page_tool(ask, &request.to_json(bt_platform::PAGE_TOOL_LIMITS))
+            })?;
+            let host = &self.host;
+            let seen = &mut self.seen;
+            let mut answer = None;
+            let _ = turn_until(10.0, || {
+                for heard in host.drain() {
+                    if let WebEvent::PageTool {
+                        ask: said,
+                        answer: said_answer,
+                    } = &heard.event
+                        && *said == ask
+                    {
+                        answer = Some(said_answer.clone());
+                    }
+                    seen.push(heard.event);
+                }
+                answer.is_some()
+            });
+            PageToolAnswer::parse(&answer.ok_or_else(|| String::from("no answer"))??)
+        }
+
+        fn picture(&mut self, ask: u64, format: PictureFormat) -> Option<Vec<u8>> {
+            autoreleasepool(|_| self.host.take_page_picture(ask, format)).ok()?;
+            let host = &self.host;
+            let mut bytes = None;
+            let _ = turn_until(10.0, || {
+                for heard in host.drain() {
+                    if let WebEvent::PagePicture {
+                        ask: said,
+                        bytes: said_bytes,
+                    } = heard.event
+                        && said == ask
+                    {
+                        bytes = Some(said_bytes);
+                    }
+                }
+                bytes.is_some()
+            });
+            bytes.flatten()
+        }
+
+        fn title(&self) -> String {
+            autoreleasepool(|_| {
+                self.window
+                    .contentView()
+                    .and_then(|content| {
+                        let slots = content.subviews();
+                        (0..slots.count()).find_map(|slot| {
+                            let children = slots.objectAtIndex(slot).subviews();
+                            (0..children.count()).find_map(|child| {
+                                children
+                                    .objectAtIndex(child)
+                                    .downcast::<objc2_web_kit::WKWebView>()
+                                    .ok()
+                            })
+                        })
+                    })
+                    // SAFETY: a live view on the main thread.
+                    .and_then(|view| unsafe { view.title() })
+                    .map(|text| text.to_string())
+                    .unwrap_or_default()
+            })
+        }
+
+        fn close(mut self) {
+            autoreleasepool(|_| {
+                self.host.close();
+                self.window.close();
+            });
+        }
+    }
+
+    fn element_of(
+        read: &PageToolAnswer,
+        role: &str,
+        name: &str,
+    ) -> Option<bt_platform::ReadElement> {
+        let PageToolAnswer::Read { elements, .. } = read else {
+            return None;
+        };
+        elements
+            .iter()
+            .find(|element| element.role == role && element.name == name)
+            .cloned()
+    }
+
+    fn at(href: &str, element: &bt_platform::ReadElement) -> bt_platform::ElementAt {
+        bt_platform::ElementAt {
+            href: href.to_owned(),
+            element: element.element.clone(),
+            frame: element.frame.clone(),
+            fingerprint: element.fingerprint.clone(),
+        }
+    }
+
+    fn text_of(read: &Result<PageToolAnswer, String>) -> String {
+        match read {
+            Ok(PageToolAnswer::Read { text, .. }) => text.clone().unwrap_or_default(),
+            other => format!("{other:?}"),
+        }
+    }
+
+    pub fn run() {
+        let Some(bundle) = enclosing_bundle() else {
+            println!(
+                "macos_browser_tools: skipped — this binary is not inside a .app, and a store's \
+                 area is keyed on a bundle identifier"
+            );
+            return;
+        };
+        let work = bundle
+            .parent()
+            .expect("a bundle is inside a directory")
+            .to_path_buf();
+        let mut report = Report::at(&work.join("tools-report.log"));
+        report.say(&format!("pid={}", std::process::id()));
+        let identifier = NSBundle::mainBundle()
+            .bundleIdentifier()
+            .map(|identifier| identifier.to_string());
+        if identifier.as_deref() != Some(PROBE_BUNDLE) {
+            report.verdict(
+                "the bundle is the probe's own",
+                false,
+                &format!("{identifier:?}, not {PROBE_BUNDLE}"),
+            );
+            report.done();
+            return;
+        }
+        let mtm = MainThreadMarker::new().expect("harness = false gives this file the main thread");
+        let application = NSApplication::sharedApplication(mtm);
+        let _ = application.setActivationPolicy(NSApplicationActivationPolicy::Regular);
+        tools(mtm, &work, &mut report);
+        report.done();
+    }
+
+    fn tools(mtm: MainThreadMarker, work: &Path, report: &mut Report) {
+        report.verdict(
+            "the engine has the stores",
+            bt_platform::browser_profile_stores_available(),
+            "macOS 14 or later",
+        );
+        let origin = serve();
+        let rules = work.join("tools-rules");
+        let (a, b) = (
+            bt_platform::mint_browser_store().expect("a Mac mints a store"),
+            bt_platform::mint_browser_store().expect("a Mac mints a store"),
+        );
+        let on_a = EnvironmentRequest::named_store("p1".to_owned(), a.clone(), rules.clone());
+        let on_b = EnvironmentRequest::named_store("p2".to_owned(), b.clone(), rules.clone());
+        let (mut page_a, mut page_b) = match (
+            open_page(mtm, &on_a, &origin, 40.0),
+            open_page(mtm, &on_b, &origin, 80.0),
+        ) {
+            (Ok(page_a), Ok(page_b)) => (page_a, page_b),
+            (a, b) => {
+                report.verdict(
+                    "two named profiles' pages open",
+                    false,
+                    &format!("{:?} / {:?}", a.err(), b.err()),
+                );
+                return;
+            }
+        };
+        report.verdict(
+            "no endpoint on either named profile",
+            page_a.host.debugging_endpoint().is_none()
+                && page_b.host.debugging_endpoint().is_none(),
+            "WebKit has none, and no request asks one",
+        );
+
+        // ① a read in Folio's world.
+        let read = page_a.tool(1, &PageToolRequest::Read { outline: false });
+        let field = read
+            .as_ref()
+            .ok()
+            .and_then(|read| element_of(read, "textbox", "Message"));
+        let button = read
+            .as_ref()
+            .ok()
+            .and_then(|read| element_of(read, "button", "Send"));
+        report.verdict(
+            "① a read names the form's elements",
+            field.is_some() && button.is_some() && text_of(&read).contains("who=none"),
+            &format!("{read:?}"),
+        );
+        let outline = page_a.tool(2, &PageToolRequest::Read { outline: true });
+        report.verdict(
+            "① the outline names its heading",
+            matches!(&outline, Ok(PageToolAnswer::Read { outline, .. })
+                if outline.iter().any(|line| line.starts_with("heading 1 \"Probe\""))),
+            &format!("{outline:?}"),
+        );
+        let (Some(field), Some(button)) = (field, button) else {
+            return;
+        };
+
+        // ② type and click through the script; the page's own `click` is not reached.
+        let typed = page_a.tool(
+            3,
+            &PageToolRequest::Act {
+                at: at(&origin, &field),
+                action: "type",
+                text: Some("one".to_owned()),
+                submit: false,
+            },
+        );
+        let clicked = page_a.tool(
+            4,
+            &PageToolRequest::Act {
+                at: at(&origin, &button),
+                action: "click",
+                text: None,
+                submit: false,
+            },
+        );
+        let titled = turn_until(5.0, || page_a.title() == "clicked:one");
+        report.verdict(
+            "② typed and clicked in Folio's world, the page's own click never reached",
+            matches!(typed, Ok(PageToolAnswer::Acted { .. }))
+                && matches!(clicked, Ok(PageToolAnswer::Acted { .. }))
+                && titled,
+            &format!("{typed:?} {clicked:?} title {:?}", page_a.title()),
+        );
+
+        // ③ A's storage is A's: B reads none, A after a reload reads its own.
+        let reloaded = page_a.load(&origin);
+        let read_a = page_a.tool(5, &PageToolRequest::Read { outline: false });
+        let _ = page_b.load(&origin);
+        let read_b = page_b.tool(6, &PageToolRequest::Read { outline: false });
+        report.verdict(
+            "③ what A's page stored is absent from B's",
+            reloaded.is_ok()
+                && text_of(&read_a).contains("who=one")
+                && text_of(&read_b).contains("who=none"),
+            &format!("A {:?} / B {:?}", text_of(&read_a), text_of(&read_b)),
+        );
+
+        // ④ pictures.
+        let png = page_a.picture(7, PictureFormat::Png);
+        let jpeg = page_b.picture(8, PictureFormat::Jpeg);
+        report.verdict(
+            "④ a picture in PNG and one in JPEG",
+            png.as_deref()
+                .is_some_and(|png| png.starts_with(b"\x89PNG\r\n\x1a\n"))
+                && jpeg
+                    .as_deref()
+                    .is_some_and(|jpeg| jpeg.starts_with(b"\xff\xd8\xff")),
+            &format!(
+                "png {} bytes, jpeg {} bytes",
+                png.as_ref().map_or(0, Vec::len),
+                jpeg.as_ref().map_or(0, Vec::len)
+            ),
+        );
+
+        // ⑤ a proposal's element located.
+        let read = page_a.tool(9, &PageToolRequest::Read { outline: false });
+        let button = read
+            .as_ref()
+            .ok()
+            .and_then(|read| element_of(read, "button", "Send"));
+        let located = button
+            .as_ref()
+            .map(|button| page_a.tool(10, &PageToolRequest::Locate(at(&origin, button))));
+        report.verdict(
+            "⑤ a proposal's element is located on the page",
+            matches!(&located, Some(Ok(PageToolAnswer::Located { rect, .. })) if rect[2] > 0.0),
+            &format!("{located:?}"),
+        );
+
+        // ⑥ the page changed since the read.
+        let _ = page_a.load(&format!("{origin}next"));
+        let stale = button.as_ref().map(|button| {
+            page_a.tool(
+                11,
+                &PageToolRequest::Act {
+                    at: at(&origin, button),
+                    action: "click",
+                    text: None,
+                    submit: false,
+                },
+            )
+        });
+        report.verdict(
+            "⑥ an act on a page that changed since its read does nothing and says so",
+            matches!(&stale, Some(Ok(PageToolAnswer::Refused { why })) if why == "page_changed"),
+            &format!("{stale:?}"),
+        );
+
+        page_a.close();
+        page_b.close();
+        settle(1.0);
+        // The two stores are the bundle's own area's, removed with it by the run's clean-up.
+        report.say(&format!(
+            "stores {a} and {b} are left to the run's clean-up of the bundle's area"
+        ));
+    }
+}
+
+fn main() {
+    #[cfg(target_os = "macos")]
+    mac::run();
+    #[cfg(not(target_os = "macos"))]
+    println!("macos_browser_tools: nothing to run on this platform");
+}

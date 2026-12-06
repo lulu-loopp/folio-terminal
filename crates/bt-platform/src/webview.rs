@@ -140,6 +140,37 @@ fn read_string(getter: impl FnOnce(*mut PWSTR) -> windows::core::Result<()>) -> 
     }
 }
 
+/// **One call of the host's own channel to its engine** (`ICoreWebView2::CallDevToolsProtocolMethod`;
+/// 0.5.0 T-05-BROWSER-TOOLS): `method` with `parameters`, its JSON answer — or why there is none —
+/// handed to `then` once, on the window thread, when the engine answers. Not a debugging endpoint:
+/// nothing listens, and no other program can reach it.
+#[cfg(windows)]
+fn call_devtools(
+    webview: &ICoreWebView2,
+    method: &'static str,
+    parameters: &str,
+    then: Box<dyn FnOnce(Result<String, String>)>,
+) -> Result<(), String> {
+    let handler = webview2_com::CallDevToolsProtocolMethodCompletedHandler::create(Box::new(
+        move |result: windows::core::Result<()>, json: String| {
+            then(
+                result
+                    .map(|()| json)
+                    .map_err(|error| failure(method, &error)),
+            );
+            Ok(())
+        },
+    ));
+    unsafe {
+        webview.CallDevToolsProtocolMethod(
+            &HSTRING::from(method),
+            &HSTRING::from(parameters),
+            &handler,
+        )
+    }
+    .map_err(|error| failure("CallDevToolsProtocolMethod", &error))
+}
+
 #[cfg(windows)]
 fn failure(step: &str, error: &windows::core::Error) -> String {
     format!(
@@ -418,6 +449,21 @@ pub enum WebEvent {
     /// would cancel, the browser is being closed. Ticket 20's reply and action log
     /// read it; nothing here acts on it.
     BlankBrowser(crate::BlankBrowserEvent),
+    /// **A page tool's script answered** (0.5.0 T-05-BROWSER-TOOLS): the JSON text it said, or
+    /// why it said nothing, for the ask [`WebHost::run_page_tool`] was made under. Said by the
+    /// controller it was asked of; a page rebuilt since never hears it.
+    PageTool {
+        ask: u64,
+        answer: Result<String, String>,
+    },
+    /// **A picture a page tool asked for** (0.5.0 T-05-BROWSER-TOOLS): the viewport, encoded as
+    /// it was asked, or `None` when the engine took none, for the ask
+    /// [`WebHost::take_page_picture`] was made under — apart from [`Self::Captured`], which is the
+    /// thumbnails'.
+    PagePicture {
+        ask: u64,
+        bytes: Option<Vec<u8>>,
+    },
 }
 
 impl WebEvent {
@@ -4818,6 +4864,114 @@ impl WebHost {
         .map_err(|error| failure("CapturePreview", &error))
     }
 
+    /// **A picture of the page for a browser tool** (0.5.0 T-05-BROWSER-TOOLS): the same
+    /// `CapturePreview` as [`Self::capture_preview`], with its own ask, so a tool's picture and a
+    /// thumbnail's never answer each other, encoded as `format` says ([`crate::PictureFormat`]).
+    /// Answered as [`WebEvent::PagePicture`]. A hidden page never answers (see
+    /// [`Self::capture_preview`]), so the caller asks only for a page on the glass.
+    pub fn take_page_picture(&self, ask: u64, format: crate::PictureFormat) -> Result<(), String> {
+        use windows::Win32::Foundation::HGLOBAL;
+        use windows::Win32::System::Com::StructuredStorage::CreateStreamOnHGlobal;
+        let Some(webview) = self.webview.as_ref() else {
+            return Err("the page has no engine yet".to_owned());
+        };
+        let stream = unsafe { CreateStreamOnHGlobal(HGLOBAL::default(), true) }
+            .map_err(|error| failure("CreateStreamOnHGlobal", &error))?;
+        let shared = self.page_events();
+        let sink = stream.clone();
+        let handler = CapturePreviewCompletedHandler::create(Box::new(
+            move |result: windows::core::Result<()>| {
+                let bytes = result.ok().and_then(|()| read_stream(&sink));
+                shared.queue_page_event(WebEvent::PagePicture { ask, bytes });
+                Ok(())
+            },
+        ));
+        unsafe {
+            webview.CapturePreview(
+                match format {
+                    crate::PictureFormat::Jpeg => COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_JPEG,
+                    crate::PictureFormat::Png => COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG,
+                },
+                &stream,
+                &handler,
+            )
+        }
+        .map_err(|error| failure("CapturePreview", &error))
+    }
+
+    /// **Run the page tools' script on the page, in Folio's own world** (0.5.0
+    /// T-05-BROWSER-TOOLS; [`crate::page_tools`]). Three of the host's own calls, each on the
+    /// answer of the one before — the frame tree's main frame, an isolated world in it named for
+    /// Folio, the script evaluated there — through `CallDevToolsProtocolMethod`, the host's own
+    /// channel to its engine: no debugging endpoint is opened or used, so a named profile's page,
+    /// which has none, is reached the same way. Answered once as [`WebEvent::PageTool`], with the
+    /// script's JSON text or why there is none.
+    pub fn run_page_tool(&self, ask: u64, request: &str) -> Result<(), String> {
+        let Some(webview) = self.webview.as_ref() else {
+            return Err("the page has no engine yet".to_owned());
+        };
+        let shared = self.page_events();
+        let tell: Rc<dyn Fn(Result<String, String>)> = Rc::new(move |answer| {
+            shared.queue_page_event(WebEvent::PageTool { ask, answer });
+        });
+        let expression = crate::page_tools::expression(request);
+        let view = webview.clone();
+        let told = Rc::clone(&tell);
+        call_devtools(
+            webview,
+            "Page.getFrameTree",
+            "{}",
+            Box::new(move |answer| {
+                let frame = match answer.and_then(|json| crate::page_tools::main_frame_of(&json)) {
+                    Ok(frame) => frame,
+                    Err(why) => return told(Err(why)),
+                };
+                let inner = view.clone();
+                let told_world = Rc::clone(&told);
+                let asked = call_devtools(
+                    &view,
+                    "Page.createIsolatedWorld",
+                    &crate::page_tools::isolated_world_parameters(&frame),
+                    Box::new(move |answer| {
+                        let context = match answer
+                            .and_then(|json| crate::page_tools::isolated_context_of(&json))
+                        {
+                            Ok(context) => context,
+                            Err(why) => return told_world(Err(why)),
+                        };
+                        let told_value = Rc::clone(&told_world);
+                        let asked =
+                            call_devtools(
+                                &inner,
+                                "Runtime.evaluate",
+                                &crate::page_tools::evaluate_parameters(&expression, context),
+                                Box::new(move |answer| {
+                                    told_value(answer.and_then(|json| {
+                                        crate::page_tools::evaluated_string(&json)
+                                    }));
+                                }),
+                            );
+                        if let Err(why) = asked {
+                            told_world(Err(why));
+                        }
+                    }),
+                );
+                if let Err(why) = asked {
+                    told(Err(why));
+                }
+            }),
+        )
+    }
+
+    /// **Where the page is now**, as the engine holds it (`ICoreWebView2::Source`) — read at the
+    /// moment it is asked, never from an event (0.5.0 T-05-BROWSER-TOOLS: the social-site check
+    /// is made on this, at the moment of acting). `None` with no engine.
+    #[must_use]
+    pub fn current_address(&self) -> Option<String> {
+        let webview = self.webview.as_ref()?;
+        Some(read_string(|out| unsafe { webview.Source(out) }))
+    }
+
     /// **Ask the engine for the icon the page is wearing** (the favicon slice, `docs/DESIGN.md` §7.13).
     ///
     /// Asked rather than pushed, and asked only after
@@ -8101,6 +8255,494 @@ mod webview2_runtime_probe {
         // **The environment is let go of before the apartment is** — and
         // before the scratch folders the browser was given are removed
         // ([`EngineThread`]).
+        drop(engine);
+        settle();
+    }
+
+    // ── Folio's own browser tools (0.5.0 T-05-BROWSER-TOOLS) ───────────────
+
+    /// **The probe's own pages for the browser tools**, on loopback: `/form` — a field, a button
+    /// whose click titles the page with what the field holds, a select, and a page script that
+    /// redefines `HTMLElement.prototype.click` in the page's world so a click through it would
+    /// title the page `hijacked`; `/next`, another document; `/big`, five megabytes of text;
+    /// `/file`, an attachment; `/links`, an `<a download>` and a blob saved through one. Answered
+    /// on a worker per connection, stopped by its drop.
+    struct ToolPages {
+        port: u16,
+        stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        listener: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl ToolPages {
+        fn start() -> Self {
+            use std::sync::atomic::{AtomicBool, Ordering};
+            let listener =
+                std::net::TcpListener::bind("127.0.0.1:0").expect("a loopback port for the probe");
+            let port = listener.local_addr().expect("the port it was given").port();
+            let stop = std::sync::Arc::new(AtomicBool::new(false));
+            let stopped = std::sync::Arc::clone(&stop);
+            let listener = crate::spawn_at_priority(
+                "page-tools-probe-server",
+                crate::ThreadPriority::BelowNormal,
+                move |_| {
+                    for stream in listener.incoming() {
+                        if stopped.load(Ordering::SeqCst) {
+                            return;
+                        }
+                        let Ok(stream) = stream else { continue };
+                        let _ = crate::spawn_at_priority(
+                            "page-tools-probe-reply",
+                            crate::ThreadPriority::BelowNormal,
+                            move |_| answer_a_tool_page(stream),
+                        );
+                    }
+                },
+            )
+            .expect("the probe's server");
+            Self {
+                port,
+                stop,
+                listener: Some(listener),
+            }
+        }
+
+        fn url(&self, path: &str) -> String {
+            format!("http://127.0.0.1:{}/{path}", self.port)
+        }
+    }
+
+    impl Drop for ToolPages {
+        fn drop(&mut self) {
+            self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+            let _ = std::net::TcpStream::connect(("127.0.0.1", self.port));
+            if let Some(listener) = self.listener.take() {
+                let _ = listener.join();
+            }
+        }
+    }
+
+    /// The form page the tools act on.
+    const TOOL_FORM: &str = "<!doctype html><title>form</title>\
+        <script>HTMLElement.prototype.click = function () { document.title = 'hijacked'; };</script>\
+        <h1>Probe</h1><main><label for=f>Message</label><input id=f value=''>\
+        <button id=b onclick=\"document.title = 'clicked:' + document.getElementById('f').value\">Send</button>\
+        <select id=s onchange=\"document.title = 'chose:' + this.value\"><option value=one>One</option>\
+        <option value=two>Two</option></select><a href=/next>Next</a></main>";
+
+    /// One request read to its blank line, and its page written.
+    fn answer_a_tool_page(mut stream: std::net::TcpStream) {
+        use std::io::{Read as _, Write as _};
+        let mut request = Vec::new();
+        let mut chunk = [0u8; 1024];
+        while !request.windows(4).any(|end| end == b"\r\n\r\n") {
+            match stream.read(&mut chunk) {
+                Ok(0) | Err(_) => return,
+                Ok(read) => request.extend_from_slice(&chunk[..read]),
+            }
+        }
+        let request = String::from_utf8_lossy(&request);
+        let path = request
+            .lines()
+            .next()
+            .and_then(|line| line.split(' ').nth(1))
+            .unwrap_or("/")
+            .to_owned();
+        let (kind, extra, body) = match path.as_str() {
+            "/form" => ("text/html", "", TOOL_FORM.to_owned()),
+            "/next" => (
+                "text/html",
+                "",
+                "<!doctype html><title>next</title><p>Another page</p>".to_owned(),
+            ),
+            "/big" => (
+                "text/html",
+                "",
+                format!(
+                    "<!doctype html><title>big</title><pre>{}</pre>",
+                    "word ".repeat(1024 * 1024)
+                ),
+            ),
+            "/file" => (
+                "application/octet-stream",
+                "Content-Disposition: attachment; filename=\"folio-tools-probe.bin\"\r\n",
+                "attachment".to_owned(),
+            ),
+            "/links" => (
+                "text/html",
+                "",
+                "<!doctype html><title>links</title>\
+                 <a id=d href=/next download=folio-tools-probe-link.html>save</a>\
+                 <button id=blob onclick=\"var a=document.createElement('a');\
+                 a.href=URL.createObjectURL(new Blob(['x']));a.download='folio-tools-probe-blob.txt';\
+                 document.body.appendChild(a);a.click();\">blob</button>"
+                    .to_owned(),
+            ),
+            _ => ("text/plain", "", "none".to_owned()),
+        };
+        let _ = stream.write_all(
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nCache-Control: no-store\r\n\
+                 Connection: close\r\n{extra}Content-Length: {}\r\n\r\n",
+                body.len()
+            )
+            .as_bytes(),
+        );
+        let _ = stream.write_all(body.as_bytes());
+    }
+
+    impl OpenPage {
+        /// **The page at `url`, loaded**: waits for its navigation to complete.
+        fn load(&mut self, url: &str) {
+            self.seen.clear();
+            self.host.navigate(url).expect("a navigation");
+            let host = &self.host;
+            let seen = &mut self.seen;
+            wait_on_messages(|| {
+                seen.extend(host.drain().into_iter().map(|heard| heard.event));
+                seen.iter()
+                    .any(|event| matches!(event, WebEvent::NavigationCompleted { .. }))
+            });
+            assert!(
+                self.seen.iter().any(|event| matches!(
+                    event,
+                    WebEvent::NavigationCompleted { success: true, .. }
+                )),
+                "{url} did not load: {:?}",
+                self.seen
+            );
+        }
+
+        /// **The page tools' script, run on the page**: its answer, read.
+        fn tool(&mut self, ask: u64, request: &crate::PageToolRequest) -> crate::PageToolAnswer {
+            self.host
+                .run_page_tool(ask, &request.to_json(crate::PAGE_TOOL_LIMITS))
+                .expect("the script was asked");
+            let host = &self.host;
+            let seen = &mut self.seen;
+            wait_on_messages(|| {
+                seen.extend(host.drain().into_iter().map(|heard| heard.event));
+                seen.iter().any(
+                    |event| matches!(event, WebEvent::PageTool { ask: said, .. } if *said == ask),
+                )
+            });
+            let answer = self
+                .seen
+                .iter()
+                .find_map(|event| match event {
+                    WebEvent::PageTool { ask: said, answer } if *said == ask => {
+                        Some(answer.clone())
+                    }
+                    _ => None,
+                })
+                .expect("its answer");
+            crate::PageToolAnswer::parse(&answer.expect("the script answered"))
+                .expect("an answer the script gives")
+        }
+
+        /// **A picture of the page**, as `format` says.
+        fn picture(&mut self, ask: u64, format: crate::PictureFormat) -> Vec<u8> {
+            self.host
+                .take_page_picture(ask, format)
+                .expect("the picture was asked");
+            let host = &self.host;
+            let seen = &mut self.seen;
+            wait_on_messages(|| {
+                seen.extend(host.drain().into_iter().map(|heard| heard.event));
+                seen.iter().any(
+                    |event| matches!(event, WebEvent::PagePicture { ask: said, .. } if *said == ask),
+                )
+            });
+            self.seen
+                .iter()
+                .find_map(|event| match event {
+                    WebEvent::PagePicture { ask: said, bytes } if *said == ask => bytes.clone(),
+                    _ => None,
+                })
+                .expect("the engine took a picture")
+        }
+
+        /// **The page's title, once it is `wanted`** — or what it is after a few turns.
+        fn title_becomes(&mut self, wanted: &str) -> String {
+            let host = &self.host;
+            let seen = &mut self.seen;
+            let until = Instant::now() + Duration::from_secs(10);
+            wait_on_messages(|| {
+                seen.extend(host.drain().into_iter().map(|heard| heard.event));
+                title(seen) == wanted || Instant::now() > until
+            });
+            title(&self.seen)
+        }
+    }
+
+    /// The element of `read` whose role and name these are.
+    fn element_of(read: &crate::PageToolAnswer, role: &str, name: &str) -> crate::ReadElement {
+        let crate::PageToolAnswer::Read { elements, .. } = read else {
+            panic!("not a read: {read:?}");
+        };
+        elements
+            .iter()
+            .find(|element| element.role == role && element.name == name)
+            .cloned()
+            .unwrap_or_else(|| panic!("no {role} \"{name}\" in {elements:?}"))
+    }
+
+    fn at(href: &str, element: &crate::ReadElement) -> crate::ElementAt {
+        crate::ElementAt {
+            href: href.to_owned(),
+            element: element.element.clone(),
+            frame: element.frame.clone(),
+            fingerprint: element.fingerprint.clone(),
+        }
+    }
+
+    /// RED (0.5.0 T-05-BROWSER-TOOLS; BMI §5, §10) — **Folio's own browser tools drive a named
+    /// profile's page with no endpoint, on the real engine**: the profile's environment has no
+    /// debugging endpoint; the script, in Folio's isolated world, reads the page's text (a five
+    /// megabyte page cut to its bound and said so) and its outline, naming its elements; types
+    /// into a field, clicks a button — the page's own redefinition of `click` in its world never
+    /// reached — and selects an option; a picture in JPEG and one in PNG; a proposal's element
+    /// located and pictured; an act whose page changed since its read — a navigation to another
+    /// document, the address checked no longer the page's — does nothing and says so; and the
+    /// three downloads of BMI §10's ticket-25 row (an attachment, an `<a download>`, a blob saved
+    /// through one), with no client attached, are cancelled with nothing in the account's
+    /// Downloads folder and the foreground unmoved. The social-site refusal is the application's,
+    /// made before the engine is asked (`agent_page_tools`' headless tests); its engine half is
+    /// the address check here.
+    ///
+    /// It needs a WebView2 runtime, a window and a message pump, which session 0 (the build box
+    /// over ssh) does not have: it skips there with a named reason, and runs in a desktop session
+    /// (the clean Windows 11 guest).
+    #[test]
+    #[ignore = "needs a WebView2 runtime, a window and a message pump: run it with --ignored"]
+    fn folios_own_browser_tools_drive_a_named_profile_with_no_endpoint() {
+        use crate::admission::{Role, enter_window_thread, loop_running, role};
+        use crate::{PageToolAnswer, PageToolRequest, PictureFormat};
+        let Some(engine) = EngineThread::enter() else {
+            return;
+        };
+        if role() != Role::Window {
+            assert!(enter_window_thread());
+            assert!(loop_running());
+        }
+        let root = Scratch::make("page-tools");
+        let pages = ToolPages::start();
+        let downloads = account_downloads_folder();
+        let downloaded_before = names_in(&downloads);
+        let foreground_before = foreground();
+        let named =
+            crate::EnvironmentRequest::named("p7".to_owned(), root.0.join("Named").join("p7"));
+        let mut page = open_a_page_on(&named);
+        assert!(
+            page.host.debugging_endpoint().is_none(),
+            "a named profile has no endpoint"
+        );
+        eprintln!("probe: the named profile's page is open, with no endpoint");
+
+        page.load(&pages.url("form"));
+        let form = pages.url("form");
+        assert_eq!(page.host.current_address().as_deref(), Some(form.as_str()));
+        let read = page.tool(1, &PageToolRequest::Read { outline: false });
+        let PageToolAnswer::Read {
+            text, truncated, ..
+        } = &read
+        else {
+            panic!("a read: {read:?}");
+        };
+        assert!(
+            text.as_deref().is_some_and(|text| text.contains("Probe")),
+            "{read:?}"
+        );
+        assert!(!truncated);
+        let field = element_of(&read, "textbox", "Message");
+        let button = element_of(&read, "button", "Send");
+        let select = element_of(&read, "combobox", "");
+        let outline = page.tool(2, &PageToolRequest::Read { outline: true });
+        let PageToolAnswer::Read { outline: lines, .. } = &outline else {
+            panic!("an outline: {outline:?}");
+        };
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.starts_with("heading 1 \"Probe\"")),
+            "{lines:?}"
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.contains(&format!("button \"Send\" [{}]", button.element))),
+            "{lines:?}"
+        );
+        eprintln!("probe: the page's text and outline read, its elements named");
+
+        let typed = page.tool(
+            3,
+            &PageToolRequest::Act {
+                at: at(&form, &field),
+                action: "type",
+                text: Some("hello".to_owned()),
+                submit: false,
+            },
+        );
+        assert!(matches!(typed, PageToolAnswer::Acted { .. }), "{typed:?}");
+        let clicked = page.tool(
+            4,
+            &PageToolRequest::Act {
+                at: at(&form, &button),
+                action: "click",
+                text: None,
+                submit: false,
+            },
+        );
+        assert!(
+            matches!(clicked, PageToolAnswer::Acted { .. }),
+            "{clicked:?}"
+        );
+        assert_eq!(
+            page.title_becomes("clicked:hello"),
+            "clicked:hello",
+            "typed and clicked in Folio's world, the page's own `click` never reached"
+        );
+        let chosen = page.tool(
+            5,
+            &PageToolRequest::Act {
+                at: at(&form, &select),
+                action: "select",
+                text: Some("Two".to_owned()),
+                submit: false,
+            },
+        );
+        assert!(matches!(chosen, PageToolAnswer::Acted { .. }), "{chosen:?}");
+        assert_eq!(page.title_becomes("chose:two"), "chose:two");
+        eprintln!("probe: typed, clicked and selected");
+
+        let jpeg = page.picture(6, PictureFormat::Jpeg);
+        assert!(jpeg.starts_with(b"\xff\xd8\xff"), "a JPEG");
+        let png = page.picture(7, PictureFormat::Png);
+        assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"), "a PNG");
+        let located = page.tool(8, &PageToolRequest::Locate(at(&form, &button)));
+        let PageToolAnswer::Located {
+            rect,
+            viewport,
+            role,
+            name,
+            ..
+        } = &located
+        else {
+            panic!("located: {located:?}");
+        };
+        assert_eq!((role.as_str(), name.as_str()), ("button", "Send"));
+        assert!(rect[2] > 0.0 && rect[3] > 0.0 && rect[0] < viewport[0] && rect[1] < viewport[1]);
+        eprintln!("probe: pictures in JPEG and PNG, and a proposal's element located");
+
+        // The page changed since the read: another document, so the address the act was checked
+        // against is no longer the page's.
+        page.load(&pages.url("next"));
+        let stale = page.tool(
+            9,
+            &PageToolRequest::Act {
+                at: at(&form, &button),
+                action: "click",
+                text: None,
+                submit: false,
+            },
+        );
+        assert_eq!(
+            stale,
+            PageToolAnswer::Refused {
+                why: "page_changed".to_owned()
+            }
+        );
+        // The same address, another document whose element is another: the fingerprint refuses.
+        page.load(&form);
+        let mut other = button.clone();
+        other.fingerprint = "0|button|button|Delete".to_owned();
+        assert_eq!(
+            page.tool(
+                10,
+                &PageToolRequest::Act {
+                    at: at(&form, &other),
+                    action: "click",
+                    text: None,
+                    submit: false,
+                },
+            ),
+            PageToolAnswer::Refused {
+                why: "page_changed".to_owned()
+            }
+        );
+        eprintln!("probe: a changed page refuses the act");
+
+        page.load(&pages.url("big"));
+        let big = page.tool(11, &PageToolRequest::Read { outline: false });
+        let PageToolAnswer::Read {
+            text, truncated, ..
+        } = &big
+        else {
+            panic!("a read: {big:?}");
+        };
+        assert!(*truncated, "the huge page says it was cut");
+        assert!(
+            text.as_deref()
+                .is_some_and(|text| text.chars().count() <= crate::PAGE_TOOL_LIMITS.text)
+        );
+        eprintln!("probe: a five-megabyte page is read cut to its bound, and says so");
+
+        page.load(&pages.url("links"));
+        page.seen.clear();
+        let _ = page.host.navigate(&pages.url("file"));
+        let links = page.tool(12, &PageToolRequest::Read { outline: false });
+        for name in ["save", "blob"] {
+            let link = element_of(&links, if name == "save" { "link" } else { "button" }, name);
+            let acted = page.tool(
+                13,
+                &PageToolRequest::Act {
+                    at: at(&pages.url("links"), &link),
+                    action: "click",
+                    text: None,
+                    submit: false,
+                },
+            );
+            assert!(
+                matches!(acted, PageToolAnswer::Acted { .. }),
+                "{name}: {acted:?}"
+            );
+        }
+        let started = Instant::now();
+        let host = &page.host;
+        let seen = &mut page.seen;
+        wait_on_messages(|| {
+            seen.extend(host.drain().into_iter().map(|heard| heard.event));
+            seen.iter()
+                .filter(|event| matches!(event, WebEvent::DownloadStarting { .. }))
+                .count()
+                >= 3
+                || started.elapsed() > STEP
+        });
+        let cancelled = page
+            .seen
+            .iter()
+            .filter(|event| matches!(event, WebEvent::DownloadStarting { .. }))
+            .count();
+        assert_eq!(
+            cancelled, 3,
+            "each download was met and cancelled: {:?}",
+            page.seen
+        );
+        pump_for(&page.host, &mut page.seen, Duration::from_secs(2));
+        assert_eq!(
+            names_in(&downloads),
+            downloaded_before,
+            "nothing in the account's Downloads"
+        );
+        assert_eq!(
+            foreground(),
+            foreground_before,
+            "the foreground never moved"
+        );
+        eprintln!("probe: three downloads cancelled, none kept, the foreground unmoved");
+
+        close_the_probe_page(page);
+        drop(pages);
         drop(engine);
         settle();
     }

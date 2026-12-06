@@ -62,7 +62,7 @@ pub(crate) struct AgentBrowsers {
 
 impl AgentBrowsers {
     /// An open admitted: `pane` is its, and its answer waits for the browser.
-    fn wait(&mut self, operation: OperationId, pane: BrowserPaneId) {
+    pub(crate) fn wait(&mut self, operation: OperationId, pane: BrowserPaneId) {
         self.waiting.push((operation, pane));
     }
 
@@ -231,7 +231,7 @@ impl<B: Backend> FolioApp<B> {
     }
 
     /// **The window and leaf of browser pane `pane`**, a seat that is not closing.
-    fn browser_seat(&self, pane: BrowserPaneId) -> Option<(WindowId, LeafId)> {
+    pub(crate) fn browser_seat(&self, pane: BrowserPaneId) -> Option<(WindowId, LeafId)> {
         self.windows.in_order().find_map(|(id, window)| {
             window
                 .web
@@ -241,11 +241,14 @@ impl<B: Backend> FolioApp<B> {
         })
     }
 
-    /// **`browser_open`** (ticket 20): an agent's Blank browser pane, split beside the caller's
-    /// own pane in its own tab, without the focus. Refused before any pane exists — outside
-    /// Windows, with no caller's tab, at the cap, under a policy that would defeat it, on a runtime
-    /// older than the floor. Admitted, its answer waits for the browser and is queued
-    /// ([`AgentBrowsers::take_answers`]): the pane and its endpoint, or why there is none.
+    /// **`browser_open`** (ticket 20; a named profile, T-05-BROWSER-TOOLS): an agent's browser
+    /// pane, split beside the caller's own pane in its own tab, without the focus — on a Blank of
+    /// its own, or on the person's named profile `profile` once the grant door admitted it, which
+    /// never carries an endpoint (Q34). Refused before any pane exists — where the platform opens
+    /// none, with no caller's tab; a Blank also at the cap, under a policy that would defeat it, on
+    /// a runtime older than the floor. Admitted, its answer waits for the browser and is queued
+    /// ([`AgentBrowsers::take_answers`]): the pane and — a Windows Blank's — its endpoint, or why
+    /// there is none.
     #[allow(
         dead_code,
         reason = "T-05-MCP-PANE-TOOLS until 2027-01-31: ticket 24's tool host's `open_browser`."
@@ -254,6 +257,7 @@ impl<B: Backend> FolioApp<B> {
         &mut self,
         caller: &ToolCaller,
         operation: OperationId,
+        profile: Option<&bt_workbench::tool_face::browser_tools::NamedProfile>,
     ) -> Result<(), BrowserRefused> {
         if !crate::first_run::Capability::AgentBrowserPanes.on(self.platform) {
             return Err(BrowserRefused {
@@ -274,12 +278,21 @@ impl<B: Backend> FolioApp<B> {
                 detail: NO_CALLERS_TAB.to_owned(),
             });
         };
+        let keeping = app.profile_folders.profile_keeping();
+        let named_id = profile.map(|profile| profile.resource.id().to_owned());
         let request = match app
             .profile_folders
             .web_folder()
             .ok_or_else(|| "this machine names no folder a web engine could be given".to_owned())
-            .and_then(|folder| browser_profiles::agent_blank_request(folder, &opener))
-        {
+            .and_then(|folder| match &named_id {
+                None => browser_profiles::agent_blank_request(folder, keeping, &opener),
+                Some(id) => {
+                    let browser = &app.settings_store.loaded().browser;
+                    browser_profiles::named_store_of(browser, id).and_then(|store| {
+                        browser_profiles::agent_named_request(id, folder, keeping, store, &opener)
+                    })
+                }
+            }) {
             Ok(request) => request,
             Err(detail) => {
                 app.agent_browsers
@@ -288,7 +301,16 @@ impl<B: Backend> FolioApp<B> {
                 return Ok(());
             }
         };
-        if let Err(refused) = bt_platform::agent_blank_admitted(&request) {
+        if named_id.is_some() {
+            // A named profile is no Blank: it counts toward no cap and asks no endpoint, so the
+            // Blank's admission is not its; the platform must keep profiles at all.
+            if !browser_profiles::profiles_open_here() {
+                return Err(BrowserRefused {
+                    refusal: CallRefusal::NotOnThisPlatform,
+                    detail: NOT_ON_THIS_PLATFORM.to_owned(),
+                });
+            }
+        } else if let Err(refused) = bt_platform::agent_blank_admitted(&request) {
             let refusal = match refused {
                 bt_platform::AgentBlankRefusal::NotOnThisPlatform => CallRefusal::NotOnThisPlatform,
                 bt_platform::AgentBlankRefusal::Cap(_) => CallRefusal::BlankCap,
@@ -532,4 +554,4 @@ impl<B: Backend> FolioApp<B> {
 
 #[cfg(test)]
 #[path = "agent_browsers_tests.rs"]
-mod tests;
+pub(crate) mod tests;

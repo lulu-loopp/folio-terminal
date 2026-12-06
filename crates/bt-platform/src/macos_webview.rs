@@ -103,16 +103,16 @@ use objc2::{
 };
 use objc2_app_kit::{
     NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
-    NSResponder, NSView,
+    NSBitmapImageFileType, NSBitmapImageRep, NSImage, NSResponder, NSView,
 };
 use objc2_foundation::{
-    NSArray, NSBundle, NSError, NSHTTPURLResponse, NSObjectProtocol, NSRect, NSString, NSURL,
-    NSURLAuthenticationChallenge, NSURLAuthenticationMethodServerTrust, NSURLCredential,
-    NSURLRequest, NSURLResponse, NSURLSessionAuthChallengeDisposition, NSUUID,
+    NSArray, NSBundle, NSDictionary, NSError, NSHTTPURLResponse, NSObjectProtocol, NSRect,
+    NSString, NSURL, NSURLAuthenticationChallenge, NSURLAuthenticationMethodServerTrust,
+    NSURLCredential, NSURLRequest, NSURLResponse, NSURLSessionAuthChallengeDisposition, NSUUID,
 };
 use objc2_web_kit::{
-    WKContentRuleList, WKContentRuleListStore, WKFindConfiguration, WKFindResult, WKFrameInfo,
-    WKMediaCaptureType, WKNavigation, WKNavigationAction, WKNavigationActionPolicy,
+    WKContentRuleList, WKContentRuleListStore, WKContentWorld, WKFindConfiguration, WKFindResult,
+    WKFrameInfo, WKMediaCaptureType, WKNavigation, WKNavigationAction, WKNavigationActionPolicy,
     WKNavigationDelegate, WKNavigationResponse, WKNavigationResponsePolicy, WKNavigationType,
     WKPermissionDecision, WKSecurityOrigin, WKUIDelegate, WKUserContentController, WKWebView,
     WKWebViewConfiguration, WKWebsiteDataStore, WKWindowFeatures,
@@ -1297,6 +1297,25 @@ fn a_gesture_is_behind(kind: WKNavigationType) -> bool {
 
 // ── the host ───────────────────────────────────────────────────────────────
 
+/// **A snapshot encoded** (0.5.0 T-05-BROWSER-TOOLS): the image's TIFF form read back as a bitmap
+/// and written as `format` says, with AppKit's own calls; `None` when any step gives nothing.
+fn encoded(image: &NSImage, format: crate::PictureFormat) -> Option<Vec<u8>> {
+    let tiff = image.TIFFRepresentation()?;
+    let bitmap = NSBitmapImageRep::imageRepWithData(&tiff)?;
+    let properties = NSDictionary::<NSString, AnyObject>::new();
+    // SAFETY: an empty dictionary is a correct set of properties for any type.
+    let picture = unsafe {
+        bitmap.representationUsingType_properties(
+            match format {
+                crate::PictureFormat::Jpeg => NSBitmapImageFileType::JPEG,
+                crate::PictureFormat::Png => NSBitmapImageFileType::PNG,
+            },
+            &properties,
+        )
+    }?;
+    Some(picture.to_vec())
+}
+
 /// One web preview's engine, on this platform.
 ///
 /// Owns the page's view and, through it, the page's own process. Everything it
@@ -2245,6 +2264,84 @@ impl WebHost {
         ))
     }
 
+    /// **A picture of the page for a browser tool** (0.5.0 T-05-BROWSER-TOOLS): WebKit's
+    /// snapshot of the view, encoded here as `format` says — the encode the focus card's picture
+    /// still leaves aside ([`Self::capture_preview`]). Answered as [`WebEvent::PagePicture`].
+    pub fn take_page_picture(&self, ask: u64, format: crate::PictureFormat) -> Result<(), String> {
+        let what = "taking a picture of the page";
+        let view = self.view.as_ref().ok_or_else(|| no_page(what))?;
+        window_thread(what)?;
+        let shared = Rc::clone(&self.shared);
+        let done = RcBlock::new(move |image: *mut NSImage, _error: *mut NSError| {
+            // SAFETY: an image WebKit handed to this block, alive for the call.
+            let bytes =
+                NonNull::new(image).and_then(|image| encoded(unsafe { image.as_ref() }, format));
+            shared.push(WebEvent::PagePicture { ask, bytes });
+        });
+        // SAFETY: a live view on the main thread, the default configuration (the visible
+        // viewport), and a block `RcBlock` keeps alive across the call.
+        unsafe { view.takeSnapshotWithConfiguration_completionHandler(None, &done) };
+        Ok(())
+    }
+
+    /// **Run the page tools' script on the page, in a content world of Folio's own** (0.5.0
+    /// T-05-BROWSER-TOOLS; [`crate::page_tools`]): `callAsyncJavaScript` with
+    /// [`crate::PAGE_TOOLS_WORLD`], so the page's own scripts share the document and none of the
+    /// script's globals. Answered once as [`WebEvent::PageTool`]. What a refusal or an exception
+    /// says is not repeated: it may carry the page's own text.
+    pub fn run_page_tool(&self, ask: u64, request: &str) -> Result<(), String> {
+        let what = "running a browser tool on the page";
+        let view = self.view.as_ref().ok_or_else(|| no_page(what))?;
+        let mtm = window_thread(what)?;
+        let body = NSString::from_str(&format!(
+            "return {};",
+            crate::page_tools::expression(request)
+        ));
+        // SAFETY: WebKit's own constructor, on the main thread.
+        let world = unsafe {
+            WKContentWorld::worldWithName(&NSString::from_str(crate::PAGE_TOOLS_WORLD), mtm)
+        };
+        let shared = Rc::clone(&self.shared);
+        let done = RcBlock::new(move |value: *mut AnyObject, error: *mut NSError| {
+            let answer = if error.is_null() {
+                // SAFETY: a value WebKit handed to this block, alive for the call.
+                NonNull::new(value)
+                    .and_then(|value| {
+                        unsafe { value.as_ref() }
+                            .downcast_ref::<NSString>()
+                            .map(ToString::to_string)
+                    })
+                    .ok_or_else(|| "the page tool's script answered no string".to_owned())
+            } else {
+                Err("the page tool's script threw or was refused".to_owned())
+            };
+            shared.push(WebEvent::PageTool { ask, answer });
+        });
+        // SAFETY: a live view on the main thread, a string and a world this call made, no
+        // arguments, the main frame, and a block `RcBlock` keeps alive across the call.
+        unsafe {
+            view.callAsyncJavaScript_arguments_inFrame_inContentWorld_completionHandler(
+                &body,
+                None,
+                None,
+                &world,
+                Some(&done),
+            );
+        }
+        Ok(())
+    }
+
+    /// **Where the page is now**, as the view holds it — read at the moment it is asked (0.5.0
+    /// T-05-BROWSER-TOOLS: the social-site check is made on this). `None` with no page.
+    #[must_use]
+    pub fn current_address(&self) -> Option<String> {
+        let view = self.view.as_ref()?;
+        // SAFETY: a live view on the main thread; property reads.
+        unsafe { view.URL() }
+            .and_then(|url| url.absoluteString())
+            .map(|text| text.to_string())
+    }
+
     /// **The site's own icon, which this engine never mentions.**
     ///
     /// WebView2 announces `FaviconChanged` and answers `GetFavicon`; WKWebView
@@ -2590,17 +2687,28 @@ pub fn pump_web_environments() {
     STORES.with(|book| crate::ask_first(book, &MacStores { say: None }));
 }
 
-/// **Whether an agent's Blank browser may be asked for now** (0.5.0 ticket 20): never on
-/// this platform, whose pages carry no endpoint (the coordinator's ruling 7).
+/// **Whether an agent's Blank browser may be asked for now** (0.5.0 ticket 20; turned on for
+/// this platform by T-05-BROWSER-TOOLS, the coordinator's ruling of 2026-12-05): a Blank here is a
+/// WebKit store of its own with no endpoint (Q34), driven only by Folio's own browser tools, so
+/// the one question is the cap — counted over the stores, those letting go included — and only
+/// where the engine has the stores at all (macOS 14 and later).
 ///
 /// # Errors
 ///
-/// Always [`crate::AgentBlankRefusal::NotOnThisPlatform`].
+/// [`crate::AgentBlankRefusal::NotOnThisPlatform`] before macOS 14;
+/// [`crate::AgentBlankRefusal::Cap`] with the count at the cap.
 pub fn agent_blank_admitted(
     request: &crate::EnvironmentRequest,
 ) -> Result<(), crate::AgentBlankRefusal> {
     let _ = request;
-    Err(crate::AgentBlankRefusal::NotOnThisPlatform)
+    if !browser_profile_stores_available() {
+        return Err(crate::AgentBlankRefusal::NotOnThisPlatform);
+    }
+    let blanks = STORES.with(|book| book.borrow().blank_store_count());
+    if blanks >= crate::BLANK_ENVIRONMENT_CAP {
+        return Err(crate::AgentBlankRefusal::Cap(blanks));
+    }
+    Ok(())
 }
 
 /// **Whether `profile` may be removed now** (BMI §4): never Folio's own; not while a page of this

@@ -202,8 +202,18 @@ impl<B: Backend> Runtime<'_, B> {
 
     /// **Its opener's run ended: the pane on `leaf` stays, its endpoint goes** (ticket 20, the
     /// coordinator's ruling 5): the seat moves to a fresh Blank of the person's, with no endpoint
-    /// ([`webhost::WebSeat::release_from_its_opener`]), so the agent's browser ends whole.
+    /// ([`webhost::WebSeat::release_from_its_opener`]), so the agent's browser ends whole — or, on
+    /// a named profile, stays where it is with only its opener gone (T-05-BROWSER-TOOLS).
     pub(crate) fn release_an_agent_browser(&mut self, leaf: LeafId) -> Result<()> {
+        // **A named profile's pane stays on its profile, the person's now** (0.5.0
+        // T-05-BROWSER-TOOLS, the coordinator's ruling 5 on its §1): it has no endpoint to end, and
+        // the profile is the person's own; only the opener goes, so no tool reaches it again.
+        if let Some(web) = self.window.web.get_mut(&leaf)
+            && matches!(web.pane_profile(), browser_profiles::PaneProfile::Named(_))
+        {
+            web.lose_its_opener();
+            return Ok(());
+        }
         // A person's Blank, kept as this machine keeps profiles (ticket 14: a Mac's in a store of
         // its own).
         let keeping = self.app.profile_folders.profile_keeping();

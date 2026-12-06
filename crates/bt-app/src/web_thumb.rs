@@ -217,6 +217,10 @@ pub struct PageDemand {
 pub enum Product {
     Card,
     Frame,
+    /// **A browser tool's proposal's picture** (0.5.0 T-05-BROWSER-TOOLS): decoded and fitted to
+    /// the grant card's record, for the call whose operation number is the job's ticket — not this
+    /// store's; the window hands it to the browser tools.
+    Proposal,
 }
 
 /// One page's last frame, at the size a card draws it.

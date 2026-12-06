@@ -1127,6 +1127,22 @@ impl<B: Backend> Runtime<'_, B> {
         let content_changed =
             self.window.notice_states != states || self.window.grant_strips != grants;
         self.window.notice_states = states;
+        // **A proposal's record opens as its strip rises**, its picture with it (0.5.0
+        // T-05-BROWSER-TOOLS, the coordinator's ruling 3): once per card, and only when no record
+        // is open — opening it moves no focus and takes no key.
+        if self.window.grant_record_open.is_none()
+            && let Some(id) = grants
+                .values()
+                .filter(|strip| strip.picture.is_some())
+                .map(|strip| strip.id)
+                .find(|id| !self.window.proposals_shown.contains(id))
+        {
+            self.window.grant_record_open = Some(crate::grant_card::GrantRecordView::opened(id));
+            self.window.proposals_shown.push(id);
+        }
+        self.window
+            .proposals_shown
+            .retain(|shown| grants.values().any(|strip| strip.id == *shown));
         self.window.grant_strips = grants;
         if geometry_moved {
             self.commit_seat_geometry()?;

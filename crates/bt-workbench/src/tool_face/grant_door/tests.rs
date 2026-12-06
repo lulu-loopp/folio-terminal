@@ -6,10 +6,16 @@ use super::*;
 use crate::grant::{
     Answered, ExecutionRecord, GrantAsks, GrantChoice, Operation, ProgramName, Resource,
 };
-use crate::session::{AgentEpoch, Incarnation};
+use crate::session::{AgentEpoch, Incarnation, SessionId};
 
 fn session(n: u128) -> SessionId {
     SessionId::parse(&format!("{n:032x}")).expect("thirty-two hex digits")
+}
+
+/// Browser pane `n`, as a call spells it (0.5.0 T-05-BROWSER-TOOLS: the door's pane is a browser
+/// pane's id).
+fn browser_pane(n: u128) -> BrowserPaneId {
+    BrowserPaneId::parse(&format!("{n:032x}")).expect("thirty-two hex digits")
 }
 
 /// Run `run` of the first child of session `n`, its program and root established.
@@ -114,7 +120,7 @@ fn resource(id: &ResourceId, generation: u64) -> Resource {
     Resource::new(id.clone(), Generation::new(generation), "a resource")
 }
 
-fn ask(request: GrantRequest, pane: Option<SessionId>) -> DoorAsk {
+fn ask(request: GrantRequest, pane: Option<BrowserPaneId>) -> DoorAsk {
     let root_now = request.requester().root().cloned();
     DoorAsk {
         request,
@@ -312,7 +318,7 @@ fn the_precedence_holds_for_every_class_and_every_state_of_the_lists() {
         DenyState::RootMoved,
     ];
     let flags = [false, true];
-    let pane = session(0x9a);
+    let pane = browser_pane(0x9a);
     let mut cases = 0;
     for kind in kinds {
         for class in classes {
@@ -362,7 +368,7 @@ struct PrecedenceCase {
 }
 
 /// One case of [`the_precedence_holds_for_every_class_and_every_state_of_the_lists`].
-fn precedence_case(at: PrecedenceCase, never: Never, standing: Standing, pane: SessionId) {
+fn precedence_case(at: PrecedenceCase, never: Never, standing: Standing, pane: BrowserPaneId) {
     let PrecedenceCase {
         kind,
         class,
@@ -632,7 +638,7 @@ fn a_profiles_allow_holds_for_its_pane_while_it_lives() {
     let profile = id(ResourceKind::Profile, "p1");
     let facts = Facts::at_one(&[&profile]);
     let mut door = GrantDoor::default();
-    let (first, second) = (session(0x51), session(0x52));
+    let (first, second) = (browser_pane(0x51), browser_pane(0x52));
     let on = |pane, class| {
         ask(
             GrantRequest::new(caller(1), resource(&profile, 1), op_of(class)),
@@ -685,7 +691,7 @@ fn a_profiles_allow_holds_for_its_pane_while_it_lives() {
         &facts,
     );
     assert_eq!(door.held_allowances(), 0, "nothing to hold for yet");
-    let opened = session(0x53);
+    let opened = browser_pane(0x53);
     door.opened_pane(operation(6), opened);
     assert_eq!(
         door.door_decides(
@@ -968,7 +974,7 @@ fn an_answer_is_applied_once_to_its_own_call_and_its_own_card() {
 #[test]
 fn a_mark_set_between_admission_and_effect_refuses_the_call() {
     let profile = id(ResourceKind::Profile, "p1");
-    let pane = Some(session(0x9b));
+    let pane = Some(browser_pane(0x9b));
     for (class, marks) in [
         (
             OperationClass::Operate,
@@ -1189,20 +1195,20 @@ fn revoke_ends_what_the_grant_admitted_and_nothing_else() {
     );
     door.execute_admitted(operation(4), &open.request, &facts)
         .expect("runs");
-    door.opened_pane(operation(4), session(0x77));
+    door.opened_pane(operation(4), browser_pane(0x77));
     door.finish_admitted(operation(4));
 
     let revoked = door.revoke_access(&key);
     assert_eq!(revoked.running, [operation(1)]);
     assert_eq!(revoked.queued, [operation(2)]);
-    assert_eq!(revoked.panes, Vec::<SessionId>::new());
+    assert_eq!(revoked.panes, Vec::<BrowserPaneId>::new());
     assert_eq!(revoked.instances, [(caller(1), server.clone())]);
     assert_eq!(
         door.execute_admitted(operation(2), &read(&server).request, &facts),
         Err(DoorRefusal::Revoked)
     );
     let ended_panes = door.revoke_access(&profile_key);
-    assert_eq!(ended_panes.panes, [session(0x77)]);
+    assert_eq!(ended_panes.panes, [browser_pane(0x77)]);
     // The other key's call still runs and finishes.
     door.finish_admitted(operation(3));
     assert!(door.revoke_access(&key).running.is_empty(), "said once");
@@ -1272,7 +1278,7 @@ fn a_revoke_voids_the_cards_still_asked_under_its_key() {
 #[test]
 fn the_profile_marks_read_through_the_seam_decide_what_is_asked() {
     let profile = id(ResourceKind::Profile, "p1");
-    let pane = Some(session(0x61));
+    let pane = Some(browser_pane(0x61));
     let on = |class| {
         ask(
             GrantRequest::new(caller(1), resource(&profile, 1), op_of(class)),

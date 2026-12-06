@@ -280,6 +280,7 @@ fn names_are_trimmed_unique_and_ids_never_reused() {
         profiles: Vec::new(),
         minted: u64::MAX,
         retired_stores: Vec::new(),
+        social_sites: bt_persist::social_sites_seed(),
     };
     assert_eq!(
         add_profile(full, "late", 5, None),
