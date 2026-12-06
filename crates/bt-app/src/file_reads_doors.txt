@@ -189,7 +189,5 @@ mcp_registration.rs: recorded_folders: EntryRecord::read
 mcp_registration.rs: scan_and_repair: EntryRecord::read
 mcp_registration.rs: project_shadow: read
 # Settings > Agents (0.5.0 T-05-AGENTS-PAGE): the same record read under the marks' lock to take
-# a Not now back, and the hosted servers' list (mcp-servers.json) read through
-# file_reads::read(Lane::Settings) on the carry pass's worker.
+# a Not now back.
 mcp_registration.rs: clear_not_now: EntryRecord::read
-hosted_servers.rs: read_hosted_servers: read

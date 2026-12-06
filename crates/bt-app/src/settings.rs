@@ -8033,7 +8033,16 @@ impl SettingsValues {
             connectors: ConnectorsPage::default(),
             // No named browser profile, and the list up.
             browser: BrowserProfilesBlock::default(),
-            agents: AgentsPage::default(),
+            // Each agent's file read once, neither holding Folio's entry: a fresh account's
+            // reading (0.5.0 T-05-AGENTS-PAGE).
+            agents: AgentsPage {
+                entries: [EntrySwitch {
+                    on: Some(false),
+                    enabled: true,
+                    line: None,
+                }; 2],
+                ..AgentsPage::default()
+            },
         }
     }
 }
@@ -30139,6 +30148,16 @@ mod tests {
             if Capability::AgentResume.on(bt_platform::host_platform()) {
                 expected.push(SettingsRow::ResumeAgents);
             }
+            // Folio's own entry and what agents may do through it (0.5.0 T-05-AGENTS-PAGE).
+            expected.extend([
+                SettingsRow::McpEntryClaude,
+                SettingsRow::McpEntryCodex,
+                SettingsRow::AgentApproval,
+                SettingsRow::Authorized,
+                SettingsRow::SignedInProfiles,
+                SettingsRow::HostedServers,
+                SettingsRow::AgentAccounts,
+            ]);
             assert_eq!(
                 agents, expected,
                 "{tab_layout:?}: the three installers in the order their upstreams \
@@ -32152,6 +32171,13 @@ mod tests {
                 SettingsRow::CopilotHooks,
                 SettingsRow::TurnEndNotifications,
                 SettingsRow::ResumeAgents,
+                SettingsRow::McpEntryClaude,
+                SettingsRow::McpEntryCodex,
+                SettingsRow::AgentApproval,
+                SettingsRow::Authorized,
+                SettingsRow::SignedInProfiles,
+                SettingsRow::HostedServers,
+                SettingsRow::AgentAccounts,
                 // ── Connectors (0.5.0 T-05-CONNECTOR-ACCOUNTS, T-05-BROWSER-PROFILES,
                 // T-05-ICS-READER) ──
                 SettingsRow::BrowserProfiles,
@@ -32238,6 +32264,13 @@ mod tests {
                 SettingsRow::CopilotHooks,
                 SettingsRow::TurnEndNotifications,
                 SettingsRow::ResumeAgents,
+                SettingsRow::McpEntryClaude,
+                SettingsRow::McpEntryCodex,
+                SettingsRow::AgentApproval,
+                SettingsRow::Authorized,
+                SettingsRow::SignedInProfiles,
+                SettingsRow::HostedServers,
+                SettingsRow::AgentAccounts,
                 SettingsRow::BrowserProfiles,
                 SettingsRow::MailAccounts,
                 SettingsRow::Calendars,

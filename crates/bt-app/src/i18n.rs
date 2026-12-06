@@ -7299,8 +7299,8 @@ impl Text {
             Self::RowMailAccounts => pick(lang, "Mail accounts", "邮件账户"),
             Self::DescMailAccounts => pick(
                 lang,
-                "The accounts Folio reads and sends mail with. Their app passwords are kept in the system's secret store. An organization's account may offer no app password; such an account cannot be added here.",
-                "收发邮件所用的账户。应用密码保存在系统的凭据存储中。组织的账户可能不提供应用密码，这样的账户无法在此添加。",
+                "The accounts Folio reads and sends mail with. Their app passwords are kept in the system's secret store.",
+                "收发邮件所用的账户。应用密码保存在系统的凭据存储中。",
             ),
             Self::MailAddAccount => pick(lang, "Add account…", "添加账户…"),
             Self::MailRemove => pick(lang, "Remove", "移除"),
@@ -7354,8 +7354,8 @@ impl Text {
             Self::RowMailPassword => pick(lang, "App password", "应用密码"),
             Self::DescMailPassword => pick(
                 lang,
-                "Issued by the provider for mail programs. Never shown. Changing the account's password may end its app password.",
-                "由邮件服务商为邮件程序生成。始终不显示。更改账户密码可能使应用密码失效。",
+                "Issued by the provider for mail programs. Never shown. An organization's account may offer no app password; such an account cannot be added here. Changing the account's password may end its app password.",
+                "由邮件服务商为邮件程序生成。始终不显示。组织的账户可能不提供应用密码，这样的账户无法在此添加。更改账户密码可能使应用密码失效。",
             ),
             Self::MailAddVerb => pick(lang, "Add", "添加"),
             Self::MailNoteAdding => pick(lang, "Adding…", "正在添加…"),
@@ -7588,10 +7588,10 @@ impl Text {
             Self::RowAgentApproval => pick(lang, "Agent approval", "Agent 的确认"),
             Self::DescAgentApproval => pick(
                 lang,
-                "Adding Folio asks nothing in the agent. The agent's own approval setting decides when it asks before using Folio's tools.",
-                "添加 Folio 时 agent 不会询问。agent 使用 Folio 的工具前是否询问，由它自己的确认设置决定。",
+                "Adding Folio asks nothing. The agent's approval setting decides when it asks.",
+                "添加 Folio 时 agent 不会询问。何时询问由 agent 自己的确认设置决定。",
             ),
-            Self::CodexApprovalMode => pick(lang, "Codex: {mode}", "Codex：{mode}"),
+            Self::CodexApprovalMode => pick(lang, "Codex: {mode}", "Codex 确认方式：{mode}"),
             Self::RowAuthorized => pick(lang, "Authorized", "已授权"),
             Self::DescAuthorized => pick(
                 lang,
