@@ -38,6 +38,34 @@ impl<B: Backend> Runtime<'_, B> {
         Ok(Some(leaf))
     }
 
+    /// **A preview pane opened on `path` by an agent's `pane_open`**, beside `beside` in tab
+    /// `index` (T-05-MCP-PANE-TOOLS, ruling 2026-12-05): the agent browser's split
+    /// ([`Self::split_for_an_agent_browser`]), then the drop's door onto the new seat
+    /// ([`Self::open_preview_onto_by`]) — a picture, a video, a document or a page by the lane its
+    /// name takes, the disk's own sentence on the pane when there is nothing there. **No focus
+    /// moves** (neither door focuses; only the landing-rule page door does, and this is not it), and
+    /// the open is not the person's, so the tab's activity is left as it was. Answers the new pane's
+    /// own id; `None` when the tree has no room or holds no `beside`.
+    pub(crate) fn open_a_preview_for_an_agent(
+        &mut self,
+        index: usize,
+        beside: SeatId,
+        path: std::path::PathBuf,
+    ) -> Result<Option<bt_workbench::session::PreviewPaneId>> {
+        let Some(leaf) = self.split_for_an_agent_browser(index, beside)? else {
+            return Ok(None);
+        };
+        let surface = PreviewSurface::Seat(leaf);
+        self.open_preview_onto_by(surface, path, super::preview::OpenedBy::Agent)?;
+        Ok(Some(
+            self.window.tabs[index]
+                .preview_panes
+                .entry(surface)
+                .tool_id
+                .get(),
+        ))
+    }
+
     /// **The axis a direction-less split of `seat` in tab `index` takes** —
     /// [`Self::settings_split_axis`]'s answer, measured on that tab's own last solve.
     fn split_axis_in(&self, index: usize, seat: SeatId) -> Axis {
@@ -155,6 +183,24 @@ impl<B: Backend> Runtime<'_, B> {
             return Ok(());
         };
         let pane = web.browser_pane();
+        // A download the rule did not cancel is a line in the action log, under the pane's
+        // opener (a person's Blank has none, and its downloads are the person's).
+        if let bt_platform::BlankBrowserEvent::Download(download) = event
+            && let Some(opener) = web.opener().copied()
+            && let Some(outcome) = crate::agent_browsers::download_outcome(download)
+            && let Some(endpoint) = self.app.tool_desk.endpoint.clone()
+        {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |since| since.as_secs());
+            let line = self.app.tool_desk.face.download_line(
+                &self.app.session_registry,
+                now,
+                opener,
+                outcome,
+            );
+            endpoint.log_line(line);
+        }
         let news = crate::agent_browsers::pane_news(event, pane, web.opener().is_some(), || {
             web.opener()
                 .and_then(|opener| web.endpoint_for(opener))

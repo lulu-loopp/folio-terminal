@@ -3505,3 +3505,66 @@ fn pane_ids_of_every_kind_are_spelled_alike_and_name_one_pane() {
         "lowercase only"
     );
 }
+
+/// RED — **a download's line** (T-05-MCP-PANE-TOOLS, ticket 20's §7): under the browser's opener —
+/// its session, child and run, and the program the run's hook named — with an operation of its
+/// own, the tool `browser_download`, no class and no grant, and the outcome from the closed list
+/// (`download:landed`, `download:not_cancelled`, `download:outcome_unknown`). An opener with no run
+/// (a program in the pane) names no run and no program. Two lines are two operations.
+///
+/// MUTATION: the outcome's word from `Debug` — `download:Landed`; no operation minted — both lines
+/// carry the same `op=`.
+#[test]
+fn a_download_line_names_its_opener_and_its_outcome_and_nothing_else() {
+    use super::action_log::DownloadOutcome;
+    let mut registry = registry();
+    let pane = agent_pane(&mut registry, 1);
+    open_run(&mut registry, pane, "conversation", 1);
+    let run = registry.run(pane.session, pane.incarnation);
+    let mut face = ToolFace::new();
+    let opener = BrowserOpener {
+        session: pane.session,
+        incarnation: pane.incarnation,
+        run,
+    };
+    let landed = face.download_line(&registry, 1_700_000_000, opener, DownloadOutcome::Landed);
+    assert!(landed.starts_with("1700000000 boot="), "{landed}");
+    assert!(
+        landed.contains(&format!(
+            " session={} child={} run={} program=claude ",
+            pane.session,
+            pane.incarnation,
+            run.expect("the open run")
+        )),
+        "{landed}"
+    );
+    assert!(
+        landed.ends_with(" tool=browser_download class=- outcome=download:landed grant=-"),
+        "{landed}"
+    );
+    let unknown = face.download_line(
+        &registry,
+        1_700_000_001,
+        BrowserOpener {
+            run: None,
+            ..opener
+        },
+        DownloadOutcome::OutcomeUnknown,
+    );
+    assert!(unknown.contains(" run=- program=- "), "{unknown}");
+    assert!(
+        unknown.contains(" outcome=download:outcome_unknown "),
+        "{unknown}"
+    );
+    let op = |line: &str| {
+        line.split(' ')
+            .find(|field| field.starts_with("op="))
+            .map(str::to_owned)
+    };
+    assert_ne!(
+        op(&landed),
+        op(&unknown),
+        "each line is an operation of its own"
+    );
+    assert_eq!(DownloadOutcome::NotCancelled.word(), "not_cancelled");
+}

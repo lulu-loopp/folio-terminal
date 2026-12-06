@@ -8,7 +8,9 @@
 //! - **an open**: a shell or an agent split beside the caller's pane (or the tab's focused pane
 //!   when the caller is in another tab), in its tab whether or not that tab is in front, **with no
 //!   focus moved, no window raised and nothing typed** — the profile's own launch only
-//!   (`Runtime::split_for_an_agents_shell`). Its answer, the new pane's session, goes back to the
+//!   (`Runtime::split_for_an_agents_shell`). A preview is the same split's preview seat with the
+//!   file put on it by the drop's door (`Runtime::open_a_preview_for_an_agent`), not the person's
+//!   open in the tab's activity. Its answer, the new pane's session or preview id, goes back to the
 //!   face as `pane_opened` on the next serve.
 //! - **a focus**, after its card's Allow: the road a click on the pane's system notification takes
 //!   (`Runtime::focus_for_an_agent`) — the window restored and brought forward, the tab selected,
@@ -127,7 +129,21 @@ impl<B: Backend> FolioApp<B> {
             return failed("The tab's window is closing.");
         };
         if launch.kind == LaunchKind::Preview {
-            return failed("A preview pane is not opened for an agent in this build.");
+            // The face admits a preview only with its `path`.
+            let Some(path) = launch.path.as_deref().map(PathBuf::from) else {
+                return failed("A preview pane needs a file.");
+            };
+            return match runtime.open_a_preview_for_an_agent(index, seat, path) {
+                Ok(Some(preview)) => PaneOpened::Ready {
+                    pane: PaneRef::Preview(preview),
+                    tab,
+                },
+                Ok(None) => failed("The tab has no room for another pane."),
+                Err(error) => {
+                    crate::diagnostics::stderr_line(format!("BT_TOOLS pane_open {error:#}"));
+                    failed("The pane could not be opened.")
+                }
+            };
         }
         let seed = runtime.agent_pane_seed(index, seat, launch);
         match runtime.split_for_an_agents_shell(index, seat, seed) {

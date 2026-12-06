@@ -269,6 +269,27 @@ impl ToolEndpoint {
         }
     }
 
+    /// **A line that is no call's** — a download's (`ToolFace::download_line`) — reserved and
+    /// completed in one order to the log's writer, without waiting: the writer answers the
+    /// reservation on its own thread and the line is completed there. A log the endpoint has none
+    /// of, or one that refuses the reservation, writes nothing, and diagnostics says so once.
+    pub(crate) fn log_line(&self, line: String) {
+        let Some(log) = &self.shared.log else {
+            return;
+        };
+        let reserved = log.reserve_line(move |slot| match slot {
+            Ok(slot) => slot.complete(line),
+            Err(_) => crate::diagnostics::stderr_line(
+                "BT_TOOLS an action-log line that is no call's was not reserved".to_owned(),
+            ),
+        });
+        if reserved.is_err() {
+            crate::diagnostics::stderr_line(
+                "BT_TOOLS an action-log line that is no call's was not reserved".to_owned(),
+            );
+        }
+    }
+
     /// **A client connected** — handed over by a test's own listener, as the product's listener
     /// hands it ([`open`]): given its two threads, or let go at once past [`MAX_TOOL_CONNECTIONS`].
     #[cfg(test)]

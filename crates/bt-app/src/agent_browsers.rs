@@ -184,6 +184,23 @@ pub(crate) fn pane_news(
     }
 }
 
+/// **The action-log outcome of a download Folio's rule meant to cancel** (ticket 20's §7;
+/// T-05-MCP-PANE-TOOLS): a file that landed, a download no browser context would cancel, or one
+/// whose ending Folio's lost connection left unknown. A download cancelled as the rule says is
+/// the rule holding, and writes no line.
+pub(crate) const fn download_outcome(
+    download: &bt_platform::BlankDownload,
+) -> Option<bt_workbench::tool_face::action_log::DownloadOutcome> {
+    use bt_platform::BlankDownload as Download;
+    use bt_workbench::tool_face::action_log::DownloadOutcome as Outcome;
+    match download {
+        Download::Cancelled { .. } => None,
+        Download::Landed { .. } => Some(Outcome::Landed),
+        Download::NotCancelled { .. } => Some(Outcome::NotCancelled),
+        Download::OutcomeUnknown { .. } => Some(Outcome::OutcomeUnknown),
+    }
+}
+
 /// **Whether the browser pane on `leaf` stands**: its seat is not closing, and its pane is still in
 /// its tab's tree or carried by a float (§7.14a). A pane closed this turn leaves both at once and
 /// its seat closes on the window's next turn (`Runtime::advance_web_page`); between the two it is

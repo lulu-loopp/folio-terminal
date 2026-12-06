@@ -39,7 +39,10 @@ pub(crate) fn set_ime_cursor_area(
     window.set_ime_cursor_area(position, size);
 }
 
-/// `Window::focus_window` (§5.2), asked only by `Runtime::open_from_notification`.
+/// `Window::focus_window` (§5.2), asked only by `Runtime::open_from_notification`'s walk
+/// (`Runtime::open_the_route`) — a click on a notification, the Dock's bounce, and, since
+/// 2026-12-05, an agent's `pane_focus` on its card's Allow (`Runtime::focus_for_an_agent`,
+/// T-05-MCP-PANE-TOOLS: the ruling that an allowed focus takes the notification click's road).
 pub(crate) fn focus_window(token: WaitToken<'_, doors::FocusWindow>, window: &impl WindowHost) {
     let _ = token;
     window.focus_window();

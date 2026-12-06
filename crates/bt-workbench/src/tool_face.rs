@@ -1928,6 +1928,44 @@ impl ToolFace {
         }
     }
 
+    /// **The action-log line of a download an agent's browser began and Folio's rule did not
+    /// cancel** (ticket 20's rule A; T-05-MCP-PANE-TOOLS): an event, not a call, so an operation
+    /// of its own is minted; the browser's opener — its session, child and run — and the program
+    /// that run's hook line named; the tool [`action_log::DOWNLOAD_TOOL`], no class, no grant; the
+    /// outcome from [`action_log::DownloadOutcome`]. No path, no guid, no address: the record has
+    /// no field for one. Its line is the caller's to reserve and complete.
+    pub fn download_line<L>(
+        &mut self,
+        registry: &Registry<L>,
+        now: u64,
+        opener: BrowserOpener,
+        outcome: action_log::DownloadOutcome,
+    ) -> String {
+        self.last_operation += 1;
+        // The program as `program_of` names a caller's: the run's hook line, none for a program
+        // in the pane.
+        let program = opener.run.and_then(|_| {
+            registry
+                .record(opener.session, opener.incarnation)
+                .and_then(|record| ProgramName::recognised(&record.vendor))
+        });
+        ActionRecord {
+            when: Some(now),
+            boot: registry.boot(),
+            who: Some(ActionWho {
+                session: opener.session,
+                incarnation: opener.incarnation,
+                run: opener.run,
+            }),
+            program,
+            operation: OperationId(self.last_operation),
+            tool: Some(action_log::DOWNLOAD_TOOL.to_owned()),
+            class: None,
+            grant: None,
+        }
+        .line(ActionOutcome::Download(outcome))
+    }
+
     /// **A call cancelled before it was admitted** (a card of the door between arrival and
     /// admission withdrawn, its connection gone): atomically `not_executed`, the only outcome that
     /// promises nothing happened.

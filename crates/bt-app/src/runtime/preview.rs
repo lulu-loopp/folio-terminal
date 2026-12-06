@@ -2685,8 +2685,13 @@ impl<B: Backend> Runtime<'_, B> {
     /// The tab is the surface's own, by [`Self::preview_tab_index`]: a seat names
     /// its tab and a floating window the tab it was torn out of, so a file opened
     /// in a float is that tab's even while another is in front. A glance card is
-    /// a look, not an open, and is not recorded.
-    fn note_preview_open(&mut self, surface: PreviewSurface, path: &Path) {
+    /// a look, not an open, and is not recorded. Nor is an agent's open
+    /// ([`OpenedBy::Agent`], `pane_open`): the tab's activity is what the
+    /// *person* opened (T-05-MCP-PANE-TOOLS, ruling Q-b1 2026-12-05).
+    fn note_preview_open(&mut self, surface: PreviewSurface, path: &Path, by: OpenedBy) {
+        if by == OpenedBy::Agent {
+            return;
+        }
         let pane = match surface {
             PreviewSurface::Seat(leaf) => Some(leaf.seat),
             PreviewSurface::Float(_) => None,
@@ -2709,6 +2714,17 @@ impl<B: Backend> Runtime<'_, B> {
     /// *filling* of a surface were one function until this slice, which meant
     /// every door had to accept `landing_preview()`'s answer.
     fn open_preview_image_on(&mut self, surface: PreviewSurface, path: PathBuf) -> Result<()> {
+        self.open_preview_image_by(surface, path, OpenedBy::Person)
+    }
+
+    /// [`Self::open_preview_image_on`], told who opened it: only the person's open
+    /// is the tab's activity.
+    fn open_preview_image_by(
+        &mut self,
+        surface: PreviewSurface,
+        path: PathBuf,
+        by: OpenedBy,
+    ) -> Result<()> {
         // **Opening a picture reads it** (user report 2026-08-31), which until
         // this ticket was the one thing about a picture that was not true. A
         // document opened onto a pane goes to the disk for its head; a picture
@@ -2741,7 +2757,7 @@ impl<B: Backend> Runtime<'_, B> {
         self.preview_pane_mut(surface).show_picture(path);
         // The surface holds the picture now: that is the open the tab's activity
         // is told about, and nothing before it (T-05-RECENT-MODEL).
-        self.note_preview_open(surface, &shown);
+        self.note_preview_open(surface, &shown, by);
         // A new picture arrives fit to the pane. The zoom is the *view of one
         // picture* and not a setting of the surface: inheriting 250% and a pan
         // from the screenshot you were reading a moment ago would open the next
@@ -2806,6 +2822,18 @@ impl<B: Backend> Runtime<'_, B> {
         surface: PreviewSurface,
         path: PathBuf,
     ) -> Result<()> {
+        self.open_preview_onto_by(surface, path, OpenedBy::Person)
+    }
+
+    /// [`Self::open_preview_onto`], told who opened it. An agent's `pane_open`
+    /// (T-05-MCP-PANE-TOOLS) comes through here with [`OpenedBy::Agent`]: the same
+    /// lanes, which move no focus, and no line in the tab's activity.
+    pub(in crate::runtime) fn open_preview_onto_by(
+        &mut self,
+        surface: PreviewSurface,
+        path: PathBuf,
+        by: OpenedBy,
+    ) -> Result<()> {
         // **Through [`preview_open_lane`] and not through a second reading of the
         // name** (§7.10 ⑥). This door used to ask `path_is_previewable_image`
         // directly, which was the same answer while there were two lanes and
@@ -2814,13 +2842,14 @@ impl<B: Backend> Runtime<'_, B> {
         // buffer for it says "picture" and the pane it landed on has no picture.
         match preview_open_lane(&path) {
             PreviewOpenLane::Picture | PreviewOpenLane::Video => {
-                self.open_preview_image_on(surface, path)
+                self.open_preview_image_by(surface, path, by)
             }
             // The page arm is the pool door's own, one call further in — see
             // [`Self::open_preview_source_on`], which is where every document
             // that is really a page turns around.
             PreviewOpenLane::Page | PreviewOpenLane::Document => {
-                self.open_preview_file_on(surface, path)
+                let name = files_row_display_name(&path);
+                self.open_preview_source_by(surface, preview::PreviewSource::file(path), name, by)
             }
         }
     }
@@ -2897,6 +2926,17 @@ impl<B: Backend> Runtime<'_, B> {
     /// gave for the float's: the card belongs where the reader is looking, which
     /// is where they aimed.
     fn open_preview_web_file_on(&mut self, surface: PreviewSurface, path: PathBuf) -> Result<()> {
+        self.open_preview_web_file_by(surface, path, OpenedBy::Person)
+    }
+
+    /// [`Self::open_preview_web_file_on`], told who opened it: only the person's
+    /// open is the tab's activity.
+    fn open_preview_web_file_by(
+        &mut self,
+        surface: PreviewSurface,
+        path: PathBuf,
+        by: OpenedBy,
+    ) -> Result<()> {
         let canonical = match std::fs::canonicalize(&path) {
             Ok(canonical) => canonical,
             Err(error) => {
@@ -2950,6 +2990,7 @@ impl<B: Backend> Runtime<'_, B> {
             self.note_preview_open(
                 surface,
                 &bt_platform::handoff::strip_verbatim_prefix(&canonical),
+                by,
             );
         }
         Ok(())
@@ -3093,6 +3134,18 @@ impl<B: Backend> Runtime<'_, B> {
         source: preview::PreviewSource,
         name: String,
     ) -> Result<()> {
+        self.open_preview_source_by(surface, source, name, OpenedBy::Person)
+    }
+
+    /// [`Self::open_preview_source_on`], told who opened it: only the person's
+    /// open is the tab's activity.
+    fn open_preview_source_by(
+        &mut self,
+        surface: PreviewSurface,
+        source: preview::PreviewSource,
+        name: String,
+        by: OpenedBy,
+    ) -> Result<()> {
         // **A name that says page opens as a page, whichever door it came
         // through** (user ruling 2026-08-23; §7.10 ⑥). This is the pool's own
         // door, so it is the door every *document* arrives by — a drop, a
@@ -3112,7 +3165,7 @@ impl<B: Backend> Runtime<'_, B> {
         // question at all; every door above already answered it, and a float
         // (§7.39) is only the second arm of the same sentence.
         if let Some(path) = source_opens_as_a_page(&source) {
-            return self.open_preview_web_file_on(surface, path);
+            return self.open_preview_web_file_by(surface, path, by);
         }
         // **A file the person opened**, recorded at this door and not at the
         // lane below it: [`Self::land_preview_source_on`] is also how a refusal
@@ -3124,7 +3177,7 @@ impl<B: Backend> Runtime<'_, B> {
         let file = source.file_path().map(Path::to_path_buf);
         self.land_preview_source_on(surface, source, name)?;
         if let Some(path) = file {
-            self.note_preview_open(surface, &path);
+            self.note_preview_open(surface, &path, by);
         }
         Ok(())
     }
@@ -16274,6 +16327,19 @@ pub(crate) fn files_a_tab_stands_on(tab: &TabState) -> BTreeSet<PathBuf> {
 /// have numbered a preview pane the same way.
 pub(crate) fn preview_tab_index_among(tabs: &[TabState], tab: TabId) -> Option<usize> {
     tabs.iter().position(|state| state.id == tab)
+}
+
+/// **Who opened a file onto a preview surface** — the one thing the doors that
+/// record an open ([`Runtime::open_preview_onto_by`] and the lanes under it) are
+/// told beyond the surface and the path. The tab's activity is the person's
+/// (T-05-RECENT-MODEL); an agent's `pane_open` (T-05-MCP-PANE-TOOLS, ruling Q-b1
+/// 2026-12-05) lands the same file by the same lanes and leaves it as it was.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::runtime) enum OpenedBy {
+    /// A door the person used: a click, a drop, a switcher row, a restore.
+    Person,
+    /// An agent's `pane_open`.
+    Agent,
 }
 
 /// **Every surface reading this document, the glance card included** (user

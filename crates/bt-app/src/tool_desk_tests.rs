@@ -52,6 +52,15 @@ enum LogKind {
 }
 
 /// **The product's connect** (`mcp_server`'s own world): the link vetted, the hello said.
+/// Where the agent's tab stands in the bench's one window.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum CallerTab {
+    /// The window's only tab, in front.
+    Alone,
+    /// Behind a person's tab, which is in front.
+    Behind,
+}
+
 struct ProductConnect;
 
 impl ToolsWorld for ProductConnect {
@@ -93,9 +102,28 @@ impl Bench {
     /// One window of one terminal pane whose child is a running agent born tool-enabled; the
     /// endpoint's action log in a scratch folder, as `log` says.
     fn start(tag: &str, log: LogKind) -> Self {
-        let mut folio =
-            HeadlessFolio::with_tabs(tag, vec![tab_holding(leaf_saying("代理 agent pane"))], 0);
-        let session = folio.runtime().focused_pane().expect("the pane").identity;
+        Self::start_in(tag, log, CallerTab::Alone)
+    }
+
+    /// [`Self::start`], the agent's tab placed as `place` says: alone, or behind a person's tab
+    /// (`TabId(1)`, in front) as `TabId(2)`.
+    fn start_in(tag: &str, log: LogKind, place: CallerTab) -> Self {
+        let agents = tab_holding(leaf_saying("代理 agent pane"));
+        let (tabs, caller) = match place {
+            CallerTab::Alone => (vec![agents], 0),
+            CallerTab::Behind => {
+                let mut behind = agents;
+                behind.id = crate::TabId(2);
+                (vec![tab_holding(leaf_saying("person")), behind], 1)
+            }
+        };
+        let mut folio = HeadlessFolio::with_tabs(tag, tabs, 0);
+        let session = folio.window.tabs[caller]
+            .panes()
+            .next()
+            .expect("the pane")
+            .1
+            .identity;
         let (to_events, events) = channel();
         let folder = bt_testpath::temp_path(&format!("bt-app-tools-{tag}"));
         let _ = std::fs::remove_dir_all(&folder);
@@ -167,7 +195,7 @@ impl Bench {
             .expect("the child lands")
             .incarnation;
         let run = crate::grant_card::grant_card_tests::started(registry, session, child);
-        for pane in folio.window.tabs[0].sessions.values_mut() {
+        for pane in folio.window.tabs[caller].sessions.values_mut() {
             pane.child = crate::PaneChild::Committed(child);
         }
         Self {
@@ -822,6 +850,250 @@ fn a_replaced_childs_credential_is_refused() {
     assert!(
         !refused.to_string().contains(&bench.credential),
         "the credential is never said back"
+    );
+    mcp.close();
+    bench.serve_until(|app| app.tool_desk.connections.is_empty());
+    let _ = bench.finish();
+}
+
+/// **Where the keyboard is**: the tab in front, and each tab's layout focus and focused pane.
+fn focus_of(bench: &mut Bench) -> (usize, String) {
+    let runtime = bench.folio.runtime();
+    let tabs: Vec<String> = runtime
+        .window
+        .tabs
+        .iter()
+        .map(|tab| format!("{:?}/{:?}", tab.seats.focus(), tab.focused_leaf))
+        .collect();
+    (runtime.window.active_tab, tabs.join(" "))
+}
+
+/// **`pane_open` called and carried**: the face admits it, the window opens it after the call,
+/// and the open is answered on the same serve.
+fn pane_opened(bench: &mut Bench, mcp: &mut Mcp, id: u64, arguments: &Value) -> Value {
+    mcp.call(id, "pane_open", arguments);
+    let answered = bench.next();
+    assert_eq!(answered["id"], id);
+    envelope(&answered)
+}
+
+/// The caller's tab's index in the bench's window.
+fn callers_index(bench: &mut Bench) -> usize {
+    let session = bench.session;
+    bench
+        .folio
+        .runtime()
+        .window
+        .tabs
+        .iter()
+        .position(|tab| tab.panes().any(|(_, pane)| pane.identity == session))
+        .expect("the caller's tab")
+}
+
+/// RED — **`pane_open` on the real host, in the caller's tab in front and behind**: a shell and
+/// a preview open beside the caller, each answered with its pane's id and the caller's tab, and
+/// nothing moves the keyboard — the tab in front stays in front, every tab's focus stays where it
+/// was. The preview pane shows the file and its id is the one its pane was minted; the person's
+/// tab activity does not hear of it (the agent's open is not the person's). An `agent` naming a
+/// shell's profile is refused before anything opens.
+///
+/// MUTATION: `focus_seat(leaf.seat)` after the split in `open_a_preview_for_an_agent` — the focus
+/// moves; `OpenedBy::Person` there — the tab's activity names the file.
+#[test]
+fn pane_open_opens_beside_the_caller_in_front_and_behind_with_no_focus_moved() {
+    let folder = bt_testpath::temp_path("bt-app-tools-pane-open-files");
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).expect("a scratch folder");
+    let file = folder.join("notes.txt");
+    std::fs::write(&file, "an agent's notes\n").expect("the file is written");
+    for (tag, place) in [
+        ("pane-open-front", CallerTab::Alone),
+        ("pane-open-behind", CallerTab::Behind),
+    ] {
+        let mut bench = Bench::start_in(tag, LogKind::Own, place);
+        let mut mcp = bench.mcp();
+        mcp.initialize(&mut bench);
+        let index = callers_index(&mut bench);
+        let tab_id = bench.folio.runtime().window.tabs[index].id;
+        let before = focus_of(&mut bench);
+
+        let shell = pane_opened(&mut bench, &mut mcp, 1, &json!({"kind": "shell"}));
+        assert_eq!(shell["source"]["tab"], tab_id.0.to_string(), "{place:?}");
+        let shell_pane = shell["source"]["pane"].as_str().expect("the new pane's id");
+        assert_eq!(shell_pane.len(), 32, "{shell}");
+        {
+            let runtime = bench.folio.runtime();
+            let panes: Vec<String> = runtime.window.tabs[index]
+                .panes()
+                .map(|(_, pane)| pane.identity.to_string())
+                .collect();
+            assert_eq!(panes.len(), 2, "the shell beside the caller: {panes:?}");
+            assert!(panes.iter().any(|pane| pane == shell_pane), "{place:?}");
+        }
+        assert_eq!(
+            focus_of(&mut bench),
+            before,
+            "{place:?}: a shell moved no focus"
+        );
+
+        let path = file.to_str().expect("a Unicode path");
+        let preview = pane_opened(
+            &mut bench,
+            &mut mcp,
+            2,
+            &json!({"kind": "preview", "path": path}),
+        );
+        let preview_pane = preview["source"]["pane"]
+            .as_str()
+            .expect("the preview's id")
+            .to_owned();
+        assert_eq!(preview_pane.len(), 32, "{preview}");
+        assert_eq!(preview["source"]["tab"], tab_id.0.to_string());
+        {
+            let runtime = bench.folio.runtime();
+            let tab = &runtime.window.tabs[index];
+            let minted: Vec<String> = tab
+                .seats
+                .preview_seats()
+                .into_iter()
+                .filter_map(|seat| {
+                    tab.preview_panes
+                        .get(crate::PreviewSurface::Seat(tab.leaf_here(seat)))
+                        .map(|pane| pane.tool_id.get().to_string())
+                })
+                .collect();
+            assert_eq!(minted, std::slice::from_ref(&preview_pane), "{place:?}");
+            assert!(
+                tab.activity.activity_entries().is_empty(),
+                "{place:?}: the agent's open is not the person's"
+            );
+        }
+        assert_eq!(
+            focus_of(&mut bench),
+            before,
+            "{place:?}: a preview moved no focus"
+        );
+
+        mcp.call(3, "pane_open", &json!({"kind": "agent", "profile": "pwsh"}));
+        let refused = bench.next();
+        assert!(
+            refused["error"].is_object() || refused["result"]["isError"] == true,
+            "{refused}"
+        );
+        assert_eq!(focus_of(&mut bench), before);
+
+        mcp.close();
+        bench.serve_until(|app| app.tool_desk.connections.is_empty());
+        let _ = bench.finish();
+    }
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+/// RED — **`pane_focus` on the real host is a card every time, and its Allow takes the road a
+/// notification's click takes**: the agent's own pane in the tab behind is named; nothing moves
+/// until the card's Allow, after which its tab is in front with that pane focused. The same call
+/// again raises its card again.
+///
+/// MUTATION: drop `asked_every_time()` from `pane_focus`'s ask — the second call raises no card.
+#[test]
+fn pane_focus_waits_on_its_card_every_time_and_its_allow_brings_the_pane_forward() {
+    let mut bench = Bench::start_in("pane-focus", LogKind::Own, CallerTab::Behind);
+    let mut mcp = bench.mcp();
+    mcp.initialize(&mut bench);
+    let own = bench.session.to_string();
+    let index = callers_index(&mut bench);
+    let before = focus_of(&mut bench);
+    assert_eq!(before.0, 0, "the person's tab is in front");
+    for round in 0..2_u64 {
+        mcp.call(10 + round, "pane_focus", &json!({"pane": own}));
+        bench.serve_until(|app| !app.host_roads.grant_asks.is_empty());
+        if round == 0 {
+            assert_eq!(
+                focus_of(&mut bench),
+                before,
+                "nothing moves before the Allow"
+            );
+        }
+        let asked = *bench
+            .app()
+            .host_roads
+            .grant_asks
+            .values()
+            .next()
+            .expect("the card");
+        let app = bench.app();
+        assert!(app.grant_desk.press_grant_verb(
+            asked,
+            crate::grant_card::GrantVerb::Allow,
+            |_| true,
+            &mut app.grant_store,
+            0,
+        ));
+        bench.folio.folio.serve_tools_turn();
+        let answered = bench.next();
+        assert_eq!(answered["id"], 10 + round);
+        assert!(answered["error"].is_null(), "{answered}");
+        let session = bench.session;
+        let runtime = bench.folio.runtime();
+        assert_eq!(
+            runtime.window.active_tab, index,
+            "the pane's tab is in front"
+        );
+        let tab = &runtime.window.tabs[index];
+        let focused = tab.sessions[&tab.focused_leaf].identity;
+        assert_eq!(focused, session, "the pane is focused");
+    }
+    mcp.close();
+    bench.serve_until(|app| app.tool_desk.connections.is_empty());
+    let _ = bench.finish();
+}
+
+/// RED — **`pane_read` across a move keeps its revision source**: the caller's pane read, then
+/// moved into the other tab, read again by the same id — the same screen, a revision that did not
+/// go back.
+///
+/// MUTATION: key the revision by the pane's seat — the moved pane's revision starts again.
+#[test]
+fn pane_read_across_a_move_keeps_its_revision_source() {
+    let mut bench = Bench::start_in("pane-read-moved", LogKind::Own, CallerTab::Behind);
+    let mut mcp = bench.mcp();
+    mcp.initialize(&mut bench);
+    let own = bench.session.to_string();
+    mcp.call(1, "pane_read", &json!({"pane": own}));
+    let first = envelope(&bench.next());
+    let revision = first["source"]["revision"].as_u64().expect("a revision");
+    {
+        let mut runtime = bench.folio.runtime();
+        let index = runtime
+            .window
+            .tabs
+            .iter()
+            .position(|tab| tab.id == crate::TabId(2))
+            .expect("the caller's tab");
+        let seat = *runtime.window.tabs[index]
+            .panes()
+            .next()
+            .expect("the caller's pane")
+            .0;
+        let leaf = runtime.window.tabs[index].leaf_here(seat);
+        let target = runtime.window.tabs[0].id;
+        assert!(
+            runtime
+                .move_pane_across_tabs(
+                    leaf,
+                    target,
+                    crate::seats::LayoutAim::Rim(crate::seats::DropEdge::Right),
+                )
+                .expect("the move is answered"),
+            "the pane moved"
+        );
+    }
+    mcp.call(2, "pane_read", &json!({"pane": own}));
+    let second = envelope(&bench.next());
+    assert_eq!(second["source"]["text"], first["source"]["text"]);
+    assert!(
+        second["source"]["revision"].as_u64().expect("a revision") >= revision,
+        "{first} then {second}"
     );
     mcp.close();
     bench.serve_until(|app| app.tool_desk.connections.is_empty());

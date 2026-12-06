@@ -515,6 +515,37 @@ its own, and *send* is asked per target pane and never always-allowed (§5).
 agent cancels, or `gone` when its session ends first; a card is never answered
 by Folio for the person.
 
+**As built, 2026-12-05 (T-05-MCP-PANE-TOOLS, ticket 24).** Where the build
+departs from or fills in the table above:
+
+- **Pane ids.** A pane is named by one 32-hex-digit id whatever its kind: a
+  terminal by its session, a browser pane by its id, a preview pane by 128
+  random bits minted when the pane is made and kept in a boot-lifetime issued
+  set (never reused in a boot), apart from the session registry. A pane keeps
+  its id across a move, and `pane_read` across a move keeps its revision.
+- **Files and Git panes are not listed** by `pane_list`: no verb targets them.
+- **Other tabs** are reached through *read other* by argument:
+  `pane_list {"tabs":"all"}` (every tab, at most 256 panes, `truncated` past
+  that) and `recent_files {"tab":…}`; `pane_read` of a pane in another tab asks
+  it too. Naming the caller's own tab asks nothing.
+- **`pane_open` into another tab is a write**: its card shows the launch frozen
+  (the target tab, the kind, the profile, the folder, the file, unfocused), the
+  record is composed again and compared at the effect, so the record shown is
+  the record executed; an Allow holds for that call only, and an *Always allow*
+  row for it lives under the write class of the *operate* tier. In the
+  caller's own tab it raises no card. A preview opens a real preview pane
+  beside the caller by the drop's door, with no focus moved, and is not
+  recorded as the person's open in the tab's activity.
+- **`pane_focus` is a card every time**, a standing *Always allow* row
+  included; its Allow takes the road a click on the pane's notification takes.
+- **No mute.** `card_ask`'s "muted per agent" is not built in 0.5.0: the only
+  mute is V5's/V9b's, which silences a notification, and a question card has
+  none (a deviation from the table, dated here).
+- **A download an agent's browser began and Folio's rule did not cancel** is a
+  line of its own in the action log (`tool=browser_download`, the opener's
+  session, child and run, `outcome=download:landed`, `download:not_cancelled` or
+  `download:outcome_unknown`), with no path.
+
 ## 5. The grant door (C5)
 
 **A question Folio asks and Folio enforces.** That is what separates it from
