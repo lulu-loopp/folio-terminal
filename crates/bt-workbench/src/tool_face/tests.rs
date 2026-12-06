@@ -1499,6 +1499,8 @@ fn hosted_at(server: &str, tool: &str, class: ToolClass, generation: u64) -> Hos
         tool: tool.to_owned(),
         class,
         generation: Generation::new(generation),
+        description: format!("{tool} of {server}"),
+        input_schema: r#"{"type":"object"}"#.to_owned(),
     }
 }
 

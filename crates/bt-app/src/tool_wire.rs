@@ -53,7 +53,7 @@ use bt_platform::admission::WorkerCtx;
 use bt_platform::tool_frame::{ToolFrame, ToolFrameKind, ToolHeard};
 use bt_platform::tool_pipe::{ToolLink, ToolPipe, ToolPipeName};
 use bt_workbench::session::{ToolCap, ToolVerifier};
-use bt_workbench::tool_face::ToolListing;
+use bt_workbench::tool_face::PublishedTool;
 use bt_workbench::tool_face::action_log::{LogSlot, LogUnavailable};
 use bt_workbench::tool_face::source_envelope::{ContentBlock, ToolReply, WireValue};
 use serde_json::{Map, Value};
@@ -729,19 +729,19 @@ pub(crate) fn reply_body(reply: &ToolReply) -> Vec<u8> {
 
 /// **`tools/list`'s answer as the `listed` frame's body**: each tool's name, description, input
 /// schema and the `readOnlyHint` Folio derives from its own class.
-pub(crate) fn listing_body(listing: &[ToolListing]) -> Vec<u8> {
+pub(crate) fn listing_body(listing: &[PublishedTool]) -> Vec<u8> {
     let tools = listing
         .iter()
         .map(|tool| {
             let mut item = Map::new();
-            item.insert("name".to_owned(), Value::String(tool.name.to_owned()));
+            item.insert("name".to_owned(), Value::String(tool.name.clone()));
             item.insert(
                 "description".to_owned(),
-                Value::String(tool.description.to_owned()),
+                Value::String(tool.description.clone()),
             );
             item.insert(
                 "inputSchema".to_owned(),
-                serde_json::from_str(tool.input_schema).unwrap_or(Value::Null),
+                serde_json::from_str(&tool.input_schema).unwrap_or(Value::Null),
             );
             let mut annotations = Map::new();
             annotations.insert("readOnlyHint".to_owned(), Value::Bool(tool.read_only_hint));

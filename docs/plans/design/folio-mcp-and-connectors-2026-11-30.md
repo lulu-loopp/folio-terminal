@@ -202,22 +202,29 @@ answers `folio_gone` (-32006), `no_answer` (-32007), `unreadable_answer` (-32008
 
 **As built, 2026-12-05 (T-05-MCP-PANE-TOOLS, ticket 24: Folio's side of the endpoint).** The
 data directory's writer opens the endpoint third, behind the same claim as the attention and
-launch endpoints (`crates/bt-app/src/tool_wire.rs`). Its **name is minted on the window thread**,
-waiting for nothing, and recorded at once, so every pane born from then on — the restored
-session's among them — is told `FOLIO_TOOL_CAP` and `FOLIO_TOOL_PIPE`; the listener is started on
-a worker of its own (coordinator, 2026-12-05). **For the moment between the two** a `folio mcp`
-that connects finds nothing listening and answers that one request `folio_not_running`; its next
-request connects again. A listener that cannot start withdraws the name from every later birth.
-The endpoint lives for the process's life, as its two siblings do (its retire door is for tests
-alone; its drop only signals). Each connection is two threads from the thread door (a reader and
-a writer); every frame is carried to the window thread, where the session registry and the tool
-face live, and every answer goes back through a channel that never waits. **A call's line is
-reserved before the call is parked**, so a call whose line cannot be reserved reaches the face
-with the refusal and is answered `not_executed`, `log_unavailable`, running nothing. Bounds:
-64 connections, 32 calls in flight per connection, 256 frames waiting for the window; past each,
-the endpoint answers at once — `too_many_in_flight` (-32010), `busy` (-32011) — before anything is
-reserved or run. A closed connection is taken out of the session registry
-(`Registry::disconnect`).
+launch endpoints (`crates/bt-app/src/tool_wire.rs`). Its **name is made from the data directory's
+claim** in `main`, before the loop (the claim's tag on Unix, so no file is asked; the logon
+session's tag and 128 fresh bits on Windows, no process id), and recorded on the window thread at
+once, so every pane born from then on — the restored session's among them — is told
+`FOLIO_TOOL_CAP` and `FOLIO_TOOL_PIPE`; the listener is started on a worker of its own
+(coordinator, 2026-12-05). **For the moment between the two** a `folio mcp` that connects finds
+nothing listening and answers that one request `folio_not_running`; its next request connects
+again. A listener that cannot start withdraws the name from every later birth. The endpoint lives
+for the process's life, as its two siblings do (its retire door is for tests alone; its drop only
+signals). Each connection is two threads from the thread door (a reader and a writer); every frame
+is carried to the window thread, where the session registry and the tool face live, and every
+answer goes back through a channel that never waits. **A call's line is reserved before the call
+is parked**, so a call whose line cannot be reserved reaches the face with the refusal and is
+answered `not_executed`, `log_unavailable`, running nothing. A refused hello ends its connection
+from Folio's side. **The bounds, as they behave:** a connection past 64 is let go before its
+hello with no frame, and a connection holds its place until its end is heard; a call past 32
+outstanding on its connection is answered `too_many_in_flight` (-32010) before anything is
+reserved; a list past 256 waiting for the window is answered `busy` (-32011) at once, and a call
+meets that bound when its reservation comes back and is answered `busy`, its slot let go writing
+nothing; a cancel is carried once and only for a call outstanding. A closed connection is taken
+out of the session registry (`Registry::disconnect`). Publishing the hosted servers' tools
+(`App::publish_hosted_tools`, the hosting's road, ticket 28) changes the next `tools/list` and
+sends `notifications/tools/list_changed` to every welcomed connection.
 
 ## 3. Who is calling: identity and routing (C6)
 

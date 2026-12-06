@@ -20,7 +20,9 @@ use bt_platform::tool_pipe::{ToolLink, ToolPipe};
 use bt_workbench::session::{
     AgentEpoch, ChildLanding, ChildProgram, ChildPurpose, Incarnation, SessionId,
 };
-use bt_workbench::tool_face::CardAnswer;
+use bt_platform::tool_frame::{ToolFrame, ToolFrameKind};
+use bt_workbench::tool_face::tool_names::ServerId;
+use bt_workbench::tool_face::{CardAnswer, HostedTool};
 use serde_json::{Value, json};
 
 use crate::action_log_file::ActionLogFile;
@@ -36,6 +38,17 @@ const RETIRE_BOUND: Duration = Duration::from_secs(10);
 enum Heard {
     Line(String),
     Woke,
+    /// A frame a test's raw link heard; `None` for the link's end.
+    Frame(Option<ToolFrame>),
+}
+
+/// **The action log the endpoint is given**: one of its own; none at all; or one whose folder
+/// another writer already holds, so every reservation comes back refused from the log's writer.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum LogKind {
+    Own,
+    None,
+    HeldByAnother,
 }
 
 /// **The product's connect** (`mcp_server`'s own world): the link vetted, the hello said.
@@ -72,12 +85,14 @@ struct Bench {
     to_events: Sender<Heard>,
     folder: PathBuf,
     log_writer: Option<JoinHandle<()>>,
+    /// The writer that holds the folder when another holds it.
+    holder: Option<(ActionLogFile, JoinHandle<()>)>,
 }
 
 impl Bench {
     /// One window of one terminal pane whose child is a running agent born tool-enabled; the
-    /// endpoint's action log in a scratch folder (`logged`), or none.
-    fn start(tag: &str, logged: bool) -> Self {
+    /// endpoint's action log in a scratch folder, as `log` says.
+    fn start(tag: &str, log: LogKind) -> Self {
         let mut folio =
             HeadlessFolio::with_tabs(tag, vec![tab_holding(leaf_saying("代理 agent pane"))], 0);
         let session = folio.runtime().focused_pane().expect("the pane").identity;
@@ -85,12 +100,25 @@ impl Bench {
         let folder = bt_testpath::temp_path(&format!("bt-app-tools-{tag}"));
         let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir_all(&folder).expect("a scratch folder");
-        let (log, log_writer) = if logged {
+        let holder = (log == LogKind::HeldByAnother).then(|| {
+            ActionLogFile::start_joinable(folder.clone()).expect("the holding writer starts")
+        });
+        if let Some((holding, _)) = &holder {
+            // The holder takes the folder at its first reservation, and keeps it.
+            let (held, taken) = channel();
+            holding
+                .reserve_line(move |slot| {
+                    let _ = held.send(slot.is_ok());
+                })
+                .expect("the holder's reservation is queued");
+            assert!(taken.recv().expect("the holder answers"), "the holder holds the folder");
+        }
+        let (log, log_writer) = if log == LogKind::None {
+            (None, None)
+        } else {
             let (log, writer) =
                 ActionLogFile::start_joinable(folder.clone()).expect("the log's writer starts");
             (Some(log), Some(writer))
-        } else {
-            (None, None)
         };
         let wake = {
             let to_events = to_events.clone();
@@ -152,6 +180,7 @@ impl Bench {
             to_events,
             folder,
             log_writer,
+            holder,
         }
     }
 
@@ -197,12 +226,74 @@ impl Bench {
     /// **The next message `folio mcp` writes**, the window serving every wake meanwhile — as the
     /// loop serves `AppEvent::ToolSpoke`.
     fn next(&mut self) -> Value {
+        self.next_unless(|_| None)
+    }
+
+    /// **[`Self::next`], refusing what must not happen meanwhile**: after each wake the window
+    /// serves, `broken` is asked of the application, and what it names fails the test there and
+    /// then — so an effect that should never run is seen when it runs, not waited out.
+    fn next_unless(
+        &mut self,
+        broken: impl Fn(&crate::App<crate::headless::Headless>) -> Option<&'static str>,
+    ) -> Value {
         loop {
             match self.events.recv().expect("the test hears something") {
                 Heard::Line(line) => return whole_message(&line),
-                Heard::Woke => self.folio.folio.serve_tool_endpoint(),
+                Heard::Woke => {
+                    self.folio.folio.serve_tool_endpoint();
+                    if let Some(what) = broken(self.folio.folio.app.as_ref().expect("the app")) {
+                        panic!("{what}");
+                    }
+                }
+                Heard::Frame(frame) => panic!("no raw link is open, yet one heard {frame:?}"),
             }
         }
+    }
+
+    /// **The next frame a raw link heard**, the window serving every wake meanwhile.
+    fn next_frame(&mut self) -> Option<ToolFrame> {
+        loop {
+            match self.events.recv().expect("the test hears something") {
+                Heard::Frame(frame) => return frame,
+                Heard::Woke => self.folio.folio.serve_tool_endpoint(),
+                Heard::Line(line) => panic!("no MCP session is open, yet one wrote {line}"),
+            }
+        }
+    }
+
+    /// **A raw link to the endpoint, welcomed**: the product's client says the pane's credential,
+    /// the window serves its hello, and every frame the link hears comes to the test's events.
+    fn raw_link(&mut self) -> std::sync::Arc<ToolLink> {
+        let hello = json!({"wire": 1, "credential": self.credential}).to_string();
+        let name = self.name.clone();
+        let connecting = worker(move |ctx| ToolLink::connect(ctx, &name, hello.as_bytes()));
+        self.serve_until(|app| !app.tool_desk.connections.is_empty());
+        let link = std::sync::Arc::new(
+            connecting
+                .join()
+                .expect("the connect returns")
+                .expect("the hello is welcomed"),
+        );
+        let reading = std::sync::Arc::clone(&link);
+        let heard = self.to_events.clone();
+        worker(move |ctx| {
+            loop {
+                match reading.receive(ctx) {
+                    Ok(bt_platform::tool_frame::ToolHeard::Frame(frame)) => {
+                        if heard.send(Heard::Frame(Some(frame))).is_err() {
+                            return;
+                        }
+                    }
+                    // Anything else is the link's end (the empty read of a pipe its server
+                    // closed included).
+                    _ => {
+                        let _ = heard.send(Heard::Frame(None));
+                        return;
+                    }
+                }
+            }
+        });
+        link
     }
 
     /// **Serve wakes until `done` holds** of the application.
@@ -211,6 +302,7 @@ impl Bench {
             match self.events.recv().expect("the test hears something") {
                 Heard::Woke => self.folio.folio.serve_tool_endpoint(),
                 Heard::Line(line) => panic!("nothing is written yet, not {line}"),
+                Heard::Frame(frame) => panic!("nothing is heard yet, not {frame:?}"),
             }
         }
     }
@@ -239,11 +331,16 @@ impl Bench {
             endpoint,
             log_writer,
             folder,
+            holder,
             ..
         } = self;
         drop(endpoint);
         if let Some(writer) = log_writer {
             writer.join().expect("the log's writer ends");
+        }
+        if let Some((holding, writer)) = holder {
+            drop(holding);
+            writer.join().expect("the holding writer ends");
         }
         let log =
             std::fs::read_to_string(folder.join(crate::action_log_file::ACTION_LOG_FILE_NAME))
@@ -331,7 +428,7 @@ fn envelope(answer: &Value) -> Value {
 /// is the face's envelope; each call leaves one line in `agent-actions.log`, no argument in it.
 #[test]
 fn list_and_calls_round_trip_through_the_face_and_each_leaves_one_line() {
-    let mut bench = Bench::start("round-trip", true);
+    let mut bench = Bench::start("round-trip", LogKind::Own);
     let mut mcp = bench.mcp();
     mcp.initialize(&mut bench);
     mcp.send(&json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}));
@@ -392,11 +489,11 @@ fn list_and_calls_round_trip_through_the_face_and_each_leaves_one_line() {
     );
 }
 
-/// RED (plant P-E1) — **a call whose line cannot be reserved runs nothing**: with no log, every
-/// call is answered `not_executed`, `log_unavailable`, and a `card_ask` raises no card.
-#[test]
-fn a_call_whose_line_cannot_be_reserved_runs_nothing() {
-    let mut bench = Bench::start("no-log", false);
+/// **A `card_ask` whose line `log` cannot reserve**: answered `not_executed`, `log_unavailable`,
+/// and no card is raised — a card that rises while the window serves fails the test there, so an
+/// effect that runs without its line is seen when it runs rather than waited out.
+fn a_call_on_a_log_that_cannot_reserve_runs_nothing(tag: &str, log: LogKind) {
+    let mut bench = Bench::start(tag, log);
     let mut mcp = bench.mcp();
     mcp.initialize(&mut bench);
     mcp.call(
@@ -404,7 +501,10 @@ fn a_call_whose_line_cannot_be_reserved_runs_nothing() {
         "card_ask",
         &json!({"title": "Deploy?", "lines": ["Green."], "choices": ["Yes", "No"]}),
     );
-    let answered = bench.next();
+    let answered = bench.next_unless(|app| {
+        (!app.question_desk.waiting_operations().is_empty())
+            .then_some("a card was raised for a call whose line was not reserved")
+    });
     assert_eq!(answered["id"], 1);
     let status: Value = serde_json::from_str(
         answered["result"]["content"][0]["text"]
@@ -415,10 +515,162 @@ fn a_call_whose_line_cannot_be_reserved_runs_nothing() {
     assert_eq!(status["outcome"], "not_executed");
     assert_eq!(status["reason"], "log_unavailable");
     assert_eq!(answered["result"]["isError"], true);
+    mcp.close();
+    bench.serve_until(|app| app.tool_desk.connections.is_empty());
+    let _ = bench.finish();
+}
+
+/// RED (plant P-E1) — **a call whose line cannot be reserved runs nothing**: with no log at all.
+#[test]
+fn a_call_whose_line_cannot_be_reserved_runs_nothing() {
+    a_call_on_a_log_that_cannot_reserve_runs_nothing("no-log", LogKind::None);
+}
+
+/// RED (plant P-E1) — **the log's writer refusing the line later runs nothing either**: another
+/// writer holds the data folder's log, so the reservation is refused on the log's own thread,
+/// after the call was heard, and the refusal reaches the face with the call.
+#[test]
+fn a_line_the_logs_writer_refuses_runs_nothing() {
+    a_call_on_a_log_that_cannot_reserve_runs_nothing("log-held", LogKind::HeldByAnother);
+}
+
+/// RED (Codex's review of part 1, finding 2) — **a refused hello is ended by Folio**: a peer that
+/// reads `refused` and stays connected still hears its connection end, and the connection keeps
+/// its place against the bound until the window has heard that end.
+#[test]
+fn a_refused_hello_is_ended_by_folio_and_holds_its_place_until_then() {
+    let mut bench = Bench::start("refused-held", LogKind::Own);
+    let name = bench.name.clone();
+    let hello = json!({"wire": 1, "credential": "not-a-credential"}).to_string();
+    let peer = worker(move |ctx| {
+        let (link, refused) = ToolLink::connect_keeping_a_refusal(ctx, &name, hello.as_bytes())
+            .expect("the endpoint answers");
+        // The peer says nothing more and does not close: only Folio can end this.
+        // Anything but a whole frame is the link's end: an error, or the empty read a pipe its
+        // server closed answers.
+        let ended = loop {
+            match link.receive(ctx) {
+                Ok(bt_platform::tool_frame::ToolHeard::Frame(_)) => {}
+                _ => break true,
+            }
+        };
+        (refused, ended)
+    });
+    let endpoint = bench.endpoint.clone();
+    // The hello is served and refused; until the link's end is heard, it holds its place.
+    loop {
+        match bench.events.recv().expect("the test hears something") {
+            Heard::Woke => bench.folio.folio.serve_tool_endpoint(),
+            other => panic!("only wakes here, not {:?}", matches!(other, Heard::Line(_))),
+        }
+        if bench.app().tool_desk.connections.is_empty() && endpoint.connections() == 0 {
+            break;
+        }
+    }
+    let (refused, ended) = peer.join().expect("the peer returns");
+    assert_eq!(refused.as_deref(), Some("unknown_credential"));
+    assert!(ended, "Folio ended the refused connection");
+    assert_eq!(endpoint.connections(), 0, "its place was given up at its end");
+    // The test's own hold on the endpoint goes before the log's writer is waited for.
+    drop(endpoint);
+    let _ = bench.finish();
+}
+
+/// RED (Codex's review of part 1, finding 3) — **a cancel is carried only for a call outstanding**:
+/// a flood of cancels for ids never called, and a cancel after its call was answered, carry
+/// nothing to the window and leave nothing kept; a cancel close behind its call — its line's
+/// reservation still out, or the call already waiting — ends that call, whichever it meets.
+#[test]
+fn cancels_are_carried_only_for_calls_outstanding() {
+    let mut bench = Bench::start("cancels", LogKind::Own);
+    let link = bench.raw_link();
+    let say = |frame: ToolFrame| {
+        let link = std::sync::Arc::clone(&link);
+        worker(move |ctx| link.send(ctx, &frame).expect("the frame is written"))
+            .join()
+            .expect("the writer returns");
+    };
+    for request in 1_000..1_200 {
+        say(ToolFrame::new(ToolFrameKind::Cancel, request, Vec::new()));
+    }
+    say(ToolFrame::new(ToolFrameKind::Call, 1, br#"{"name":"pane_list","arguments":{}}"#.to_vec()));
+    let answered = bench.next_frame().expect("the call is answered");
+    assert_eq!((answered.kind, answered.request), (ToolFrameKind::Answered, 1));
+    say(ToolFrame::new(ToolFrameKind::Cancel, 1, Vec::new()));
+    say(ToolFrame::new(ToolFrameKind::List, 2, b"{}".to_vec()));
+    let listed = bench.next_frame().expect("the list is answered");
+    assert_eq!((listed.kind, listed.request), (ToolFrameKind::Listed, 2));
     assert!(
-        bench.app().question_desk.waiting_operations().is_empty(),
-        "no card was raised"
+        bench.app().tool_desk.cancelled_early.is_empty(),
+        "no cancel of an id never called, or of a call answered, is kept"
     );
+    let card = br#"{"name":"card_ask","arguments":{"title":"Now?","lines":["Pick."],"choices":["A","B"]}}"#;
+    say(ToolFrame::new(ToolFrameKind::Call, 3, card.to_vec()));
+    say(ToolFrame::new(ToolFrameKind::Cancel, 3, Vec::new()));
+    let ended = bench.next_frame().expect("the cancelled call is answered");
+    assert_eq!((ended.kind, ended.request), (ToolFrameKind::Answered, 3));
+    let body = String::from_utf8(ended.body).expect("text");
+    assert!(
+        body.contains("not_executed") || body.contains("outcome_unknown"),
+        "the call ended by its cancel: {body}"
+    );
+    assert!(bench.app().question_desk.waiting_operations().is_empty());
+    assert!(bench.app().tool_desk.cancelled_early.is_empty());
+    link_closed(&mut bench, link);
+    let _ = bench.finish();
+}
+
+/// The raw link closed from the test's side — its last hold let go, so its handle closes — and
+/// the window's hearing of its end.
+fn link_closed(bench: &mut Bench, link: std::sync::Arc<ToolLink>) {
+    worker(move |ctx| link.close(ctx))
+        .join()
+        .expect("the link closes");
+    loop {
+        match bench.events.recv().expect("the test hears something") {
+            Heard::Woke => bench.folio.folio.serve_tool_endpoint(),
+            Heard::Frame(None) => {}
+            Heard::Frame(Some(_)) | Heard::Line(_) => {}
+        }
+        if bench.app().tool_desk.connections.is_empty() && bench.endpoint.connections() == 0 {
+            return;
+        }
+    }
+}
+
+/// RED (Codex's review of part 1, finding 4) — **publishing the hosted servers' tools changes the
+/// list and tells every connection**: `folio mcp` hears `notifications/tools/list_changed`, and its
+/// next `tools/list` holds the hosted tool under its exported name with Folio's annotation.
+#[test]
+fn publishing_hosted_tools_changes_the_list_and_tells_each_connection() {
+    let mut bench = Bench::start("published", LogKind::Own);
+    let mut mcp = bench.mcp();
+    mcp.initialize(&mut bench);
+    mcp.send(&json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}));
+    let before = bench.next();
+    assert_eq!(before["id"], 1);
+    let unexported = bench.app().publish_hosted_tools(&[HostedTool {
+        server: ServerId::parse("files").expect("an id"),
+        tool: "search".to_owned(),
+        class: bt_workbench::tool_face::ToolClass::Read,
+        generation: bt_workbench::grant::Generation::new(1),
+        description: "Search the files.".to_owned(),
+        input_schema: r#"{"type":"object"}"#.to_owned(),
+    }]);
+    assert!(unexported.is_empty(), "{unexported:?}");
+    let told = bench.next();
+    assert_eq!(told["method"], "notifications/tools/list_changed", "{told}");
+    mcp.send(&json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}));
+    let after = bench.next();
+    let hosted = after["result"]["tools"]
+        .as_array()
+        .expect("a list")
+        .iter()
+        .find(|tool| tool["name"] == "files__search")
+        .cloned()
+        .unwrap_or_else(|| panic!("the hosted tool is listed: {after}"));
+    assert_eq!(hosted["annotations"]["readOnlyHint"], true);
+    assert_eq!(hosted["description"], "Search the files.");
     mcp.close();
     bench.serve_until(|app| app.tool_desk.connections.is_empty());
     let _ = bench.finish();
@@ -428,7 +680,7 @@ fn a_call_whose_line_cannot_be_reserved_runs_nothing() {
 /// card is answered; then the choice comes back in the envelope.
 #[test]
 fn card_ask_waits_for_the_person_and_gets_the_answer() {
-    let mut bench = Bench::start("card-answered", true);
+    let mut bench = Bench::start("card-answered", LogKind::Own);
     let mut mcp = bench.mcp();
     mcp.initialize(&mut bench);
     mcp.call(
@@ -457,7 +709,7 @@ fn card_ask_waits_for_the_person_and_gets_the_answer() {
 /// waits, and the agent is told `gone`, once.
 #[test]
 fn card_ask_is_gone_when_its_session_ends() {
-    let mut bench = Bench::start("card-gone", true);
+    let mut bench = Bench::start("card-gone", LogKind::Own);
     let mut mcp = bench.mcp();
     mcp.initialize(&mut bench);
     mcp.call(
@@ -482,7 +734,7 @@ fn card_ask_is_gone_when_its_session_ends() {
 /// question waits takes the question with it and leaves no connection standing.
 #[test]
 fn a_cancel_or_a_gone_client_takes_the_card_away() {
-    let mut bench = Bench::start("card-cancel", true);
+    let mut bench = Bench::start("card-cancel", LogKind::Own);
     let mut mcp = bench.mcp();
     mcp.initialize(&mut bench);
     mcp.call(
@@ -525,7 +777,7 @@ fn a_cancel_or_a_gone_client_takes_the_card_away() {
 /// same session holds a credential of its own, and the old one names nothing.
 #[test]
 fn a_replaced_childs_credential_is_refused() {
-    let mut bench = Bench::start("replaced", true);
+    let mut bench = Bench::start("replaced", LogKind::Own);
     let session = bench.session;
     let _ = (bench.child, bench.run);
     {

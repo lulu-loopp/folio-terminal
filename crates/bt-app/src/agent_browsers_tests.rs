@@ -782,9 +782,7 @@ fn an_engine_refused_where_it_stands_answers_the_open_and_closes_its_pane() {
     let opener = caller.opener();
     let panes = application.runtime().window.tabs[0].seats.pane_count();
     let request = agents_request(&application.runtime(), &opener);
-    let place = application
-        .folio
-        .callers_pane(&opener)
+    let place = super::callers_pane_in(&application.folio.windows, &opener)
         .expect("the caller's pane is in a tab");
     application
         .folio

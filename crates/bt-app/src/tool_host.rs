@@ -23,13 +23,13 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use bt_workbench::grant::{AskId, ConfigRoot, Generation, GrantRequest, ResourceId, ResourceKind};
-use bt_workbench::session::SessionId;
+use bt_workbench::session::{BrowserPaneId, SessionId};
 use bt_workbench::tool_face::grant_door::{
     DoorFacts, DoorRevoked, GrantAnswer, ProfileMarks, TIER_GENERATION,
 };
 use bt_workbench::tool_face::{
-    CardQuestion, GrantCardWithdrawal, HostedCall, OperationId, PaneFacts, PaneKind, RecentFile,
-    ScreenRead, ToolCaller, ToolHost,
+    BrowserPaneFacts, BrowserRefused, CallRefusal, CardQuestion, GrantCardWithdrawal, HostedCall,
+    OperationId, PaneFacts, PaneKind, RecentFile, ScreenRead, ToolCaller, ToolHost,
 };
 use winit::window::WindowId;
 
@@ -49,6 +49,21 @@ pub(crate) struct HostRoads {
     pub(crate) grant_asks: HashMap<OperationId, AskId>,
     pub(crate) grant_answers: Rc<RefCell<Vec<(OperationId, GrantAnswer)>>>,
     pub(crate) undispatched: Vec<OperationId>,
+    /// What the browser verbs admitted, carried out by the application once the face has
+    /// answered, on the same turn: the host reads the windows, these change them.
+    pub(crate) browser_orders: Vec<BrowserOrder>,
+}
+
+/// **A browser verb's effect, admitted by the host and carried out after the face's call**
+/// (`FolioApp::carry_browser_orders`).
+#[derive(Debug)]
+pub(crate) enum BrowserOrder {
+    /// Open what `browser_open`'s checks admitted.
+    Open(OperationId, crate::agent_browsers::PreparedOpen),
+    /// The open `operation` was cancelled before it was answered.
+    Withdraw(OperationId),
+    /// Close the caller's own browser pane.
+    Close(BrowserPaneId),
 }
 
 /// **The product's host, for one turn**: every window, read; the application's desks and tables.
@@ -60,6 +75,10 @@ pub(crate) struct ProductHost<'a, B: Backend> {
     pub(crate) settings: &'a bt_persist::SettingsV1,
     pub(crate) questions: &'a mut crate::question_card::QuestionDesk,
     pub(crate) roads: &'a mut HostRoads,
+    /// The platform the browser verbs' capability is asked of.
+    pub(crate) platform: bt_platform::HostPlatform,
+    /// The browser profiles' folders, for an agent's Blank's request.
+    pub(crate) folders: &'a crate::browser_profiles::ProfileFolders,
     /// The configuration root resolved for the call being decided, by a worker before it reached
     /// the face; `None` when none was resolved.
     pub(crate) root_now: Option<ConfigRoot>,
@@ -278,5 +297,38 @@ impl<B: Backend> ToolHost for ProductHost<'_, B> {
         self.roads
             .undispatched
             .retain(|waiting| *waiting != operation);
+    }
+
+    fn open_browser(
+        &mut self,
+        caller: &ToolCaller,
+        operation: OperationId,
+    ) -> Result<(), BrowserRefused> {
+        let prepared = crate::agent_browsers::prepare_agent_browser(
+            self.windows,
+            self.platform,
+            self.folders,
+            caller,
+        )?;
+        self.roads
+            .browser_orders
+            .push(BrowserOrder::Open(operation, prepared));
+        Ok(())
+    }
+
+    fn withdraw_browser_open(&mut self, operation: OperationId) {
+        self.roads
+            .browser_orders
+            .push(BrowserOrder::Withdraw(operation));
+    }
+
+    fn browser_panes(&self, caller: &ToolCaller) -> Option<Vec<BrowserPaneFacts>> {
+        crate::agent_browsers::agent_browser_panes_in(self.windows, caller)
+    }
+
+    fn close_browser(&mut self, caller: &ToolCaller, pane: BrowserPaneId) -> Result<(), CallRefusal> {
+        crate::agent_browsers::may_close_agent_browser(self.windows, caller, pane)?;
+        self.roads.browser_orders.push(BrowserOrder::Close(pane));
+        Ok(())
     }
 }

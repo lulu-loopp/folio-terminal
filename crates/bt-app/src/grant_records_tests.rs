@@ -771,6 +771,8 @@ impl DeskScene {
             tool: "search".to_owned(),
             class: ToolClass::Read,
             generation: Generation::new(1),
+            description: "Search the files.".to_owned(),
+            input_schema: "{}".to_owned(),
         }]);
         assert!(unexported.is_empty(), "{unexported:?}");
         Self {

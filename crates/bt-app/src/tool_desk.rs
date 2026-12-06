@@ -35,7 +35,7 @@ use bt_workbench::tool_face::{
 use bt_workbench::grant::GrantKey;
 
 use crate::grant_records::{EndsAccess, RevokeAtFace};
-use crate::tool_host::ProductHost;
+use crate::tool_host::{BrowserOrder, ProductHost};
 use crate::tool_wire::{LinkId, ToolEndpoint, ToolInbound, listing_body, reply_body};
 use crate::window_seam::Backend;
 use crate::{FolioApp, SessionRegistry};
@@ -122,6 +122,26 @@ pub(crate) fn caller_stands(registry: &SessionRegistry, caller: &ToolCaller) -> 
 }
 
 impl<B: Backend> crate::App<B> {
+    /// **Publish the hosted servers' tools** (MCN §3; the face's `publish_hosted`) and tell every
+    /// welcomed connection that the list changed (`notifications/tools/list_changed`): its next
+    /// `tools/list` answers the new list. Answers the tools not exported, and why.
+    #[allow(
+        dead_code,
+        reason = "T-05-HOSTED-SERVERS until 2027-03-31: the hosting (0.5.0 plan ticket 28) publishes its servers' tools through this"
+    )]
+    pub(crate) fn publish_hosted_tools(
+        &mut self,
+        tools: &[bt_workbench::tool_face::HostedTool],
+    ) -> Vec<bt_workbench::tool_face::Unexported> {
+        let unexported = self.tool_desk.face.publish_hosted(tools);
+        if let Some(endpoint) = &self.tool_desk.endpoint {
+            for link in self.tool_desk.connections.keys() {
+                endpoint.say(*link, ToolFrame::new(ToolFrameKind::Changed, 0, Vec::new()));
+            }
+        }
+        unexported
+    }
+
     /// **The tool endpoint the claim-gated door opened**, if it opened one: its frames are this
     /// application's to answer.
     pub(crate) fn adopt_tool_endpoint(&mut self, endpoint: Option<ToolEndpoint>) {
@@ -148,6 +168,7 @@ impl<B: Backend> FolioApp<B> {
         body: impl FnOnce(&mut ToolDesk, &SessionRegistry, &mut ProductHost<'_, B>) -> R,
     ) -> Option<R> {
         let windows = &self.windows;
+        let platform = self.platform;
         let app = self.app.as_mut()?;
         let mut host = ProductHost {
             windows,
@@ -157,9 +178,42 @@ impl<B: Backend> FolioApp<B> {
             settings: app.settings_store.loaded(),
             questions: &mut app.question_desk,
             roads: &mut app.host_roads,
+            platform,
+            folders: &app.profile_folders,
             root_now: None,
         };
-        Some(body(&mut app.tool_desk, &app.session_registry, &mut host))
+        let answered = body(&mut app.tool_desk, &app.session_registry, &mut host);
+        self.carry_browser_orders();
+        Some(answered)
+    }
+
+    /// **What the browser verbs admitted during the face's call, carried out** — opens, withdrawn
+    /// opens and closes, in the order the face asked them. A withdrawal of an open still waiting
+    /// here takes the open back unopened: nobody is told of a pane that was never made.
+    fn carry_browser_orders(&mut self) {
+        let Some(app) = self.app.as_mut() else {
+            return;
+        };
+        let mut orders = std::mem::take(&mut app.host_roads.browser_orders);
+        let withdrawn: Vec<OperationId> = orders
+            .iter()
+            .filter_map(|order| match order {
+                BrowserOrder::Withdraw(operation) => Some(*operation),
+                _ => None,
+            })
+            .collect();
+        orders.retain(|order| {
+            !matches!(order, BrowserOrder::Open(operation, _) if withdrawn.contains(operation))
+        });
+        for order in orders {
+            match order {
+                BrowserOrder::Open(operation, prepared) => {
+                    self.open_prepared_agent_browser(operation, prepared);
+                }
+                BrowserOrder::Withdraw(operation) => self.withdraw_agent_browser_open(operation),
+                BrowserOrder::Close(pane) => self.close_browser_pane(pane),
+            }
+        }
     }
 
     /// **Everything the tool endpoint heard since the last look, answered** (`AppEvent::ToolSpoke`).
@@ -175,19 +229,14 @@ impl<B: Backend> FolioApp<B> {
             match inbound {
                 ToolInbound::Hello { link, credential } => self.hello(&endpoint, link, credential),
                 ToolInbound::List { link, request } => {
-                    let connected = self
-                        .app
-                        .as_ref()
-                        .is_some_and(|app| app.tool_desk.connections.contains_key(&link));
-                    if connected {
-                        endpoint.say(
-                            link,
-                            ToolFrame::new(
-                                ToolFrameKind::Listed,
-                                request,
-                                listing_body(&ToolFace::listing()),
-                            ),
-                        );
+                    let listed = self.app.as_ref().and_then(|app| {
+                        app.tool_desk
+                            .connections
+                            .contains_key(&link)
+                            .then(|| listing_body(&app.tool_desk.face.published_listing()))
+                    });
+                    if let Some(listed) = listed {
+                        endpoint.say(link, ToolFrame::new(ToolFrameKind::Listed, request, listed));
                     }
                 }
                 ToolInbound::Call {
@@ -325,10 +374,19 @@ impl<B: Backend> FolioApp<B> {
     /// server took.
     pub(crate) fn serve_tools_turn(&mut self) {
         let mut withdrawn = WithdrawnGrants::default();
+        // Each agent's browser answered — after its withdrawal has taken back what it withdrew
+        // (ticket 20), so a withdrawn open is answered by nobody.
+        let mut opened = Vec::new();
         if let Some(app) = self.app.as_mut() {
             app.take_withdrawn_grants(&mut withdrawn);
+            opened = app.agent_browsers.take_answers();
         }
         self.with_tool_face(|desk, registry, host| {
+            for (operation, answer) in opened {
+                if let Some(reply) = desk.face.browser_opened(operation, answer) {
+                    desk.answered_later(operation, reply);
+                }
+            }
             let answers = std::mem::take(&mut *host.roads.grant_answers.borrow_mut());
             for (operation, answer) in answers {
                 host.roads.grant_asks.remove(&operation);

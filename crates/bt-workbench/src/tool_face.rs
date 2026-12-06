@@ -204,14 +204,28 @@ pub struct HostedToolPolicy {
 }
 
 /// **One hosted tool to export**: its server, the name the server gave it, the class Folio gave
-/// it ([`ToolClass::of_hosted_tool`]), and the generation of what stands behind its server now —
-/// its command, its account (MCN §5): a grant holds for one generation and no other.
+/// it ([`ToolClass::of_hosted_tool`]), the generation of what stands behind its server now — its
+/// command, its account (MCN §5): a grant holds for one generation and no other — and what the
+/// server says of it for `tools/list`: its description and its input schema (JSON Schema text),
+/// the server's own words, which the hosting (ticket 28) hands in as it took them.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct HostedTool {
     pub server: ServerId,
     pub tool: String,
     pub class: ToolClass,
     pub generation: Generation,
+    pub description: String,
+    pub input_schema: String,
+}
+
+/// **One entry of the published `tools/list`**: Folio's own verbs' and each exported hosted
+/// tool's, under its exported name, with the annotation Folio derives from its own class.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PublishedTool {
+    pub name: String,
+    pub description: String,
+    pub input_schema: String,
+    pub read_only_hint: bool,
 }
 
 /// **What the face declares about one verb**: its plain name, its class, the kind of resource and
@@ -965,6 +979,8 @@ impl GrantAnswered {
 pub struct ToolFace {
     last_operation: u64,
     namespace: ToolNamespace,
+    /// The hosted tools exported by the last publication, as `tools/list` gives them.
+    hosted_listing: Vec<PublishedTool>,
     waiting: HashMap<OperationId, WaitingCall>,
     door: GrantDoor,
 }
@@ -993,6 +1009,7 @@ impl ToolFace {
     /// the new list at its admission ([`CallRefusal::ToolChanged`]).
     pub fn publish_hosted(&mut self, tools: &[HostedTool]) -> Vec<Unexported> {
         let mut namespace = ToolNamespace::new();
+        let mut hosted_listing = Vec::new();
         let mut unexported = Vec::new();
         for hosted in tools {
             let offered = if hosted.class == ToolClass::Operate
@@ -1002,7 +1019,7 @@ impl ToolFace {
             } else {
                 Ok(())
             };
-            if let Err(why) = offered.and_then(|()| {
+            match offered.and_then(|()| {
                 namespace.add_hosted(
                     &hosted.server,
                     &hosted.tool,
@@ -1010,15 +1027,38 @@ impl ToolFace {
                     hosted.generation,
                 )
             }) {
-                unexported.push(Unexported {
+                Ok(name) => hosted_listing.push(PublishedTool {
+                    name,
+                    description: hosted.description.clone(),
+                    input_schema: hosted.input_schema.clone(),
+                    read_only_hint: hosted.class.read_only_hint(),
+                }),
+                Err(why) => unexported.push(Unexported {
                     server: hosted.server.clone(),
                     tool: hosted.tool.clone(),
                     why,
-                });
+                }),
             }
         }
         self.namespace = namespace;
+        self.hosted_listing = hosted_listing;
         unexported
+    }
+
+    /// **`tools/list` as published now**: Folio's listed verbs ([`Self::listing`]), then each
+    /// hosted tool the last publication exported, in its order.
+    #[must_use]
+    pub fn published_listing(&self) -> Vec<PublishedTool> {
+        Self::listing()
+            .into_iter()
+            .map(|verb| PublishedTool {
+                name: verb.name.to_owned(),
+                description: verb.description.to_owned(),
+                input_schema: verb.input_schema.to_owned(),
+                read_only_hint: verb.read_only_hint,
+            })
+            .chain(self.hosted_listing.iter().cloned())
+            .collect()
     }
 
     /// **The route an exported name has now**, exactly as spelled, or nothing.
