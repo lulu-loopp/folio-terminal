@@ -148,7 +148,6 @@ impl<B: Backend> FolioApp<B> {
                 return failed("A preview pane needs a file.");
             };
             let made = runtime.open_a_preview_for_an_agent(index, seat, path.clone());
-            drop(runtime);
             return match made {
                 Ok(Some(AgentPreview::Landed(leaf))) => match self.pane_at(window, leaf) {
                     Some(pane) => Some(PaneOpened::Ready { pane, tab }),

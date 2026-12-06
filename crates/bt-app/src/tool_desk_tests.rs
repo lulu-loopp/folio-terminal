@@ -1260,7 +1260,6 @@ fn pane_focus_on_a_preview_seat_focuses_that_seat() {
             .is_some_and(|pane| pane.tool_id.get().to_string() == preview),
         "the preview's seat holds the focus"
     );
-    drop(runtime);
     mcp.close();
     bench.serve_until(|app| app.tool_desk.connections.is_empty());
     let _ = bench.finish();
