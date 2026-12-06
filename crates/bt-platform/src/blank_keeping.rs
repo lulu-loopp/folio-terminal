@@ -31,7 +31,10 @@
 //!    is kept by the ender — a thread of its own that holds the handle and does
 //!    nothing else — so no work queued on the keeper (a record's rewrite, a
 //!    download's deletion) can make the end late (second review, item 5); the
-//!    keeper's part is the `Browser.close` it hands its writer;
+//!    keeper's part is the `Browser.close` it hands its writer; a termination
+//!    refused with `ERROR_ACCESS_DENIED` counts as the exit when the kept handle
+//!    shows the browser ending or ended, and as left running otherwise
+//!    ([`refusal_stands`]; ticket 6c, 2026-12-05);
 //! 5. once the window thread has seen `BrowserProcessExited` — or established
 //!    that no browser can start — the connection goes, the folder is deleted
 //!    (retried) and the record removed last; that, or the window thread letting
@@ -71,7 +74,37 @@ pub trait KeptProcess: Send {
     /// # Errors
     ///
     /// The system's refusal.
-    fn terminate(&self) -> Result<(), String>;
+    fn terminate(&self) -> Result<(), TerminationRefused>;
+    /// Whether the kept handle says, at this instant, that it is ending or has
+    /// ended: the handle signalled, or an exit code already set. Waits on nothing.
+    fn ending_or_ended(&self, worker: &WorkerCtx) -> bool;
+}
+
+/// **Why a kept process's termination was refused**, in the system's words.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum TerminationRefused {
+    /// `ERROR_ACCESS_DENIED`: what Windows answers for a process that is already
+    /// ending, and also for one it will not let Folio end. The error alone never
+    /// tells the two apart; the kept handle does ([`refusal_stands`]).
+    AccessDenied(String),
+    /// Any other refusal.
+    Other(String),
+}
+
+/// **Whether a refused termination leaves the process running**, decided from
+/// the kept handle's state, never from the error alone (0.5.0 ticket 6c,
+/// 2026-12-05): an `ERROR_ACCESS_DENIED` on a process its handle shows ending
+/// or ended is its exit (`None`); any other refusal, or one on a process the
+/// handle shows still active, stands, with the system's words.
+pub fn refusal_stands<B: KeptProcess>(
+    worker: &WorkerCtx,
+    process: &B,
+    refused: TerminationRefused,
+) -> Option<String> {
+    match refused {
+        TerminationRefused::AccessDenied(_) if process.ending_or_ended(worker) => None,
+        TerminationRefused::AccessDenied(why) | TerminationRefused::Other(why) => Some(why),
+    }
 }
 
 /// **What the window thread, the opener, the reader and the writer tell a
@@ -618,7 +651,10 @@ pub fn end_by_deadline<B: KeptProcess>(
     } else {
         match browser.terminate() {
             Ok(()) => KeeperReport::BrowserEnded { terminated: true },
-            Err(why) => KeeperReport::BrowserLeftRunning(why),
+            Err(refused) => match refusal_stands(worker, &browser, refused) {
+                None => KeeperReport::BrowserEnded { terminated: false },
+                Some(why) => KeeperReport::BrowserLeftRunning(why),
+            },
         }
     };
     let _ = reports.send(report);
