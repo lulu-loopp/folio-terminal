@@ -8743,7 +8743,7 @@ mod webview2_runtime_probe {
         close_the_probe_page(page);
         drop(pages);
         drop(engine);
-        settle();
+        turn_the_pump();
     }
 }
 
