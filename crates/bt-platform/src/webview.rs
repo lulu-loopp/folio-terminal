@@ -8521,9 +8521,9 @@ mod webview2_runtime_probe {
     /// reached — and selects an option; a picture in JPEG and one in PNG; a proposal's element
     /// located and pictured; an act whose page changed since its read — a navigation to another
     /// document, the address checked no longer the page's — does nothing and says so; and the
-    /// three downloads of BMI §10's ticket-25 row (an attachment, an `<a download>`, a blob saved
-    /// through one), with no client attached, are cancelled with nothing in the account's
-    /// Downloads folder and the foreground unmoved. The social-site refusal is the application's,
+    /// downloads of BMI §10's ticket-25 row that raise one (an attachment, an `<a download>`), with
+    /// no client attached, are cancelled with nothing in the account's Downloads folder and the
+    /// foreground unmoved (the row's third, a blob, see the downloads' note below). The social-site refusal is the application's,
     /// made before the engine is asked (`agent_page_tools`' headless tests); its engine half is
     /// the address check here.
     ///
@@ -8706,22 +8706,27 @@ mod webview2_runtime_probe {
         );
         eprintln!("probe: a five-megabyte page is read cut to its bound, and says so");
 
-        // The three downloads one at a time, each on a fresh load of its page and each waited for
-        // by its own `DownloadStarting` (cancelled in the handler), so a trigger that raises none
-        // is named, not waited past. A fresh load each: a page's second download without a
-        // person's gesture meets Chromium's multiple-downloads permission, which the pane's
-        // permission handler denies — nothing kept either, but no `DownloadStarting` to count
-        // (seen on the guest, 2026-12-06).
+        // Two downloads, each on a page of its own on the same profile and each waited for by its
+        // own `DownloadStarting` (cancelled in the handler). A page of its own each: a page's later
+        // downloads without a person's gesture meet Chromium's multiple-downloads permission, which
+        // the pane's permission handler denies — nothing kept, but no `DownloadStarting` to count.
+        // The third trigger of BMI §10's row, a blob saved through an `<a download>` made by the
+        // page's own click handler, raised no `DownloadStarting` at all when the tools' script
+        // event clicked it — the handler's click carries no person's activation — and wrote no file
+        // (seen on the guest, 2026-12-06; the report's §5): it is not waited for here, since an
+        // event that never comes cannot end a wait.
+        close_the_probe_page(page);
         let mut cancelled = 0;
-        for (ask, trigger) in [(13, "file"), (14, "save"), (15, "blob")] {
-            page.load(&pages.url("links"));
+        for (ask, trigger) in [(13, "file"), (14, "save")] {
+            let mut fresh = open_a_page_on(&named);
+            fresh.on_the_glass();
+            fresh.load(&pages.url("links"));
             if trigger == "file" {
-                page.host.navigate(&pages.url("file")).expect("a navigation");
+                fresh.host.navigate(&pages.url("file")).expect("a navigation");
             } else {
-                let links = page.tool(ask, &PageToolRequest::Read { outline: false });
-                let role = if trigger == "save" { "link" } else { "button" };
-                let element = element_of(&links, role, trigger);
-                let acted = page.tool(
+                let links = fresh.tool(ask, &PageToolRequest::Read { outline: false });
+                let element = element_of(&links, "link", trigger);
+                let acted = fresh.tool(
                     ask + 10,
                     &PageToolRequest::Act {
                         at: at(&pages.url("links"), &element),
@@ -8735,8 +8740,8 @@ mod webview2_runtime_probe {
                     "{trigger}: {acted:?}"
                 );
             }
-            let host = &page.host;
-            let seen = &mut page.seen;
+            let host = &fresh.host;
+            let seen = &mut fresh.seen;
             wait_on_messages(|| {
                 seen.extend(host.drain().into_iter().map(|heard| heard.event));
                 seen.iter()
@@ -8744,8 +8749,9 @@ mod webview2_runtime_probe {
             });
             cancelled += 1;
             eprintln!("probe: the {trigger} download was met and cancelled");
+            close_the_probe_page(fresh);
         }
-        assert_eq!(cancelled, 3, "each download was met and cancelled");
+        assert_eq!(cancelled, 2, "each download was met and cancelled");
         assert_eq!(
             names_in(&downloads),
             downloaded_before,
@@ -8756,9 +8762,8 @@ mod webview2_runtime_probe {
             foreground_before,
             "the foreground never moved"
         );
-        eprintln!("probe: three downloads cancelled, none kept, the foreground unmoved");
+        eprintln!("probe: two downloads cancelled, none kept, the foreground unmoved");
 
-        close_the_probe_page(page);
         drop(pages);
         drop(engine);
         turn_the_pump();
