@@ -25,7 +25,9 @@ use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use windows::Win32::Foundation::{ERROR_INVALID_PARAMETER, FILETIME, HANDLE, WAIT_OBJECT_0};
+use windows::Win32::Foundation::{
+    ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, FILETIME, HANDLE, STILL_ACTIVE, WAIT_OBJECT_0,
+};
 use windows::Win32::Networking::WinHttp::{
     WINHTTP_ACCESS_TYPE_NO_PROXY, WINHTTP_DISABLE_REDIRECTS, WINHTTP_OPEN_REQUEST_FLAGS,
     WINHTTP_OPTION_DISABLE_FEATURE, WINHTTP_OPTION_UPGRADE_TO_WEB_SOCKET,
@@ -38,7 +40,7 @@ use windows::Win32::Networking::WinHttp::{
     WinHttpWebSocketSend, WinHttpWebSocketShutdown,
 };
 use windows::Win32::System::Threading::{
-    GetCurrentProcess, GetProcessTimes, OpenProcess, PROCESS_NAME_WIN32,
+    GetCurrentProcess, GetExitCodeProcess, GetProcessTimes, OpenProcess, PROCESS_NAME_WIN32,
     PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
     QueryFullProcessImageNameW, TerminateProcess, WaitForSingleObject,
 };
@@ -48,9 +50,9 @@ use crate::admission::WorkerCtx;
 use crate::{
     BlankRecord, BlankSweepMachine, BrowserEnd, EnderCommand, FolderKey, Keeper, KeeperCommand,
     KeeperEffects, KeeperJob, KeeperNext, KeeperReport, KeptProcess, PolicyFinding, PolicyFindings,
-    PolicyRoot, PortFile, ProcessIdentity, SweepLiveness, SweepReport, WEBVIEW2_POLICIES,
-    devtools_port_file, end_by_deadline, is_the_browser, policy_value_names,
-    version_answer_matches,
+    PolicyRoot, PortFile, ProcessIdentity, SweepLiveness, SweepReport, TerminationRefused,
+    WEBVIEW2_POLICIES, devtools_port_file, end_by_deadline, is_the_browser, policy_value_names,
+    refusal_stands, version_answer_matches,
 };
 
 /// How long a loopback request, the WebSocket's upgrade or one send may take.
@@ -532,10 +534,25 @@ impl KeptProcess for KeptBrowser {
         self.exited_within(worker, deadline.saturating_duration_since(Instant::now()))
     }
 
-    fn terminate(&self) -> Result<(), String> {
+    fn terminate(&self) -> Result<(), TerminationRefused> {
         // SAFETY: the kept handle is live and has terminate rights.
-        unsafe { TerminateProcess(self.raw(), 1) }
-            .map_err(|error| format!("TerminateProcess: {error}"))
+        unsafe { TerminateProcess(self.raw(), 1) }.map_err(|error| {
+            let why = format!("TerminateProcess: {error}");
+            if error.code() == ERROR_ACCESS_DENIED.to_hresult() {
+                TerminationRefused::AccessDenied(why)
+            } else {
+                TerminationRefused::Other(why)
+            }
+        })
+    }
+
+    fn ending_or_ended(&self, worker: &WorkerCtx) -> bool {
+        let mut code = 0u32;
+        self.exited_within(worker, Duration::ZERO)
+            // SAFETY: the kept handle is live and has query rights; `code` is
+            // writable for the call.
+            || unsafe { GetExitCodeProcess(self.raw(), &raw mut code) }
+                .is_ok_and(|()| code != STILL_ACTIVE.0.cast_unsigned())
     }
 }
 
@@ -1175,7 +1192,9 @@ impl BlankSweepMachine for WindowsSweep<'_> {
                 return BrowserEnd::StillRunning(format!("it could not be ended: {why}"));
             }
         };
-        if let Err(why) = process.terminate() {
+        if let Err(refused) = process.terminate()
+            && let Some(why) = refusal_stands(worker, &process, refused)
+        {
             return BrowserEnd::StillRunning(why);
         }
         if process.exited_within(worker, SWEEP_EXIT_BOUND) {
