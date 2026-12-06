@@ -1013,6 +1013,7 @@ fn a_press_after_the_withdrawal_records_nothing() {
 fn page_names(settings: &bt_persist::SettingsV1) -> crate::runtime::agents_rows::ResourceNames<'_> {
     crate::runtime::agents_rows::ResourceNames {
         settings,
+        settings_unread: false,
         servers: None,
     }
 }
@@ -1185,8 +1186,8 @@ fn profile_grant(profile: &str, class: bt_workbench::grant::OperationClass) -> A
 /// the revoke pressed at once — the row is in neither the table nor the file the store last knew,
 /// and the page says *Revoking…*; once the add lands the revoke is the write in flight, still
 /// *Revoking…*; once that lands the table says *None.*. A store opened over the file between the
-/// two writes — a process that ended there — lists what the file holds, the grant, which the page
-/// had never called gone.
+/// two writes — a process that ended there — lists the grant the file holds, saved, with its
+/// Revoke (the page had never called it gone); once the removal lands a start lists nothing.
 ///
 /// MUTATION (P8): list only the table and the file's last revision — the row disappears while the
 /// add that restores it is still on its way.
@@ -1224,19 +1225,37 @@ fn a_revoke_before_its_add_landed_is_listed_until_both_settle() {
         assert_eq!(lines[0].1, None, "no second revoke");
     };
     revoking(&store);
-    // The add lands; the revoke is now the write on its way.
+    // The add lands, and the revoke's write is held on this side: the process that ends here
+    // leaves the grant on disk.
+    store.document().withhold_writes(true);
     let _ = store.document().settle();
     revoking(&store);
     let between = GrantStore::at(path.clone());
-    let on_file = between.listed();
-    assert!(
-        on_file.is_empty() || on_file[0].key == grant.key,
-        "a store opened between the writes lists what the file holds"
+    let restarted = grant_lines(&between, &page_names(&settings), false);
+    assert_eq!(restarted.len(), 1);
+    assert_eq!(
+        between.listed()[0],
+        ListedGrant {
+            key: grant.key.clone(),
+            state: ListedState::Saved,
+        },
+        "a start between the writes lists the grant the file holds, saved"
     );
+    assert_eq!(
+        restarted[0].1,
+        Some(crate::runtime::agents_rows::AgentLineAction::Revoke(
+            grant.key.clone()
+        )),
+        "and offers its Revoke"
+    );
+    // The revoke's write goes and lands: the table and a later start hold nothing.
+    store.document().withhold_writes(false);
+    store.document().send_owed();
     let _ = store.document().settle();
     let none = grant_lines(&store, &page_names(&settings), false);
     assert_eq!(none.len(), 1);
     assert_eq!(none[0].0.name, crate::i18n::Text::AgentsListNone.text());
+    assert!(GrantStore::at(path.clone()).listed().is_empty());
     store.answers_heard();
     assert_eq!(
         grant_lines(&store, &page_names(&settings), false)[0].1,

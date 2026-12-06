@@ -309,14 +309,18 @@ impl GrantStore {
                 });
             }
         }
-        let settled = !self.document.write_in_flight();
-        for key in &self.revoked {
-            let shown = listed.iter().any(|row| row.key == *key);
-            if !shown && !settled {
-                listed.push(ListedGrant {
-                    key: key.clone(),
-                    state: ListedState::Revoking,
-                });
+        if self.document.write_in_flight() {
+            // The keys already listed, once, so the pending revokes add only the rest (Codex's
+            // second pass, P2-6: no scan of the list per key).
+            let mut shown: std::collections::HashSet<GrantKey> =
+                listed.iter().map(|row| row.key.clone()).collect();
+            for key in &self.revoked {
+                if shown.insert(key.clone()) {
+                    listed.push(ListedGrant {
+                        key: key.clone(),
+                        state: ListedState::Revoking,
+                    });
+                }
             }
         }
         listed

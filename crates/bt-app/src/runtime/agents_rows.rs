@@ -6,7 +6,8 @@
 //!
 //! - **the agents' files**, as the carry pass's MCP member last read them
 //!   ([`crate::mcp_registration::EntriesSnapshot`] on `App.mcp_entries`): read again on its worker
-//!   at every visit of the page and after every press here, as the hooks rows are;
+//!   at every visit of the page and after every entry press here (a switch, a folder's *Add* or
+//!   *Remove*), as the hooks rows are — a Revoke and the master switch read their own stores;
 //! - **`grants.json`**, as its owner holds it ([`crate::grant_records::GrantStore::listed`]),
 //!   followed live from the file;
 //! - **the master switch**, as `settings.json` holds it;
@@ -15,8 +16,8 @@
 //! The lines and what a press on each does come out of one derivation ([`Runtime::agent_lines`]),
 //! so the line drawn and the line pressed cannot be two different lines. A press writes through
 //! the owner's own writer — the registration's `apply_at` behind the agent's latch and its record,
-//! `GrantStore::revoke_grant`, the settings store — and asks for the agents' files to be read
-//! again; nothing here remembers what it pressed.
+//! `GrantStore::revoke_grant`, the settings store — and an entry press asks for the agents' files
+//! to be read again; nothing here remembers what it pressed.
 
 use std::path::PathBuf;
 
@@ -123,27 +124,45 @@ pub(crate) fn press_entry_at(
 /// replaces it — the hooks' consent (`first_run.rs`), so the copy the person consents to replace
 /// is the one the writer found, never one the last scan showed; a written entry whose record could
 /// not follow is said as such, not as a press that did nothing.
+///
+/// Three kinds of press that took effect are told apart (Codex's second pass, P2-4): the file
+/// changed and every record followed (nothing said); the file changed and a record did not — the
+/// registration's own record of the written folder ([`EntryOutcome::InstalledUnrecorded`]) or the
+/// page's *Not now* — *The entry changed, but Folio could not record it.*; the file already said
+/// what the press asked and only the page's record failed — the integration record's sentence, no
+/// claim that anything changed.
 pub(crate) fn entry_press_notice(
     install: bool,
     outcome: &EntryOutcome,
     recorded: bool,
 ) -> Option<String> {
-    let took_effect = match outcome {
-        EntryOutcome::Installed | EntryOutcome::Unchanged => install,
-        EntryOutcome::Removed => !install,
+    enum Effect {
+        Changed,
+        Unrecorded,
+        AlreadySo,
+        None,
+    }
+    let effect = match outcome {
+        EntryOutcome::Installed if install => Effect::Changed,
+        EntryOutcome::InstalledUnrecorded if install => Effect::Unrecorded,
+        EntryOutcome::Removed if !install => Effect::Changed,
+        EntryOutcome::Unchanged => Effect::AlreadySo,
         EntryOutcome::TakeOverRequired(owners) => {
             return Some(i18n::mcp_entry_owner_notice(true, owners));
         }
         EntryOutcome::LeftOther(owners) => {
             return Some(i18n::mcp_entry_owner_notice(false, owners));
         }
-        EntryOutcome::LeftTheirs(_) | EntryOutcome::Refused(_) => false,
-    } || (!install && *outcome == EntryOutcome::Unchanged);
-    match (took_effect, recorded) {
-        (true, true) => None,
-        (true, false) => Some(Text::McpEntryNotRecorded.text().to_owned()),
-        (false, _) if install => Some(Text::McpOfferNotAdded.text().to_owned()),
-        (false, _) => Some(Text::McpEntryNotRemoved.text().to_owned()),
+        _ => Effect::None,
+    };
+    match (effect, recorded) {
+        (Effect::Changed | Effect::AlreadySo, true) => None,
+        (Effect::Changed, false) | (Effect::Unrecorded, _) => {
+            Some(Text::McpEntryNotRecorded.text().to_owned())
+        }
+        (Effect::AlreadySo, false) => Some(Text::AgentHooksRecordFailed.text().to_owned()),
+        (Effect::None, _) if install => Some(Text::McpOfferNotAdded.text().to_owned()),
+        (Effect::None, _) => Some(Text::McpEntryNotRemoved.text().to_owned()),
     }
 }
 
@@ -213,7 +232,15 @@ pub(crate) fn entry_switch(agent: McpAgent, part: Option<&AgentEntries>) -> sett
 /// **The lines under one agent's switch**: every other folder whose file holds an entry named
 /// `folio` (*Remove* on Folio's), every folder declined (*Add*), and every project entry used
 /// instead of Folio's.
-pub(crate) fn entry_lines(agent: McpAgent, part: &AgentEntries) -> AgentLines {
+///
+/// A living other copy's entry carries no verb, unless a press on that very file found it within
+/// the last 30 seconds (`consent`): its line then keeps *Add*, the press that confirms the take-over
+/// the notice named — on that file, never another (Codex's second pass, P2-3).
+pub(crate) fn entry_lines(
+    agent: McpAgent,
+    part: &AgentEntries,
+    consent: &dyn Fn(&std::path::Path) -> bool,
+) -> AgentLines {
     let mut lines = AgentLines::new();
     for place in &part.others {
         // *Remove* only on an entry the writer takes out: this copy's or a gone copy's — never a
@@ -239,11 +266,16 @@ pub(crate) fn entry_lines(agent: McpAgent, part: &AgentEntries) -> AgentLines {
             EntryFound::Found(HooksFound::Refused(reason)) => (*reason).to_owned(),
             _ => place.file.display().to_string(),
         };
-        lines.push(folder_line(
-            place,
-            detail,
-            ours.then(|| AgentLineAction::Remove(agent, place.folder.clone())),
-        ));
+        let confirms = matches!(&place.found, EntryFound::Found(HooksFound::OtherCopy(_)))
+            && consent(&place.file);
+        let action = if ours {
+            Some(AgentLineAction::Remove(agent, place.folder.clone()))
+        } else if confirms {
+            Some(AgentLineAction::Add(agent, place.folder.clone()))
+        } else {
+            None
+        };
+        lines.push(folder_line(place, detail, action));
     }
     for folder in &part.not_now {
         lines.push(agent_line(
@@ -282,6 +314,9 @@ fn empty_list_line() -> (settings::MailAccountLine, Option<AgentLineAction>) {
 /// or any other secret: a calendar by its name, never its ICS address.
 pub(crate) struct ResourceNames<'a> {
     pub(crate) settings: &'a bt_persist::SettingsV1,
+    /// Whether `settings.json` would not read (`SettingsStore::records_unread`): a profile, mail
+    /// account or calendar missing from `settings` is then not known to be gone.
+    pub(crate) settings_unread: bool,
     pub(crate) servers: Option<&'a HostedServersRead>,
 }
 
@@ -324,7 +359,18 @@ impl ResourceNames<'_> {
                 None => Some(Text::GrantResourceNotRead.text().to_owned()),
             },
         };
-        named.unwrap_or_else(|| Text::GrantResourceRemoved.text().to_owned())
+        let records_unread = matches!(
+            kind,
+            ResourceKind::Profile | ResourceKind::Mail | ResourceKind::Calendar
+        ) && self.settings_unread;
+        named.unwrap_or_else(|| {
+            if records_unread {
+                Text::GrantResourceUnreadable.text()
+            } else {
+                Text::GrantResourceRemoved.text()
+            }
+            .to_owned()
+        })
     }
 
     /// **Whether the master switch admits `class` on named profile `id` without a card** — the
@@ -454,8 +500,15 @@ impl<B: Backend> Runtime<'_, B> {
                 } else {
                     McpAgent::Codex
                 };
+                let pending = &self.app.mcp_takeovers[agent.index()];
+                let now = std::time::Instant::now();
+                let consent = |file: &std::path::Path| {
+                    pending
+                        .as_ref()
+                        .is_some_and(|pending| pending.covers(file, now))
+                };
                 entries
-                    .map(|entries| entry_lines(agent, &entries.agents[agent.index()]))
+                    .map(|entries| entry_lines(agent, &entries.agents[agent.index()], &consent))
                     .unwrap_or_default()
             }
             settings::ConnectorList::Approval => approval_lines(entries),
@@ -463,6 +516,7 @@ impl<B: Backend> Runtime<'_, B> {
                 &self.app.grant_store,
                 &ResourceNames {
                     settings: loaded,
+                    settings_unread: self.app.settings_store.records_unread(),
                     servers: entries.map(|entries| &entries.servers),
                 },
                 loaded.signed_in_profiles_always_allowed,
@@ -581,8 +635,12 @@ impl<B: Backend> Runtime<'_, B> {
         };
         let took_effect = matches!(
             (&outcome, install),
-            (EntryOutcome::Installed | EntryOutcome::Unchanged, true)
-                | (EntryOutcome::Removed | EntryOutcome::Unchanged, false)
+            (
+                EntryOutcome::Installed
+                    | EntryOutcome::InstalledUnrecorded
+                    | EntryOutcome::Unchanged,
+                true
+            ) | (EntryOutcome::Removed | EntryOutcome::Unchanged, false)
         );
         let recorded = !took_effect
             || if install {

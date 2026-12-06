@@ -34,6 +34,13 @@ pub(crate) struct Pending {
 }
 
 impl Pending {
+    /// **Whether this consent stands for a press on `config` at `now`** — the file it was given
+    /// for, within [`CONSENT_LIFETIME`] (0.5.0 T-05-AGENTS-PAGE: the Agents page keeps the verb that
+    /// confirms it on that folder's line).
+    pub(crate) fn covers(&self, config: &Path, now: std::time::Instant) -> bool {
+        self.config == config && now.saturating_duration_since(self.shown) < CONSENT_LIFETIME
+    }
+
     /// `now` is the instant the refusal is shown; the product passes `Instant::now()`.
     pub fn new(
         config: Option<PathBuf>,

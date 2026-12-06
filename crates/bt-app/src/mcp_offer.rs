@@ -269,7 +269,12 @@ impl McpOffers {
                         apply_at(agent, &self.standing[at].file, Decision::Install, exe, data)
                     }
                 };
-                let added = matches!(outcome, EntryOutcome::Installed | EntryOutcome::Unchanged);
+                let added = matches!(
+                    outcome,
+                    EntryOutcome::Installed
+                        | EntryOutcome::InstalledUnrecorded
+                        | EntryOutcome::Unchanged
+                );
                 self.standing[at].not_added = !added;
                 (outcome, added)
             }

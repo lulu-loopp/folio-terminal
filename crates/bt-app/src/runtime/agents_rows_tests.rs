@@ -67,6 +67,11 @@ fn read(step: &McpEntryStep, accounts: [&Path; 2], exe: &Path, data: &Path) -> E
     step.take_snapshot().expect("every run answers")
 }
 
+/// No take-over consent stands for any file.
+fn no_consent(_: &Path) -> bool {
+    false
+}
+
 /// The words of every line of `lines`.
 fn words(lines: &AgentLines) -> Vec<String> {
     lines
@@ -152,7 +157,7 @@ fn the_rows_reflect_the_agents_own_files_read_again_each_time() {
         .on,
         Some(false)
     );
-    let lines = entry_lines(McpAgent::ClaudeCode, claude_part);
+    let lines = entry_lines(McpAgent::ClaudeCode, claude_part, &no_consent);
     let actions: Vec<_> = lines.iter().map(|(_, action)| action.clone()).collect();
     assert!(
         actions.contains(&Some(AgentLineAction::Remove(
@@ -179,6 +184,7 @@ fn the_rows_reflect_the_agents_own_files_read_again_each_time() {
     let said = words(&entry_lines(
         McpAgent::ClaudeCode,
         &again.agents[McpAgent::ClaudeCode.index()],
+        &no_consent,
     ))
     .join("\n");
     assert!(
@@ -196,7 +202,7 @@ fn the_rows_reflect_the_agents_own_files_read_again_each_time() {
         Some(false),
         "the file's answer, not the last one"
     );
-    let said = words(&entry_lines(McpAgent::ClaudeCode, claude_part)).join("\n");
+    let said = words(&entry_lines(McpAgent::ClaudeCode, claude_part, &no_consent)).join("\n");
     assert!(!said.contains(&project.display().to_string()), "{said}");
     assert!(!said.contains(&private.display().to_string()), "{said}");
 }
@@ -329,6 +335,7 @@ fn no_line_shows_a_servers_values_or_its_secret_names() {
     let settings = bt_persist::SettingsV1::default();
     let names = ResourceNames {
         settings: &settings,
+        settings_unread: false,
         servers: Some(&servers),
     };
     assert_eq!(
@@ -385,6 +392,7 @@ fn a_grants_resource_is_named_from_its_record() {
         });
     let names = ResourceNames {
         settings: &settings,
+        settings_unread: false,
         servers: None,
     };
     assert_eq!(names.resource_name_of(ResourceKind::Calendar, "c1"), "Team");
@@ -452,8 +460,13 @@ fn a_take_over_names_the_copy_it_replaces_and_never_another() {
     );
     assert_eq!(outcome, EntryOutcome::TakeOverRequired(vec![first.clone()]));
     let said = entry_press_notice(true, &outcome, true).expect("a take-over is said");
-    assert!(said.starts_with(Text::McpEntryTakeOver.text()), "{said}");
-    assert!(said.contains(&first.display().to_string()), "{said}");
+    assert_eq!(
+        said,
+        Text::McpEntryTakeOver
+            .text()
+            .replace("{path}", &first.display().to_string()),
+        "the copy that owns the entry, then what a second press does"
+    );
 
     std::fs::write(&file, claude_entry_of(&second)).unwrap();
     let outcome = press_entry_at(
@@ -585,6 +598,7 @@ fn a_reported_folder_and_a_declined_one_are_read_on_every_run() {
     let lines = entry_lines(
         McpAgent::ClaudeCode,
         &again.agents[McpAgent::ClaudeCode.index()],
+        &no_consent,
     );
     let said = words(&lines).join("\n");
     assert!(said.contains(&project.display().to_string()), "{said}");
@@ -674,7 +688,7 @@ fn an_entry_with_no_command_or_an_unknown_owner_takes_no_press() {
         }],
         ..AgentEntries::default()
     };
-    let lines = entry_lines(McpAgent::ClaudeCode, &other);
+    let lines = entry_lines(McpAgent::ClaudeCode, &other, &no_consent);
     assert_eq!(lines[0].1, None, "no Remove the writer would refuse");
 }
 
@@ -686,6 +700,7 @@ fn a_servers_grant_is_removed_only_when_the_list_says_so() {
     let named = |servers| {
         ResourceNames {
             settings: &settings,
+            settings_unread: false,
             servers,
         }
         .resource_name_of(ResourceKind::Server, "files")
@@ -745,4 +760,189 @@ fn a_settings_answer_takes_the_folders_offer_off_every_pane() {
         offers.strip_of(session(3)).is_some(),
         "another folder's offer stays"
     );
+}
+
+// ── Codex's second pass (2026-12-06) ─────────────────────────────────────────────────────────────
+
+/// RED (plant P10, Codex's second pass P2-1) — **a folder declined is never repaired, even when a
+/// hook also reported it**: the same folder answered *Not now* and reported by a hook holds a gone
+/// copy's entry; the run reads it and writes nothing there.
+///
+/// MUTATION (P10): let any report make a folder repairable (`|=`) — the gone copy's entry is
+/// rewritten to this copy.
+#[test]
+fn a_declined_folder_is_never_repaired_even_when_reported() {
+    let dir = scratch("declined-reported");
+    let exe = this_copy_in(&dir);
+    let data = dir.join("data");
+    let claude = dir.join("claude");
+    let codex = dir.join("codex");
+    let declined = dir.join("declined");
+    for folder in [&claude, &codex, &declined] {
+        std::fs::create_dir_all(folder).unwrap();
+    }
+    let gone = dir.join("Old Folio").join("folio.exe");
+    let file = registration::entry_file(McpAgent::ClaudeCode, &declined);
+    let text = claude_entry_of(&gone);
+    std::fs::write(&file, &text).unwrap();
+    registration::note_not_now(&data, McpAgent::ClaudeCode, &declined).unwrap();
+    let step = McpEntryStep::new();
+    step.ask(Asked {
+        agent: McpAgent::ClaudeCode,
+        folder: Some(declined.clone()),
+        cwd: None,
+        session: session(4),
+    });
+    let _ = read(&step, [&claude, &codex], &exe, &data);
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        text,
+        "a declined folder is read, never written"
+    );
+}
+
+/// RED (Codex's second pass P2-2) — **a run that began before the page answered for a folder
+/// publishes no offer for it**: a run stamped before the answer finds the folder's offer; the
+/// page answers; the run's offer is refused at publication and nothing is adopted onto a pane. A
+/// run that begins after the answer publishes again.
+///
+/// MUTATION: publish without the stamp's check — the answered folder's strip comes back.
+#[test]
+fn a_run_begun_before_a_settings_answer_publishes_no_offer_for_it() {
+    use crate::mcp_offer::McpOffers;
+    use crate::mcp_registration::Offered;
+
+    let step = McpEntryStep::new();
+    let folder = PathBuf::from("C:/reported");
+    let offer = Offered {
+        agent: McpAgent::ClaudeCode,
+        folder: folder.clone(),
+        file: registration::entry_file(McpAgent::ClaudeCode, &folder),
+        session: session(5),
+    };
+    let stamp = step.run_begins();
+    let mut offers = McpOffers::default();
+    offers.answered_in_settings(&step, McpAgent::ClaudeCode, &folder);
+    assert!(!step.publish_offer(offer.clone(), stamp));
+    offers.adopt(step.take_offers());
+    assert!(offers.strip_of(session(5)).is_none());
+    let later = step.run_begins();
+    assert!(step.publish_offer(offer, later), "a later run is not stale");
+}
+
+/// RED (plant P11, Codex's second pass P2-3) — **a take-over found through a folder's line is
+/// confirmed on that line after the rescan**: *Add* on a declined folder meets another copy's
+/// entry put there meanwhile; the rescan lists the folder as that copy's; while the consent stands
+/// the line keeps *Add*, and that press — the second, on the same file — takes the entry over.
+///
+/// MUTATION (P11): drop the confirming verb — the line has none after the rescan.
+#[test]
+fn a_take_over_is_confirmed_on_the_folders_line_after_the_rescan() {
+    let dir = scratch("confirm");
+    let exe = this_copy_in(&dir);
+    let data = dir.join("data");
+    let claude = dir.join("claude");
+    let codex = dir.join("codex");
+    let folder = dir.join("declined");
+    for each in [&claude, &codex, &folder] {
+        std::fs::create_dir_all(each).unwrap();
+    }
+    let other = living_copy_in(&dir, "Folio C");
+    let file = registration::entry_file(McpAgent::ClaudeCode, &folder);
+    registration::note_not_now(&data, McpAgent::ClaudeCode, &folder).unwrap();
+    std::fs::write(&file, claude_entry_of(&other)).unwrap();
+    let now = std::time::Instant::now();
+    let mut takeover = None;
+    assert_eq!(
+        press_entry_at(
+            &mut takeover,
+            McpAgent::ClaudeCode,
+            &file,
+            true,
+            &exe,
+            &data,
+            now
+        ),
+        EntryOutcome::TakeOverRequired(vec![other.clone()])
+    );
+    let step = McpEntryStep::new();
+    let entries = read(&step, [&claude, &codex], &exe, &data);
+    let consent = |at: &Path| {
+        takeover
+            .as_ref()
+            .is_some_and(|pending: &ownership::Pending| pending.covers(at, now))
+    };
+    let lines = entry_lines(
+        McpAgent::ClaudeCode,
+        &entries.agents[McpAgent::ClaudeCode.index()],
+        &consent,
+    );
+    let action = lines
+        .into_iter()
+        .filter_map(|(_, action)| action)
+        .find(|action| *action == AgentLineAction::Add(McpAgent::ClaudeCode, folder.clone()))
+        .expect("the confirming Add stands on the folder's line");
+    let AgentLineAction::Add(agent, at) = action else {
+        unreachable!("found as an Add")
+    };
+    assert_eq!(
+        press_entry_at(
+            &mut takeover,
+            agent,
+            &registration::entry_file(agent, &at),
+            true,
+            &exe,
+            &data,
+            now
+        ),
+        EntryOutcome::Installed
+    );
+    let without = entry_lines(
+        McpAgent::ClaudeCode,
+        &read(&step, [&claude, &codex], &exe, &data).agents[McpAgent::ClaudeCode.index()],
+        &no_consent,
+    );
+    assert!(
+        without.iter().all(|(_, action)| *action
+            != Some(AgentLineAction::Add(McpAgent::ClaudeCode, folder.clone()))),
+        "this copy's entry now: no Add"
+    );
+}
+
+/// RED (Codex's second pass P2-4) — **a written entry whose own record failed, and a press the file
+/// already satisfied whose page record failed, are told apart**: the first says the entry changed
+/// and was not recorded; the second says only that the record failed.
+#[test]
+fn a_record_failure_is_said_for_what_it_is() {
+    assert_eq!(
+        entry_press_notice(true, &EntryOutcome::InstalledUnrecorded, true).as_deref(),
+        Some(Text::McpEntryNotRecorded.text())
+    );
+    assert_eq!(
+        entry_press_notice(false, &EntryOutcome::Unchanged, false).as_deref(),
+        Some(Text::AgentHooksRecordFailed.text()),
+        "nothing changed: no claim that the entry did"
+    );
+    assert_eq!(
+        entry_press_notice(true, &EntryOutcome::Unchanged, false).as_deref(),
+        Some(Text::AgentHooksRecordFailed.text())
+    );
+}
+
+/// RED (Codex's second pass P2-5) — **a profile, mail or calendar grant is *Removed* only when
+/// `settings.json` read**: with the file unreadable, a record missing from the defaults in force is
+/// said to be unreadable.
+#[test]
+fn a_grant_is_removed_only_when_the_settings_read() {
+    let settings = bt_persist::SettingsV1::default();
+    let names = |settings_unread| {
+        ResourceNames {
+            settings: &settings,
+            settings_unread,
+            servers: None,
+        }
+        .resource_name_of(ResourceKind::Profile, "p1")
+    };
+    assert_eq!(names(false), Text::GrantResourceRemoved.text());
+    assert_eq!(names(true), Text::GrantResourceUnreadable.text());
 }

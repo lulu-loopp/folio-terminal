@@ -3813,8 +3813,8 @@ text_entries! {
     /// Its sentence.
     DescAgentAccounts,
     // ── The fix round of Codex's review (2026-12-06) ──
-    /// A press found another living Folio's entry: what a second press within 30 seconds does; the
-    /// copies follow, one a line.
+    /// A press found another living Folio's entry: whose it is (`{path}`), then what a second press
+    /// within 30 seconds does.
     McpEntryTakeOver,
     /// A removal left another living Folio's entry; the copies follow.
     McpEntryLeftOther,
@@ -7653,8 +7653,8 @@ impl Text {
             Self::AgentsListNone => pick(lang, "None.", "无。"),
             Self::McpEntryTakeOver => pick(
                 lang,
-                "Another Folio owns this entry. Press again within 30 seconds to use this copy:",
-                "此条目属于另一个 Folio 副本。30 秒内再按一次，即可改用此副本：",
+                "Another Folio owns this entry: {path}. Press again within 30 seconds to use this copy.",
+                "此条目属于另一个 Folio 副本：{path}。30 秒内再按一次，即可改用此副本。",
             ),
             Self::McpEntryLeftOther => pick(
                 lang,
@@ -7673,8 +7673,8 @@ impl Text {
             ),
             Self::McpEntryOwnerUnknown => pick(
                 lang,
-                "Folio could not verify which program this entry runs. Folio does not change it.",
-                "Folio 无法确认此条目运行的程序。Folio 不改动它。",
+                "Folio could not verify the program at this path. Folio does not change it.",
+                "Folio 无法确认此路径上的程序。Folio 不改动它。",
             ),
             Self::GrantResourceNotRead => pick(lang, "Not read yet", "尚未读取"),
             Self::GrantResourceUnreadable => pick(lang, "Unreadable", "无法读取"),
@@ -8679,24 +8679,21 @@ pub(crate) fn mcp_entry_theirs_line(program: &str) -> &'static str {
 }
 
 /// **What a press on an MCP entry says of another living copy's entry** (0.5.0 T-05-AGENTS-PAGE,
-/// Codex's review P1-1): on an install, that a second press within 30 seconds replaces it, and the
-/// copies this press found, one a line; on a removal, that it was kept for them.
-/// [`agent_owner_notice`]'s shape, in the entry's words.
+/// Codex's review P1-1 and second pass): on an install, the copy that owns it — the one this press
+/// found — and then that a second press within 30 seconds replaces it; on a removal, that it was
+/// kept for those copies, one a line.
 pub(crate) fn mcp_entry_owner_notice(install: bool, owners: &[std::path::PathBuf]) -> String {
-    let text = if install {
+    let paths = owners
+        .iter()
+        .map(|path| path.display().to_string())
+        .collect::<Vec<_>>();
+    if install {
         Text::McpEntryTakeOver
+            .text()
+            .replace("{path}", &paths.join(", "))
     } else {
-        Text::McpEntryLeftOther
-    };
-    format!(
-        "{}\n{}",
-        text.text(),
-        owners
-            .iter()
-            .map(|path| path.display().to_string())
-            .collect::<Vec<_>>()
-            .join("\n")
-    )
+        format!("{}\n{}", Text::McpEntryLeftOther.text(), paths.join("\n"))
+    }
 }
 
 /// **An MCP entry row's line over another living copy's entry** (0.5.0 T-05-AGENTS-PAGE), the
