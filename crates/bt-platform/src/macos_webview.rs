@@ -1461,6 +1461,11 @@ pub struct WebHost {
     /// environment's request until the host closes or asks for another profile. `None` for
     /// Folio's own, whose pages are on `defaultDataStore`.
     on_store: Option<(BrowserProfile, String)>,
+    /// **Folio's own content world for the page tools** (0.5.0 T-05-BROWSER-TOOLS, the rework):
+    /// made once and held for the host's life. WebKit takes a named world out of the page's
+    /// process when the last handle to it in this one goes, and what the page tools' script kept
+    /// for a read goes with it — so the world is held here, never made per call.
+    tool_world: std::cell::OnceCell<Retained<WKContentWorld>>,
 }
 
 /// **Tell one page which colour scheme it prefers** — the view's own `appearance`
@@ -1525,6 +1530,7 @@ impl WebHost {
             color_scheme: Cell::new(None),
             epoch: Cell::new(0),
             on_store: None,
+            tool_world: std::cell::OnceCell::new(),
         }
     }
 
@@ -2413,10 +2419,12 @@ impl WebHost {
             "return {};",
             crate::page_tools::expression(request)
         ));
-        // SAFETY: WebKit's own constructor, on the main thread.
-        let world = unsafe {
-            WKContentWorld::worldWithName(&NSString::from_str(crate::PAGE_TOOLS_WORLD), mtm)
-        };
+        let world = self.tool_world.get_or_init(|| {
+            // SAFETY: WebKit's own constructor, on the main thread.
+            unsafe {
+                WKContentWorld::worldWithName(&NSString::from_str(crate::PAGE_TOOLS_WORLD), mtm)
+            }
+        });
         let shared = Rc::clone(&self.shared);
         let done = RcBlock::new(move |value: *mut AnyObject, error: *mut NSError| {
             let answer = if error.is_null() {
@@ -2440,7 +2448,7 @@ impl WebHost {
                 &body,
                 None,
                 None,
-                &world,
+                world,
                 Some(&done),
             );
         }

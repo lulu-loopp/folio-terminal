@@ -294,6 +294,9 @@ mod mac {
             } else {
                 Err(format!("{url} did not load: {:?}", self.seen))
             }
+            .map(|()| {
+                self.said = format!("loaded {url}: {:?}", self.seen);
+            })
         }
 
         fn tool(&mut self, ask: u64, request: &PageToolRequest) -> Result<PageToolAnswer, String> {
@@ -626,7 +629,8 @@ mod mac {
 
         // ⑥ another document, then the same address loaded again.
         let refused = |answer: &Result<PageToolAnswer, String>| matches!(answer, Ok(PageToolAnswer::Refused { why }) if why == "page_changed");
-        let _ = page_a.load(&format!("{origin}next"));
+        let next_loaded = page_a.load(&format!("{origin}next"));
+        let next_said = page_a.said.clone();
         let other = page_a.tool(13, &click(at(&read, &button)));
         let _ = page_a.load(&origin);
         let again = page_a.tool(14, &click(at(&read, &button)));
@@ -634,7 +638,7 @@ mod mac {
         report.verdict(
             "⑥ an act on another document, or on the same address loaded again, does nothing and says so",
             refused(&other) && refused(&again) && refused(&pinned),
-            &format!("{other:?} / {again:?} / {pinned:?}"),
+            &format!("{other:?} / {again:?} / {pinned:?}; next {next_loaded:?} {next_said}"),
         );
 
         // ⑦ the very node, and the read's address.
