@@ -3969,6 +3969,32 @@ pub enum SettingsRow {
     /// and stay silent, which is the one failure that looks exactly like never
     /// having installed. Both answers come from `attention_copilot::readiness`.
     CopilotHooks,
+    /// **Whether Claude Code's user scope carries Folio's MCP entry** (0.5.0 T-05-AGENTS-PAGE,
+    /// V9b): `mcpServers.folio` in `.claude.json` in the folder the account's environment names.
+    ///
+    /// [`Self::ClaudeHooks`]'s kind of row: the answer is a fact about the agent's own file, read
+    /// by the carry pass's MCP member at every visit of this page and after every press, never
+    /// stored here. Under it, the other folders Folio's entry is in or was declined for, and the
+    /// project entries that are used instead of it.
+    McpEntryClaude,
+    /// The same over Codex's `config.toml` (`[mcp_servers.folio]`).
+    McpEntryCodex,
+    /// **What asks before an agent uses Folio's tools** (the MCP note §7): adding Folio asks
+    /// nothing in the agent, and the agent's own approval setting decides. A fact, no control;
+    /// under it Codex's approval mode for Folio's tools, read only.
+    AgentApproval,
+    /// **The *Always allow* answers** (C5, V9b; the MCP note §5): `grants.json`'s rows as its
+    /// owner holds them, each with Revoke. No control; the rows are the lines under it.
+    Authorized,
+    /// **The master switch *Signed-in profiles are always allowed*** (C5; settings v47): off by
+    /// default; the grant door reads it for a named browser profile.
+    SignedInProfiles,
+    /// **The hosted servers `mcp-servers.json` lists, and which are trusted** (MC2 layer 2; ticket
+    /// 28 writes the list). No control; the servers are the lines under it.
+    HostedServers,
+    /// **Where the connectors' accounts are**: a door to Settings ▸ Connectors, whose blocks hold
+    /// the mail accounts and the calendars (the coordinator's ruling Q4 of 2026-12-05).
+    AgentAccounts,
 
     // ── the profile editor's own rows (§7.1.6c-6b) ─────────────────────────
     //
@@ -4135,7 +4161,14 @@ impl SettingsRow {
             | Self::CodexNotify
             | Self::CopilotHooks
             | Self::TurnEndNotifications
-            | Self::ResumeAgents => SettingsCategory::Agents,
+            | Self::ResumeAgents
+            | Self::McpEntryClaude
+            | Self::McpEntryCodex
+            | Self::AgentApproval
+            | Self::Authorized
+            | Self::SignedInProfiles
+            | Self::HostedServers
+            | Self::AgentAccounts => SettingsCategory::Agents,
             // The mock-up files what typesetting does to a block under "Rendered
             // blocks" (2570), beside that page's own Maximum height row.
             Self::Formulas
@@ -4323,6 +4356,13 @@ impl SettingsRow {
             Self::ClaudeHooks => Text::RowClaudeHooks.text(),
             Self::CodexNotify => Text::RowCodexHooks.text(),
             Self::CopilotHooks => Text::RowCopilotHooks.text(),
+            Self::McpEntryClaude => Text::RowMcpClaude.text(),
+            Self::McpEntryCodex => Text::RowMcpCodex.text(),
+            Self::AgentApproval => Text::RowAgentApproval.text(),
+            Self::Authorized => Text::RowAuthorized.text(),
+            Self::SignedInProfiles => Text::RowSignedInProfiles.text(),
+            Self::HostedServers => Text::RowHostedServers.text(),
+            Self::AgentAccounts => Text::RowAgentAccounts.text(),
             Self::GitPanel => Text::RowGitPanel.text(),
             Self::KeyHints => Text::RowKeyHints.text(),
             Self::OptionSendsAlt => Text::RowOptionSendsAlt.text(),
@@ -4572,6 +4612,29 @@ impl SettingsRow {
                 .unwrap_or_else(|| {
                     crate::attention_copilot::row_description(values.copilot_readiness)
                 }),
+            // **What the last read of the agent's file found, when it is something to say**
+            // (0.5.0 T-05-AGENTS-PAGE): the person's own `folio` entry, another copy's, a file
+            // Folio cannot read or will not edit — the hooks rows' rule; otherwise what the switch
+            // writes and where.
+            Self::McpEntryClaude => values.agents.entries[0]
+                .line
+                .unwrap_or(Text::DescMcpClaude.text()),
+            Self::McpEntryCodex => values.agents.entries[1]
+                .line
+                .unwrap_or(Text::DescMcpCodex.text()),
+            Self::AgentApproval => Text::DescAgentApproval.text(),
+            // A refused `grants.json` stands for no grant: the row says so in place of its own
+            // sentence, and lists nothing (T-05-CARD's fault sentence).
+            Self::Authorized => values
+                .agents
+                .grants_fault
+                .unwrap_or(Text::DescAuthorized.text()),
+            Self::SignedInProfiles => Text::DescSignedInProfiles.text(),
+            Self::HostedServers => values
+                .agents
+                .servers_fault
+                .unwrap_or(Text::DescHostedServers.text()),
+            Self::AgentAccounts => Text::DescAgentAccounts.text(),
             // Says what Off *does* rather than what it hides, because what it
             // does is the reason to reach for it: no page, no chord, and no `git`
             // process started on your behalf.
@@ -4776,6 +4839,10 @@ impl SettingsRow {
         match self {
             // A door, on the configuration doors' terms: a button with its verb.
             Self::MailAccounts | Self::BrowserProfiles | Self::Calendars => SettingsControl::Link,
+            // A door to the Connectors page (0.5.0 T-05-AGENTS-PAGE), and three rows that state
+            // a fact and carry their lists under them.
+            Self::AgentAccounts => SettingsControl::Link,
+            Self::AgentApproval | Self::Authorized | Self::HostedServers => SettingsControl::Text,
             Self::MailName
             | Self::MailAddress
             | Self::MailLogin
@@ -4989,6 +5056,15 @@ impl SettingsRow {
             | Self::ClaudeHooks
             | Self::CodexNotify
             | Self::CopilotHooks
+            // And the Agents page's rows about Folio's own entry and grants (0.5.0
+            // T-05-AGENTS-PAGE): what an agent may do through Folio is never behind a disclosure.
+            | Self::McpEntryClaude
+            | Self::McpEntryCodex
+            | Self::SignedInProfiles
+            | Self::AgentApproval
+            | Self::Authorized
+            | Self::HostedServers
+            | Self::AgentAccounts
             | Self::Scrollback
             | Self::LineWrapping
             | Self::CopyOnSelect
@@ -5139,6 +5215,9 @@ impl SettingsRow {
             | Self::ClaudeHooks
             | Self::CodexNotify
             | Self::CopilotHooks
+            | Self::McpEntryClaude
+            | Self::McpEntryCodex
+            | Self::SignedInProfiles
             | Self::AutoCheck
             // A switch since the second ruling of 2026-09-07, so it counts what
             // every other switch here counts. Which place `On` reaches is a fact
@@ -5207,6 +5286,10 @@ impl SettingsRow {
             // list, and what the control column is wide enough for is asked of
             // [`Self::stated_value`] instead.
             | Self::AboutVersion
+            | Self::AgentApproval
+            | Self::Authorized
+            | Self::HostedServers
+            | Self::AgentAccounts
             | Self::AboutPlatform
             | Self::AboutIssues
             | Self::AboutLicences
@@ -5262,6 +5345,9 @@ impl SettingsRow {
             | Self::ClaudeHooks
             | Self::CodexNotify
             | Self::CopilotHooks
+            | Self::McpEntryClaude
+            | Self::McpEntryCodex
+            | Self::SignedInProfiles
             | Self::AutoCheck
             | Self::ContextMenu
             | Self::StartAtSignIn
@@ -5380,6 +5466,10 @@ impl SettingsRow {
             | Self::ProfileArgs
             | Self::ProfileEnv
             | Self::AboutVersion
+            | Self::AgentApproval
+            | Self::Authorized
+            | Self::HostedServers
+            | Self::AgentAccounts
             | Self::AboutPlatform
             | Self::AboutIssues
             | Self::AboutLicences
@@ -5636,6 +5726,10 @@ impl SettingsRow {
             Self::ClaudeHooks => values.agent_config_refusals[0].is_none(),
             Self::CodexNotify => values.agent_config_refusals[1].is_none(),
             Self::CopilotHooks => values.agent_config_refusals[2].is_none(),
+            // And Folio's MCP entry, on the same rule (0.5.0 T-05-AGENTS-PAGE): a file this build
+            // will not edit or cannot read takes no press either way.
+            Self::McpEntryClaude => values.agents.entries[0].enabled,
+            Self::McpEntryCodex => values.agents.entries[1].enabled,
             // **`ContextMenu` was the third such row for one afternoon** (user
             // ruling 2026-09-07) and is not one now: its greyed rung went with
             // the picker. A machine that cannot reach the first page can still
@@ -5759,6 +5853,18 @@ impl SettingsRow {
             Self::CopilotHooks => FORMULA_OPTIONS
                 .iter()
                 .position(|it| *it == values.copilot_hooks),
+            // Folio's MCP entry, the agent's file's answer as the carry pass last read it (0.5.0
+            // T-05-AGENTS-PAGE); nothing ticked before a read has answered.
+            Self::McpEntryClaude => values.agents.entries[0]
+                .on
+                .and_then(|on| FORMULA_OPTIONS.iter().position(|it| *it == on)),
+            Self::McpEntryCodex => values.agents.entries[1]
+                .on
+                .and_then(|on| FORMULA_OPTIONS.iter().position(|it| *it == on)),
+            // The master switch, `settings.json`'s answer.
+            Self::SignedInProfiles => FORMULA_OPTIONS
+                .iter()
+                .position(|it| *it == values.agents.signed_in_profiles),
             // **The state of the machine, read from two stores at once**: what is ticked is
             // whether Explorer's menu carries the verb at all, which only the
             // registry and the deployment database can answer. Never a stored
@@ -5878,6 +5984,10 @@ impl SettingsRow {
             | Self::ProfileArgs
             | Self::ProfileEnv
             | Self::AboutVersion
+            | Self::AgentApproval
+            | Self::Authorized
+            | Self::HostedServers
+            | Self::AgentAccounts
             | Self::AboutPlatform
             | Self::AboutIssues
             | Self::AboutLicences
@@ -5906,6 +6016,8 @@ impl SettingsRow {
             Self::MailAccounts => Some(Text::MailAddAccount.text()),
             Self::BrowserProfiles => Some(Text::BrowserProfileNew.text()),
             Self::Calendars => Some(Text::CalendarAddCalendar.text()),
+            // The page the door opens, by its own name in the rail (0.5.0 T-05-AGENTS-PAGE).
+            Self::AgentAccounts => Some(Text::NavConnectors.text()),
             Self::AboutPlatform => Some(about_platform_line()),
             Self::AboutIssues | Self::AboutLicences => Some(Text::AboutOpen.text()),
             Self::ExportSettings => Some(Text::ExportVerb.text()),
@@ -5956,6 +6068,9 @@ impl SettingsRow {
             Self::MailAccounts
                 | Self::BrowserProfiles
                 | Self::Calendars
+                // And the door to the Connectors page (0.5.0 T-05-AGENTS-PAGE): it moves the
+                // rail, and nothing leaves the window.
+                | Self::AgentAccounts
                 | Self::ExportSettings
                 | Self::ImportSettings
                 | Self::Uninstall
@@ -6563,6 +6678,17 @@ fn every_row_of_the_dialog(tab_layout: TabLayoutMode) -> Vec<SettingsRow> {
     // And under it what a restart does with the agents those rows hear from (row 195): the
     // session a turn's end names is the one a restart resumes.
     rows.push(SettingsRow::ResumeAgents);
+    // **Folio's own entry and what agents may do through it** (0.5.0 T-05-AGENTS-PAGE, V9b),
+    // under the rows about the agents' hooks: the entry per agent with its folders and shadows,
+    // what asks before a Folio tool is used, the *Always allow* answers with Revoke, the master
+    // switch, the hosted servers, and the door to where the accounts are.
+    rows.push(SettingsRow::McpEntryClaude);
+    rows.push(SettingsRow::McpEntryCodex);
+    rows.push(SettingsRow::AgentApproval);
+    rows.push(SettingsRow::Authorized);
+    rows.push(SettingsRow::SignedInProfiles);
+    rows.push(SettingsRow::HostedServers);
+    rows.push(SettingsRow::AgentAccounts);
     // ── Connectors (0.5.0 T-05-CONNECTOR-ACCOUNTS) ──
     //
     // Three rows, each with its list under it and its door to the form that adds one (or, for
@@ -6749,6 +6875,63 @@ pub struct ConnectorsPage {
     pub calendar_form: Option<CalendarFormFacts>,
 }
 
+/// **The Agents page's rows about Folio's entry and grants** (0.5.0 T-05-AGENTS-PAGE, V9b): every
+/// value read from its owner as the dialog is drawn — the agents' files as the carry pass last
+/// read them, `grants.json` as its owner holds it, `settings.json`'s master switch, the hosted
+/// servers' list — and nothing kept here.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AgentsPage {
+    /// Claude Code's and Codex's entry switches, in that order.
+    pub entries: [EntrySwitch; 2],
+    /// The lines under Claude Code's switch: its other folders and the entries used instead.
+    pub claude: Vec<MailAccountLine>,
+    /// The same under Codex's.
+    pub codex: Vec<MailAccountLine>,
+    /// The line under the approval row: Codex's approval mode for Folio's tools.
+    pub approval: Vec<MailAccountLine>,
+    /// The *Always allow* answers, one line each, or the one line saying there are none.
+    pub authorized: Vec<MailAccountLine>,
+    /// The sentence that stands for the Authorized row's own while `grants.json` is refused.
+    pub grants_fault: Option<&'static str>,
+    /// The master switch, as `settings.json` holds it.
+    pub signed_in_profiles: bool,
+    /// The hosted servers, one line each, or the one line saying there are none.
+    pub servers: Vec<MailAccountLine>,
+    /// The sentence that stands for the Hosted servers row's own while the list will not read.
+    pub servers_fault: Option<&'static str>,
+}
+
+/// **One agent's MCP entry switch**: whether the account's file carries this copy's entry
+/// (`None` before a read has answered), whether a press can reach that file, and the sentence
+/// that stands for the row's own when the read found something to say.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EntrySwitch {
+    pub on: Option<bool>,
+    pub enabled: bool,
+    pub line: Option<&'static str>,
+}
+
+/// **The one verb a line of the Agents page carries** (0.5.0 T-05-AGENTS-PAGE): add Folio's entry
+/// to a folder, take it out, or revoke an *Always allow*.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum LineVerb {
+    Add,
+    Remove,
+    Revoke,
+}
+
+impl LineVerb {
+    /// The verb's word.
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Add => Text::McpOfferAdd.text(),
+            Self::Remove => Text::MailRemove.text(),
+            Self::Revoke => Text::GrantRevoke.text(),
+        }
+    }
+}
+
 /// **The calendar form's facts** (0.5.0 T-05-ICS-READER): what its address row says.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CalendarFormFacts {
@@ -6770,6 +6953,9 @@ pub struct MailAccountLine {
     pub detail: String,
     /// Whether an errand of this account's is out: its verbs answer nothing until it is back.
     pub busy: bool,
+    /// **The one verb of a line of the Agents page** (0.5.0 T-05-AGENTS-PAGE); `None` on the
+    /// Connectors page's lines, whose two verbs are their list's, and on a line that only states.
+    pub verb: Option<LineVerb>,
 }
 
 /// **The add form's facts**: the two pickers' answers and what the form's rows say.
@@ -7376,7 +7562,11 @@ impl SettingsContent<'_> {
         self.rows.iter().any(|row| {
             matches!(
                 row,
-                SettingsRow::ClaudeHooks | SettingsRow::CodexNotify | SettingsRow::CopilotHooks
+                SettingsRow::ClaudeHooks
+                    | SettingsRow::CodexNotify
+                    | SettingsRow::CopilotHooks
+                    | SettingsRow::McpEntryClaude
+                    | SettingsRow::McpEntryCodex
             ) && row.category() == category
         })
     }
@@ -7731,6 +7921,9 @@ pub struct SettingsValues {
     /// **The Browser profiles block** (0.5.0 T-05-BROWSER-PROFILES): the named profiles' lines
     /// and, while it is up, the name form's facts.
     pub browser: BrowserProfilesBlock,
+    /// **The Agents page's rows about Folio's entry and grants** (0.5.0 T-05-AGENTS-PAGE): each
+    /// read from its owner as the dialog is drawn.
+    pub agents: AgentsPage,
 }
 
 #[cfg(test)]
@@ -7840,6 +8033,7 @@ impl SettingsValues {
             connectors: ConnectorsPage::default(),
             // No named browser profile, and the list up.
             browser: BrowserProfilesBlock::default(),
+            agents: AgentsPage::default(),
         }
     }
 }
@@ -9034,6 +9228,7 @@ impl SettingsPanel {
             | SettingsTarget::CalendarAdd
             | SettingsTarget::CalendarTest(_)
             | SettingsTarget::CalendarRemove(_)
+            | SettingsTarget::AgentLine(..)
             | SettingsTarget::Field(_)
             | SettingsTarget::EditorBrowse
             | SettingsTarget::EnvName(_)
@@ -9692,6 +9887,7 @@ impl SettingsPanel {
                 | SettingsTarget::CalendarAdd
                 | SettingsTarget::CalendarTest(_)
                 | SettingsTarget::CalendarRemove(_)
+                | SettingsTarget::AgentLine(..)
                 | SettingsTarget::EditorBrowse
                 | SettingsTarget::EnvRemove(_)
                 | SettingsTarget::EnvAdd
@@ -9841,6 +10037,7 @@ impl SettingsPanel {
             | SettingsTarget::CalendarAdd
             | SettingsTarget::CalendarTest(_)
             | SettingsTarget::CalendarRemove(_)
+            | SettingsTarget::AgentLine(..)
             | SettingsTarget::EditorBrowse
             | SettingsTarget::EnvRemove(_)
             | SettingsTarget::EnvGhost(_)
@@ -10443,13 +10640,18 @@ pub fn page_order(
             // in the order the eye reads a line: `Test`, then `Remove`. A line whose errand is out
             // has no verbs drawn, so no stops.
             PageItem::AccountLine(list, index) => {
-                if account_lines_showing(content, category, list)
-                    .get(index)
-                    .is_none_or(|line| line.busy)
-                {
-                    Vec::new()
-                } else {
-                    vec![list.test_target(index), list.remove_target(index)]
+                match account_lines_showing(content, category, list).get(index) {
+                    None => Vec::new(),
+                    Some(line) if line.busy => Vec::new(),
+                    Some(_) if list.tests_and_removes() => {
+                        vec![list.test_target(index), list.remove_target(index)]
+                    }
+                    // An Agents page's line: its one verb, when it carries one.
+                    Some(line) => line
+                        .verb
+                        .map(|_| list.remove_target(index))
+                        .into_iter()
+                        .collect(),
                 }
             }
         })
@@ -10488,29 +10690,37 @@ fn foot_target(values: &SettingsValues, category: SettingsCategory) -> SettingsT
     }
 }
 
-/// **The lines of `list` a page shows**: the Connectors page's, and nobody else's — a form
-/// replaces them.
+/// **The lines of `list` a page shows**: on the list's own page only, and never under a form —
+/// a form replaces them.
 fn account_lines_showing<'a>(
     content: SettingsContent<'a>,
     category: SettingsCategory,
     list: ConnectorList,
 ) -> &'a [MailAccountLine] {
-    if category != SettingsCategory::Connectors || content.sub_view(category) {
+    if category != list.category() || content.sub_view(category) {
         return &[];
     }
-    match list {
-        ConnectorList::Mail => &content.values.connectors.accounts,
-        ConnectorList::Calendars => &content.values.connectors.calendars,
-    }
+    list.lines(content.values)
 }
 
-/// **Which of the Connectors page's two lists a line stands in** (0.5.0 T-05-ICS-READER).
+/// **Which list a line stands in**: the Connectors page's two (0.5.0 T-05-ICS-READER), and the
+/// Agents page's five (0.5.0 T-05-AGENTS-PAGE) — each under the row it is named for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ConnectorList {
+pub enum ConnectorList {
     /// The mail accounts, under `Mail accounts`.
     Mail,
     /// The calendars, under `Calendars`.
     Calendars,
+    /// Claude Code's other folders and shadowing entries, under its MCP entry switch.
+    ClaudeEntries,
+    /// Codex's, under its.
+    CodexEntries,
+    /// Codex's approval mode, under the approval row.
+    Approval,
+    /// The *Always allow* answers, under `Authorized`.
+    Authorized,
+    /// The hosted servers, under `Hosted servers`.
+    HostedServers,
 }
 
 impl ConnectorList {
@@ -10519,23 +10729,58 @@ impl ConnectorList {
         match row {
             SettingsRow::MailAccounts => Some(Self::Mail),
             SettingsRow::Calendars => Some(Self::Calendars),
+            SettingsRow::McpEntryClaude => Some(Self::ClaudeEntries),
+            SettingsRow::McpEntryCodex => Some(Self::CodexEntries),
+            SettingsRow::AgentApproval => Some(Self::Approval),
+            SettingsRow::Authorized => Some(Self::Authorized),
+            SettingsRow::HostedServers => Some(Self::HostedServers),
             _ => None,
         }
     }
 
-    /// A line's `Test`.
+    /// **Whether a line of this list carries the Connectors page's two verbs** (`Test`, `Remove`)
+    /// rather than the one its own line names.
+    const fn tests_and_removes(self) -> bool {
+        matches!(self, Self::Mail | Self::Calendars)
+    }
+
+    /// The page the list is on.
+    const fn category(self) -> SettingsCategory {
+        if self.tests_and_removes() {
+            SettingsCategory::Connectors
+        } else {
+            SettingsCategory::Agents
+        }
+    }
+
+    /// The list's lines in `values`.
+    fn lines(self, values: &SettingsValues) -> &[MailAccountLine] {
+        match self {
+            Self::Mail => &values.connectors.accounts,
+            Self::Calendars => &values.connectors.calendars,
+            Self::ClaudeEntries => &values.agents.claude,
+            Self::CodexEntries => &values.agents.codex,
+            Self::Approval => &values.agents.approval,
+            Self::Authorized => &values.agents.authorized,
+            Self::HostedServers => &values.agents.servers,
+        }
+    }
+
+    /// A line's `Test`; the Agents page's lines have none.
     fn test_target(self, index: usize) -> SettingsTarget {
         match self {
             Self::Mail => SettingsTarget::MailTest(index),
             Self::Calendars => SettingsTarget::CalendarTest(index),
+            _ => SettingsTarget::AgentLine(self, index),
         }
     }
 
-    /// A line's `Remove`.
+    /// A line's `Remove`, or the one verb of an Agents page's line.
     fn remove_target(self, index: usize) -> SettingsTarget {
         match self {
             Self::Mail => SettingsTarget::MailRemove(index),
             Self::Calendars => SettingsTarget::CalendarRemove(index),
+            _ => SettingsTarget::AgentLine(self, index),
         }
     }
 }
@@ -10842,6 +11087,9 @@ pub enum SettingsTarget {
     CalendarTest(usize),
     /// One calendar's `Remove`, by its place in its list.
     CalendarRemove(usize),
+    /// **The one verb of a line on the Agents page** (0.5.0 T-05-AGENTS-PAGE), by its list and its
+    /// place: *Add* or *Remove* on a folder of an agent's entry, *Revoke* on an *Always allow*.
+    AgentLine(ConnectorList, usize),
 }
 
 /// **Every popup this dialog raises over its own page** — the window's `Popup`
@@ -10939,6 +11187,7 @@ pub fn target_popup(target: SettingsTarget) -> Option<DialogPopup> {
         | SettingsTarget::CalendarAdd
         | SettingsTarget::CalendarTest(_)
         | SettingsTarget::CalendarRemove(_)
+        | SettingsTarget::AgentLine(..)
         | SettingsTarget::Field(_)
         | SettingsTarget::EditorBrowse
         | SettingsTarget::EnvName(_)
@@ -11037,6 +11286,7 @@ pub fn target_is_ground(target: SettingsTarget) -> bool {
         | SettingsTarget::CalendarAdd
         | SettingsTarget::CalendarTest(_)
         | SettingsTarget::CalendarRemove(_)
+        | SettingsTarget::AgentLine(..)
         | SettingsTarget::Field(_)
         | SettingsTarget::EditorBrowse
         | SettingsTarget::EnvName(_)
@@ -11860,6 +12110,9 @@ impl SettingsLayout {
             SettingsTarget::CalendarTest(index) | SettingsTarget::CalendarRemove(index) => self
                 .account_line(ConnectorList::Calendars, index)
                 .map(|line| line.band),
+            SettingsTarget::AgentLine(list, index) => {
+                self.account_line(list, index).map(|line| line.band)
+            }
             SettingsTarget::EditorRestore | SettingsTarget::EditorDelete => self.editor_foot,
             SettingsTarget::Advanced(_) => self.advanced.map(|group| group.band),
             SettingsTarget::ResetAdvanced(_) => self.reset_advanced,
@@ -12405,6 +12658,34 @@ pub fn shell_integration_requested(target: SettingsTarget) -> Option<bool> {
 pub fn claude_hooks_requested(target: SettingsTarget) -> Option<bool> {
     match target {
         SettingsTarget::Choice(SettingsRow::ClaudeHooks, index) => {
+            FORMULA_OPTIONS.get(index).copied()
+        }
+        _ => None,
+    }
+}
+
+/// **Which agent's MCP entry a press asks for, and whether in or out** (0.5.0 T-05-AGENTS-PAGE):
+/// `On` writes Folio's entry into the agent's own file, `Off` takes it out — index 0 Claude Code,
+/// 1 Codex, `mcp_registration::McpAgent::ALL`'s order.
+#[must_use]
+pub fn mcp_entry_requested(target: SettingsTarget) -> Option<(usize, bool)> {
+    match target {
+        SettingsTarget::Choice(SettingsRow::McpEntryClaude, index) => {
+            FORMULA_OPTIONS.get(index).map(|on| (0, *on))
+        }
+        SettingsTarget::Choice(SettingsRow::McpEntryCodex, index) => {
+            FORMULA_OPTIONS.get(index).map(|on| (1, *on))
+        }
+        _ => None,
+    }
+}
+
+/// Whether *Signed-in profiles are always allowed*, as a press on its picker (0.5.0
+/// T-05-AGENTS-PAGE).
+#[must_use]
+pub fn signed_in_profiles_requested(target: SettingsTarget) -> Option<bool> {
+    match target {
+        SettingsTarget::Choice(SettingsRow::SignedInProfiles, index) => {
             FORMULA_OPTIONS.get(index).copied()
         }
         _ => None,
@@ -13760,9 +14041,8 @@ pub fn layout_for_menus(
             // table's arrangement, right to left. A line whose errand is out draws no verbs: its
             // line says what is out, and a verb that answered nothing would look pressable.
             PageItem::AccountLine(list, index) => {
-                let busy = account_lines_showing(content_of, category, list)
-                    .get(index)
-                    .is_none_or(|line| line.busy);
+                let line_of = account_lines_showing(content_of, category, list).get(index);
+                let busy = line_of.is_none_or(|line| line.busy);
                 let band = [row_left, cursor, row_right, cursor + metrics.row_height];
                 let top = cursor + px(ROW_PADDING_Y_LOGICAL_PX);
                 cursor += metrics.row_height;
@@ -13781,6 +14061,14 @@ pub fn layout_for_menus(
                 };
                 let (test, remove) = if busy {
                     (None, None)
+                } else if !list.tests_and_removes() {
+                    // An Agents page's line (0.5.0 T-05-AGENTS-PAGE): its one verb, or none.
+                    (
+                        None,
+                        line_of
+                            .and_then(|line| line.verb)
+                            .map(|line_verb| verb(line_verb.label(), row_right)),
+                    )
                 } else {
                     let remove = verb(Text::MailRemove.text(), row_right);
                     let test = verb(
@@ -13789,7 +14077,9 @@ pub fn layout_for_menus(
                     );
                     (Some(test), Some(remove))
                 };
-                let text_right = test.map_or(row_right, |test| test[0] - px(ROW_GAP_LOGICAL_PX));
+                let text_right = test
+                    .or(remove)
+                    .map_or(row_right, |left| left[0] - px(ROW_GAP_LOGICAL_PX));
                 let title = [
                     row_left,
                     top,
@@ -17451,16 +17741,15 @@ fn push_connector_page(
     palette: bt_render::ChromePalette,
     measure: &mut dyn FnMut(&str, f32) -> f32,
 ) {
-    if layout.category != SettingsCategory::Connectors {
+    if !matches!(
+        layout.category,
+        SettingsCategory::Connectors | SettingsCategory::Agents
+    ) {
         return;
     }
     let px = |value: f32| value * scale;
     for placed in &layout.mail_lines {
-        let lines = match placed.list {
-            ConnectorList::Mail => &values.connectors.accounts,
-            ConnectorList::Calendars => &values.connectors.calendars,
-        };
-        let Some(line) = lines.get(placed.index) else {
+        let Some(line) = placed.list.lines(values).get(placed.index) else {
             continue;
         };
         for (rect, text, size, color) in [
@@ -17499,7 +17788,7 @@ fn push_connector_page(
             ),
             (
                 placed.remove,
-                Text::MailRemove.text(),
+                line.verb.map_or(Text::MailRemove.text(), LineVerb::label),
                 placed.list.remove_target(placed.index),
             ),
         ] {
@@ -17519,6 +17808,10 @@ fn push_connector_page(
                 stack.quads.extend(focus_ring(verb, scale, palette.accent));
             }
         }
+    }
+    // The Agents page has its lines and no more (0.5.0 T-05-AGENTS-PAGE).
+    if layout.category != SettingsCategory::Connectors {
+        return;
     }
     push_browser_lines(
         stack, layout, values, hover, focus, scale, border, palette, measure,
@@ -25493,6 +25786,7 @@ mod tests {
             | SettingsTarget::CalendarAdd
             | SettingsTarget::CalendarTest(_)
             | SettingsTarget::CalendarRemove(_)
+            | SettingsTarget::AgentLine(..)
             | SettingsTarget::EditorBrowse
             | SettingsTarget::EnvGhost(_)
             | SettingsTarget::EnvRemove(_)
@@ -38029,6 +38323,7 @@ mod tests {
             name: name.to_owned(),
             detail: format!("{name}@example.com"),
             busy,
+            verb: None,
         }
     }
 
@@ -38123,6 +38418,116 @@ mod tests {
                 .contains(&SettingsCategory::Connectors),
             "the page has a word in the rail"
         );
+    }
+
+    /// PIN (0.5.0 T-05-AGENTS-PAGE) — **the Agents page's lists stand under their rows, each line
+    /// with its one verb or none**: a folder of Claude Code's entry under its switch with *Remove*,
+    /// a shadow with no verb, an *Always allow* under `Authorized` with *Revoke*; a verb is a
+    /// target and a Tab stop, a line without one is neither; the rows say their own sentences.
+    ///
+    /// MUTATION: lay an Agents line out with the Connectors page's two verbs — `Test` appears.
+    #[test]
+    fn the_agents_page_lists_its_lines_under_their_rows() {
+        let rows: &'static [SettingsRow] =
+            Box::leak(visible_rows(TabLayoutMode::Vertical).into_boxed_slice());
+        let line = |name: &str, verb: Option<LineVerb>| MailAccountLine {
+            name: name.to_owned(),
+            detail: String::new(),
+            busy: false,
+            verb,
+        };
+        let values: &'static SettingsValues = Box::leak(Box::new(SettingsValues {
+            agents: AgentsPage {
+                entries: [
+                    EntrySwitch {
+                        on: Some(true),
+                        enabled: true,
+                        line: None,
+                    },
+                    EntrySwitch::default(),
+                ],
+                claude: vec![
+                    line("C:/work", Some(LineVerb::Remove)),
+                    line("In C:/project, a project's own entry", None),
+                ],
+                authorized: vec![line("Claude Code · Work mail", Some(LineVerb::Revoke))],
+                ..AgentsPage::default()
+            },
+            ..values()
+        }));
+        let content = SettingsContent {
+            rows,
+            shortcuts: &[],
+            profiles: &[],
+            scheme_files: &[],
+            advanced: AdvancedOpen::default(),
+            advanced_reveal: None,
+            editor: None,
+            values,
+        };
+        let mut measure = |text: &str, size: f32| text.chars().count() as f32 * size * 0.5;
+        let layout = layout_for_menu(
+            SURFACE.0,
+            SURFACE.1,
+            1.0,
+            None,
+            None,
+            content,
+            SettingsCategory::Agents,
+            UNSCROLLED,
+            MENU_UNSCROLLED,
+            &mut measure,
+        )
+        .expect("the settings dialog fits");
+        let switch = layout
+            .row(SettingsRow::McpEntryClaude)
+            .expect("Claude Code's entry switch");
+        let folder = layout
+            .account_line(ConnectorList::ClaudeEntries, 0)
+            .expect("its folder's line");
+        let shadow = layout
+            .account_line(ConnectorList::ClaudeEntries, 1)
+            .expect("the shadow's line");
+        assert!(folder.band[1] >= switch.band[3], "under the switch");
+        assert_eq!(folder.test, None, "no Test on an Agents line");
+        let remove = folder.remove.expect("the folder's one verb");
+        assert_eq!(shadow.remove, None, "a shadow carries no verb");
+        let (x, y) = middle(remove);
+        assert_eq!(
+            hit(&layout, values, x, y),
+            SettingsTarget::AgentLine(ConnectorList::ClaudeEntries, 0)
+        );
+        let codex = layout
+            .row(SettingsRow::McpEntryCodex)
+            .expect("Codex's entry switch");
+        assert!(
+            shadow.band[3] <= codex.band[1],
+            "Claude Code's lines, then Codex's row"
+        );
+        let order = page_order(content, SettingsCategory::Agents, &[]);
+        assert!(order.contains(&SettingsTarget::AgentLine(ConnectorList::ClaudeEntries, 0)));
+        assert!(!order.contains(&SettingsTarget::AgentLine(ConnectorList::ClaudeEntries, 1)));
+        assert!(order.contains(&SettingsTarget::AgentLine(ConnectorList::Authorized, 0)));
+        assert!(
+            layout
+                .account_line(ConnectorList::Authorized, 0)
+                .is_some_and(|granted| granted.remove.is_some()),
+            "an Always allow carries Revoke"
+        );
+        assert_eq!(
+            SettingsRow::McpEntryClaude.description(values),
+            Text::DescMcpClaude.text()
+        );
+        assert_eq!(
+            SettingsRow::McpEntryClaude.selected_index(values),
+            FORMULA_OPTIONS.iter().position(|on| *on)
+        );
+        assert_eq!(
+            SettingsRow::McpEntryCodex.selected_index(values),
+            None,
+            "nothing ticked before a read answered"
+        );
+        assert!(!SettingsRow::McpEntryCodex.option_enabled(0, values));
     }
 
     /// PIN — **the add form replaces the list**: the crumb is its heading, its eight rows are

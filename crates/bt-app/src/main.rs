@@ -110,6 +110,7 @@ mod headless;
 mod hex_peek;
 mod highlight;
 mod host_answers;
+mod hosted_servers;
 mod i18n;
 mod icons;
 mod ics_reader;
@@ -9442,6 +9443,14 @@ struct App<B: Backend = Native> {
     /// The offers of Folio's MCP entry standing, one per agent and configuration folder (0.5.0
     /// T-05-REGISTRATION, V6a): one object across every window.
     mcp_offers: mcp_offer::McpOffers,
+    /// **What the carry pass last read of Folio's MCP entries** (0.5.0 T-05-AGENTS-PAGE): the
+    /// agents' files, adopted as the hooks' scan is and asked again at every visit of Settings ▸
+    /// Agents and after every press on it; `None` until a run answers. The page draws it and keeps
+    /// nothing of its own.
+    mcp_entries: Option<mcp_registration::EntriesSnapshot>,
+    /// **The take-over consent the Agents page's MCP entry switches hold** (0.5.0
+    /// T-05-AGENTS-PAGE), the hooks' 30-second rule (`agent_takeovers`): Claude Code, Codex.
+    mcp_takeovers: [Option<attention_ownership::Pending>; 2],
     /// Whether the last re-read of `settings.json` found a file that would not
     /// parse, so that it is said once — [`Self::profiles_file_broken`]'s rule.
     settings_file_broken: bool,
@@ -9927,6 +9936,8 @@ impl<B: Backend> App<B> {
             grant_store,
             grant_desk: grant_card::GrantDesk::default(),
             mcp_offers: mcp_offer::McpOffers::default(),
+            mcp_entries: None,
+            mcp_takeovers: Default::default(),
             settings_fault,
             session_fault,
             recent,
@@ -50542,6 +50553,11 @@ impl<B: Backend> FolioApp<B> {
         // pane's strip settles at its window's next turn.
         app.mcp_offers
             .adopt(mcp_registration::MCP_ENTRIES.take_offers());
+        // And what the round read of each agent's files, for Settings ▸ Agents (0.5.0
+        // T-05-AGENTS-PAGE): the newest run's, whole.
+        if let Some(entries) = mcp_registration::MCP_ENTRIES.take_snapshot() {
+            app.mcp_entries = Some(entries);
+        }
         let notices: Vec<i18n::Text> = match carried.hooks {
             Some(snapshot) => {
                 adopt_agent_hooks_snapshot(app, &snapshot);

@@ -83,6 +83,24 @@ impl<H: ToolHost> EndsAccess for RevokeAtFace<'_, H> {
     }
 }
 
+/// **One row of the table as Settings ▸ Agents lists it** ([`GrantStore::listed`]).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct ListedGrant {
+    pub(crate) key: GrantKey,
+    pub(crate) state: ListedState,
+}
+
+/// Where a listed row stands against the file.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ListedState {
+    /// In force, and the file holds it.
+    Saved,
+    /// In force; the write that carries it has not landed.
+    Saving,
+    /// Revoked; the write that takes it out has not landed.
+    Revoking,
+}
+
 /// **`grants.json`: the table, and when it reaches the disk.**
 pub(crate) struct GrantStore {
     document: DocumentState<GrantsV1>,
@@ -159,10 +177,6 @@ impl GrantStore {
     }
 
     /// Take the read fault, or a write's that stopped landing, once.
-    #[allow(
-        dead_code,
-        reason = "T-05-AGENTS-PAGE until 2027-01-31: Settings, Agents (V9b) says the fault where the grants are listed"
-    )]
     pub(crate) fn take_fault(&mut self) -> Option<String> {
         self.fault.take().or_else(|| self.document.take_fault())
     }
@@ -206,10 +220,6 @@ impl GrantStore {
 
     /// **Revoke**: the row of `key` leaves the table at once, the table goes to the worker, and
     /// `ends` is told so it ends what the grant admitted. Answers whether a row was there.
-    #[allow(
-        dead_code,
-        reason = "T-05-AGENTS-PAGE until 2027-01-31: the revoke button on Settings, Agents (V9b) is its first caller"
-    )]
     pub(crate) fn revoke_grant(&mut self, key: &GrantKey, ends: &mut dyn EndsAccess) -> bool {
         let mut next = self.document.projection().clone();
         let before = next.grants.len();
@@ -226,10 +236,6 @@ impl GrantStore {
     /// **Whether the file holds what the table says about `key`** — the row there, or its revoke
     /// landed. A row is shown as saved, and a revoke as done, only when this answers `true`; never
     /// while the file is refused.
-    #[allow(
-        dead_code,
-        reason = "T-05-AGENTS-PAGE until 2027-01-31: Settings, Agents (V9b) shows a grant as saved only when this says so"
-    )]
     pub(crate) fn is_grant_saved(&self, key: &GrantKey) -> bool {
         let row = |grants: &GrantsV1| -> Option<GrantRecordV1> {
             grants
@@ -239,6 +245,41 @@ impl GrantStore {
                 .cloned()
         };
         !self.refused && row(self.document.projection()) == row(&self.document.revision().document)
+    }
+
+    /// **The table as Settings ▸ Agents lists it** (0.5.0 T-05-AGENTS-PAGE), read each time it is
+    /// drawn: every row in force, *saved* once the file holds it, *saving* until then; and every
+    /// row the file still holds that the table no longer does — a revoke not landed yet —
+    /// *revoking*. Nothing while the file is refused: it stands for no grant, and the page says so.
+    /// A row with no key (an empty program, root or id) stands for nothing and is not listed.
+    pub(crate) fn listed(&self) -> Vec<ListedGrant> {
+        if self.refused {
+            return Vec::new();
+        }
+        let in_force = &self.document.projection().grants;
+        let mut listed: Vec<ListedGrant> = in_force
+            .iter()
+            .filter_map(key_of_grant_row)
+            .map(|key| ListedGrant {
+                state: if self.is_grant_saved(&key) {
+                    ListedState::Saved
+                } else {
+                    ListedState::Saving
+                },
+                key,
+            })
+            .collect();
+        for row in &self.document.revision().document.grants {
+            if !in_force.iter().any(|held| held.key() == row.key())
+                && let Some(key) = key_of_grant_row(row)
+            {
+                listed.push(ListedGrant {
+                    key,
+                    state: ListedState::Revoking,
+                });
+            }
+        }
+        listed
     }
 
     /// **Ask for the file to be read again, because the storage watch heard it** — the four

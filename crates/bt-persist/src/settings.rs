@@ -382,7 +382,12 @@ use serde::{Deserialize, Serialize};
 /// T-05-BROWSER-PROFILES-MACOS; the browser note §4) — see [`BrowserProfileV1::store`]. Optional
 /// and written only where there is one: no build before this one opened a named profile on macOS,
 /// and Windows names a profile's folder after its id.
-pub const SETTINGS_SCHEMA_VERSION: u32 = 46;
+///
+/// **v47 carries `signed_in_profiles_always_allowed`**, the master switch of the grant door (0.5.0
+/// T-05-AGENTS-PAGE; the MCP note §5) — see [`SettingsV1::signed_in_profiles_always_allowed`]. Off
+/// by default; the step writes it off into every document it walks, because no earlier build had
+/// the switch.
+pub const SETTINGS_SCHEMA_VERSION: u32 = 47;
 
 /// The profile id a `settings.json` that has never named one is read as.
 ///
@@ -1331,6 +1336,15 @@ pub struct SettingsV1 {
     /// `#[serde(default)]` because no named profile is the honest reading of a missing key.
     #[serde(default)]
     pub browser: BrowserV1,
+    /// **The master switch *Signed-in profiles are always allowed*** (v47, 0.5.0
+    /// T-05-AGENTS-PAGE; `docs/plans/design/folio-mcp-and-connectors-2026-11-30.md` §5): while on,
+    /// an agent's read and use of a named browser profile is admitted without its card; a social
+    /// site's post, reply or like is still asked every time. Settings ▸ Agents writes it.
+    ///
+    /// `#[serde(default)]` because off is both the shipped answer and the honest reading of a
+    /// missing key: no build before this one had the switch.
+    #[serde(default)]
+    pub signed_in_profiles_always_allowed: bool,
     /// **What a second start of Folio opens when one is already running** (v33,
     /// `docs/DESIGN.md` §7.59) — see [`LaunchOpensV1`].
     ///
@@ -1634,6 +1648,7 @@ impl Default for SettingsV1 {
             connectors: ConnectorsV1::default(),
             // No browser profile has been named.
             browser: BrowserV1::default(),
+            signed_in_profiles_always_allowed: false,
             // Starting a program again opens that program — see `LaunchOpensV1`.
             launch_opens: LaunchOpensV1::NewWindow,
             // Option composes text, which is what the key does everywhere else

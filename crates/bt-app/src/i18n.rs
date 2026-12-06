@@ -3742,6 +3742,76 @@ text_entries! {
     CalendarNoteNotKept,
     /// The uninstall line under a calendar: its private address outlives Folio at the provider.
     CleanupCalendarReset,
+    // ── Settings ▸ Agents: Folio's entry, what asks, the grants (0.5.0 T-05-AGENTS-PAGE) ───────
+    //
+    // The coordinator approved the set on 2026-12-05 (US spelling, the UI-copy rules); the Chinese
+    // is the builder's draft for the Chinese pass.
+    /// Claude Code's MCP entry switch.
+    RowMcpClaude,
+    /// Its sentence: what it lets the agent do, and which file it writes.
+    DescMcpClaude,
+    /// Codex's MCP entry switch.
+    RowMcpCodex,
+    /// Its sentence.
+    DescMcpCodex,
+    /// The row's line over an entry named `folio` with another program: `{program}`.
+    McpEntryTheirs,
+    /// The row's line over another living copy's entry: `{path}`.
+    McpEntryOtherCopy,
+    /// The row's line over a repair held for an update's trial.
+    McpEntryRepairHeld,
+    /// What a press that did not take the entry out says.
+    McpEntryNotRemoved,
+    /// A line under an entry switch: a project's own entry is used instead in `{folder}`.
+    McpEntryShadowed,
+    /// The row that says what asks before a Folio tool is used.
+    RowAgentApproval,
+    /// Its sentence.
+    DescAgentApproval,
+    /// The line under it: Codex's approval mode for Folio's tools, `{mode}` Codex's own word.
+    CodexApprovalMode,
+    /// The row the *Always allow* answers stand under.
+    RowAuthorized,
+    /// Its sentence: what they are, and what they are not.
+    DescAuthorized,
+    /// A grant line's verb.
+    GrantRevoke,
+    /// A grant line's note while the file does not hold it yet.
+    GrantNoteSaving,
+    /// A grant line's note while its revoke has not landed.
+    GrantNoteRevoking,
+    /// A named profile's grant line while the master switch is on.
+    GrantStillAllowed,
+    /// The operation class a grant covers: a read.
+    GrantClassRead,
+    /// A use (the card's *use*).
+    GrantClassUse,
+    /// A write.
+    GrantClassWrite,
+    /// The resource of a tier grant: the panes of the caller's other tabs.
+    GrantResourceOtherTabs,
+    /// A grant's resource whose record is gone.
+    GrantResourceRemoved,
+    /// The master switch.
+    RowSignedInProfiles,
+    /// Its sentence.
+    DescSignedInProfiles,
+    /// The row the hosted servers stand under.
+    RowHostedServers,
+    /// Its sentence.
+    DescHostedServers,
+    /// A hosted server's line: trusted.
+    HostedTrusted,
+    /// Not trusted.
+    HostedNotTrusted,
+    /// The row's sentence while `mcp-servers.json` will not read.
+    HostedServersUnreadable,
+    /// A list's one line when it holds nothing.
+    AgentsListNone,
+    /// The door to the Connectors page.
+    RowAgentAccounts,
+    /// Its sentence.
+    DescAgentAccounts,
 }
 
 impl Text {
@@ -7229,8 +7299,8 @@ impl Text {
             Self::RowMailAccounts => pick(lang, "Mail accounts", "邮件账户"),
             Self::DescMailAccounts => pick(
                 lang,
-                "The accounts Folio reads and sends mail with. Their app passwords are kept in the system's secret store.",
-                "收发邮件所用的账户。应用密码保存在系统的凭据存储中。",
+                "The accounts Folio reads and sends mail with. Their app passwords are kept in the system's secret store. An organization's account may offer no app password; such an account cannot be added here.",
+                "收发邮件所用的账户。应用密码保存在系统的凭据存储中。组织的账户可能不提供应用密码，这样的账户无法在此添加。",
             ),
             Self::MailAddAccount => pick(lang, "Add account…", "添加账户…"),
             Self::MailRemove => pick(lang, "Remove", "移除"),
@@ -7284,8 +7354,8 @@ impl Text {
             Self::RowMailPassword => pick(lang, "App password", "应用密码"),
             Self::DescMailPassword => pick(
                 lang,
-                "Issued by the provider for mail programs. Never shown.",
-                "由邮件服务商为邮件程序生成。始终不显示。",
+                "Issued by the provider for mail programs. Never shown. Changing the account's password may end its app password.",
+                "由邮件服务商为邮件程序生成。始终不显示。更改账户密码可能使应用密码失效。",
             ),
             Self::MailAddVerb => pick(lang, "Add", "添加"),
             Self::MailNoteAdding => pick(lang, "Adding…", "正在添加…"),
@@ -7481,6 +7551,95 @@ impl Text {
                 lang,
                 "Its private address still opens the calendar until you reset it at the provider.",
                 "私密地址在日历服务商处重置前仍可打开此日历。",
+            ),
+            Self::RowMcpClaude => pick(lang, "Claude Code MCP entry", "Claude Code 的 MCP 条目"),
+            Self::DescMcpClaude => pick(
+                lang,
+                "Lets Claude Code use Folio's tools. Adds an entry named folio to ~/.claude.json, or CLAUDE_CONFIG_DIR.",
+                "让 Claude Code 使用 Folio 的工具。在 ~/.claude.json 或 CLAUDE_CONFIG_DIR 中添加名为 folio 的条目。",
+            ),
+            Self::RowMcpCodex => pick(lang, "Codex MCP entry", "Codex 的 MCP 条目"),
+            Self::DescMcpCodex => pick(
+                lang,
+                "Lets Codex use Folio's tools. Adds an entry named folio to ~/.codex/config.toml, or CODEX_HOME.",
+                "让 Codex 使用 Folio 的工具。在 ~/.codex/config.toml 或 CODEX_HOME 中添加名为 folio 的条目。",
+            ),
+            Self::McpEntryTheirs => pick(
+                lang,
+                "The entry named folio here runs {program}. Folio does not change it.",
+                "此处名为 folio 的条目运行 {program}。Folio 不改动它。",
+            ),
+            Self::McpEntryOtherCopy => pick(
+                lang,
+                "This entry runs another Folio: {path}. On points it at this Folio.",
+                "此条目运行的是另一个 Folio：{path}。开启后改为指向这个 Folio。",
+            ),
+            Self::McpEntryRepairHeld => pick(
+                lang,
+                "Folio repairs this entry once the update is confirmed.",
+                "更新确认后，Folio 会修复此条目。",
+            ),
+            Self::McpEntryNotRemoved => pick(lang, "The entry was not removed.", "条目未移除。"),
+            Self::McpEntryShadowed => pick(
+                lang,
+                "In {folder}, a project's own entry named folio is used instead.",
+                "在 {folder} 中，项目自己的 folio 条目优先使用。",
+            ),
+            Self::RowAgentApproval => pick(lang, "Agent approval", "Agent 的确认"),
+            Self::DescAgentApproval => pick(
+                lang,
+                "Adding Folio asks nothing in the agent. The agent's own approval setting decides when it asks before using Folio's tools.",
+                "添加 Folio 时 agent 不会询问。agent 使用 Folio 的工具前是否询问，由它自己的确认设置决定。",
+            ),
+            Self::CodexApprovalMode => pick(lang, "Codex: {mode}", "Codex：{mode}"),
+            Self::RowAuthorized => pick(lang, "Authorized", "已授权"),
+            Self::DescAuthorized => pick(
+                lang,
+                "Your Always allow answers, kept for each program and its folder. They do not stop a program running as you.",
+                "你的「始终允许」，按程序和其配置文件夹记录。它们挡不住以你的身份运行的程序。",
+            ),
+            Self::GrantRevoke => pick(lang, "Revoke", "撤销"),
+            Self::GrantNoteSaving => pick(lang, "Saving…", "正在保存…"),
+            Self::GrantNoteRevoking => pick(lang, "Revoking…", "正在撤销…"),
+            Self::GrantStillAllowed => pick(
+                lang,
+                "Still allowed while signed-in profiles are always allowed.",
+                "总开关开启时仍然允许。",
+            ),
+            Self::GrantClassRead => pick(lang, "Read", "读取"),
+            Self::GrantClassUse => pick(lang, "Use", "使用"),
+            Self::GrantClassWrite => pick(lang, "Write", "写入"),
+            Self::GrantResourceOtherTabs => pick(lang, "Other tabs", "其他标签页"),
+            Self::GrantResourceRemoved => pick(lang, "Removed", "已删除"),
+            Self::RowSignedInProfiles => pick(
+                lang,
+                "Signed-in profiles are always allowed",
+                "已登录的档案一律允许",
+            ),
+            Self::DescSignedInProfiles => pick(
+                lang,
+                "Agents use your browser profiles without a card. Social sites' posts, replies and likes are still asked.",
+                "agent 使用浏览器档案时不弹出卡片。社交网站上的发帖、回复和点赞仍然每次询问。",
+            ),
+            Self::RowHostedServers => pick(lang, "Hosted servers", "托管的服务器"),
+            Self::DescHostedServers => pick(
+                lang,
+                "A trusted server's tools marked read-only count as reads.",
+                "受信任服务器中标为只读的工具按读取处理。",
+            ),
+            Self::HostedTrusted => pick(lang, "Trusted", "受信任"),
+            Self::HostedNotTrusted => pick(lang, "Not trusted", "不受信任"),
+            Self::HostedServersUnreadable => pick(
+                lang,
+                "mcp-servers.json could not be read.",
+                "无法读取 mcp-servers.json。",
+            ),
+            Self::AgentsListNone => pick(lang, "None.", "无。"),
+            Self::RowAgentAccounts => pick(lang, "Accounts", "账户"),
+            Self::DescAgentAccounts => pick(
+                lang,
+                "Mail and calendar accounts are on the Connectors page.",
+                "邮件和日历账户在「连接器」页面中。",
             ),
             Self::UpdateCardRestartMissed => {
                 pick(lang, "The restart did not happen.", "未能重启。")
@@ -8468,6 +8627,35 @@ pub(crate) fn agent_hooks_other_copy_line(owners: &[std::path::PathBuf]) -> &'st
         .collect::<Vec<_>>()
         .join(", ");
     intern(Text::AgentHooksOtherCopy.text().replace("{path}", &paths))
+}
+
+/// **An MCP entry row's line over an entry named `folio` with another program** (0.5.0
+/// T-05-AGENTS-PAGE): `program` is what its `command` says. Interned: one per distinct program read.
+pub(crate) fn mcp_entry_theirs_line(program: &str) -> &'static str {
+    intern(Text::McpEntryTheirs.text().replace("{program}", program))
+}
+
+/// **An MCP entry row's line over another living copy's entry** (0.5.0 T-05-AGENTS-PAGE), the
+/// copies named. Interned, one per distinct set of copies.
+pub(crate) fn mcp_entry_other_copy_line(owners: &[std::path::PathBuf]) -> &'static str {
+    let paths = owners
+        .iter()
+        .map(|path| path.display().to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    intern(Text::McpEntryOtherCopy.text().replace("{path}", &paths))
+}
+
+/// **A line under an MCP entry switch: a project's own entry is used instead in `folder`** (0.5.0
+/// T-05-AGENTS-PAGE). Not interned: the line is an owned string, made as the page is drawn.
+pub(crate) fn mcp_entry_shadowed_line(folder: &str) -> String {
+    Text::McpEntryShadowed.text().replace("{folder}", folder)
+}
+
+/// **The approval row's line: Codex's approval mode for Folio's tools** (0.5.0 T-05-AGENTS-PAGE),
+/// `mode` Codex's own word, untranslated.
+pub(crate) fn codex_approval_mode_line(mode: &str) -> String {
+    Text::CodexApprovalMode.text().replace("{mode}", mode)
 }
 
 /// **The row's line over entries of this copy's that no install put where they stand** (0.4.10

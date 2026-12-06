@@ -9,6 +9,7 @@
 //! imports, where the two names cannot collide.
 
 mod agent_panes;
+pub(crate) mod agents_rows;
 pub(crate) mod attention;
 pub(crate) mod clipboard;
 mod configuration;

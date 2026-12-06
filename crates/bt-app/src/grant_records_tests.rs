@@ -1006,3 +1006,162 @@ fn a_press_after_the_withdrawal_records_nothing() {
     let _ = store.document().settle();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// ── Settings ▸ Agents ▸ Authorized (0.5.0 T-05-AGENTS-PAGE) ─────────────────────────────────────
+
+/// The page's names for a test: no records, so a mail account reads *Removed*.
+fn page_names(settings: &bt_persist::SettingsV1) -> crate::runtime::agents_rows::ResourceNames<'_> {
+    crate::runtime::agents_rows::ResourceNames {
+        settings,
+        servers: None,
+    }
+}
+
+/// RED (plant P2) — **Revoke from the Agents page ends the call in flight**: an agent's hosted read
+/// runs under an *Always allow*; the page lists the row with *Revoke*; the press the page derives
+/// for that line, handed the tool face, ends the call `outcome_unknown:revoked` and cancels its
+/// dispatch; the line reads *Revoking…* with no verb until the file holds the revoke, then the
+/// table is empty and says *None.*; the run's next read is asked afresh.
+///
+/// MUTATION (plant P2): the page's revoke takes the row out without telling the face — the call
+/// is never ended.
+#[test]
+fn a_revoke_from_the_agents_page_ends_the_call_in_flight() {
+    use crate::runtime::agents_rows::{AgentLineAction, grant_lines, revoke_from_the_page};
+    use bt_workbench::tool_face::CallProgress;
+
+    let (dir, path) = scratch("folio-grant-records-page-revoke");
+    let mut scene = DeskScene::new();
+    let operation = scene.call();
+    let mut store = GrantStore::at(path);
+    assert!(scene.press(
+        operation,
+        crate::grant_card::GrantVerb::AlwaysAllow,
+        &mut store
+    ));
+    let answered = scene.deliver(operation);
+    assert!(matches!(answered.answered, CallProgress::Waiting(waiting) if waiting == operation));
+    assert_eq!(scene.host.dispatched, [operation]);
+    let _ = store.document().settle();
+
+    let settings = bt_persist::SettingsV1::default();
+    let lines = grant_lines(&store, &page_names(&settings), false);
+    assert_eq!(lines.len(), 1, "one row, one line");
+    assert_eq!(lines[0].0.verb, Some(crate::settings::LineVerb::Revoke));
+    assert!(
+        lines[0].0.name.starts_with("Claude Code \u{b7} "),
+        "{}",
+        lines[0].0.name
+    );
+    let Some(AgentLineAction::Revoke(key)) = lines[0].1.clone() else {
+        panic!("the line's press is a revoke: {:?}", lines[0].1);
+    };
+    let mut reach = RevokeAtFace {
+        face: &mut scene.face,
+        host: &mut scene.host,
+        ended: Vec::new(),
+    };
+    assert!(revoke_from_the_page(&mut store, &key, &mut reach));
+    let ended = std::mem::take(&mut reach.ended);
+    assert_eq!(ended.len(), 1, "the call in flight is ended");
+    assert_eq!(ended[0].0, operation);
+    let line = ended[0].1.first_line().expect("a line").to_owned();
+    assert!(
+        line.contains("\"outcome\":\"outcome_unknown\",\"reason\":\"revoked\""),
+        "{line}"
+    );
+    assert_eq!(scene.host.cancelled, [operation]);
+
+    let revoking = grant_lines(&store, &page_names(&settings), false);
+    assert_eq!(revoking.len(), 1, "listed until the file holds the revoke");
+    assert_eq!(revoking[0].0.verb, None, "and no second revoke");
+    assert!(
+        revoking[0]
+            .0
+            .detail
+            .ends_with(crate::i18n::Text::GrantNoteRevoking.text()),
+        "{}",
+        revoking[0].0.detail
+    );
+    let _ = store.document().settle();
+    let none = grant_lines(&store, &page_names(&settings), false);
+    assert_eq!(none.len(), 1);
+    assert_eq!(none[0].0.name, crate::i18n::Text::AgentsListNone.text());
+    assert_eq!(none[0].1, None);
+    let _ = scene.call();
+    assert_eq!(scene.host.asked.len(), 2, "the next read is asked afresh");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// RED — **the Authorized table reads its owner each time**: a row not yet in the file reads
+/// *Saving…* and is still revocable; a named profile's row says it is still allowed while the
+/// master switch is on, and only then; a refused file lists nothing (the row says why).
+///
+/// MUTATION: list every row as saved — *Saving…* is never said.
+#[test]
+fn the_authorized_lines_say_what_the_file_holds() {
+    use crate::runtime::agents_rows::grant_lines;
+    use bt_workbench::grant::{ConfigRoot, OperationClass, ProgramName};
+
+    let (dir, path) = scratch("folio-grant-records-page-lines");
+    let mut store = GrantStore::at(path.clone());
+    let profile = AlwaysRecord {
+        key: GrantKey {
+            program: ProgramName::recognised(crate::attention_map::CODEX).expect("a program"),
+            root: ConfigRoot::resolved("C:/Users/someone/.codex").expect("a root"),
+            resource: ResourceId::new(ResourceKind::Profile, "p1").expect("an id"),
+            class: OperationClass::Operate,
+        },
+        generation: Generation::new(1),
+    };
+    assert!(store.record_always(&profile, 1));
+    let mut settings = bt_persist::SettingsV1::default();
+    settings
+        .browser
+        .profiles
+        .push(bt_persist::BrowserProfileV1 {
+            id: "p1".to_owned(),
+            name: "school Canvas".to_owned(),
+            made: 1,
+            used: 0,
+            ask_before_acting: false,
+            social: false,
+            state: bt_persist::BrowserProfileStateV1::Ready,
+            store: None,
+        });
+    let saving = grant_lines(&store, &page_names(&settings), false);
+    assert_eq!(saving[0].0.name, "Codex \u{b7} school Canvas");
+    assert!(
+        saving[0]
+            .0
+            .detail
+            .ends_with(crate::i18n::Text::GrantNoteSaving.text()),
+        "{}",
+        saving[0].0.detail
+    );
+    assert!(saving[0].1.is_some(), "a row in force is revocable");
+    let _ = store.document().settle();
+    let saved = grant_lines(&store, &page_names(&settings), false);
+    assert_eq!(
+        saved[0].0.detail,
+        format!(
+            "{} \u{b7} C:/Users/someone/.codex",
+            crate::i18n::Text::GrantClassUse.text()
+        )
+    );
+    let switched = grant_lines(&store, &page_names(&settings), true);
+    assert!(
+        switched[0]
+            .0
+            .detail
+            .ends_with(crate::i18n::Text::GrantStillAllowed.text()),
+        "{}",
+        switched[0].0.detail
+    );
+
+    std::fs::write(&path, b"{ not json").expect("a damaged file");
+    let refused = GrantStore::at(path);
+    assert!(!refused.keeps_grants());
+    assert!(grant_lines(&refused, &page_names(&settings), false).is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}

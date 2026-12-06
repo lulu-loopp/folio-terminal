@@ -1277,6 +1277,33 @@ pub(crate) fn note_not_now(
     note_folder(data, agent, folder, |record| &mut record.not_now).map(drop)
 }
 
+/// **The person added Folio's entry to `folder` from Settings ▸ Agents** (0.5.0 T-05-AGENTS-PAGE):
+/// a *Not now* recorded for it is taken back, under the integration marks' lock, so the folder is
+/// listed and offered as any other again.
+pub(crate) fn clear_not_now(
+    data: &Path,
+    agent: McpAgent,
+    folder: &Path,
+) -> Result<(), &'static str> {
+    if !folder.is_absolute() {
+        return Err(Text::AgentHooksRootUnstable.text());
+    }
+    let failed = || Text::AgentHooksRecordFailed.text();
+    let _lock = crate::shell_integration::profile_marks::lock(
+        data,
+        crate::shell_integration::profile_marks::Asker::InApp,
+    )
+    .map_err(|_| failed())?;
+    let mut record = EntryRecord::read(data).map_err(|_| failed())?;
+    let listed = record.not_now.of_mut(agent);
+    let before = listed.len();
+    listed.retain(|held| !crate::explorer_menu::same_path(held, folder));
+    if listed.len() != before {
+        record.write(data).map_err(|_| failed())?;
+    }
+    Ok(())
+}
+
 // ── The one operation ────────────────────────────────────────────────────────────────────────
 
 /// **Why an operation writes**, held on every attempt of it.
@@ -1548,6 +1575,66 @@ pub(crate) struct Asked {
     pub(crate) session: SessionId,
 }
 
+/// **The most places a hook reported that the step reads again** for their project shadows
+/// (0.5.0 T-05-AGENTS-PAGE): the newest kept. Places to read, never answers.
+const PLACES_KEPT: usize = 32;
+
+/// **One folder's file, as Settings ▸ Agents shows it** (0.5.0 T-05-AGENTS-PAGE): the folder, the
+/// file, what the run read there, and whether a repair it wants is held for an update's trial.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct EntryPlace {
+    pub(crate) folder: PathBuf,
+    pub(crate) file: PathBuf,
+    pub(crate) found: EntryFound,
+    pub(crate) held: bool,
+}
+
+/// **One agent's part of a run, for Settings ▸ Agents** (0.5.0 T-05-AGENTS-PAGE).
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub(crate) struct AgentEntries {
+    /// The folder the account's environment names, when it names one.
+    pub(crate) account: Option<EntryPlace>,
+    /// Every other folder read whose file holds an entry named `folio`.
+    pub(crate) others: Vec<EntryPlace>,
+    /// The folders answered *Not now* (or switched off) that hold no entry named `folio`.
+    pub(crate) not_now: Vec<PathBuf>,
+    /// **The folders where an entry named `folio` of a project's own is used instead**: a project's
+    /// private entry in `.claude.json`, or a project file at a folder a hook reported.
+    pub(crate) shadows: Vec<String>,
+    /// **Codex's approval mode for Folio's tools**, read only: the account file's Folio table's
+    /// `default_tools_approval_mode`, or Codex's default `auto`; `None` with no Folio entry there.
+    pub(crate) approval_mode: Option<String>,
+}
+
+/// **What a run read, for Settings ▸ Agents** (0.5.0 T-05-AGENTS-PAGE): one part per agent, in
+/// [`McpAgent::ALL`]'s order. Published by every run; the window adopts the newest.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub(crate) struct EntriesSnapshot {
+    pub(crate) agents: [AgentEntries; 2],
+    /// The hosted servers `mcp-servers.json` lists, read on the same run (ticket 28 writes it).
+    pub(crate) servers: crate::hosted_servers::HostedServersRead,
+}
+
+/// **Codex's approval mode for Folio's tools in `text`** (MCPSURVEY §2): the Folio table's
+/// `default_tools_approval_mode` as written, Codex's default `auto` when the table has none, and
+/// `None` when the file has no Folio table.
+#[must_use]
+pub(crate) fn codex_approval_mode(text: &str) -> Option<String> {
+    let document = text.parse::<DocumentMut>().ok()?;
+    let entry = document
+        .get(CODEX_SERVERS)
+        .and_then(Item::as_table_like)
+        .and_then(|servers| servers.get(ENTRY_NAME))
+        .and_then(Item::as_table_like)?;
+    Some(
+        entry
+            .get("default_tools_approval_mode")
+            .and_then(Item::as_str)
+            .unwrap_or("auto")
+            .to_owned(),
+    )
+}
+
 /// **An offer the carry pass found due**: a folder a hook reported whose file holds no entry named
 /// `folio`, Folio never wrote it there, and the person did not answer *Not now* for it.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -1566,6 +1653,10 @@ pub(crate) struct McpEntryStep {
     offered: Mutex<Vec<Offered>>,
     latches: [AtomicBool; 2],
     said: Mutex<Vec<(PathBuf, String)>>,
+    /// The places hooks reported, read again by every run for their project shadows ([`PLACES_KEPT`]).
+    places: Mutex<Vec<Asked>>,
+    /// The newest run's answer for Settings ▸ Agents, until the window takes it.
+    snapshot: Mutex<Option<EntriesSnapshot>>,
 }
 
 /// A latch held, let go when dropped — on a return or as the thread unwinds.
@@ -1584,7 +1675,34 @@ impl McpEntryStep {
             offered: Mutex::new(Vec::new()),
             latches: [AtomicBool::new(false), AtomicBool::new(false)],
             said: Mutex::new(Vec::new()),
+            places: Mutex::new(Vec::new()),
+            snapshot: Mutex::new(None),
         }
+    }
+
+    /// The newest run's answer for Settings ▸ Agents, when one came since the window last took it.
+    pub(crate) fn take_snapshot(&self) -> Option<EntriesSnapshot> {
+        self.snapshot
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+    }
+
+    /// **The places to read for project shadows this run**: every place kept, with this run's
+    /// reports added (one per agent, folder and session folder; the newest [`PLACES_KEPT`] kept).
+    fn places_with(&self, asked: &[Asked]) -> Vec<Asked> {
+        let mut places = self.places.lock().unwrap_or_else(PoisonError::into_inner);
+        for report in asked {
+            places.retain(|held| {
+                !(held.agent == report.agent
+                    && held.folder == report.folder
+                    && held.cwd == report.cwd)
+            });
+            places.push(report.clone());
+        }
+        let excess = places.len().saturating_sub(PLACES_KEPT);
+        places.drain(..excess);
+        places.clone()
     }
 
     /// **Take `agent`'s latch**, or `None` when somebody holds it: a press holds it across its
@@ -1641,6 +1759,8 @@ impl McpEntryStep {
         say: &dyn Fn(String),
     ) -> (usize, usize) {
         let asked = std::mem::take(&mut *self.asked.lock().unwrap_or_else(PoisonError::into_inner));
+        let places = self.places_with(&asked);
+        let mut snapshot = EntriesSnapshot::default();
         let record = EntryRecord::read(data);
         if record.is_err() {
             say("BT_MCP_ENTRY record unreadable: nothing is offered this run".to_owned());
@@ -1686,6 +1806,16 @@ impl McpEntryStep {
         for (asked, folder) in &reported {
             add(asked.agent, folder);
         }
+        let kept: Vec<(Asked, PathBuf)> = places
+            .into_iter()
+            .filter_map(|place| {
+                let folder = place
+                    .folder
+                    .clone()
+                    .or_else(|| accounts[place.agent.index()].clone())?;
+                Some((place, folder))
+            })
+            .collect();
         let mut held = None;
         let mut checks = 0;
         let mut changed = 0;
@@ -1696,10 +1826,23 @@ impl McpEntryStep {
                 // wrote since makes its landing refuse rather than undo it.
                 Ok(config) => config.with_one_read(),
                 Err(unresolved) => {
-                    let why = match unresolved {
-                        Unresolved::Refused(reason) => format!("refused ({reason})"),
-                        Unresolved::Unreadable => "unreadable".to_owned(),
+                    let (why, found) = match unresolved {
+                        Unresolved::Refused(reason) => {
+                            (format!("refused ({reason})"), HooksFound::Refused(reason))
+                        }
+                        Unresolved::Unreadable => ("unreadable".to_owned(), HooksFound::Unreadable),
                     };
+                    shown(
+                        &mut snapshot,
+                        &accounts,
+                        agent,
+                        EntryPlace {
+                            folder: folder.clone(),
+                            file: file.clone(),
+                            found: EntryFound::Found(found),
+                            held: false,
+                        },
+                    );
                     let line = format!("BT_MCP_ENTRY {} {why} at={}", agent.tag(), file.display());
                     changed += usize::from(self.say_if_new(&file, line, say));
                     continue;
@@ -1712,8 +1855,10 @@ impl McpEntryStep {
             };
             let mut found = scan_resolved(agent, &config, exe, look);
             let mut repaired = String::new();
+            let mut repair_held = false;
             if found.wants_repair() {
                 let how = if *held.get_or_insert_with(|| defer(Writer::AgentHooksRepair)) {
+                    repair_held = true;
                     "held".to_owned()
                 } else if let Some(_latch) = self.take_latch(agent) {
                     match apply_resolved(
@@ -1750,14 +1895,22 @@ impl McpEntryStep {
                 McpAgent::Codex => Vec::new(),
             };
             let mut shadowed_at = Vec::new();
+            for (place, at) in &kept {
+                if place.agent != agent || !crate::explorer_menu::same_path(at, &folder) {
+                    continue;
+                }
+                if let Some(cwd) = &place.cwd
+                    && project_shadow(agent, cwd, &text)
+                {
+                    let cwd = cwd.display().to_string();
+                    if !shadowed_at.contains(&cwd) {
+                        shadowed_at.push(cwd);
+                    }
+                }
+            }
             for (asked, reported) in &reported {
                 if asked.agent != agent || !crate::explorer_menu::same_path(reported, &folder) {
                     continue;
-                }
-                if let Some(cwd) = &asked.cwd
-                    && project_shadow(agent, cwd, &text)
-                {
-                    shadowed_at.push(cwd.display().to_string());
                 }
                 let open = record.as_ref().is_ok_and(|record| {
                     !record.not_now.holds(agent, &folder) && !record.written.holds(agent, &folder)
@@ -1791,8 +1944,71 @@ impl McpEntryStep {
                 line.push_str(&format!(" program={command}"));
             }
             changed += usize::from(self.say_if_new(&file, line, say));
+            let part = &mut snapshot.agents[agent.index()];
+            for shadow in shadows.iter().chain(&shadowed_at) {
+                if !part.shadows.contains(shadow) {
+                    part.shadows.push(shadow.clone());
+                }
+            }
+            let at_account = accounts[agent.index()]
+                .as_deref()
+                .is_some_and(|account| crate::explorer_menu::same_path(account, &folder));
+            if at_account && agent == McpAgent::Codex && !matches!(found, EntryFound::Theirs(_)) {
+                part.approval_mode = codex_approval_mode(&text);
+            }
+            shown(
+                &mut snapshot,
+                &accounts,
+                agent,
+                EntryPlace {
+                    folder,
+                    file,
+                    found,
+                    held: repair_held,
+                },
+            );
         }
+        if let Ok(record) = &record {
+            for agent in McpAgent::ALL {
+                let part = &mut snapshot.agents[agent.index()];
+                for folder in record.not_now.of(agent) {
+                    let listed = part
+                        .account
+                        .iter()
+                        .chain(&part.others)
+                        .any(|place| crate::explorer_menu::same_path(&place.folder, folder));
+                    let account = accounts[agent.index()]
+                        .as_deref()
+                        .is_some_and(|account| crate::explorer_menu::same_path(account, folder));
+                    if !listed && !account {
+                        part.not_now.push(folder.clone());
+                    }
+                }
+            }
+        }
+        snapshot.servers = crate::hosted_servers::read_hosted_servers(data);
+        *self.snapshot.lock().unwrap_or_else(PoisonError::into_inner) = Some(snapshot);
         (checks, changed)
+    }
+}
+
+/// **Put one folder's place into the run's answer for Settings ▸ Agents**: the account's folder as
+/// the agent's own; any other only when its file holds an entry named `folio` — a folder with none
+/// is the offer strip's, or a *Not now* the record lists.
+fn shown(
+    snapshot: &mut EntriesSnapshot,
+    accounts: &[Option<PathBuf>; 2],
+    agent: McpAgent,
+    place: EntryPlace,
+) {
+    let part = &mut snapshot.agents[agent.index()];
+    let at_account = accounts[agent.index()]
+        .as_deref()
+        .is_some_and(|account| crate::explorer_menu::same_path(account, &place.folder));
+    if at_account {
+        part.account = Some(place);
+    } else if place.found != EntryFound::Found(HooksFound::Nothing) {
+        part.others.push(place);
     }
 }
 
