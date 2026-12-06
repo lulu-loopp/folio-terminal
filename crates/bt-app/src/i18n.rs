@@ -432,6 +432,23 @@ text_entries! {
     CleanupMarkNotificationPermission,
     CleanupMarkUpdateJournal,
     CleanupMarkSecrets,
+    /// The uninstall's row for Folio's entry in Claude Code's `.claude.json` (0.5.0
+    /// T-05-REGISTRATION; approved as a set by the coordinator, 2026-12-05, Q-E).
+    CleanupMarkMcpClaude,
+    /// The uninstall's row for Folio's table in Codex's `config.toml`.
+    CleanupMarkMcpCodex,
+    /// The offer strip's heading: `{agent}` is the program's own name (Claude Code, Codex).
+    McpOfferHeading,
+    /// The offer strip's answer that writes the entry.
+    McpOfferAdd,
+    /// The offer strip's answer that writes nothing and does not ask again.
+    McpOfferNotNow,
+    /// The offer strip after an *Add* that did not write the entry (approved by the coordinator,
+    /// 2026-12-05); the reason goes to the diagnostics log.
+    McpOfferNotAdded,
+    /// Codex's `config.toml` holds its MCP servers, or Folio's entry, in a form Folio's edit does
+    /// not read (an inline table, dotted keys): the refusal.
+    McpEntryFormRefused,
     CleanupKindPerCopy,
     CleanupKindPerAccount,
     CleanupKindData,
@@ -6023,6 +6040,24 @@ impl Text {
             // The uninstall inventory's row for the connectors' secrets (0.5.0 ticket
             // T-05-SECRET-STORE).
             Self::CleanupMarkSecrets => pick(lang, "Connector secrets", "连接器凭据"),
+            // The builder's Chinese for T-05-REGISTRATION, for the Chinese pass.
+            Self::CleanupMarkMcpClaude => {
+                pick(lang, "Claude Code MCP entry", "Claude Code 的 MCP 条目")
+            }
+            Self::CleanupMarkMcpCodex => pick(lang, "Codex MCP entry", "Codex 的 MCP 条目"),
+            Self::McpOfferHeading => pick(
+                lang,
+                "Add Folio to {agent}'s MCP servers?",
+                "把 Folio 加入 {agent} 的 MCP 服务器？",
+            ),
+            Self::McpOfferAdd => pick(lang, "Add", "添加"),
+            Self::McpOfferNotNow => pick(lang, "Not now", "暂不"),
+            Self::McpOfferNotAdded => pick(lang, "The entry was not added.", "条目未添加。"),
+            Self::McpEntryFormRefused => pick(
+                lang,
+                "This config.toml lists its MCP servers in a form Folio does not edit.",
+                "此 config.toml 列出 MCP 服务器的写法 Folio 不编辑。",
+            ),
             Self::CleanupKindPerCopy => pick(lang, "per-copy", "按副本"),
             Self::CleanupKindPerAccount => pick(lang, "per-account", "按账户"),
             Self::CleanupKindData => pick(lang, "data", "数据"),

@@ -1002,6 +1002,13 @@ fn every_owned_thing_says_how_an_update_carries_it() {
     let mut members = Vec::new();
     for (mark, check) in &checks {
         let name = mark.name;
+        if let CarryCheck::McpEntry(index) = check {
+            assert_eq!(
+                mark.remover,
+                Remover::McpEntry(*index),
+                "{name}: {check:?} is another agent's entry check"
+            );
+        }
         if let CarryCheck::AgentHooks(index) = check {
             assert_eq!(
                 mark.remover,
@@ -1124,11 +1131,11 @@ fn the_rows_outside_the_door_add_nothing_to_its_output() {
         .filter(|mark| mark.remover != Remover::OutsideTheDoor)
         .collect();
     // The inventory as row 68a found it, and the connectors' secrets' row since (0.5.0 ticket
-    // T-05-SECRET-STORE).
+    // T-05-SECRET-STORE), and the two MCP entries' rows (0.5.0 T-05-REGISTRATION).
     assert_eq!(
         before.len(),
-        30,
-        "the inventory as row 68a found it, and the secrets' row"
+        32,
+        "the inventory as row 68a found it, the secrets' row and the two MCP entries' rows"
     );
     for purge in [false, true] {
         let transcript = |tag: String, inventory: &[Mark]| {
@@ -1614,7 +1621,7 @@ fn uninstall_source_guard_pins_known_writers_and_inventory() {
             .unwrap(),
         Path::new("local/Folio")
     );
-    assert_eq!(INVENTORY.len(), 34);
+    assert_eq!(INVENTORY.len(), 36);
     // The two `Run` writers are in `bt-platform` and are asked for by their
     // identities through `bt-source`, not by a file (U-22, row 22a), each pinned
     // to its own value name: `logon_hook::arm_in` writes the update entrance

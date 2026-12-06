@@ -140,6 +140,8 @@ mod linebreak;
 mod locale_declaration;
 mod mail_connector;
 mod marks;
+mod mcp_offer;
+mod mcp_registration;
 mod mcp_server;
 mod menubar;
 mod mouse_trace;
@@ -9437,6 +9439,9 @@ struct App<B: Backend = Native> {
     /// The grant cards waiting for an answer, and where each answer goes (0.5.0 T-05-CARD): one
     /// object per card across every window.
     grant_desk: grant_card::GrantDesk,
+    /// The offers of Folio's MCP entry standing, one per agent and configuration folder (0.5.0
+    /// T-05-REGISTRATION, V6a): one object across every window.
+    mcp_offers: mcp_offer::McpOffers,
     /// Whether the last re-read of `settings.json` found a file that would not
     /// parse, so that it is said once — [`Self::profiles_file_broken`]'s rule.
     settings_file_broken: bool,
@@ -9921,6 +9926,7 @@ impl<B: Backend> App<B> {
             pins_fault,
             grant_store,
             grant_desk: grant_card::GrantDesk::default(),
+            mcp_offers: mcp_offer::McpOffers::default(),
             settings_fault,
             session_fault,
             recent,
@@ -11662,6 +11668,9 @@ struct WindowRuntime<B: Backend = Native> {
     /// **The grant strip each terminal seat of the tab in front wears** (0.5.0 T-05-CARD, option
     /// A), settled with the notice states (`settle_pane_notices`) from the process's grant desk.
     grant_strips: std::collections::BTreeMap<SeatId, grant_card::GrantStrip>,
+    /// **The offer of Folio's MCP entry each terminal seat without a grant strip wears** (0.5.0
+    /// T-05-REGISTRATION), settled beside the grant strips from the process's offers.
+    offer_strips: std::collections::BTreeMap<SeatId, mcp_offer::OfferStrip>,
     /// The grant strip whose `⌄` has its record open, if one has: which card, which page, and its
     /// lines as last wrapped.
     grant_record_open: Option<grant_card::GrantRecordView>,
@@ -23005,6 +23014,36 @@ fn heard_arrivals(
             recorded: heard.record_changed,
         })
         .collect()
+}
+
+/// **Every configuration folder the arrivals' hooks reported, told to the offers** (0.5.0
+/// T-05-REGISTRATION, Q36): the folder a well-formed line names (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`
+/// as the hook's own environment set it), or the account's own when it names none, with the
+/// session's own folder. Answers whether one was written down for the carry pass.
+fn hear_mcp_folders(offers: &mut mcp_offer::McpOffers, arrivals: &[AttentionArrival]) -> bool {
+    let mut asked = false;
+    for arrival in arrivals {
+        let Some(agent) = mcp_registration::McpAgent::of_family(&arrival.message.family) else {
+            continue;
+        };
+        let heard = arrival
+            .message
+            .resume
+            .as_ref()
+            .filter(|heard| heard.is_well_formed());
+        let folder = heard
+            .and_then(|heard| heard.home.as_deref())
+            .map(std::path::PathBuf::from);
+        let cwd = heard.map(|heard| std::path::PathBuf::from(&heard.cwd));
+        asked |= offers.hear(
+            &mcp_registration::MCP_ENTRIES,
+            agent,
+            folder,
+            cwd,
+            arrival.session,
+        ) == mcp_offer::Heard::Asked;
+    }
+    asked
 }
 
 /// **The attention rows this machine has installed**, read off both installers' files: `kind_mode`
@@ -35162,6 +35201,7 @@ fn new_window_runtime<B: Backend>(parts: NewWindowParts<B>) -> WindowRuntime<B> 
         notice_hover: None,
         notice_states: std::collections::BTreeMap::new(),
         grant_strips: std::collections::BTreeMap::new(),
+        offer_strips: std::collections::BTreeMap::new(),
         grant_record_open: None,
         preview_refusal: None,
         video_meta: std::collections::BTreeMap::new(),
@@ -50498,6 +50538,10 @@ impl<B: Backend> FolioApp<B> {
                 &start_at_sign_in::SIGN_IN_PRESSES,
             );
         }
+        // The offers of Folio's MCP entry the round found due (0.5.0 T-05-REGISTRATION): each
+        // pane's strip settles at its window's next turn.
+        app.mcp_offers
+            .adopt(mcp_registration::MCP_ENTRIES.take_offers());
         let notices: Vec<i18n::Text> = match carried.hooks {
             Some(snapshot) => {
                 adopt_agent_hooks_snapshot(app, &snapshot);
@@ -54088,6 +54132,14 @@ impl ApplicationHandler<AppEvent> for FolioApp {
                     Some(app) => resolve_attention(&mut app.session_registry, messages),
                     None => Vec::new(),
                 };
+                // **A configuration folder a hook reported** (0.5.0 T-05-REGISTRATION, Q36): one
+                // not asked about yet is written down for the carry pass's member, which reads its
+                // file off this thread and finds whether Folio's entry is offered there.
+                if let Some(app) = self.app.as_mut()
+                    && hear_mcp_folders(&mut app.mcp_offers, &arrivals)
+                {
+                    carry_pass::begin_carry_pass(CarryAsk::HOOKS);
+                }
                 // Not one line understood or placed — every one was rubbish, from a build whose
                 // wire this one does not know, or from a child that is gone or not landed yet.
                 // Reading the settings file for that would be reading it for nothing.

@@ -1986,6 +1986,17 @@ impl Config {
         }
     }
 
+    /// **This resolution again, with no read held** — what an operation made again from a fresh
+    /// read reads (`mcp_registration`'s bounded retry, ruling Q-B of 2026-12-05): the same answer
+    /// to "which file", never a second resolution, and the file read as it stands now.
+    pub(crate) fn afresh(&self) -> Self {
+        Self {
+            named: self.named.clone(),
+            target: self.target.clone(),
+            one_read: None,
+        }
+    }
+
     /// The path the environment named — never resolved again, only reported.
     pub(crate) fn named(&self) -> &Path {
         &self.named
@@ -2172,6 +2183,23 @@ pub(crate) enum Landing {
 /// nothing there.
 impl Config {
     pub(crate) fn land(&self, existing: &str, extension: &str, bytes: &[u8]) -> Landing {
+        self.land_by(existing, extension, bytes, &|read, now| read == now)
+    }
+
+    /// [`Self::land`] with property ④'s compare handed in: `same(read, now)` answers whether the
+    /// file as it stands now (`now`) still says what the operation read (`read`). `land` asks for
+    /// the same bytes; **Claude Code's `.claude.json` asks for the same value**
+    /// (`mcp_registration`, MCN §7; the coordinator's ruling Q-B of 2026-12-05): Claude Code
+    /// rewrites that file whole at every start, in its own layout, so a file only reformatted since
+    /// the read loses nothing when Folio's edit replaces it, and a file whose value changed is
+    /// [`Landing::Changed`]. The dated copy is of what is replaced: `now`.
+    pub(crate) fn land_by(
+        &self,
+        existing: &str,
+        extension: &str,
+        bytes: &[u8],
+        same: &dyn Fn(&str, &str) -> bool,
+    ) -> Landing {
         let target = &self.target;
         if let Some(parent) = target.parent()
             && !parent.as_os_str().is_empty()
@@ -2179,24 +2207,26 @@ impl Config {
         {
             return Landing::NoDirectory;
         }
-        match bt_platform::file_reads::read_to_string(
+        let now = match bt_platform::file_reads::read_to_string(
             bt_platform::file_reads::Lane::Attention,
             target,
         ) {
-            Ok(now) if now != existing => return Landing::Changed,
-            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-                return Landing::NotWritten;
-            }
-            Err(_) if !existing.is_empty() => return Landing::Changed,
+            Ok(now) => Some(now),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(_) => return Landing::NotWritten,
+        };
+        match &now {
+            Some(now) if !same(existing, now) => return Landing::Changed,
+            None if !existing.is_empty() => return Landing::Changed,
             _ => {}
         }
-        if !existing.is_empty() {
+        if let Some(now) = now.filter(|now| !now.is_empty()) {
             let backup = target.with_extension(format!("{extension}.bak-{}", today()));
             // `is_file` rather than `exists`: today's copy is skipped because it is
             // already a copy, and anything else standing under that name is not one.
             // A directory there would make `exists` answer "kept" about a copy that
             // was never written.
-            if !backup.is_file() && std::fs::write(&backup, existing).is_err() {
+            if !backup.is_file() && std::fs::write(&backup, &now).is_err() {
                 return Landing::NoBackup;
             }
             // **Somebody else's file keeps its own metadata.** The rename behind `atomic_write`
@@ -2265,12 +2295,13 @@ pub(crate) fn today() -> String {
 /// not (a byte-order mark) is read past and written back.
 ///
 /// What is done with the spans is `edited`'s, beside this module, and what is checked before
-/// anything is written is `verified`'s.
-mod splice {
+/// anything is written is `verified`'s; Claude Code's `.claude.json` is edited through the same
+/// spans by `crate::mcp_registration` (0.5.0 T-05-REGISTRATION), with its own check.
+pub(crate) mod splice {
     use serde_json::Value;
 
     /// The byte-order mark an editor on Windows may leave at the front of the file.
-    pub(super) const BOM: char = '\u{feff}';
+    pub(crate) const BOM: char = '\u{feff}';
 
     /// How deep this reader follows nesting before it calls a document unreadable: at least as
     /// deep as the value parser does (`serde_json` stops at its 128th nested container, this
@@ -2281,29 +2312,29 @@ mod splice {
 
     /// The document's text after its byte-order mark, if it has one: what a value parser reads.
     #[must_use]
-    pub(super) fn body(text: &str) -> &str {
+    pub(crate) fn body(text: &str) -> &str {
         text.strip_prefix(BOM).unwrap_or(text)
     }
 
     /// A document this reader cannot read as strict JSON.
     #[derive(Debug, Eq, PartialEq)]
-    pub(super) struct Malformed;
+    pub(crate) struct Malformed;
 
     /// An object that names the same key twice, at a place Folio has to look into.
     #[derive(Debug, Eq, PartialEq)]
-    pub(super) struct Twice;
+    pub(crate) struct Twice;
 
     /// One value of the document and the bytes it occupies, `start..end`.
     #[derive(Debug)]
-    pub(super) struct Node {
-        pub(super) start: usize,
-        pub(super) end: usize,
-        pub(super) kind: Kind,
+    pub(crate) struct Node {
+        pub(crate) start: usize,
+        pub(crate) end: usize,
+        pub(crate) kind: Kind,
     }
 
     /// What a value is, as far as an edit needs to know.
     #[derive(Debug)]
-    pub(super) enum Kind {
+    pub(crate) enum Kind {
         Object(Vec<Property>),
         Array(Vec<Node>),
         Scalar,
@@ -2311,24 +2342,24 @@ mod splice {
 
     /// One member of an object: its key as decoded, the key's own bytes, and its value.
     #[derive(Debug)]
-    pub(super) struct Property {
-        pub(super) key: String,
-        pub(super) key_start: usize,
-        pub(super) key_end: usize,
-        pub(super) value: Node,
+    pub(crate) struct Property {
+        pub(crate) key: String,
+        pub(crate) key_start: usize,
+        pub(crate) key_end: usize,
+        pub(crate) value: Node,
     }
 
     impl Property {
         /// The member's bytes, from its key's opening quote to the end of its value.
         #[must_use]
-        pub(super) fn span(&self) -> (usize, usize) {
+        pub(crate) fn span(&self) -> (usize, usize) {
             (self.key_start, self.value.end)
         }
     }
 
     impl Node {
         #[must_use]
-        pub(super) fn members(&self) -> Option<&[Property]> {
+        pub(crate) fn members(&self) -> Option<&[Property]> {
             match &self.kind {
                 Kind::Object(members) => Some(members),
                 _ => None,
@@ -2336,7 +2367,7 @@ mod splice {
         }
 
         #[must_use]
-        pub(super) fn elements(&self) -> Option<&[Node]> {
+        pub(crate) fn elements(&self) -> Option<&[Node]> {
             match &self.kind {
                 Kind::Array(elements) => Some(elements),
                 _ => None,
@@ -2346,7 +2377,7 @@ mod splice {
         /// The one member of this object named `key`, or none; [`Twice`] when it is named twice,
         /// because then which of the two the agent reads is the agent's parser's business and not
         /// something an edit may guess at.
-        pub(super) fn member(&self, key: &str) -> Result<Option<&Property>, Twice> {
+        pub(crate) fn member(&self, key: &str) -> Result<Option<&Property>, Twice> {
             let mut found = None;
             for member in self.members().unwrap_or_default() {
                 if member.key == key {
@@ -2361,7 +2392,7 @@ mod splice {
 
         /// Whether this object names any key twice.
         #[must_use]
-        pub(super) fn names_a_key_twice(&self) -> bool {
+        pub(crate) fn names_a_key_twice(&self) -> bool {
             let members = self.members().unwrap_or_default();
             members.iter().enumerate().any(|(index, member)| {
                 members[..index]
@@ -2372,17 +2403,17 @@ mod splice {
     }
 
     /// One file's text and the spans read out of it.
-    pub(super) struct Document<'a> {
-        pub(super) text: &'a str,
+    pub(crate) struct Document<'a> {
+        pub(crate) text: &'a str,
         /// Where the JSON begins: after the byte-order mark when there is one.
-        pub(super) body: usize,
+        pub(crate) body: usize,
         /// The top-level value; none when the file holds nothing but whitespace.
-        pub(super) root: Option<Node>,
+        pub(crate) root: Option<Node>,
     }
 
     impl Document<'_> {
         /// The document as a value — the classifiers' view of the same bytes.
-        pub(super) fn whole_value(&self) -> Result<Value, Malformed> {
+        pub(crate) fn whole_value(&self) -> Result<Value, Malformed> {
             match &self.root {
                 None => Ok(Value::Object(serde_json::Map::new())),
                 Some(_) => serde_json::from_str(&self.text[self.body..]).map_err(|_| Malformed),
@@ -2391,7 +2422,7 @@ mod splice {
     }
 
     /// Parse `text` into spans, or refuse it whole.
-    pub(super) fn parse(text: &str) -> Result<Document<'_>, Malformed> {
+    pub(crate) fn parse(text: &str) -> Result<Document<'_>, Malformed> {
         let body = if text.starts_with(BOM) {
             BOM.len_utf8()
         } else {
@@ -2658,16 +2689,16 @@ mod splice {
 
     /// One replacement of `start..end` by `text`; an insertion where the two are equal.
     #[derive(Debug)]
-    pub(super) struct Edit {
-        pub(super) start: usize,
-        pub(super) end: usize,
-        pub(super) text: String,
+    pub(crate) struct Edit {
+        pub(crate) start: usize,
+        pub(crate) end: usize,
+        pub(crate) text: String,
     }
 
     /// `text` with `edits` made and every other byte copied. `None` when two edits overlap — a
     /// plan this module made wrongly, which writes nothing rather than something.
     #[must_use]
-    pub(super) fn spliced(text: &str, mut edits: Vec<Edit>) -> Option<String> {
+    pub(crate) fn spliced(text: &str, mut edits: Vec<Edit>) -> Option<String> {
         edits.sort_by_key(|edit| (edit.start, edit.end));
         let mut out = String::with_capacity(text.len());
         let mut at = 0;
@@ -2686,16 +2717,16 @@ mod splice {
     /// **How the person's file is laid out**, read off the file, so that what Folio adds to it is
     /// laid out the same way: the line ending, one level of indentation, and the spelling between a
     /// key and its value.
-    pub(super) struct Style {
-        pub(super) newline: &'static str,
-        pub(super) unit: String,
-        pub(super) colon: String,
+    pub(crate) struct Style {
+        pub(crate) newline: &'static str,
+        pub(crate) unit: String,
+        pub(crate) colon: String,
     }
 
     impl Style {
         /// Two spaces, `\n` and `": "` where the file says nothing — a new or empty file.
         #[must_use]
-        pub(super) fn of(document: &Document) -> Self {
+        pub(crate) fn of(document: &Document) -> Self {
             let text = document.text;
             let newline = match text.find('\n') {
                 Some(at) if at > 0 && text.as_bytes()[at - 1] == b'\r' => "\r\n",
@@ -2724,7 +2755,7 @@ mod splice {
 
     /// The spaces and tabs that begin the line `at` stands on.
     #[must_use]
-    pub(super) fn line_indent(text: &str, at: usize) -> &str {
+    pub(crate) fn line_indent(text: &str, at: usize) -> &str {
         let start = text[..at].rfind('\n').map_or(0, |newline| newline + 1);
         let line = &text[start..at];
         &line[..line.len() - line.trim_start_matches([' ', '\t']).len()]
@@ -2733,7 +2764,7 @@ mod splice {
     /// `value` as text that begins where it is put and whose later lines stand at `indent` — over
     /// several lines when `pretty`, on one when not. Only ever used for Folio's own entries.
     #[must_use]
-    pub(super) fn render(value: &Value, indent: &str, style: &Style, pretty: bool) -> String {
+    pub(crate) fn render(value: &Value, indent: &str, style: &Style, pretty: bool) -> String {
         let mut out = String::new();
         if pretty {
             write_pretty(&mut out, value, indent, style);
@@ -2782,14 +2813,14 @@ mod splice {
 
     /// Where an item appended to a container goes: the indentation its lines stand at, and whether
     /// it is laid out over several lines like the items already there.
-    pub(super) struct Layout {
-        pub(super) indent: String,
-        pub(super) pretty: bool,
+    pub(crate) struct Layout {
+        pub(crate) indent: String,
+        pub(crate) pretty: bool,
     }
 
     /// **One object's members or one array's elements, as spans**, and the edits that take some of
     /// them out and put new ones after them.
-    pub(super) struct Container<'a> {
+    pub(crate) struct Container<'a> {
         text: &'a str,
         open: usize,
         close: usize,
@@ -2799,7 +2830,7 @@ mod splice {
     impl<'a> Container<'a> {
         /// `None` for a value that holds nothing.
         #[must_use]
-        pub(super) fn of(text: &'a str, node: &Node) -> Option<Self> {
+        pub(crate) fn of(text: &'a str, node: &Node) -> Option<Self> {
             let items = match &node.kind {
                 Kind::Object(members) => members.iter().map(Property::span).collect(),
                 Kind::Array(elements) => {
@@ -2833,7 +2864,7 @@ mod splice {
         /// How an appended item is laid out: as the last item there is, or — in an empty
         /// container — one level in from the line the container opens on.
         #[must_use]
-        pub(super) fn layout(&self, style: &Style, document_pretty: bool) -> Layout {
+        pub(crate) fn layout(&self, style: &Style, document_pretty: bool) -> Layout {
             match self.items.last() {
                 Some(&(start, _)) => Layout {
                     indent: line_indent(self.text, start).to_owned(),
@@ -2856,7 +2887,7 @@ mod splice {
         /// item, each behind the comma and the whitespace the last item stood behind. A container
         /// all of whose items go, with nothing appended, is left empty — `{}` or `[]`.
         #[must_use]
-        pub(super) fn edits(
+        pub(crate) fn edits(
             &self,
             deleted: &[bool],
             appended: &[String],

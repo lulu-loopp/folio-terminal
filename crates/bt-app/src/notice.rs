@@ -101,6 +101,9 @@ pub enum NoticeVerb {
     RecordEarlier,
     /// The record's pager, one page on. A chevron, turned to the right.
     RecordLater,
+    /// **An answer on the offer of Folio's MCP entry** (0.5.0 T-05-REGISTRATION, V6a) — *Add* or
+    /// *Not now*, pressed with the pointer only.
+    Offer(crate::mcp_offer::OfferVerb),
 }
 
 impl NoticeVerb {
@@ -115,6 +118,7 @@ impl NoticeVerb {
                 <crate::grant_card::GrantVerb as crate::update_card::Verbs>::text(verb)
             }
             Self::GrantReopen => Text::GrantStripShow.text(),
+            Self::Offer(verb) => verb.text(),
             Self::GrantRecord | Self::RecordEarlier | Self::RecordLater => "",
         }
     }
@@ -136,7 +140,8 @@ impl NoticeVerb {
     fn drop_rank(self) -> u8 {
         match self {
             Self::Grant(crate::grant_card::GrantVerb::AlwaysAllow) => 2,
-            Self::Grant(_) => 1,
+            // The offer's two answers go together, as *Allow* and *Deny* do.
+            Self::Grant(_) | Self::Offer(_) => 1,
             _ => 0,
         }
     }
