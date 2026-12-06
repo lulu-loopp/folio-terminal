@@ -4353,31 +4353,9 @@ impl<B: Backend> Runtime<'_, B> {
                 self.window.search.blur();
                 self.after_search_change()?;
             }
-            // **And a question strip's field** (`card_ask`, 0.5.0 T-05-MCP-PANE-TOOLS) gives the
-            // keyboard back to a press anywhere but on the field itself or its *Answer*, as every
-            // text box does; its line stays for when the person clicks back into it.
-            if crate::question_card::QuestionFieldHold::holds(self.window.question_field.as_ref()) {
-                let on_the_field = self.window.pointer_position.is_some_and(|at| {
-                    matches!(
-                        self.notice_at(at),
-                        Some((
-                            _,
-                            crate::notice::NoticeElement::Verb(
-                                crate::notice::NoticeVerb::QuestionField
-                                    | crate::notice::NoticeVerb::QuestionAnswer
-                            )
-                        ))
-                    )
-                });
-                if !on_the_field {
-                    if let Some(hold) = self.window.question_field.as_mut() {
-                        hold.holds_keyboard = false;
-                    }
-                    if self.refresh_overlay() {
-                        self.present_chrome_change()?;
-                    }
-                }
-            }
+            // **And a question strip's field** (`card_ask`) gives the keyboard back to a press
+            // anywhere but on itself or its *Answer* ([`Self::question_field_click_away`]).
+            self.question_field_click_away()?;
         }
         // **The slot answers every button before any surface does**
         // (T-POINTER-CAPTURE R-5, R-6, R-8), below only the press's window-wide

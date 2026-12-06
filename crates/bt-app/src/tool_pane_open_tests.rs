@@ -14,10 +14,15 @@ use crate::grant_card::GrantVerb;
 /// **The stub that stands for an agent's program**: the system's command interpreter, which
 /// starts, waits at its prompt and does nothing an agent does.
 fn stub_program() -> OsString {
-    if cfg!(windows) {
-        std::env::var_os("ComSpec").expect("Windows names its command interpreter")
-    } else {
-        OsString::from("/bin/sh")
+    // The platform is asked of `bt-platform`, not decided by a `cfg` here: this file is not one
+    // of those that may name a platform.
+    match bt_platform::host_platform() {
+        bt_platform::HostPlatform::Windows => {
+            std::env::var_os("ComSpec").expect("Windows names its command interpreter")
+        }
+        bt_platform::HostPlatform::MacOs | bt_platform::HostPlatform::OtherUnix => {
+            OsString::from("/bin/sh")
+        }
     }
 }
 

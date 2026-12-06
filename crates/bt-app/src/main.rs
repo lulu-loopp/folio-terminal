@@ -40735,7 +40735,7 @@ mod files_locate_door_tests {
         //    `open_preview_web_file_on` with §7.14f — the fork above it now
         //    passes the surface through whole instead of matching on it — so the
         //    claim is read where the match now lives.
-        let fork = method_body("Runtime", "open_preview_web_file_on");
+        let fork = method_body("Runtime", "open_preview_web_file_by");
         assert!(
             fork.contains("PreviewSurface::Float(id) => self.open_minted_page_on_float(id, mint)"),
             "a page promoted onto a float falls back to a pane of the tab behind it, and the float opens empty"

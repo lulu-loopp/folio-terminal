@@ -78,6 +78,38 @@ fn place(
 }
 
 impl<B: Backend> Runtime<'_, B> {
+    /// **A press gives a question strip's field the keyboard back** (`card_ask`, 0.5.0
+    /// T-05-MCP-PANE-TOOLS) unless it lands on the field itself or its *Answer*, as every text box
+    /// does; the line stays for when the person clicks back into it. Read here, where pointer data
+    /// enters.
+    pub(in crate::runtime) fn question_field_click_away(&mut self) -> Result<()> {
+        if !crate::question_card::QuestionFieldHold::holds(self.window.question_field.as_ref()) {
+            return Ok(());
+        }
+        let on_the_field = self.window.pointer_position.is_some_and(|at| {
+            matches!(
+                self.notice_at(at),
+                Some((
+                    _,
+                    crate::notice::NoticeElement::Verb(
+                        crate::notice::NoticeVerb::QuestionField
+                            | crate::notice::NoticeVerb::QuestionAnswer
+                    )
+                ))
+            )
+        });
+        if on_the_field {
+            return Ok(());
+        }
+        if let Some(hold) = self.window.question_field.as_mut() {
+            hold.holds_keyboard = false;
+        }
+        if self.refresh_overlay() {
+            self.present_chrome_change()?;
+        }
+        Ok(())
+    }
+
     /// **A press inside one of the window's one-line fields**: the caret to the seam under the
     /// pointer, the selection's far end with it under `Shift`, and the drag that follows held as
     /// [`super::CaptureOwner::FieldSelection`]. Asked by the field's own press handler, after it
