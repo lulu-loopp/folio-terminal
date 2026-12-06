@@ -199,6 +199,7 @@ pub struct EnvironmentRequest {
     folder: PathBuf,
     endpoint: bool,
     record: Option<PathBuf>,
+    store: Option<String>,
 }
 
 impl EnvironmentRequest {
@@ -211,6 +212,7 @@ impl EnvironmentRequest {
             folder,
             endpoint: false,
             record: None,
+            store: None,
         }
     }
 
@@ -233,6 +235,7 @@ impl EnvironmentRequest {
             folder: root.join(id),
             endpoint,
             record: Some(blank_record_path(root, id)),
+            store: None,
         })
     }
 
@@ -245,7 +248,54 @@ impl EnvironmentRequest {
             folder,
             endpoint: false,
             record: None,
+            store: None,
         }
+    }
+
+    /// **A named profile `id` on the WebKit store `store`** (macOS, 0.5.0
+    /// T-05-BROWSER-PROFILES-MACOS): the store is the profile's, its identifier kept in the
+    /// profile's record; `rules` is the folder the page's compiled resource rules are cached
+    /// in — Folio's own web folder, since a rule list is not browsing data. No endpoint (Q34).
+    #[must_use]
+    pub const fn named_store(id: String, store: String, rules: PathBuf) -> Self {
+        Self {
+            profile: BrowserProfile::Named(id),
+            folder: rules,
+            endpoint: false,
+            record: None,
+            store: Some(store),
+        }
+    }
+
+    /// **A Blank profile `id` on a fresh WebKit store `store`** (macOS): its cleanup record is
+    /// `<root>/<id>.record`, written before the store is first made; `rules` as
+    /// [`Self::named_store`]. No endpoint on this platform (Q34).
+    ///
+    /// # Errors
+    ///
+    /// An id that is not a plain name ([`is_blank_id`]).
+    pub fn blank_store(
+        root: &Path,
+        id: &str,
+        store: String,
+        rules: PathBuf,
+    ) -> Result<Self, String> {
+        if !is_blank_id(id) {
+            return Err(format!("{id:?} cannot name a Blank browser profile"));
+        }
+        Ok(Self {
+            profile: BrowserProfile::Blank(id.to_owned()),
+            folder: rules,
+            endpoint: false,
+            record: Some(blank_record_path(root, id)),
+            store: Some(store),
+        })
+    }
+
+    /// The WebKit store the profile's pages open on (macOS), if this request names one.
+    #[must_use]
+    pub fn store(&self) -> Option<&str> {
+        self.store.as_deref()
     }
 
     /// The profile.
@@ -321,6 +371,10 @@ pub enum EnvironmentRefusal {
     OverridesNotCleared,
     /// This platform's arm does not host this profile yet.
     NotOnThisPlatform(BrowserProfile),
+    /// **The profile's store was removed by this process** (macOS, 0.5.0
+    /// T-05-BROWSER-PROFILES-MACOS): WebKit would make a new, empty store under the
+    /// same identifier, so a removed one is never opened again.
+    StoreRemoved(BrowserProfile),
 }
 
 impl fmt::Display for EnvironmentRefusal {
@@ -351,6 +405,12 @@ impl fmt::Display for EnvironmentRefusal {
             ),
             Self::NotOnThisPlatform(profile) => {
                 write!(f, "{profile} is not available on this platform yet")
+            }
+            Self::StoreRemoved(profile) => {
+                write!(
+                    f,
+                    "{profile}'s data store was removed and is not opened again"
+                )
             }
         }
     }
@@ -1663,6 +1723,92 @@ pub fn runtime_meets_floor(version: &str, floor: [u32; 4]) -> bool {
     match numbers.as_slice() {
         [Some(a), Some(b), Some(c), Some(d)] => [*a, *b, *c, *d] >= floor,
         _ => false,
+    }
+}
+
+/// **Where an agent's Blank browser's downloads land: inside its own folder** —
+/// `<the Blank's user data folder>\Downloads`, its profile's
+/// `DefaultDownloadFolderPath` (0.5.0 ticket 20, the coordinator's ruling of
+/// 2026-12-05). Rule A cancels every download first; one that completes anyway —
+/// after Folio's own connection is lost, in a browser context the agent made — lands
+/// here and is deleted with the folder, never in the account's Downloads folder. A
+/// CDP client's own `Browser.setDownloadBehavior` path still wins over it (spike S-8):
+/// then the client's own folder applies, and Folio's recovery deletes the file.
+#[must_use]
+pub fn blank_downloads_folder(blank_folder: &Path) -> PathBuf {
+    blank_folder.join("Downloads")
+}
+
+/// **What `browser_open` is refused with where no agent's Blank browser is opened**
+/// (0.5.0 ticket 20, the coordinator's ruling 7): one sentence, and no promise of when.
+pub const AGENT_BLANK_NOT_ON_THIS_PLATFORM: &str =
+    "Folio does not open a browser pane for an agent on this platform.";
+
+/// **What refuses an agent's Blank browser before its pane exists** (0.5.0 ticket 20,
+/// BMI §2 and §3): the platform, the cap, a policy that would defeat it, or a runtime
+/// older than the floor. Each is said as one sentence, the reply's detail.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum AgentBlankRefusal {
+    /// This platform opens no agent's Blank browser (macOS until 0.5.0 ticket 14,
+    /// and a platform with no web engine).
+    NotOnThisPlatform,
+    /// As many Blank browsers as [`BLANK_ENVIRONMENT_CAP`] allows are counted
+    /// already: how many. None is closed for this one.
+    Cap(usize),
+    /// A policy on this machine refuses it (the owner's packet Q4).
+    Policy(PolicyRefusal),
+    /// The runtime here is older than [`BLANK_RUNTIME_FLOOR`], or none could be
+    /// read: what was read, or why nothing was.
+    RuntimeTooOld(String),
+}
+
+impl fmt::Display for AgentBlankRefusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotOnThisPlatform => f.write_str(AGENT_BLANK_NOT_ON_THIS_PLATFORM),
+            Self::Cap(open) => write!(
+                f,
+                "{open} of {BLANK_ENVIRONMENT_CAP} Blank browsers are open; close one of your \
+                 browser panes."
+            ),
+            Self::Policy(refusal) => write!(f, "{refusal}."),
+            Self::RuntimeTooOld(read) => write!(
+                f,
+                "The WebView2 runtime here is {read}, older than {}, the oldest an agent's Blank \
+                 browser is opened on.",
+                BLANK_RUNTIME_FLOOR.map(|part| part.to_string()).join(".")
+            ),
+        }
+    }
+}
+
+/// **Whether an agent's Blank browser may be asked for now** (ticket 20): `blanks`
+/// counted against the cap ([`EnvironmentMap::blank_count`]), the policy `findings`
+/// for `request`, and the `runtime` version the loader names. The map, the policy and
+/// the environment refuse each of these again where they are asked: this answers
+/// before a pane is made, so a refusal leaves nothing in the person's tab.
+///
+/// # Errors
+///
+/// The first refusal, in that order.
+pub fn agent_blank_admission(
+    blanks: usize,
+    findings: &PolicyFindings,
+    runtime: Result<String, String>,
+    request: &EnvironmentRequest,
+) -> Result<(), AgentBlankRefusal> {
+    if blanks >= BLANK_ENVIRONMENT_CAP {
+        return Err(AgentBlankRefusal::Cap(blanks));
+    }
+    if let Some(refusal) = findings.refusal_for(request) {
+        return Err(AgentBlankRefusal::Policy(refusal));
+    }
+    match runtime {
+        Ok(version) if runtime_meets_floor(&version, BLANK_RUNTIME_FLOOR) => Ok(()),
+        Ok(version) => Err(AgentBlankRefusal::RuntimeTooOld(version)),
+        Err(why) => Err(AgentBlankRefusal::RuntimeTooOld(format!(
+            "unreadable ({why})"
+        ))),
     }
 }
 

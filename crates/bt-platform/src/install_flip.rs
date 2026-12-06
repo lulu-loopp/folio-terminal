@@ -122,6 +122,20 @@ pub fn started_of(pid: u32) -> Option<u64> {
     imp::started_of(pid)
 }
 
+/// **What the system answers about `pid`'s start**, with its two failures kept apart (0.5.0
+/// T-05-BROWSER-PROFILES-MACOS, Codex review item 2): `Ok(Some(instant))` for a process that
+/// runs, `Ok(None)` only when the system says no process has that pid (`ESRCH`), and `Err` when
+/// the look itself failed — refused, short — so a caller deciding whether a process is gone never
+/// reads a failed look as an answer.
+///
+/// # Errors
+///
+/// The look could not be made, with why.
+#[cfg(target_os = "macos")]
+pub fn process_start(pid: u32) -> crate::ProcessStart {
+    imp::process_start(pid)
+}
+
 /// **The arguments `process` was started with**, its program's own name
 /// first — see the module header.
 ///
@@ -391,6 +405,40 @@ mod imp {
 
     pub(super) fn started_of(pid: u32) -> Option<u64> {
         bsd_info(pid).map(|info| info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec)
+    }
+
+    pub(super) fn process_start(pid: u32) -> crate::ProcessStart {
+        let asked =
+            libc::c_int::try_from(pid).map_err(|_| format!("process {pid}: a pid past c_int"))?;
+        // SAFETY: an all-zero `proc_bsdinfo` is a valid value of a plain C
+        // struct.
+        let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+        let size = libc::c_int::try_from(size_of::<libc::proc_bsdinfo>())
+            .map_err(|_| String::from("the process record's size"))?;
+        // SAFETY: `info` is `size` bytes and lives across the call.
+        let written = unsafe {
+            libc::proc_pidinfo(
+                asked,
+                libc::PROC_PIDTBSDINFO,
+                0,
+                (&raw mut info).cast(),
+                size,
+            )
+        };
+        if written == size {
+            return Ok(Some(
+                info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec,
+            ));
+        }
+        let error = io::Error::last_os_error();
+        if written <= 0 && error.raw_os_error() == Some(libc::ESRCH) {
+            return Ok(None);
+        }
+        Err(if written <= 0 {
+            format!("process {pid} could not be asked about: {error}")
+        } else {
+            format!("process {pid}: a short answer ({written} of {size} bytes)")
+        })
     }
 
     pub(super) fn arguments_of(pid: u32) -> io::Result<Vec<std::ffi::OsString>> {
@@ -883,6 +931,39 @@ mod imp {
 mod tests {
     use super::*;
     use crate::install_txn::Replace;
+
+    /// RED (0.5.0 T-05-BROWSER-PROFILES-MACOS, Codex review item 2) — **the system's answer
+    /// about a pid keeps "no such process" apart from a failed look**: this process runs, at the
+    /// instant `started_of` says; a child this test started and reaped is gone (`Ok(None)`,
+    /// `ESRCH`), not a failure.
+    ///
+    /// MUTATION: answer `Ok(None)` for every failed `proc_pidinfo` — a refused look then reads as
+    /// a process gone, which the sweep's adapter would take for a dead Folio.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_process_start_tells_a_gone_process_from_a_failed_look() {
+        let own = std::process::id();
+        assert_eq!(process_start(own), Ok(started_of(own)));
+        assert!(process_start(own).is_ok_and(|start| start.is_some()));
+        let mut child = bt_pty::test_shell::Hygiene::new()
+            .command("/bin/sh", crate::quiet_command)
+            .args(["-c", "exit 0"])
+            .spawn()
+            .expect("a child that exits");
+        let gone = child.id();
+        child.wait().expect("reaped");
+        // A pid the system reuses at once would be another process: then it runs, which is no
+        // failure either.
+        assert!(
+            process_start(gone).is_ok(),
+            "a reaped child is gone, not a look that failed: {:?}",
+            process_start(gone)
+        );
+        assert!(
+            process_start(u32::MAX).is_err(),
+            "a pid past c_int is a look that cannot be made"
+        );
+    }
     use crate::install_txn::recording::{Call, Recorder};
     use std::path::PathBuf;
 

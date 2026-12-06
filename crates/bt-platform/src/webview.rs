@@ -913,6 +913,12 @@ struct BlankOwner {
     identity: Option<crate::ProcessIdentity>,
     /// The endpoint, told only while it is current.
     endpoint: Option<crate::DebuggingEndpoint>,
+    /// Whether its browser's downloads land inside its own folder (0.5.0 ticket
+    /// 20): set in its first controller's completion, before the keeper is told
+    /// whom it holds, so before any endpoint can be published
+    /// ([`crate::EndpointNow::downloads_inside`]). `None` until then; an `Err` says
+    /// why the profile refused, and the endpoint is then never told.
+    downloads_inside: Option<Result<(), String>>,
     /// The close has been sent to the keeper.
     closing: bool,
     /// The panes on it, told what becomes of its browser (Codex review of the
@@ -1002,6 +1008,25 @@ pub fn web_environment_epoch() -> u64 {
     ENVIRONMENTS.with(|cell| cell.borrow().map.epoch(&BrowserProfile::Own))
 }
 
+/// **Whether an agent's Blank browser may be asked for now** (0.5.0 ticket 20): the
+/// Blank entries this window thread's map counts against the cap, the registry's
+/// policies, and the runtime the loader names, asked of
+/// [`crate::agent_blank_admission`].
+///
+/// # Errors
+///
+/// The refusal, said as the reply's sentence.
+#[cfg(windows)]
+pub fn agent_blank_admitted(request: &EnvironmentRequest) -> Result<(), crate::AgentBlankRefusal> {
+    let blanks = ENVIRONMENTS.with(|cell| cell.borrow().map.blank_count());
+    crate::agent_blank_admission(
+        blanks,
+        &crate::read_webview2_policies(),
+        webview2_runtime_version(),
+        request,
+    )
+}
+
 /// **Whether `profile` may be removed now** (BMI §4): never Folio's own, never
 /// while a pane uses it or its browser runs.
 ///
@@ -1052,6 +1077,44 @@ pub fn pump_web_environments() {
         };
         blank_reported(&profile, entry, report);
     }
+}
+
+/// **Whether this machine keeps browser profiles** (0.5.0 T-05-BROWSER-PROFILES-MACOS): on
+/// Windows a profile is a folder of its own (ticket 10), which every Windows Folio runs on has.
+#[cfg(windows)]
+#[must_use]
+pub const fn browser_profile_stores_available() -> bool {
+    true
+}
+
+/// **A new store identifier** — none on Windows, whose profile is named by its folder, the
+/// profile's id.
+#[cfg(windows)]
+#[must_use]
+pub const fn mint_browser_store() -> Option<String> {
+    None
+}
+
+/// **Remove a profile's store** — there is none on Windows (its folder goes through
+/// `bt-app`'s folder remover), so `answer` is told it was not.
+#[cfg(windows)]
+pub fn remove_browser_store(profile: &BrowserProfile, store: &str, answer: crate::StoreAnswer) {
+    let _ = store;
+    answer(Err(crate::EnvironmentRefusal::NotOnThisPlatform(
+        profile.clone(),
+    )
+    .to_string()));
+}
+
+/// **The start's sweep of left-behind stores** — none on Windows: its Blank folders have their
+/// own sweep (`sweep_blank_browsers_at_start`).
+#[cfg(windows)]
+pub fn sweep_browser_stores(
+    records: Vec<(std::path::PathBuf, Result<crate::BlankStoreRecord, String>)>,
+    named: std::collections::BTreeSet<String>,
+    say: Box<dyn Fn(String)>,
+) {
+    let _ = (records, named, say);
 }
 
 /// **Take an owner's watch off the environment it was put on** — both its
@@ -1257,34 +1320,57 @@ fn keep_the_browser(
     lifetime: u64,
     controller: &ICoreWebView2CompositionController,
 ) {
-    let asked_at = ENVIRONMENTS.with(|cell| {
+    let asked = ENVIRONMENTS.with(|cell| {
         let mut environments = cell.borrow_mut();
+        let downloads = environments
+            .map
+            .request(profile)
+            .filter(|request| request.endpoint())
+            .map(|request| crate::blank_downloads_folder(request.folder()));
         let owner = environments
             .blanks
             .get_mut(profile)
             .filter(|owner| owner.entry == entry && owner.identified_for.is_none())?;
         owner.identified_for = Some(lifetime);
-        Some(owner.asked_at)
+        Some((owner.asked_at, downloads))
     });
-    let Some(asked_at) = asked_at else {
+    let Some((asked_at, downloads)) = asked else {
         return;
     };
-    let kept = controller
+    let webview = controller
         .cast::<ICoreWebView2Controller>()
         .and_then(|controller| unsafe { controller.CoreWebView2() })
-        .map_err(|error| failure("ICoreWebView2Controller::CoreWebView2", &error))
-        .and_then(|webview| {
-            let pid = read::<u32>(|out| unsafe { webview.BrowserProcessId(out) });
-            let kept = crate::KeptBrowser::open(pid, asked_at)?;
-            let again = read::<u32>(|out| unsafe { webview.BrowserProcessId(out) });
-            if again == pid {
-                Ok(kept)
-            } else {
-                Err(format!(
-                    "the engine named process {pid}, then {again}, while it was being kept"
-                ))
+        .map_err(|error| failure("ICoreWebView2Controller::CoreWebView2", &error));
+    // **Its downloads land inside its own folder before anything can tell its
+    // endpoint** (0.5.0 ticket 20): set here, ahead of the keeper's `Identify`, which
+    // is what leads to `EndpointReady`; the claim is published only once this held.
+    if let Some(folder) = downloads {
+        let kept_inside = webview
+            .clone()
+            .and_then(|webview| keep_downloads_in(&webview, &folder));
+        ENVIRONMENTS.with(|cell| {
+            if let Some(owner) = cell
+                .borrow_mut()
+                .blanks
+                .get_mut(profile)
+                .filter(|owner| owner.entry == entry)
+            {
+                owner.downloads_inside = Some(kept_inside);
             }
         });
+    }
+    let kept = webview.and_then(|webview| {
+        let pid = read::<u32>(|out| unsafe { webview.BrowserProcessId(out) });
+        let kept = crate::KeptBrowser::open(pid, asked_at)?;
+        let again = read::<u32>(|out| unsafe { webview.BrowserProcessId(out) });
+        if again == pid {
+            Ok(kept)
+        } else {
+            Err(format!(
+                "the engine named process {pid}, then {again}, while it was being kept"
+            ))
+        }
+    });
     match kept {
         Ok(browser) => {
             ENVIRONMENTS.with(|cell| {
@@ -1295,10 +1381,37 @@ fn keep_the_browser(
                     .map(|owner| owner.keeper.keep(browser))
             });
         }
-        Err(why) => crate::stderr_road::say(format!(
-            "web: {profile}: its browser is not kept, so it has no endpoint and no kill: {why}"
-        )),
+        Err(why) => {
+            crate::stderr_road::say(format!(
+                "web: {profile}: its browser is not kept, so it has no endpoint and no kill: {why}"
+            ));
+            tell_panes(
+                profile,
+                entry,
+                &crate::BlankBrowserEvent::NoEndpoint(format!("its browser is not kept: {why}")),
+            );
+        }
     }
+}
+
+/// **Tell one Blank browser's profile where its downloads land** — `folder`, inside
+/// the Blank's own user data folder ([`crate::blank_downloads_folder`]): the
+/// profile's `DefaultDownloadFolderPath`, which a browser context the agent makes
+/// keeps as well, so a download no cancel reached — Folio's own connection lost —
+/// is deleted with the folder and never written to the account's Downloads folder.
+/// The engine makes the folder when a download first needs it.
+///
+/// **Every call propagates its failure**, as [`apply_color_scheme`]'s do.
+#[cfg(windows)]
+fn keep_downloads_in(webview: &ICoreWebView2, folder: &Path) -> Result<(), String> {
+    let view13: ICoreWebView2_13 = webview
+        .cast()
+        .map_err(|error| failure("ICoreWebView2_13", &error))?;
+    let profile = unsafe { view13.Profile() }
+        .map_err(|error| failure("ICoreWebView2_13::Profile", &error))?;
+    let path = HSTRING::from(folder.as_os_str());
+    unsafe { profile.SetDefaultDownloadFolderPath(&path) }
+        .map_err(|error| failure("SetDefaultDownloadFolderPath", &error))
 }
 
 /// **The browser of `profile`'s entry `entry` has exited** — `BrowserProcessExited`
@@ -1406,6 +1519,10 @@ fn blank_reported(profile: &BrowserProfile, entry: u64, report: crate::KeeperRep
                         .get(profile)
                         .and_then(|owner| owner.identity),
                     controller_live: environments.map.panes(profile) > 0,
+                    downloads_inside: environments
+                        .blanks
+                        .get(profile)
+                        .is_some_and(|owner| matches!(owner.downloads_inside, Some(Ok(())))),
                     closing: environments.map.life(profile) != Some(EnvironmentLife::Live)
                         || environments
                             .blanks
@@ -1426,18 +1543,44 @@ fn blank_reported(profile: &BrowserProfile, entry: u64, report: crate::KeeperRep
                     owner.endpoint = Some(crate::DebuggingEndpoint::on_port(port));
                 })
             });
-            if published.is_none() {
-                say(
-                    "an endpoint checked for an environment that is no longer current is dropped"
-                        .to_owned(),
+            // **Told without its port** (0.5.0 ticket 20): the panes hear that the
+            // endpoint stands or that it never will; the port stays in the host's one
+            // reader.
+            if published.is_some() {
+                tell_panes(profile, entry, &crate::BlankBrowserEvent::EndpointTold);
+            } else {
+                let downloads_refused = ENVIRONMENTS.with(|cell| {
+                    cell.borrow()
+                        .blanks
+                        .get(profile)
+                        .filter(|owner| owner.entry == entry)
+                        .and_then(|owner| owner.downloads_inside.clone())
+                        .and_then(Result::err)
+                });
+                let why = downloads_refused.map_or_else(
+                    || {
+                        "an endpoint checked for an environment that is no longer current is \
+                         dropped"
+                            .to_owned()
+                    },
+                    |why| format!("its downloads could not be kept inside its folder: {why}"),
                 );
+                say(why.clone());
+                tell_panes(profile, entry, &crate::BlankBrowserEvent::NoEndpoint(why));
             }
         }
-        KeeperReport::EndpointRefused(why) => say(format!("no debugging endpoint: {why}")),
+        KeeperReport::EndpointRefused(why) => {
+            say(format!("no debugging endpoint: {why}"));
+            tell_panes(profile, entry, &crate::BlankBrowserEvent::NoEndpoint(why));
+        }
         KeeperReport::Download(outcome) => {
             let not_cancelled = matches!(outcome, crate::BlankDownload::NotCancelled { .. });
             match &outcome {
                 crate::BlankDownload::Cancelled { .. } => {}
+                crate::BlankDownload::OutcomeUnknown { guid } => say(format!(
+                    "a download ({guid}) was not answered before Folio's own connection went; \
+                     its outcome is unknown to Folio"
+                )),
                 crate::BlankDownload::NotCancelled { guid, why } => say(format!(
                     "a download ({guid}) no browser context would cancel ({why}); the browser \
                      is closed"
@@ -1847,6 +1990,7 @@ fn start_keeper(
                 record_written: false,
                 pending: Some(ticket.clone()),
                 identified_for: None,
+                downloads_inside: None,
                 identity: None,
                 endpoint: None,
                 closing: false,
@@ -6035,6 +6179,21 @@ mod webview2_runtime_probe {
     /// controller, a page, and — with an endpoint — the endpoint told; without one,
     /// the browser kept and no endpoint.
     fn open_a_blank_pane(root: &Path, id: &str, endpoint: bool) -> OpenBlank {
+        open_a_gated_blank_pane(
+            root,
+            id,
+            endpoint,
+            Box::new(|_| WebNavigationVerdict::Proceed),
+        )
+    }
+
+    /// [`open_a_blank_pane`], its page's navigations answered by `gate`.
+    fn open_a_gated_blank_pane(
+        root: &Path,
+        id: &str,
+        endpoint: bool,
+        gate: Box<dyn Fn(&str) -> WebNavigationVerdict>,
+    ) -> OpenBlank {
         use crate::admission::{admitted, doors};
         let folder = root.join(id);
         let record = crate::blank_record_path(root, id);
@@ -6043,7 +6202,7 @@ mod webview2_runtime_probe {
             .expect("a Blank named by its root and a plain id");
         let window = HiddenWindow::open();
         let mut host = ClosingHost(WebHost::new(
-            Box::new(|_| WebNavigationVerdict::Proceed),
+            gate,
             Box::new(|_| WebRequestVerdict::Allow),
             wake_this_thread(),
         ));
@@ -6552,11 +6711,25 @@ mod webview2_runtime_probe {
     /// pane is told and the whole browser is ended and cleaned. A download outcome
     /// heard first means the event was not over the ceiling: the case fails there
     /// rather than waiting for a loss that will not come.
+    ///
+    /// **And the download no cancel reached lands inside the Blank's own folder**
+    /// (0.5.0 ticket 20, the coordinator's ruling of 2026-12-05; ticket 20's guest run
+    /// found it in the account's Downloads folder): the agent, watching its own
+    /// download, hears it complete in [`crate::blank_downloads_folder`]; the file is
+    /// gone with the folder; and the account's Downloads folder lists the same names
+    /// before and after.
     fn a_lost_connection_ends_the_browser(root: &Path) {
+        let account_downloads = account_downloads_folder();
+        let before = names_in(&account_downloads);
         let mut open = open_a_blank_pane(root, "overrun", true);
         let port_file = port_file_of(&open.folder);
         let big = format!("data:text/plain,{}", "x".repeat(1_200_000));
-        let agent = an_agents_download(port_file, big);
+        let (agent, agent_heard) = an_agents_watched_download(
+            port_file,
+            big,
+            AgentsDownloads::Default,
+            wake_this_thread(),
+        );
         wait_on_messages(|| {
             open.heard().iter().any(|event| {
                 matches!(
@@ -6581,9 +6754,56 @@ mod webview2_runtime_probe {
             None,
             "the endpoint goes with the rule"
         );
-        drop(agent);
+        wait_on_messages(|| agent_heard.lock().expect("the agent's outcome").is_some());
+        let heard = agent_heard
+            .lock()
+            .expect("the agent's outcome")
+            .take()
+            .expect("heard");
+        let inside = crate::blank_downloads_folder(&open.folder);
+        let landed = match heard {
+            AgentHeard::Completed(landed) => landed,
+            AgentHeard::Ended(why) => {
+                panic!("the download no cancel reached did not complete: {why}")
+            }
+        };
+        assert!(
+            landed.starts_with(&inside) && landed.is_file(),
+            "it landed inside the Blank's own folder ({}): {}",
+            inside.display(),
+            landed.display()
+        );
         let browser = close_and_clean(open, |_| {});
         assert!(has_exited(browser));
+        agent.join().expect("the agent's reader did not panic");
+        assert!(!landed.exists(), "the file went with the folder");
+        assert_eq!(
+            names_in(&account_downloads),
+            before,
+            "the account's Downloads folder is never written"
+        );
+    }
+
+    /// The account's Downloads folder, as Windows names it.
+    fn account_downloads_folder() -> PathBuf {
+        use windows::Win32::System::Com::CoTaskMemFree;
+        use windows::Win32::UI::Shell::{
+            FOLDERID_Downloads, KF_FLAG_DONT_VERIFY, SHGetKnownFolderPath,
+        };
+        let raw = unsafe { SHGetKnownFolderPath(&FOLDERID_Downloads, KF_FLAG_DONT_VERIFY, None) }
+            .expect("the account's Downloads folder");
+        let text = unsafe { raw.to_string() }.expect("its path");
+        unsafe { CoTaskMemFree(Some(raw.0.cast())) };
+        PathBuf::from(text)
+    }
+
+    /// The names in `folder`, sorted; none when it is not there.
+    fn names_in(folder: &Path) -> Vec<std::ffi::OsString> {
+        let mut names: Vec<_> = std::fs::read_dir(folder)
+            .map(|entries| entries.flatten().map(|entry| entry.file_name()).collect())
+            .unwrap_or_default();
+        names.sort();
+        names
     }
 
     /// **An agent's own CDP client starts a download in a browser context of its
@@ -6599,72 +6819,191 @@ mod webview2_runtime_probe {
                 let socket =
                     crate::LoopbackSocket::connect(worker, port_file.port, &port_file.browser_path)
                         .expect("the agent's connection");
-                let ask = |id: u64, text: String| -> crate::JsonValue {
-                    socket.send(&text).expect("the agent's command was sent");
-                    loop {
-                        let message = socket
-                            .receive()
-                            .expect("the browser's answer")
-                            .expect("the browser kept the connection");
-                        let value = crate::JsonValue::parse(&message).expect("JSON");
-                        if value.field("id").and_then(crate::JsonValue::as_u64) == Some(id) {
-                            assert!(value.field("error").is_none(), "refused: {message}");
-                            return value.field("result").cloned().expect("a result");
-                        }
-                    }
-                };
-                let context = ask(
-                    1,
-                    r#"{"id":1,"method":"Target.createBrowserContext","params":{}}"#.to_owned(),
-                );
-                let context = context
-                    .field("browserContextId")
-                    .and_then(crate::JsonValue::as_str)
-                    .expect("the agent's context")
-                    .to_owned();
-                let target = ask(
-                    2,
-                    format!(
-                        r#"{{"id":2,"method":"Target.createTarget","params":{{"url":"about:blank","browserContextId":{}}}}}"#,
-                        crate::JsonValue::String(context)
-                    ),
-                );
-                let target = target
-                    .field("targetId")
-                    .and_then(crate::JsonValue::as_str)
-                    .expect("the agent's page")
-                    .to_owned();
-                let attached = ask(
-                    3,
-                    format!(
-                        r#"{{"id":3,"method":"Target.attachToTarget","params":{{"targetId":{},"flatten":true}}}}"#,
-                        crate::JsonValue::String(target)
-                    ),
-                );
-                let session = attached
-                    .field("sessionId")
-                    .and_then(crate::JsonValue::as_str)
-                    .expect("the agent's session on its page")
-                    .to_owned();
-                let click = format!(
-                    "var a=document.createElement('a');a.href={};\
-                     a.download='folio-blank-probe.txt';document.body.appendChild(a);a.click();",
-                    crate::JsonValue::String(href)
-                );
-                ask(
-                    4,
-                    format!(
-                        r#"{{"id":4,"sessionId":{},"method":"Runtime.evaluate","params":{{"expression":{},"userGesture":true}}}}"#,
-                        crate::JsonValue::String(session),
-                        crate::JsonValue::String(click)
-                    ),
-                );
+                start_an_agents_download(&socket, &href, None);
                 socket
             },
         )
         .expect("a worker")
         .join()
         .expect("the worker did not panic")
+    }
+
+    /// **Where an agent's own client sends its download** (0.5.0 ticket 20): the browser's
+    /// default, or a folder of the client's own (`allowAndName`, as Playwright's default
+    /// connection sends) — both with events, so the client hears where it landed.
+    enum AgentsDownloads {
+        /// `{ behavior: "default" }`.
+        Default,
+        /// `{ behavior: "allowAndName", downloadPath }`.
+        Into(PathBuf),
+    }
+
+    /// **What an agent's own client heard of its download** (0.5.0 ticket 20).
+    enum AgentHeard {
+        /// `Browser.downloadProgress` said it completed, with the file it named.
+        Completed(PathBuf),
+        /// It was cancelled, or the connection ended before it completed.
+        Ended(String),
+    }
+
+    /// **[`an_agents_download`], watched by the agent itself** (0.5.0 ticket 20): its
+    /// own context's download behaviour set to the browser's default with events —
+    /// so the download goes where the browser would put it anyway, and the agent
+    /// hears where — and its connection read on the worker until the download
+    /// completes or the connection ends, then `wake`. No clock: the browser's own
+    /// event, or its end, ends the read. A message over the socket's ceiling, and the
+    /// tail it leaves, are passed over (case 9's oversized address).
+    fn an_agents_watched_download(
+        port_file: crate::PortFile,
+        href: String,
+        downloads: AgentsDownloads,
+        wake: Box<dyn Fn() + Send + Sync>,
+    ) -> (
+        std::thread::JoinHandle<()>,
+        std::sync::Arc<std::sync::Mutex<Option<AgentHeard>>>,
+    ) {
+        let heard = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let told = std::sync::Arc::clone(&heard);
+        let worker = crate::spawn_at_priority(
+            "blank-probe-agent-watch",
+            crate::ThreadPriority::BelowNormal,
+            move |worker| {
+                let socket =
+                    crate::LoopbackSocket::connect(worker, port_file.port, &port_file.browser_path)
+                        .expect("the agent's connection");
+                start_an_agents_download(&socket, &href, Some(&downloads));
+                let outcome = loop {
+                    // The oversized `downloadWillBegin` that ends Folio's own connection
+                    // comes to this one too: refused over the socket's ceiling, then its
+                    // tail read as a message of its own, which is no JSON. Both are
+                    // passed over; `downloadProgress` is small.
+                    let message = match socket.receive() {
+                        Ok(Some(message)) => message,
+                        Ok(None) => break AgentHeard::Ended("the connection closed".to_owned()),
+                        Err(why) if why.starts_with("a message over") => continue,
+                        Err(why) => break AgentHeard::Ended(why),
+                    };
+                    let Ok(value) = crate::JsonValue::parse(&message) else {
+                        continue;
+                    };
+                    if value.field("method").and_then(crate::JsonValue::as_str)
+                        != Some("Browser.downloadProgress")
+                    {
+                        continue;
+                    }
+                    let params = value.field("params").expect("its parameters");
+                    match params.field("state").and_then(crate::JsonValue::as_str) {
+                        Some("completed") => {
+                            break AgentHeard::Completed(PathBuf::from(
+                                params
+                                    .field("filePath")
+                                    .and_then(crate::JsonValue::as_str)
+                                    .expect("a completed download names its file"),
+                            ));
+                        }
+                        Some("canceled") => break AgentHeard::Ended("canceled".to_owned()),
+                        _ => {}
+                    }
+                };
+                *told.lock().expect("the agent's outcome") = Some(outcome);
+                wake();
+            },
+        )
+        .expect("a worker");
+        (worker, heard)
+    }
+
+    /// **The agent's commands, in order**: its context, its page there, its session
+    /// on the page, then — when `watch` — its context's download behaviour (the
+    /// browser's default, with events), and the click. Each answered before the next.
+    fn start_an_agents_download(
+        socket: &crate::LoopbackSocket,
+        href: &str,
+        watch: Option<&AgentsDownloads>,
+    ) {
+        // An answer the agent waits for may come after case 9's oversized `downloadWillBegin`,
+        // which this connection refuses over its ceiling as Folio's own does, then reads its tail
+        // as a message of its own: both are passed over (ticket 20's guest run, the fix round).
+        let ask = |id: u64, text: String| -> crate::JsonValue {
+            socket.send(&text).expect("the agent's command was sent");
+            loop {
+                let message = match socket.receive() {
+                    Ok(Some(message)) => message,
+                    Ok(None) => panic!("the browser closed the agent's connection"),
+                    Err(why) if why.starts_with("a message over") => continue,
+                    Err(why) => panic!("the browser's answer: {why}"),
+                };
+                let Ok(value) = crate::JsonValue::parse(&message) else {
+                    continue;
+                };
+                if value.field("id").and_then(crate::JsonValue::as_u64) == Some(id) {
+                    assert!(value.field("error").is_none(), "refused: {message}");
+                    return value.field("result").cloned().expect("a result");
+                }
+            }
+        };
+        let context = ask(
+            1,
+            r#"{"id":1,"method":"Target.createBrowserContext","params":{}}"#.to_owned(),
+        );
+        let context = context
+            .field("browserContextId")
+            .and_then(crate::JsonValue::as_str)
+            .expect("the agent's context")
+            .to_owned();
+        let target = ask(
+            2,
+            format!(
+                r#"{{"id":2,"method":"Target.createTarget","params":{{"url":"about:blank","browserContextId":{}}}}}"#,
+                crate::JsonValue::String(context.clone())
+            ),
+        );
+        let target = target
+            .field("targetId")
+            .and_then(crate::JsonValue::as_str)
+            .expect("the agent's page")
+            .to_owned();
+        let attached = ask(
+            3,
+            format!(
+                r#"{{"id":3,"method":"Target.attachToTarget","params":{{"targetId":{},"flatten":true}}}}"#,
+                crate::JsonValue::String(target)
+            ),
+        );
+        let session = attached
+            .field("sessionId")
+            .and_then(crate::JsonValue::as_str)
+            .expect("the agent's session on its page")
+            .to_owned();
+        if let Some(downloads) = watch {
+            let behaviour = match downloads {
+                AgentsDownloads::Default => r#""behavior":"default""#.to_owned(),
+                AgentsDownloads::Into(folder) => format!(
+                    r#""behavior":"allowAndName","downloadPath":{}"#,
+                    crate::JsonValue::String(folder.display().to_string())
+                ),
+            };
+            ask(
+                5,
+                format!(
+                    r#"{{"id":5,"method":"Browser.setDownloadBehavior","params":{{{behaviour},"browserContextId":{},"eventsEnabled":true}}}}"#,
+                    crate::JsonValue::String(context)
+                ),
+            );
+        }
+        let click = format!(
+            "var a=document.createElement('a');a.href={};\
+             a.download='folio-blank-probe.txt';document.body.appendChild(a);a.click();",
+            crate::JsonValue::String(href.to_owned())
+        );
+        ask(
+            4,
+            format!(
+                r#"{{"id":4,"sessionId":{},"method":"Runtime.evaluate","params":{{"expression":{},"userGesture":true}}}}"#,
+                crate::JsonValue::String(session),
+                crate::JsonValue::String(click)
+            ),
+        );
     }
 
     /// One case of the Blank probe: its line's name, and the case, on the Blank root.
@@ -6764,6 +7103,468 @@ mod webview2_runtime_probe {
         drop(engine);
         turn_the_pump();
         assert!(failed.is_empty(), "failed cases: {failed:?}");
+    }
+
+    /// **One agent's driver, running**: the child, what it has said on its standard output
+    /// (read on a worker of its own, each line waking this thread), and its standard input.
+    struct Driver {
+        child: std::process::Child,
+        said: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+        input: Option<std::process::ChildStdin>,
+        reader: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl Driver {
+        /// **`node <driver> <endpoint> <who> <server> <refused>`**, its output read line by line.
+        fn start(
+            node: &Path,
+            driver: &Path,
+            endpoint: &str,
+            who: &str,
+            server: &CookieServer,
+        ) -> Self {
+            use std::io::BufRead as _;
+            let mut child = crate::quiet_command(node)
+                .arg(driver)
+                .arg(endpoint)
+                .arg(who)
+                .arg(server.url(""))
+                .arg(server.url("refused/by-the-gate"))
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::inherit())
+                .spawn()
+                .expect("the driver starts");
+            let output = child.stdout.take().expect("the driver's output");
+            let input = child.stdin.take();
+            let said = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let heard = std::sync::Arc::clone(&said);
+            let wake = wake_this_thread();
+            let reader = crate::spawn_at_priority(
+                "blank-probe-driver",
+                crate::ThreadPriority::BelowNormal,
+                move |_| {
+                    for line in std::io::BufReader::new(output).lines() {
+                        let Ok(line) = line else { break };
+                        heard.lock().expect("the driver's lines").push(line);
+                        wake();
+                    }
+                    wake();
+                },
+            )
+            .expect("a worker for the driver's output");
+            Self {
+                child,
+                said,
+                input,
+                reader: Some(reader),
+            }
+        }
+
+        fn has_said(&self, word: &str) -> bool {
+            self.said
+                .lock()
+                .expect("the driver's lines")
+                .iter()
+                .any(|line| line == word || line.starts_with(&format!("{word} ")))
+        }
+
+        fn tell(&mut self, line: &str) {
+            use std::io::Write as _;
+            let input = self.input.as_mut().expect("the driver's input");
+            writeln!(input, "{line}").expect("the driver hears");
+            input.flush().expect("the driver hears");
+        }
+
+        /// Whether the driver has ended, and how.
+        fn ended(&mut self) -> Option<std::process::ExitStatus> {
+            self.child.try_wait().expect("the driver's state")
+        }
+
+        fn result(&self) -> String {
+            self.said
+                .lock()
+                .expect("the driver's lines")
+                .iter()
+                .find(|line| line.starts_with("result "))
+                .cloned()
+                .unwrap_or_default()
+        }
+    }
+
+    impl Drop for Driver {
+        fn drop(&mut self) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+            if let Some(reader) = self.reader.take() {
+                let _ = reader.join();
+            }
+        }
+    }
+
+    /// **Rule A, as one pane's browser told it** (the coordinator's ruling of 2026-12-05 on the
+    /// guest run): its one download cancelled, or — where a CDP client's own download handling
+    /// let the file land before WebView2's cancel acted — landed, deleted, and then cancelled,
+    /// the same guid, with no file left in the folder it landed in.
+    fn rule_a_held(heard: &[crate::BlankDownload]) -> bool {
+        use crate::BlankDownload::{Cancelled, Landed};
+        match heard {
+            [Cancelled { .. }] => true,
+            [
+                Landed {
+                    guid: landed,
+                    path: Some(path),
+                    deleted: Ok(()),
+                },
+                Cancelled { guid },
+            ] => {
+                landed == guid
+                    && !path.exists()
+                    && path.parent().is_none_or(|folder| {
+                        std::fs::read_dir(folder).map_or(true, |mut left| left.next().is_none())
+                    })
+            }
+            _ => false,
+        }
+    }
+
+    /// **Rule A's two shapes, and nothing else** — the judge the Playwright probe asserts with,
+    /// held without an engine, because the guest runs decide which shape a run takes (runs 2–8 of
+    /// ticket 20's evidence landed files; runs 9–18 cancelled every one).
+    ///
+    /// MUTATION: answer `true` for a `Landed` whose file is still there — the third case passes.
+    #[test]
+    fn rule_a_is_a_cancel_or_a_landed_file_deleted_then_cancelled() {
+        use crate::BlankDownload::{Cancelled, Landed, NotCancelled};
+        let cancelled = |guid: &str| Cancelled {
+            guid: guid.to_owned(),
+        };
+        let folder = Scratch::make("rule-a");
+        let gone = folder.0.join("gone.txt");
+        let landed = |guid: &str, path: &Path, deleted: Result<(), String>| Landed {
+            guid: guid.to_owned(),
+            path: Some(path.to_path_buf()),
+            deleted,
+        };
+        assert!(rule_a_held(&[cancelled("g")]), "a cancel");
+        assert!(
+            rule_a_held(&[landed("g", &gone, Ok(())), cancelled("g")]),
+            "a file that landed, was deleted and then cancelled, its folder empty"
+        );
+        let left = folder.0.join("left.txt");
+        std::fs::write(&left, b"x").expect("a file left behind");
+        assert!(
+            !rule_a_held(&[landed("g", &left, Ok(())), cancelled("g")]),
+            "a landed file still on disk"
+        );
+        std::fs::remove_file(&left).expect("the file goes");
+        assert!(
+            !rule_a_held(&[landed("g", &gone, Ok(())), cancelled("h")]),
+            "the cancel of another download"
+        );
+        assert!(
+            !rule_a_held(&[landed("g", &gone, Err("in use".to_owned())), cancelled("g")]),
+            "a file Folio could not delete"
+        );
+        assert!(!rule_a_held(&[]), "no download heard at all");
+        assert!(
+            !rule_a_held(&[NotCancelled {
+                guid: "g".to_owned(),
+                why: "no context".to_owned(),
+            }]),
+            "a download no context cancelled"
+        );
+        assert!(
+            !rule_a_held(&[cancelled("g"), cancelled("h")]),
+            "two downloads where the driver made one"
+        );
+    }
+
+    /// The window that has the foreground now.
+    fn foreground() -> HWND {
+        unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() }
+    }
+
+    /// RED (0.5.0 ticket 20, the coordinator's ruling of 2026-12-05 on Codex's review, P1) — **a
+    /// download the client redirected itself, its outcome taken by Folio's lost connection, stays
+    /// where the client put it**: the agent sets `allowAndName` to a folder of its own and makes
+    /// case 9's oversized download, which ends Folio's connection; the file completes in the
+    /// agent's folder and stays there — or Folio's close of the browser, which the loss starts,
+    /// ends the download first (both seen on the guest) — (the reply: "A download you redirect
+    /// yourself through this endpoint is yours."), Folio deletes nothing outside the Blank's
+    /// folder, the Blank's folder
+    /// goes with its browser, and the account's Downloads folder is never written. The message
+    /// Folio could not read was the download's own beginning, so it names no guid; a download
+    /// whose beginning it did read is said to have an outcome unknown to Folio
+    /// (`blank_keeping::tests::a_download_the_lost_connection_left_unanswered_has_an_unknown_outcome`).
+    #[test]
+    #[ignore = "needs a WebView2 runtime, a window and a message pump: run it with --ignored"]
+    fn a_redirected_download_a_lost_connection_took_stays_where_the_client_put_it() {
+        use crate::admission::{Role, enter_window_thread, loop_running, role};
+        let Some(engine) = EngineThread::enter() else {
+            return;
+        };
+        if role() != Role::Window {
+            assert!(enter_window_thread());
+            assert!(loop_running());
+        }
+        let root = Scratch::make("blank-redirect-root");
+        let clients = Scratch::make("blank-redirect-clients-folder");
+        // **A file of the agent's own, there before the download** (Codex's second review, the
+        // nit): whichever way the download ends, Folio touches nothing in the agent's folder.
+        let sentinel = clients.0.join("the-agents-own.txt");
+        std::fs::write(&sentinel, b"the agent's own file").expect("the agent's own file");
+        let account_downloads = account_downloads_folder();
+        let before = names_in(&account_downloads);
+        let mut open = open_a_blank_pane(&root.0, "redirected", true);
+        let port_file = port_file_of(&open.folder);
+        let big = format!("data:text/plain,{}", "x".repeat(1_200_000));
+        let (agent, agent_heard) = an_agents_watched_download(
+            port_file,
+            big,
+            AgentsDownloads::Into(clients.0.clone()),
+            wake_this_thread(),
+        );
+        wait_on_messages(|| {
+            open.heard().iter().any(|event| {
+                matches!(
+                    event,
+                    WebEvent::BlankBrowser(
+                        crate::BlankBrowserEvent::ConnectionLost(_)
+                            | crate::BlankBrowserEvent::Download(_)
+                    )
+                )
+            })
+        });
+        eprintln!("the pane heard: {:?}", open.seen);
+        assert!(
+            open.seen.iter().any(|event| matches!(
+                event,
+                WebEvent::BlankBrowser(crate::BlankBrowserEvent::ConnectionLost(_))
+            )),
+            "the connection was lost on the oversized event"
+        );
+        wait_on_messages(|| agent_heard.lock().expect("the agent's outcome").is_some());
+        let heard = agent_heard
+            .lock()
+            .expect("the agent's outcome")
+            .take()
+            .expect("heard");
+        // **Two endings, both the rule's** (the guest run): the download completes in the
+        // agent's folder before Folio's close of the browser ends it, or the close ends it first.
+        // Either way Folio touches nothing in the agent's folder.
+        let landed = match heard {
+            AgentHeard::Completed(landed) => {
+                eprintln!(
+                    "the agent's download completed in its own folder: {}",
+                    landed.starts_with(&clients.0)
+                );
+                assert!(
+                    landed.starts_with(&clients.0) && landed.is_file(),
+                    "it landed in the agent's own folder: {}",
+                    landed.display()
+                );
+                Some(landed)
+            }
+            AgentHeard::Ended(why) => {
+                eprintln!("the browser's close ended the download first: {why}");
+                None
+            }
+        };
+        let blank_folder = open.folder.clone();
+        let browser = close_and_clean(open, |_| {});
+        assert!(has_exited(browser));
+        agent.join().expect("the agent's reader did not panic");
+        eprintln!(
+            "the agent's folder after the close: {:?}",
+            names_in(&clients.0)
+        );
+        assert_eq!(
+            std::fs::read(&sentinel).ok().as_deref(),
+            Some(&b"the agent's own file"[..]),
+            "the agent's own file is untouched, whichever way the download ended"
+        );
+        if let Some(landed) = landed {
+            eprintln!(
+                "the agent's file is still there after the close: {}",
+                landed.is_file()
+            );
+            assert!(
+                landed.is_file(),
+                "the client's own file stays where it put it"
+            );
+        }
+        assert!(
+            !blank_folder.exists(),
+            "the Blank's folder went with its browser"
+        );
+        assert_eq!(
+            names_in(&account_downloads),
+            before,
+            "the account's Downloads folder is never written"
+        );
+        drop(clients);
+        drop(root);
+        drop(engine);
+        turn_the_pump();
+    }
+
+    /// RED (0.5.0 ticket 20) — **two agents drive their own Blank browsers at once, through the
+    /// endpoint each was told, with Playwright**: each sees one context with one page, its own; a
+    /// cookie and a `localStorage` entry one sets on a loopback site are not the other's; a
+    /// navigation the pane's gate refuses fails `net::ERR_ABORTED`; `bringToFront` and a download
+    /// leave the foreground where it was; the download is cancelled, or — where Playwright's own
+    /// download handling over CDP lets the file land before WebView2's cancel acts, measured on
+    /// runtime 158 with Playwright 1.65.2 — landed, deleted and cancelled, leaving no file (rule A,
+    /// [`rule_a_held`]); and each pane's close ends its browser and its port.
+    ///
+    /// The drivers are a Node script of the evidence run's own (`FOLIO_PROBE_DRIVER`, run by
+    /// `FOLIO_PROBE_NODE`) holding `playwright-core` in its own folder: nothing here is shipped.
+    /// Each is handed its endpoint on its command line. Without both variables the probe skips
+    /// with a named reason; in session 0 it skips as the others do.
+    #[test]
+    #[ignore = "needs a WebView2 runtime, a window, a message pump, Node and playwright-core: run it with --ignored"]
+    fn two_agents_drive_their_own_blank_browsers_with_playwright() {
+        use crate::admission::{Role, enter_window_thread, loop_running, role};
+        let (Some(node), Some(driver)) = (
+            std::env::var_os("FOLIO_PROBE_NODE").map(PathBuf::from),
+            std::env::var_os("FOLIO_PROBE_DRIVER").map(PathBuf::from),
+        ) else {
+            crate::probe_skip::skipped(
+                "FOLIO_PROBE_NODE and FOLIO_PROBE_DRIVER name no Node and no Playwright driver",
+            );
+            return;
+        };
+        let Some(engine) = EngineThread::enter() else {
+            return;
+        };
+        if role() != Role::Window {
+            assert!(enter_window_thread());
+            assert!(loop_running());
+        }
+        let root = Scratch::make("blank-playwright-root");
+        let server = CookieServer::start();
+        let gate = |url: &str| {
+            if url.contains("/refused/") {
+                WebNavigationVerdict::Cancel
+            } else {
+                WebNavigationVerdict::Proceed
+            }
+        };
+        let mut panes = [
+            open_a_gated_blank_pane(&root.0, "agent-a", true, Box::new(gate)),
+            open_a_gated_blank_pane(&root.0, "agent-b", true, Box::new(gate)),
+        ];
+        let endpoints: Vec<crate::DebuggingEndpoint> = panes
+            .iter()
+            .map(|pane| pane.told.expect("each pane's endpoint was told"))
+            .collect();
+        assert_ne!(endpoints[0], endpoints[1], "two browsers, two endpoints");
+        let before = foreground();
+        let mut drivers = [
+            Driver::start(&node, &driver, &endpoints[0].http_url(), "a", &server),
+            Driver::start(&node, &driver, &endpoints[1].http_url(), "b", &server),
+        ];
+        let mut moved = Vec::new();
+        let mut watch = |drivers: &mut [Driver; 2],
+                         panes: &mut [OpenBlank; 2],
+                         done: &dyn Fn(&mut [Driver; 2]) -> bool| {
+            wait_on_messages(|| {
+                for pane in panes.iter_mut() {
+                    let _ = pane.heard();
+                }
+                let now = foreground();
+                if now != before {
+                    moved.push(now);
+                }
+                done(drivers)
+            });
+        };
+        // Both have set their own cookie and entry before either reads.
+        watch(&mut drivers, &mut panes, &|drivers| {
+            drivers
+                .iter_mut()
+                .all(|driver| driver.has_said("set") || driver.ended().is_some())
+        });
+        for driver in &mut drivers {
+            if driver.ended().is_none() {
+                driver.tell("go");
+            }
+        }
+        watch(&mut drivers, &mut panes, &|drivers| {
+            drivers.iter_mut().all(|driver| driver.ended().is_some())
+        });
+        // What each driver checked and what each pane's browser said of its download, for the
+        // evidence run's record, before anything is asserted: their own words, which name no
+        // endpoint.
+        let downloads: Vec<Vec<crate::BlankDownload>> = panes
+            .iter_mut()
+            .map(|pane| {
+                pane.heard()
+                    .iter()
+                    .filter_map(|event| match event {
+                        WebEvent::BlankBrowser(crate::BlankBrowserEvent::Download(outcome)) => {
+                            Some(outcome.clone())
+                        }
+                        _ => None,
+                    })
+                    .collect()
+            })
+            .collect();
+        for ((driver, who), heard) in drivers.iter_mut().zip(["a", "b"]).zip(&downloads) {
+            eprintln!("agent {who}: {}", driver.result());
+            eprintln!("agent {who}'s pane heard of downloads: {heard:?}");
+            for landed in heard.iter().filter_map(|outcome| match outcome {
+                crate::BlankDownload::Landed {
+                    path: Some(path), ..
+                } => Some(path),
+                _ => None,
+            }) {
+                eprintln!(
+                    "agent {who}'s landed download is still on disk: {}",
+                    landed.exists()
+                );
+            }
+        }
+        eprintln!(
+            "the foreground moved {} time(s) while the agents drove their browsers",
+            moved.len()
+        );
+        for (driver, who) in drivers.iter_mut().zip(["a", "b"]) {
+            let status = driver.ended().expect("ended");
+            assert!(
+                status.success(),
+                "agent {who}'s driver failed: {}",
+                driver.result()
+            );
+        }
+        assert!(
+            moved.is_empty(),
+            "the foreground moved while the agents drove their browsers: {} time(s)",
+            moved.len()
+        );
+        for heard in &downloads {
+            assert!(
+                rule_a_held(heard),
+                "the agent's download was cancelled, or landed first and was deleted: {heard:?}"
+            );
+        }
+        drop(drivers);
+        let [first, second] = panes;
+        for (pane, endpoint) in [first, second].into_iter().zip(endpoints) {
+            let browser = close_and_clean(pane, |_| {});
+            assert!(
+                has_exited(browser),
+                "the pane's close ended its whole browser"
+            );
+            assert!(
+                version_on(endpoint.port()).is_err(),
+                "the endpoint is gone with its browser"
+            );
+        }
+        drop(server);
+        drop(engine);
+        turn_the_pump();
     }
 
     /// **A loopback server of the probe's own for cookies**: `GET /set/<n>/<who>` answers a page
@@ -7722,9 +8523,10 @@ mod macos;
 
 #[cfg(target_os = "macos")]
 pub use macos::{
-    SpareParent, WebHost, forget_web_environment, may_remove_browser_profile,
-    pump_web_environments, retire_browser_profile, spare_parent, warm_web_environment,
-    web_environment_epoch, webview2_runtime_version,
+    SpareParent, WebHost, agent_blank_admitted, browser_profile_stores_available,
+    forget_web_environment, may_remove_browser_profile, mint_browser_store, pump_web_environments,
+    remove_browser_store, retire_browser_profile, spare_parent, sweep_browser_stores,
+    warm_web_environment, web_environment_epoch, webview2_runtime_version,
 };
 
 /// **The page host, on a platform whose engine has not been written yet.**
@@ -7742,9 +8544,10 @@ mod portable;
 
 #[cfg(all(not(windows), not(target_os = "macos")))]
 pub use portable::{
-    SpareParent, WebHost, forget_web_environment, may_remove_browser_profile,
-    pump_web_environments, retire_browser_profile, spare_parent, warm_web_environment,
-    web_environment_epoch, webview2_runtime_version,
+    SpareParent, WebHost, agent_blank_admitted, browser_profile_stores_available,
+    forget_web_environment, may_remove_browser_profile, mint_browser_store, pump_web_environments,
+    remove_browser_store, retire_browser_profile, spare_parent, sweep_browser_stores,
+    warm_web_environment, web_environment_epoch, webview2_runtime_version,
 };
 
 /// A controller's own visibility where that is a platform fact.

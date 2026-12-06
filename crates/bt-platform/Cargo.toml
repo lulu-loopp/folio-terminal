@@ -194,6 +194,16 @@ name = "macos_webview"
 path = "tests/macos_webview.rs"
 harness = false
 
+# **The browser profiles' stores, asked of real WebKit inside a real `.app`** (0.5.0
+# T-05-BROWSER-PROFILES-MACOS): `macos_webview`'s reasons and gate — the main thread, a bundle
+# whose identifier keys the stores' area, a window server reached through `open` — run twice by
+# argument, because the start's sweep is a fresh process's first WebKit call. An ordinary
+# `cargo test -p bt-platform` prints one line and exits, on every platform.
+[[test]]
+name = "macos_browser_stores"
+path = "tests/macos_browser_stores.rs"
+harness = false
+
 # **The one target that owns the process's main thread for a reason that is not
 # AppKit's** (M4-5, `docs/DESIGN.md` §13.35 ⑤). Nothing in it touches AppKit and
 # it opens no window; what it needs the main thread for is that `AVPlayer`
@@ -836,6 +846,11 @@ objc2-foundation = { version = "0.3", default-features = false, features = [
     "NSError",
     "NSFileManager",
     "NSURL",
+    # 0.5.0 T-05-BROWSER-PROFILES-MACOS: a browser profile's WebKit store is keyed by an
+    # `NSUUID` (`+[WKWebsiteDataStore dataStoreForIdentifier:]`), minted with `+UUID` and read
+    # back from the record with `-initWithUUIDString:`. Already on through `objc2-web-kit`'s
+    # `WKWebsiteDataStore`; named here because this crate's own code writes it. **Not a package.**
+    "NSUUID",
     # U-27: `NSSearchPathDirectory::ItemReplacementDirectory` and
     # `NSSearchPathDomainMask`, the two arguments of
     # `-[NSFileManager URLForDirectory:inDomain:appropriateForURL:create:error:]`

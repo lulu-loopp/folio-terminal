@@ -43,6 +43,7 @@ use std::{
 };
 
 mod action_log_file;
+mod agent_browsers;
 mod agent_hooks_step;
 mod agent_resume;
 mod agent_turns;
@@ -58,6 +59,7 @@ mod attention_trace;
 mod attention_wire;
 mod attention_words;
 mod browser_profiles;
+mod browser_verb;
 mod calendar_connector;
 mod card_trace;
 mod cardhint;
@@ -9060,6 +9062,9 @@ struct App<B: Backend = Native> {
     /// §2.1): on the application for `tab_ids`' reason — a pane moves between windows, and its
     /// session, its child and its attention capability move with it unchanged.
     session_registry: SessionRegistry,
+    /// **The agents' browser panes' opens waiting on their browser, and the answers the tools have
+    /// not yet taken** (0.5.0 ticket 20) — on the application for `session_registry`'s reason.
+    agent_browsers: agent_browsers::AgentBrowsers,
     /// **The one counter that numbers playbacks of animated pictures**
     /// (adversarial review 2026-09-11, B3) — see [`AnimationEntry::Ready`] and
     /// [`Self::next_animation_serial`].
@@ -9948,6 +9953,7 @@ impl<B: Backend> App<B> {
             device_loss_pilot: DeviceLossPilot::new(),
             favicons: Rc::new(RefCell::new(favicon::Favicons::default())),
             favicons_changed: false,
+            agent_browsers: agent_browsers::AgentBrowsers::default(),
             animation_serials: 0,
             git_watch: git_watch::GitWatch::default(),
             programs_ear: programs_ear::ProgramsEar::default(),
@@ -36607,6 +36613,7 @@ impl Runtime<'_, Native> {
             // loop. The product's alone — a window built for a test is handed a scratch folder.
             profile_folders: browser_profiles::ProfileFolders::new(
                 webhost::user_data_folder(),
+                browser_profiles::ProfileKeeping::kept_here(),
                 Box::new(browser_profiles::FolderWorker),
                 {
                     let proxy = proxy.clone();
@@ -50725,6 +50732,12 @@ impl<B: Backend> FolioApp<B> {
         let Some(app) = self.app.as_mut() else {
             return Ok(());
         };
+        // The start's sweep of a Mac's Blank stores, once its records are read (0.5.0
+        // T-05-BROWSER-PROFILES-MACOS).
+        browser_profiles::sweep_stores_read(
+            &app.profile_folders,
+            &app.settings_store.loaded().browser,
+        );
         let turned = browser_profiles::browser_profiles_turn(
             &mut app.settings_store,
             &mut app.browser_profile_rows,
@@ -50744,6 +50757,14 @@ impl<B: Backend> FolioApp<B> {
                 && let Some(form) = runtime.window.settings.browser_form_mut()
             {
                 form.refusal = Some(refusal);
+            }
+            for (window, page, id) in &turned.allocated {
+                if *window == here {
+                    runtime.move_web_page_to_profile(
+                        *page,
+                        &browser_profiles::PaneProfile::Named(id.clone()),
+                    )?;
+                }
             }
             if let Some((window, page, id)) = &turned.added
                 && *window == here
@@ -52606,6 +52627,13 @@ impl<B: Backend> FolioApp<B> {
         if let Some(app) = self.app.as_mut() {
             app.settle_grant_cards();
         }
+        // **An agent's browser pane whose opener's run ended keeps its pane and loses its
+        // endpoint** (0.5.0 ticket 20), on the same turn and against the same registry: and an open
+        // whose pane went is answered.
+        if let Err(error) = self.settle_agent_browsers() {
+            self.fail(event_loop, error);
+            return;
+        }
         // **And the tool calls waiting on what this turn moved** (0.5.0 T-05-MCP-PANE-TOOLS): the
         // grant cards answered, the questions answered or gone with their askers, the grants the
         // file took away — each carried to the call that waits for it.
@@ -53626,6 +53654,10 @@ impl ApplicationHandler<AppEvent> for FolioApp {
         ) {
             Ok((app, window)) => {
                 let id = window.window.id();
+                // **The stores a Blank of a Folio that died left behind** (0.5.0
+                // T-05-BROWSER-PROFILES-MACOS): their records read on a worker, then swept on
+                // this thread — WebKit's — when the read is answered (`answer_browser_profiles`).
+                app.profile_folders.begin_store_sweep();
                 self.app = Some(app);
                 self.windows.insert(id, window);
                 // **And the Connectors page's accounts settled once** (0.5.0
@@ -60111,6 +60143,13 @@ fn main() -> Result<()> {
         };
         std::process::exit(code);
     }
+    // **`folio browser`, an agent's browser panes** (0.5.0 ticket 20): after console adoption,
+    // since a person in a shell reads what it prints as well as an agent, and above the panic log
+    // and everything that claims, logs or opens a window — none of which it does. The endpoint it
+    // prints goes to its standard output and nowhere else.
+    if let Some(call) = cli::browser(std::env::args_os().skip(1)) {
+        std::process::exit(browser_verb::run_verb(call));
+    }
     install_panic_log_hook();
     // **The ordinary doorbell, before anything else a resident launch can do.**
     //
@@ -60244,7 +60283,7 @@ fn main() -> Result<()> {
         claim: |request: cli::CliRequest| {
             // **This thread owns the window from here** (`bt_platform::admission`, ARCHITECTURE §5.1):
             // the role every owner-thread door is admitted on, in the phase `Starting` until the loop's
-            // first turn. Below the seven argv doors, whose processes never have a window, and above the
+            // first turn. Below the eleven argv doors, whose processes never have a window, and above the
             // hand-over, which is this phase's one wait (§5.3 row 18).
             bt_platform::admission::enter_window_thread();
             // **The machine's answers for `bt-term`, before anything here can make a session**

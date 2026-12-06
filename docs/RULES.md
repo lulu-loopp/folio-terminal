@@ -1072,7 +1072,7 @@ behind it, and only the worker's answer moves the store's revision. A settings
 write is a person's click, so there is nothing to coalesce, and a quiet window
 would only be a window in which the choice can be lost.
 *CLI* — audience: the outside world (a shell, Explorer, another Folio); carries
-per-launch placement and the seven argv doors; never persists; `cli::parse` is pure
+per-launch placement and the twelve argv doors; never persists; `cli::parse` is pure
 and total over the raw arguments, producing a request or a fault, and `resolve`
 asks this machine once, at launch.
 *Environment* — audience: whoever can already run programs as this user; carries

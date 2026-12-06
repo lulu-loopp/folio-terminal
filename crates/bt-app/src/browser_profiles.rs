@@ -61,6 +61,17 @@ impl PaneProfile {
             BrowserProfile::Named(id) => Self::Named(id.clone()),
         }
     }
+
+    /// **The kind the tools name** (ticket 20; the coordinator's ruling 10): never a named
+    /// profile's name or id.
+    pub(crate) const fn kind(&self) -> bt_workbench::tool_face::BrowserProfileKind {
+        use bt_workbench::tool_face::BrowserProfileKind;
+        match self {
+            Self::Own => BrowserProfileKind::Folio,
+            Self::Blank => BrowserProfileKind::Blank,
+            Self::Named(_) => BrowserProfileKind::Named,
+        }
+    }
 }
 
 // ── Where the folders are ─────────────────────────────────────────────────────
@@ -83,9 +94,61 @@ pub(crate) fn named_folder(root: &Path, id: &str) -> Option<PathBuf> {
 }
 
 /// **Whether this machine opens a page on any profile but Folio's own**
-/// (`first_run::Capability::BrowserProfiles`, the one rule the Settings row is filtered by too).
+/// (`first_run::Capability::BrowserProfiles`, the one rule the Settings row is filtered by too),
+/// and whether its engine has what a profile is kept in
+/// (`bt_platform::browser_profile_stores_available`: a Mac before macOS 14 has not).
 pub(crate) fn profiles_open_here() -> bool {
-    crate::first_run::Capability::BrowserProfiles.on(bt_platform::host_platform())
+    profiles_open_on(
+        bt_platform::host_platform(),
+        bt_platform::browser_profile_stores_available(),
+    )
+}
+
+/// **The same, asked of a named platform and engine** — so a test on any machine reads what a
+/// Mac before macOS 14 offers (0.5.0 T-05-BROWSER-PROFILES-MACOS, ruling Q3): the platform must
+/// keep profiles, and its engine must have the stores.
+pub(crate) const fn profiles_open_on(platform: bt_platform::HostPlatform, stores: bool) -> bool {
+    crate::first_run::Capability::BrowserProfiles.on(platform) && stores
+}
+
+/// **What a profile other than Folio's own is kept in on this machine** (0.5.0
+/// T-05-BROWSER-PROFILES-MACOS): a folder of its own on Windows (ticket 10), a WebKit data store
+/// named by a UUID on macOS. A value and not a `cfg`, so a test on any machine can ask the other
+/// platform's road; `mint` is what hands a new store its identifier
+/// (`bt_platform::mint_browser_store` in the product).
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum ProfileKeeping {
+    /// A folder per profile, named after its id, under the named root; a Blank's under the Blank
+    /// root.
+    Folders,
+    /// A store per profile, its identifier in the profile's record; a Blank's minted per pane,
+    /// with its cleanup record under the Blank root.
+    Stores {
+        /// A new store identifier, `None` where the engine makes none.
+        mint: fn() -> Option<String>,
+    },
+}
+
+impl ProfileKeeping {
+    /// **This machine's**: stores on macOS, folders everywhere else.
+    pub(crate) fn kept_here() -> Self {
+        match bt_platform::host_platform() {
+            bt_platform::HostPlatform::MacOs => Self::Stores {
+                mint: bt_platform::mint_browser_store,
+            },
+            bt_platform::HostPlatform::Windows | bt_platform::HostPlatform::OtherUnix => {
+                Self::Folders
+            }
+        }
+    }
+
+    /// **A new store identifier for a profile being added** — none where profiles are folders.
+    pub(crate) fn mint_store(self) -> Option<String> {
+        match self {
+            Self::Folders => None,
+            Self::Stores { mint } => mint(),
+        }
+    }
 }
 
 /// The process-wide count a Blank id carries, so two Blanks of one run never share one.
@@ -103,35 +166,128 @@ pub(crate) fn mint_blank_id() -> String {
     format!("person-{}-{millis}-{count}", std::process::id())
 }
 
-/// **The environment a pane on `profile` asks for**, beside Folio's own web folder
-/// `web_folder`.
-///
-/// - Folio's own: that folder, as every page before 0.5.0.
-/// - Blank: a fresh id under the Blank root, with its cleanup record and **no endpoint** — a
-///   person's pane, not an agent's (Q34).
-/// - Named: its folder under the named root, by its id.
+/// **An agent's Blank id**: [`mint_blank_id`]'s, spelt `agent-…` so a folder and its record say
+/// whose pane made them.
+fn mint_agent_blank_id() -> String {
+    let count = BLANK_MINTED.fetch_add(1, Ordering::Relaxed) + 1;
+    let millis = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_millis());
+    format!("agent-{}-{millis}-{count}", std::process::id())
+}
+
+/// **The one request that carries a debugging endpoint** (0.5.0 ticket 20; Q34): a fresh Blank
+/// under the Blank root beside `web_folder`, for a pane an agent opened through the tools. It
+/// takes the opener the tool credential named — the witness that only the agent's open can ask —
+/// and nothing a person chooses reaches it: [`environment_request`] asks every person's Blank
+/// without one, and Folio's own and a named profile have none to ask.
 ///
 /// # Errors
 ///
-/// A folder this machine cannot name, or a named id that is not `p<number>`.
+/// A web folder with no folder above it.
+pub(crate) fn agent_blank_request(
+    web_folder: &Path,
+    _opener: &bt_workbench::session::BrowserOpener,
+) -> Result<EnvironmentRequest, String> {
+    let root = crate::webhost::blank_profiles_root_beside(web_folder)
+        .ok_or_else(|| String::from("the web folder has no folder above it"))?;
+    EnvironmentRequest::blank(&root, &mint_agent_blank_id(), true)
+}
+
+/// **The environment a pane on `profile` asks for**, beside Folio's own web folder
+/// `web_folder`, kept as `keeping` says; `store` is a named profile's record's store
+/// (`BrowserProfileV1::store`), read where profiles are stores.
+///
+/// - Folio's own: that folder, as every page before 0.5.0.
+/// - Blank: a fresh id under the Blank root, with its cleanup record and **no endpoint** — a
+///   person's pane, not an agent's (Q34). Where profiles are stores, a fresh store too.
+/// - Named: its folder under the named root, by its id; where profiles are stores, its record's
+///   store, Folio's own web folder keeping its rule lists.
+///
+/// # Errors
+///
+/// A folder this machine cannot name, a named id that is not `p<number>`, a store the engine
+/// could not mint, or a named profile whose record names no store.
 pub(crate) fn environment_request(
     profile: &PaneProfile,
     web_folder: &Path,
+    keeping: ProfileKeeping,
+    store: Option<&str>,
 ) -> Result<EnvironmentRequest, String> {
-    match profile {
-        PaneProfile::Own => Ok(EnvironmentRequest::own(web_folder.to_path_buf())),
-        PaneProfile::Blank => {
+    match (profile, keeping) {
+        (PaneProfile::Own, _) => Ok(EnvironmentRequest::own(web_folder.to_path_buf())),
+        (PaneProfile::Blank, keeping) => {
             let root = crate::webhost::blank_profiles_root_beside(web_folder)
                 .ok_or_else(|| String::from("the web folder has no folder above it"))?;
-            EnvironmentRequest::blank(&root, &mint_blank_id(), false)
+            match keeping {
+                ProfileKeeping::Folders => {
+                    EnvironmentRequest::blank(&root, &mint_blank_id(), false)
+                }
+                ProfileKeeping::Stores { mint } => {
+                    let store =
+                        mint().ok_or_else(|| String::from("no store was minted for a Blank"))?;
+                    EnvironmentRequest::blank_store(
+                        &root,
+                        &mint_blank_id(),
+                        store,
+                        web_folder.to_path_buf(),
+                    )
+                }
+            }
         }
-        PaneProfile::Named(id) => {
+        (PaneProfile::Named(id), ProfileKeeping::Folders) => {
             let folder = named_profiles_root_beside(web_folder)
                 .and_then(|root| named_folder(&root, id))
                 .ok_or_else(|| format!("{id:?} names no browser profile's folder"))?;
             Ok(EnvironmentRequest::named(id.clone(), folder))
         }
+        (PaneProfile::Named(id), ProfileKeeping::Stores { .. }) => {
+            let store = store
+                .filter(|store| bt_persist::is_browser_store(store))
+                .ok_or_else(|| format!("{id:?} names no browser profile's store"))?;
+            Ok(EnvironmentRequest::named_store(
+                id.clone(),
+                store.to_owned(),
+                web_folder.to_path_buf(),
+            ))
+        }
     }
+}
+
+/// **The store a page on the named profile `id` asks for** (0.5.0 T-05-BROWSER-PROFILES-MACOS):
+/// its record's, if it has one — `None` for no record, or one with no store yet (a profile
+/// carried from before v46, which opens through the store it is given first,
+/// [`ProfileRows::begin_store_allocation`]).
+///
+/// # Errors
+///
+/// **A record naming a retired store** (Codex review item 5): a deleted profile's store, which a
+/// stale or restored copy of the file can still name. It is never opened — WebKit would make a
+/// new, empty store under the identifier it removed — and the record's line says its folder could
+/// not be found; `Delete` takes it out.
+pub(crate) fn named_store_of<'a>(
+    browser: &'a BrowserV1,
+    id: &str,
+) -> Result<Option<&'a str>, String> {
+    let store = browser
+        .profiles
+        .iter()
+        .find(|record| record.id == id)
+        .and_then(|record| record.store.as_deref());
+    match store {
+        Some(store) if browser.is_retired(store) => Err(format!(
+            "{id:?} names a deleted profile's store, which is not opened again"
+        )),
+        other => Ok(other),
+    }
+}
+
+/// Whether the record names a deleted profile's store ([`named_store_of`]).
+fn names_a_retired_store(browser: &BrowserV1, record: &BrowserProfileV1) -> bool {
+    record
+        .store
+        .as_deref()
+        .is_some_and(|store| browser.is_retired(store))
 }
 
 // ── A page's ⌄ list ───────────────────────────────────────────────────────────
@@ -152,10 +308,11 @@ pub(crate) enum ProfileListItem {
 /// what a delete proves, below).
 pub(crate) fn profile_list(browser: &BrowserV1, named: bool) -> Vec<(ProfileListItem, String)> {
     use crate::i18n::Text;
-    let ready = browser
-        .profiles
-        .iter()
-        .filter(move |record| named && record.state == BrowserProfileStateV1::Ready);
+    let ready = browser.profiles.iter().filter(move |record| {
+        named
+            && record.state == BrowserProfileStateV1::Ready
+            && !names_a_retired_store(browser, record)
+    });
     [
         (
             ProfileListItem::Open(PaneProfile::Own),
@@ -261,7 +418,8 @@ impl AddProfileRefusal {
 /// **Add a named profile** called `typed`, made at `now` (seconds since 1970), and answer its id.
 /// The record is `Reserving`: its number is taken, and nothing opens on it until the file holds it
 /// ([`advance_browser_profiles`]). Its folder is not made here: the engine makes it when a pane
-/// first opens on the profile.
+/// first opens on the profile. Where profiles are stores, its store's identifier is minted here
+/// (`store`) and kept in the record, never handed out again.
 ///
 /// # Errors
 ///
@@ -270,6 +428,7 @@ pub(crate) fn add_profile(
     browser: &mut BrowserV1,
     typed: &str,
     now: u64,
+    store: Option<String>,
 ) -> Result<String, AddProfileRefusal> {
     let name = accepted_name(browser, typed, None).map_err(AddProfileRefusal::Name)?;
     let number = browser.next_number().ok_or(AddProfileRefusal::NoNumber)?;
@@ -283,6 +442,7 @@ pub(crate) fn add_profile(
         ask_before_acting: false,
         social: false,
         state: BrowserProfileStateV1::Reserving,
+        store,
     });
     Ok(id)
 }
@@ -453,6 +613,24 @@ pub(crate) struct ProfileRows {
     deletes: Vec<String>,
     /// The profiles whose folder's removal is out.
     out: BTreeSet<String>,
+    /// **The stores on their way to the file** (Codex review of ticket 14, item 6): a profile
+    /// carried from before v46 has no store on a Mac; the page that asks for it first gives it
+    /// one, and every page that asks for it moves there once the file holds it.
+    allocations: Vec<AllocationUnderWay>,
+    /// **Each page's latest profile choice**, by the number it was given (Codex's second pass,
+    /// item 3): a store's write that lands after the page chose again moves it nowhere.
+    choices: Vec<(crate::LeafId, u64)>,
+    /// The number the last choice was given.
+    chosen: u64,
+}
+
+/// **A store given to a profile that had none, on its way to the file**: the profile, the page
+/// that asked, by its window, and the number its choice was given.
+struct AllocationUnderWay {
+    id: String,
+    window: winit::window::WindowId,
+    page: crate::LeafId,
+    choice: u64,
 }
 
 impl ProfileRows {
@@ -474,8 +652,9 @@ impl ProfileRows {
     }
 
     /// **`Add` on the name form**: a record for `typed`, made at `now`, stored `Reserving` in
-    /// `browser`, for `window`'s form and the page `for_page` that asked. Answers whether a record
-    /// was added, for the caller to store; nothing while another add is out.
+    /// `browser`, for `window`'s form and the page `for_page` that asked — with a store minted
+    /// where `keeping` keeps profiles in stores. Answers whether a record was added, for the
+    /// caller to store; nothing while another add is out.
     ///
     /// # Errors
     ///
@@ -487,11 +666,12 @@ impl ProfileRows {
         now: u64,
         asker: (winit::window::WindowId, Option<crate::LeafId>),
         writes: bool,
+        keeping: ProfileKeeping,
     ) -> Result<bool, AddProfileRefusal> {
         if self.add.is_some() {
             return Ok(false);
         }
-        let id = add_profile(browser, typed, now)?;
+        let id = add_profile(browser, typed, now, keeping.mint_store())?;
         if !writes {
             return Err(AddProfileRefusal::NotThisFolio);
         }
@@ -502,6 +682,45 @@ impl ProfileRows {
             for_page,
         });
         Ok(true)
+    }
+
+    /// **A page asks for the named profile `id`, which has no store yet** (0.5.0
+    /// T-05-BROWSER-PROFILES-MACOS, Codex review item 6): where profiles are stores, the record is
+    /// given one — minted here, written through `settings.json` like an add's reservation — and the
+    /// page `asker` moves there at the turn the file holds it ([`advance_browser_profiles`]), never
+    /// before. Answers whether a record changed, for the caller to store; a page asking while the
+    /// store is on its way waits for the same write.
+    pub(crate) fn begin_store_allocation(
+        &mut self,
+        browser: &mut BrowserV1,
+        id: &str,
+        asker: (winit::window::WindowId, crate::LeafId, u64),
+        keeping: ProfileKeeping,
+    ) -> bool {
+        let Some(record) = browser.profiles.iter_mut().find(|record| record.id == id) else {
+            return false;
+        };
+        let (window, page, choice) = asker;
+        let under_way = AllocationUnderWay {
+            id: id.to_owned(),
+            window,
+            page,
+            choice,
+        };
+        // **A store the file does not hold yet is waited for, whoever asks** (Codex's second
+        // pass, item 1): the caller asks here for every profile whose store is not on disk, so a
+        // second choice — this page again, or another — joins the write already under way and
+        // never opens a store a refused write could take back.
+        if record.store.is_some() {
+            self.allocations.push(under_way);
+            return false;
+        }
+        let Some(store) = keeping.mint_store() else {
+            return false;
+        };
+        record.store = Some(store);
+        self.allocations.push(under_way);
+        true
     }
 
     /// **`Delete` on `id`'s line**: decided at the next turn, which can ask every window
@@ -522,10 +741,51 @@ impl ProfileRows {
         self.deletes.push(id.to_owned());
     }
 
+    /// **A page chose a profile**: the choice's number, the page's latest from now on — a store's
+    /// write that lands for an earlier choice of the page moves it nowhere.
+    pub(crate) fn note_choice(&mut self, page: crate::LeafId) -> u64 {
+        self.chosen += 1;
+        let chosen = self.chosen;
+        match self.choices.iter_mut().find(|(leaf, _)| *leaf == page) {
+            Some((_, latest)) => *latest = chosen,
+            None => self.choices.push((page, chosen)),
+        }
+        chosen
+    }
+
+    /// Whether `choice` is still `page`'s latest.
+    fn is_latest_choice(&self, page: crate::LeafId, choice: u64) -> bool {
+        self.choices
+            .iter()
+            .any(|(leaf, latest)| *leaf == page && *latest == choice)
+    }
+
     /// What every line says and whether an add is out: a turn that changes it redraws.
     fn shown(&self) -> (BTreeMap<String, ProfileNote>, bool) {
         (self.notes.clone(), self.add.is_some())
     }
+
+    /// Whether a store given to `id` is on its way to the file — a test's look.
+    #[cfg(test)]
+    pub(crate) fn allocation_is_out(&self, id: &str) -> bool {
+        self.allocations
+            .iter()
+            .any(|allocation| allocation.id == id)
+    }
+}
+
+/// **What a deleted profile leaves to remove** (0.5.0 T-05-BROWSER-PROFILES-MACOS): its folder
+/// (Windows), its store (macOS), or nothing — a store-kept profile whose record names no store
+/// never had one made.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ProfileRemains {
+    /// The folder, removed on a worker ([`remove_profile_folder`]).
+    Folder(PathBuf),
+    /// The store, by its identifier, removed by the engine once no page of this process holds it
+    /// (`bt_platform::remove_browser_store`).
+    Store(String),
+    /// Nothing was ever made: the record goes at once.
+    Nothing,
 }
 
 /// **A folder removal's answer**: the profile's id, and whether its folder is gone.
@@ -539,16 +799,16 @@ pub(crate) struct FolderAnswer {
 /// panicked), with a failure, so no removal is left out for good.
 pub(crate) struct FolderAnswerer {
     id: String,
-    folder: PathBuf,
+    remains: ProfileRemains,
     answers: std::sync::mpsc::Sender<FolderAnswer>,
     wake: Arc<dyn Fn() + Send + Sync>,
     answered: bool,
 }
 
 impl FolderAnswerer {
-    /// The folder to remove.
-    pub(crate) fn folder(&self) -> &Path {
-        &self.folder
+    /// What to remove.
+    pub(crate) fn remains(&self) -> &ProfileRemains {
+        &self.remains
     }
 
     /// **The removal ended**, with its outcome: queued for the window, and the window woken.
@@ -584,12 +844,33 @@ pub(crate) trait FolderRemover {
     fn begin(&self, answerer: FolderAnswerer);
 }
 
-/// **The product's remover**: a worker of its own per folder ([`remove_profile_folder`]).
+/// **The product's remover**: a worker of its own per folder ([`remove_profile_folder`]); a
+/// store asked of the engine, on the window thread this is begun on
+/// (`bt_platform::remove_browser_store`), its answer handed to the answerer; nothing at all
+/// answered at once.
 pub(crate) struct FolderWorker;
 
 impl FolderRemover for FolderWorker {
     fn begin(&self, answerer: FolderAnswerer) {
-        remove_profile_folder(answerer);
+        match answerer.remains.clone() {
+            ProfileRemains::Folder(_) => remove_profile_folder(answerer),
+            ProfileRemains::Store(store) => {
+                let profile = BrowserProfile::Named(answerer.id.clone());
+                bt_platform::remove_browser_store(
+                    &profile,
+                    &store,
+                    Box::new(move |outcome| {
+                        if let Err(error) = &outcome {
+                            crate::diagnostics::note(&format!(
+                                "web: a deleted browser profile's store was left: {error}"
+                            ));
+                        }
+                        answerer.answer(outcome);
+                    }),
+                );
+            }
+            ProfileRemains::Nothing => answerer.answer(Ok(())),
+        }
     }
 }
 
@@ -602,7 +883,10 @@ pub(crate) fn remove_profile_folder(answerer: FolderAnswerer) {
         "folio-profile-folder",
         bt_platform::ThreadPriority::BelowNormal,
         move |worker| {
-            let outcome = remove_folder(worker, answerer.folder());
+            let outcome = match answerer.remains() {
+                ProfileRemains::Folder(folder) => remove_folder(worker, folder),
+                ProfileRemains::Store(_) | ProfileRemains::Nothing => Ok(()),
+            };
             if let Err(error) = &outcome {
                 crate::diagnostics::note(&format!(
                     "web: a deleted browser profile's folder was left: {error}"
@@ -637,33 +921,91 @@ fn remove_folder(
 /// folder and a remover the test answers, and never names this machine's own.
 pub(crate) struct ProfileFolders {
     web_folder: Option<PathBuf>,
+    keeping: ProfileKeeping,
     remover: Box<dyn FolderRemover>,
     answers: std::sync::mpsc::Sender<FolderAnswer>,
     answered: std::sync::mpsc::Receiver<FolderAnswer>,
+    /// The Blank store records the start's worker read, for the window thread's sweep.
+    records_read: std::sync::mpsc::Sender<BlankStoreRecords>,
+    records: std::sync::mpsc::Receiver<BlankStoreRecords>,
     wake: Arc<dyn Fn() + Send + Sync>,
 }
 
+/// **The Blank store records under a data folder's Blank root**, each with what was read of it
+/// (`bt_platform::read_blank_store_records`).
+type BlankStoreRecords = Vec<(PathBuf, Result<bt_platform::BlankStoreRecord, String>)>;
+
 impl ProfileFolders {
-    /// A door over `web_folder` — `None` where this machine names none — removing with `remover`
-    /// and waking the loop with `wake` when there is an answer or a turn is asked for.
+    /// A door over `web_folder` — `None` where this machine names none — keeping profiles as
+    /// `keeping` says, removing with `remover` and waking the loop with `wake` when there is an
+    /// answer or a turn is asked for.
     pub(crate) fn new(
         web_folder: Option<PathBuf>,
+        keeping: ProfileKeeping,
         remover: Box<dyn FolderRemover>,
         wake: impl Fn() + Send + Sync + 'static,
     ) -> Self {
         let (answers, answered) = std::sync::mpsc::channel();
+        let (records_read, records) = std::sync::mpsc::channel();
         Self {
             web_folder,
+            keeping,
             remover,
             answers,
             answered,
+            records_read,
+            records,
             wake: Arc::new(wake),
         }
+    }
+
+    /// **Read the Blank store records for the start's sweep, on a worker** (0.5.0
+    /// T-05-BROWSER-PROFILES-MACOS; `folio-blank-store-records`): where profiles are stores, the
+    /// records under the Blank root beside the web folder, handed back with a wake — the window
+    /// thread reads no disk — and swept when the loop takes them ([`sweep_stores_read`]). Nothing
+    /// where profiles are folders (their own sweep is `webhost::sweep_blank_browsers_at_start`) or
+    /// no web folder is named; a worker that cannot start is said, and nothing is swept.
+    pub(crate) fn begin_store_sweep(&self) {
+        let ProfileKeeping::Stores { .. } = self.keeping else {
+            return;
+        };
+        let Some(root) = self
+            .web_folder
+            .as_deref()
+            .and_then(crate::webhost::blank_profiles_root_beside)
+        else {
+            return;
+        };
+        let (read, wake) = (self.records_read.clone(), Arc::clone(&self.wake));
+        let started = bt_platform::spawn_at_priority(
+            "folio-blank-store-records",
+            bt_platform::ThreadPriority::BelowNormal,
+            move |worker| {
+                // A loop that has gone (the application ended) has nobody left to sweep.
+                let _ = read.send(bt_platform::read_blank_store_records(worker, &root));
+                wake();
+            },
+        );
+        if let Err(error) = started {
+            crate::diagnostics::note(&format!(
+                "web: the sweep of Blank browser stores left behind could not start: {error}"
+            ));
+        }
+    }
+
+    /// The records the start's worker read, once it has answered.
+    fn take_store_records(&self) -> Option<BlankStoreRecords> {
+        self.records.try_recv().ok()
     }
 
     /// Folio's own web folder on this machine, beside which every other profile's folder is.
     pub(crate) fn web_folder(&self) -> Option<&Path> {
         self.web_folder.as_deref()
+    }
+
+    /// What profiles are kept in here.
+    pub(crate) const fn profile_keeping(&self) -> ProfileKeeping {
+        self.keeping
     }
 
     /// **The folder of the named profile `id`**: under the named root beside the web folder —
@@ -675,15 +1017,30 @@ impl ProfileFolders {
             .and_then(|root| named_folder(&root, id))
     }
 
+    /// **What the named profile `record` leaves to remove**: its folder where profiles are
+    /// folders (`None` where this launch names none), its record's store where they are stores,
+    /// or nothing when the record names no store.
+    fn remains_of(&self, record: &BrowserProfileV1) -> Option<ProfileRemains> {
+        match self.keeping {
+            ProfileKeeping::Folders => self.named_folder(&record.id).map(ProfileRemains::Folder),
+            ProfileKeeping::Stores { .. } => Some(
+                record
+                    .store
+                    .clone()
+                    .map_or(ProfileRemains::Nothing, ProfileRemains::Store),
+            ),
+        }
+    }
+
     /// **Wake the loop for a turn of the profiles'**, with no answer queued: a `Delete` pressed.
     pub(crate) fn ask_for_a_turn(&self) {
         (self.wake)();
     }
 
-    fn begin_removal(&self, id: &str, folder: PathBuf) {
+    fn begin_removal(&self, id: &str, remains: ProfileRemains) {
         self.remover.begin(FolderAnswerer {
             id: id.to_owned(),
-            folder,
+            remains,
             answers: self.answers.clone(),
             wake: Arc::clone(&self.wake),
             answered: false,
@@ -693,6 +1050,28 @@ impl ProfileFolders {
     fn take_answers(&self) -> Vec<FolderAnswer> {
         self.answered.try_iter().collect()
     }
+}
+
+/// **The start's sweep of a Mac's Blank stores, once the worker read their records**
+/// ([`ProfileFolders::begin_store_sweep`]) — on the window thread, WebKit's: a store whose record
+/// names a Folio that has exited is removed, then its record; a store neither a record nor a
+/// profile of `browser` names is counted and left, every Folio data folder on the Mac sharing the
+/// application's one store area (ruling Q1). Its lines are counts, never identifiers. Nothing
+/// until the records are read, and nothing again after.
+pub(crate) fn sweep_stores_read(folders: &ProfileFolders, browser: &BrowserV1) {
+    let Some(records) = folders.take_store_records() else {
+        return;
+    };
+    let named = browser
+        .profiles
+        .iter()
+        .filter_map(|record| record.store.clone())
+        .collect();
+    bt_platform::sweep_browser_stores(
+        records,
+        named,
+        Box::new(|line| crate::diagnostics::note(&line)),
+    );
 }
 
 /// **What the platform is asked about a profile's browsers**: whether it may be removed, and its
@@ -713,6 +1092,8 @@ pub(crate) struct ProfilesMoved {
     pub(crate) records_changed: bool,
     pub(crate) added: Option<(winit::window::WindowId, Option<crate::LeafId>, String)>,
     pub(crate) add_refused: Option<(winit::window::WindowId, AddProfileRefusal)>,
+    /// The pages whose profile's new store the file now holds: each moves there.
+    pub(crate) allocated: Vec<(winit::window::WindowId, crate::LeafId, String)>,
 }
 
 /// The state `settings.json` is known to hold for `id`, if it holds the record.
@@ -745,9 +1126,21 @@ pub(crate) fn advance_browser_profiles(
         match answer.outcome {
             Ok(()) => {
                 let before = browser.profiles.len();
+                let gone_store = browser
+                    .profiles
+                    .iter()
+                    .find(|record| {
+                        record.id == answer.id && record.state == BrowserProfileStateV1::Removing
+                    })
+                    .and_then(|record| record.store.clone());
                 browser.profiles.retain(|record| {
                     record.id != answer.id || record.state != BrowserProfileStateV1::Removing
                 });
+                // **Its store retired in the same write** (Codex review of ticket 14, item 5): a
+                // stale or restored record naming it is never opened again.
+                if let Some(store) = gone_store {
+                    browser.retire_store(store);
+                }
                 moved.records_changed |= browser.profiles.len() != before;
                 rows.notes.remove(&answer.id);
             }
@@ -770,6 +1163,52 @@ pub(crate) fn advance_browser_profiles(
             moved.add_refused = Some((add.window, AddProfileRefusal::NotWritten));
         } else {
             rows.add = Some(add);
+        }
+    }
+    // The stores given to profiles that had none: a page moves once the file holds its
+    // profile's store; a refused write takes the store back out, and the line says so.
+    for allocation in std::mem::take(&mut rows.allocations) {
+        let here = browser
+            .profiles
+            .iter()
+            .find(|record| record.id == allocation.id)
+            .and_then(|record| record.store.clone());
+        let on_file = on_disk
+            .profiles
+            .iter()
+            .find(|record| record.id == allocation.id)
+            .and_then(|record| record.store.clone());
+        match (here, on_file) {
+            (Some(here), Some(on_file)) if here == on_file => {
+                // A page that chose again since asks for nothing from this write (item 3).
+                if rows.is_latest_choice(allocation.page, allocation.choice) {
+                    moved
+                        .allocated
+                        .push((allocation.window, allocation.page, allocation.id));
+                }
+            }
+            (None, _) => {}
+            (Some(_), on_file) if write_refused => {
+                if let Some(record) = browser
+                    .profiles
+                    .iter_mut()
+                    .find(|record| record.id == allocation.id)
+                {
+                    record.store = on_file;
+                    moved.records_changed = true;
+                }
+                rows.notes.insert(allocation.id, ProfileNote::NotWritten);
+            }
+            (Some(_), _) => rows.allocations.push(allocation),
+        }
+    }
+    // A record naming a retired store is shown as one whose store could not be found, and is
+    // never opened ([`named_store_of`]); `Delete` takes it out.
+    for record in &browser.profiles {
+        if record.state == BrowserProfileStateV1::Ready && names_a_retired_store(browser, record) {
+            rows.notes
+                .entry(record.id.clone())
+                .or_insert(ProfileNote::FolderNotFound);
         }
     }
     // The deletes pressed: refused while a page or a browser of the profile is open, and
@@ -823,11 +1262,11 @@ pub(crate) fn advance_browser_profiles(
                     rows.notes.insert(record.id.clone(), ProfileNote::InUse);
                     continue;
                 }
-                match folders.named_folder(&record.id) {
-                    Some(folder) => {
+                match folders.remains_of(record) {
+                    Some(remains) => {
                         rows.out.insert(record.id.clone());
                         rows.notes.insert(record.id.clone(), ProfileNote::Deleting);
-                        folders.begin_removal(&record.id, folder);
+                        folders.begin_removal(&record.id, remains);
                     }
                     // **This launch names no folder, which is not to say none was made**
                     // (second pass, item 3): the local application-data folder can be missing
@@ -862,6 +1301,7 @@ pub(crate) struct ProfilesTurned {
     pub(crate) redraw: bool,
     pub(crate) added: Option<(winit::window::WindowId, Option<crate::LeafId>, String)>,
     pub(crate) add_refused: Option<(winit::window::WindowId, AddProfileRefusal)>,
+    pub(crate) allocated: Vec<(winit::window::WindowId, crate::LeafId, String)>,
 }
 
 /// **The profiles' whole turn over the application's settings**: every profile moved on from what
@@ -898,9 +1338,11 @@ pub(crate) fn browser_profiles_turn(
         redraw: moved.records_changed
             || moved.added.is_some()
             || moved.add_refused.is_some()
+            || !moved.allocated.is_empty()
             || shown != rows.shown(),
         added: moved.added,
         add_refused: moved.add_refused,
+        allocated: moved.allocated,
     }
 }
 
@@ -925,11 +1367,22 @@ impl FolderRemover for HeldRemovals {
 impl HeldRemovals {
     /// The folders asked for and not yet answered, in the order asked.
     pub(crate) fn folders(&self) -> Vec<PathBuf> {
+        self.held_remains()
+            .into_iter()
+            .filter_map(|remains| match remains {
+                ProfileRemains::Folder(folder) => Some(folder),
+                ProfileRemains::Store(_) | ProfileRemains::Nothing => None,
+            })
+            .collect()
+    }
+
+    /// Everything asked for and not yet answered, in the order asked.
+    pub(crate) fn held_remains(&self) -> Vec<ProfileRemains> {
         self.0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .iter()
-            .map(|answerer| answerer.folder().to_path_buf())
+            .map(|answerer| answerer.remains().clone())
             .collect()
     }
 
@@ -954,12 +1407,13 @@ impl HeldRemovals {
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
         );
         for answerer in held {
-            let outcome = match refused {
-                Some(why) => Err(why.to_owned()),
-                None => match std::fs::remove_dir_all(answerer.folder()) {
+            let outcome = match (refused, answerer.remains()) {
+                (Some(why), _) => Err(why.to_owned()),
+                (None, ProfileRemains::Folder(folder)) => match std::fs::remove_dir_all(folder) {
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
                     other => other.map_err(|error| error.to_string()),
                 },
+                (None, ProfileRemains::Store(_) | ProfileRemains::Nothing) => Ok(()),
             };
             answerer.answer(outcome);
         }

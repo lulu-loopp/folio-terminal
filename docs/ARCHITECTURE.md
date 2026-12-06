@@ -90,14 +90,14 @@ Consequences that are themselves rules:
 
 ## 2. Processes
 
-### 2.1 One binary, eleven argv doors
+### 2.1 One binary, twelve argv doors
 
 The only shipped binary is `folio` (`crates/bt-app/Cargo.toml`'s `[[bin]]`,
 `crates/bt-app/src/main.rs`). `bt-record`, `bt-replay`, `bt-zoom-perf`,
 `render-info-plist`, `bt-conpty-width-probe` and `bt-repaint-oracle` are
 development tools and are not packaged.
 
-`fn main` checks eleven argv doors in a fixed order, each headless and each ending
+`fn main` checks twelve argv doors in a fixed order, each headless and each ending
 in `process::exit`; everything else is grammar for the ordinary window launch.
 
 | door | parser | handler |
@@ -107,7 +107,8 @@ in `process::exit`; everything else is grammar for the ordinary window launch.
 | `--uninstall-remove` — the exact internal, undocumented word accepted by a copied executable, checked third before console adoption and every path that can construct a window; exact grammar is routing, not authentication of the caller or inherited plan | `cli::uninstall_remove` | `bt_platform::deferred_removal::run_from_environment`, on the remover's standalone main; its waits and retries run on that worker, and final failure writes `result.txt` and raises `standalone_alert` |
 | `mcp` — exact, nothing after it (2026-12-04, T-05-MCP-SERVER); checked fourth, before console adoption, because its standard input and output are an agent's pipes and carry nothing but MCP messages | `cli::mcp` | `mcp_server::run_verb`: one standalone main serves MCP over stdio (`bt_mcp::serve_mcp`) and carries `tools/list` and `tools/call` to the running Folio over the pane's tool endpoint (`bt_platform::tool_pipe`) named by `FOLIO_TOOL_PIPE`, saying `FOLIO_TOOL_CAP` once in its hello after the peer check; no window, no instance claim, no listening socket, never starts Folio; exit 0 when standard input ends, 2 for a malformed line |
 | `--uninstall-cleanup [--purge]` (the package managers' hook: the cleanup, in English) and `--uninstall [--remove-data] [--after-pid <pid>]` (a person's uninstall, 0.4.7 T-UNINSTALL-UX: with `--after-pid`, the asker's end waited for first; the cleanup in the settings' language; then, after a cleanup that completed, the program's own files handed to `bt_platform::deferred_removal`) — checked fifth, after the three private doors and `mcp`; the two public verbs' words never share a line | `cli::uninstall_cleanup` → `cli::UninstallDoor` | `uninstall::run`, on one standalone main (`uninstall::standalone`) |
-| `attention <family>:<event>` — checked sixth, above the panic hook | `cli::attention` | `attention_wire::run_verb` |
+| `browser open [--json]`, `browser list [--json]`, `browser close <pane> [--json]` (2026-12-05, T-05-AGENT-BLANK-ENDPOINT) — checked sixth, above the panic hook; `--json` at most once, anywhere after the verb | `cli::browser` | `browser_verb::run_verb`: one standalone main (`folio-browser`) says the pane's tool credential (`FOLIO_TOOL_CAP`, over `FOLIO_TOOL_PIPE`, read as `folio mcp` reads them) in its hello, sends one `call` frame of `browser_open`, `browser_list` or `browser_close` and prints the answer — Folio's own object on one line with `--json`, lines for a person otherwise; the endpoint an open answers goes to standard output and nowhere else; no window, no instance claim, never starts Folio; exit 0 done, 1 refused or unreachable (one line on standard error), 2 for a line outside the grammar |
+| `attention <family>:<event>` — checked seventh, above the panic hook | `cli::attention` | `attention_wire::run_verb` |
 | `--explorer-command` | `cli::explorer_command` | `explorer_menu::serve` |
 | `--remove-shell-integration` | `cli::remove_shell_integration` | `shell_integration::remove_shell_integration` |
 | `--remove-explorer-menu` | `cli::remove_explorer_menu` | `explorer_menu::remove_from_explorer_menu` |
@@ -152,7 +153,7 @@ settings, sidecars and `launch_wire::hand_over` (which takes the pass's
 `Admitted`), a start holds its installation's `admission` shared for its
 lifetime and reads the update journal's frozen header once (§5.1).
 
-`attention` is checked sixth, above the panic-log hook and above anything that
+`attention` is checked seventh, above the panic-log hook and above anything that
 could build a window, because the caller that matters most is an agent holding
 an approval open. **One instance owns the data directory**
 (`bt_platform::instance::claim_data_directory`, a named mutex or a file lock
@@ -1320,7 +1321,7 @@ its earlier sections). `bt_effects::admission` (re-exported whole as
 forbids `unsafe`. **A thread's role** — `Unset`, `Window`, `Worker(name)`,
 `Callback(name)` — is a thread-local written only by its entries:
 `enter_window_thread`, once, in `fn main` directly after the argument parse (the
-seven argv doors above it never make a window); `enter_callback(name)` as the first
+eleven argv doors above it never make a window); `enter_callback(name)` as the first
 statement of each OS-owned callback entry — the console control handler, the
 toast's `Activated` handler, Media Foundation's `EventNotify`, the `NSURLSession`
 delegate, the notification centre's delegate and completions, the Finder open's
@@ -1963,6 +1964,8 @@ process.
 | stale claim sweep | `main` | folio-claim-sweep | detached | a refused start, or a panic contained by the lane executor, is said once; a sweep is one line | one per start | — | conforms |
 | Blank browsers left behind | `main` | folio-blank-sweep | detached | a refused start is said once in `diagnostics.log`; a record the sweep cannot settle is left for the next start and said, one line each; a panic ends the worker and leaves every record unsettled for the next start | one per start | — | conforms |
 | a deleted browser profile's folder (0.5.0 T-05-BROWSER-PROFILES) | `browser_profiles::remove_profile_folder` | folio-profile-folder | BrowserProfilesAnswered | every removal is owed exactly one answer, its `FolderAnswerer`'s: `Ok` when the folder is gone or was never made, the error when it could not be removed (said once in `diagnostics.log`); a refused spawn drops the answerer with the closure that held it, and a dropped answerer answers that the removal ended without an answer; a panic ends the process under the resident hook; an answer that is not `Ok` keeps the record, marked, with its line saying the folder stayed, and `Delete` asks again | one worker per profile whose record the file holds marked for removal; a profile already out is not asked again until its answer | `ProfileFolders`' queue: the answerer queues its answer and wakes the loop with `BrowserProfilesAnswered`, whose handler (`FolioApp::answer_browser_profiles`) takes every queued answer — the record taken last on `Ok`; Codex review of the branch, 2026-12-04, P1: not `detached` — the record waits for the folder's answer | conforms |
+| a Mac's Blank store records read for the start's sweep (0.5.0 T-05-BROWSER-PROFILES-MACOS) | `ProfileFolders::begin_store_sweep` | folio-blank-store-records | BrowserProfilesAnswered | a refused start is said once in `diagnostics.log` and nothing is swept this start (the records stay for the next); an unreadable record is read as its error and left by the sweep, said; a panic ends the process under the resident hook | one per start, only where profiles are stores | `ProfileFolders`' records queue: the worker queues what it read and wakes the loop with `BrowserProfilesAnswered`, whose handler (`FolioApp::answer_browser_profiles`) takes it once and sweeps on the window thread (`browser_profiles::sweep_stores_read`), WebKit's | conforms |
+| a removed Blank store's record deleted (macOS, 0.5.0 T-05-BROWSER-PROFILES-MACOS) | `bt_platform::webview::macos::remove_blank_store_record` | folio-blank-record | detached | a refused start and a record that could not be deleted are each said once on stderr (`BT_MAC_WEB`); a panic ends the process under the resident hook; a record left names a store already removed, which the next start's sweep asks WebKit to remove again (an identifier it no longer has answers ok) and then deletes the record | one per Blank store removed, after its removal answered ok | none: detached — the store is gone before the worker starts, and nothing waits for the record (Codex review of ticket 14, nit) | conforms |
 | an agent's Blank browser kept, closed and ended | `bt_platform::webview::start_keeper` | folio-blank-keeper, folio-blank-ender | WebPageSpoke | a worker that cannot start refuses the environment, which is the page's fault card; the keeper's failures are its reports (`KeeperReport`), read by `pump_web_environments` on the spoke; a panic ends that worker: the keeper's leaves the folder and its record for the next start's sweep, the ender's leaves the browser to its `Browser.close` and, failing that, to the next start's sweep | one keeper and one ender per Blank profile, never asked for twice | the profile's owner on the window thread: a report whose pane is gone is still carried out (the exit, the cleanup) and its outcome is told to no pane | conforms |
 | video prewarm | `bt_platform::video::prewarm` | folio-video-prewarm | detached | a refused start is answered to `main`, which says it once (the first hover starts the platform itself); a panic ends the process under the resident hook | one per start | — | conforms |
 | a video seat's engine | `VideoSeats::open` | folio-video-engine | polled | an engine not built within `OPEN_BUDGET` reads `Unresponsive` on both platforms, and so does a refused spawn (plan row 189 closed row 152's R7); a seat whose engine reads it is given one more `OPEN_BUDGET` from that first reading, on the clocked pass's handed instant, and is retired only if it still reads it, saying the player did not start (row 189); a source neither loaded nor refused within `LOAD_BUDGET` of the open is the engine's own refusal, `NotLoaded`, said once, and the seat is retired with its sentence; a panic ends the process under the resident hook | the newest generation | the seat owns it; a replaced seat's engine is shut down | D-86, D-88 |

@@ -37,7 +37,7 @@ fn one_pane_on(map: &mut EnvironmentMap<u32>, request: &EnvironmentRequest) -> u
 fn browser_with(names: &[&str]) -> BrowserV1 {
     let mut browser = BrowserV1::default();
     for name in names {
-        add_profile(&mut browser, name, 1_764_800_000).expect("a fresh name is taken");
+        add_profile(&mut browser, name, 1_764_800_000, None).expect("a fresh name is taken");
     }
     browser
 }
@@ -69,12 +69,23 @@ fn a_named_profiles_folder_is_always_inside_the_data_folder() {
     ] {
         assert_eq!(named_folder(&root, id), None, "{id:?} named a folder");
         assert!(
-            environment_request(&PaneProfile::Named(id.to_owned()), &web_folder()).is_err(),
+            environment_request(
+                &PaneProfile::Named(id.to_owned()),
+                &web_folder(),
+                ProfileKeeping::Folders,
+                None
+            )
+            .is_err(),
             "{id:?} was asked for"
         );
     }
-    let request = environment_request(&PaneProfile::Named("p3".into()), &web_folder())
-        .expect("a well-formed id is asked for");
+    let request = environment_request(
+        &PaneProfile::Named("p3".into()),
+        &web_folder(),
+        ProfileKeeping::Folders,
+        None,
+    )
+    .expect("a well-formed id is asked for");
     let data = FolderKey::of(&data_folder()).expect("absolute");
     let folder = FolderKey::of(request.folder()).expect("absolute");
     assert!(folder.overlaps(&data), "inside the data folder");
@@ -87,9 +98,27 @@ fn a_named_profiles_folder_is_always_inside_the_data_folder() {
 /// root are three siblings, so the map's `FolderInUse` never refuses one kind for another.
 #[test]
 fn folios_own_a_blank_and_a_named_profile_are_three_folders_apart() {
-    let own = environment_request(&PaneProfile::Own, &web_folder()).expect("own");
-    let blank = environment_request(&PaneProfile::Blank, &web_folder()).expect("blank");
-    let named = environment_request(&PaneProfile::Named("p1".into()), &web_folder()).expect("p1");
+    let own = environment_request(
+        &PaneProfile::Own,
+        &web_folder(),
+        ProfileKeeping::Folders,
+        None,
+    )
+    .expect("own");
+    let blank = environment_request(
+        &PaneProfile::Blank,
+        &web_folder(),
+        ProfileKeeping::Folders,
+        None,
+    )
+    .expect("blank");
+    let named = environment_request(
+        &PaneProfile::Named("p1".into()),
+        &web_folder(),
+        ProfileKeeping::Folders,
+        None,
+    )
+    .expect("p1");
     assert_eq!(own, EnvironmentRequest::own(web_folder()));
     let keys: Vec<FolderKey> = [&own, &blank, &named]
         .iter()
@@ -121,7 +150,13 @@ fn folios_own_a_blank_and_a_named_profile_are_three_folders_apart() {
 /// Run on macOS too: `cargo test -p bt-app --bin folio -- browser_profiles::tests::a_blank_panes_environment_goes_with_its_pane`.
 #[test]
 fn a_blank_panes_environment_goes_with_its_pane() {
-    let request = environment_request(&PaneProfile::Blank, &web_folder()).expect("blank");
+    let request = environment_request(
+        &PaneProfile::Blank,
+        &web_folder(),
+        ProfileKeeping::Folders,
+        None,
+    )
+    .expect("blank");
     let BrowserProfile::Blank(id) = request.profile().clone() else {
         panic!("a Blank is asked for as {}", request.profile());
     };
@@ -148,13 +183,31 @@ fn a_blank_panes_environment_goes_with_its_pane() {
 /// Blank asks for an id of its own, and a second pane on a named profile joins its environment.
 #[test]
 fn two_blanks_are_two_profiles_and_two_panes_on_one_named_profile_share_it() {
-    let first = environment_request(&PaneProfile::Blank, &web_folder()).expect("blank");
-    let second = environment_request(&PaneProfile::Blank, &web_folder()).expect("blank");
+    let first = environment_request(
+        &PaneProfile::Blank,
+        &web_folder(),
+        ProfileKeeping::Folders,
+        None,
+    )
+    .expect("blank");
+    let second = environment_request(
+        &PaneProfile::Blank,
+        &web_folder(),
+        ProfileKeeping::Folders,
+        None,
+    )
+    .expect("blank");
     assert_ne!(first.profile(), second.profile(), "one Blank per pane");
     assert_ne!(first.folder(), second.folder());
 
     let mut map = EnvironmentMap::<u32>::new(BLANK_ENVIRONMENT_CAP);
-    let named = environment_request(&PaneProfile::Named("p2".into()), &web_folder()).expect("p2");
+    let named = environment_request(
+        &PaneProfile::Named("p2".into()),
+        &web_folder(),
+        ProfileKeeping::Folders,
+        None,
+    )
+    .expect("p2");
     let entry = one_pane_on(&mut map, &named);
     assert!(
         matches!(map.ask(&named, quiet()), Ok(MapAsk::Answer(_))),
@@ -187,27 +240,30 @@ fn blank_ids_are_plain_names_and_never_repeat() {
 fn names_are_trimmed_unique_and_ids_never_reused() {
     let mut browser = BrowserV1::default();
     assert_eq!(
-        add_profile(&mut browser, "  school Canvas  ", 1),
+        add_profile(&mut browser, "  school Canvas  ", 1, None),
         Ok("p1".to_owned())
     );
     assert_eq!(browser.profiles[0].name, "school Canvas");
     assert_eq!(
-        add_profile(&mut browser, "SCHOOL canvas", 2),
+        add_profile(&mut browser, "SCHOOL canvas", 2, None),
         Err(AddProfileRefusal::Name(ProfileNameRefusal::Taken))
     );
     assert_eq!(
-        add_profile(&mut browser, "   ", 2),
+        add_profile(&mut browser, "   ", 2, None),
         Err(AddProfileRefusal::Name(ProfileNameRefusal::Missing))
     );
     assert_eq!(
-        add_profile(&mut browser, "a\nb", 2),
+        add_profile(&mut browser, "a\nb", 2, None),
         Err(AddProfileRefusal::Name(ProfileNameRefusal::Malformed))
     );
     assert_eq!(
-        add_profile(&mut browser, &"x".repeat(65), 2),
+        add_profile(&mut browser, &"x".repeat(65), 2, None),
         Err(AddProfileRefusal::Name(ProfileNameRefusal::Malformed))
     );
-    assert_eq!(add_profile(&mut browser, "work", 3), Ok("p2".to_owned()));
+    assert_eq!(
+        add_profile(&mut browser, "work", 3, None),
+        Ok("p2".to_owned())
+    );
     assert_eq!(rename_profile(&mut browser, "p1", "School CANVAS"), Ok(()));
     assert_eq!(browser.profiles[0].name, "School CANVAS");
     assert_eq!(
@@ -216,16 +272,17 @@ fn names_are_trimmed_unique_and_ids_never_reused() {
     );
     browser.profiles.retain(|record| record.id != "p2");
     assert_eq!(
-        add_profile(&mut browser, "work", 4),
+        add_profile(&mut browser, "work", 4, None),
         Ok("p3".to_owned()),
         "a deleted profile's number is never handed out again"
     );
     let full = &mut BrowserV1 {
         profiles: Vec::new(),
         minted: u64::MAX,
+        retired_stores: Vec::new(),
     };
     assert_eq!(
-        add_profile(full, "late", 5),
+        add_profile(full, "late", 5, None),
         Err(AddProfileRefusal::NoNumber)
     );
 }
@@ -287,6 +344,7 @@ fn rig(tag: &str) -> Rig {
     let woken = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let folders = ProfileFolders::new(
         Some(root.join("Folio").join("WebView2")),
+        ProfileKeeping::Folders,
         Box::new(removals.clone()),
         {
             let woken = Arc::clone(&woken);
@@ -383,7 +441,8 @@ fn an_adds_number_is_in_the_file_before_anything_opens_on_it() {
             "school Canvas",
             1,
             (window(), Some(page())),
-            true
+            true,
+            ProfileKeeping::Folders,
         ),
         Ok(true)
     );
@@ -399,7 +458,14 @@ fn an_adds_number_is_in_the_file_before_anything_opens_on_it() {
         "Folio, Blank, New profile… — not the reservation"
     );
     assert_eq!(
-        rows.begin_add(&mut browser, "work", 1, (window(), None), true),
+        rows.begin_add(
+            &mut browser,
+            "work",
+            1,
+            (window(), None),
+            true,
+            ProfileKeeping::Folders
+        ),
         Ok(false),
         "one add at a time"
     );
@@ -447,6 +513,7 @@ fn a_refused_write_takes_the_reservation_back_out() {
         1,
         (window(), Some(page())),
         true,
+        ProfileKeeping::Folders,
     )
     .expect("a fresh name");
     let moved = rig.turn(&mut browser, &BrowserV1::default(), true, &mut rows, &FREE);
@@ -463,7 +530,7 @@ fn a_refused_write_takes_the_reservation_back_out() {
         crate::i18n::Text::BrowserProfileAddNotWritten.text()
     );
     assert_eq!(
-        add_profile(&mut browser, "school Canvas", 2),
+        add_profile(&mut browser, "school Canvas", 2, None),
         Ok("p2".to_owned()),
         "its number is not handed out again"
     );
@@ -485,7 +552,7 @@ fn a_refused_write_takes_the_reservation_back_out() {
 fn a_start_that_finds_a_reservation_the_file_holds_makes_it_ready() {
     let rig = rig("bt-app-profile-restart-add");
     let mut browser = BrowserV1::default();
-    add_profile(&mut browser, "school Canvas", 1).expect("a fresh name");
+    add_profile(&mut browser, "school Canvas", 1, None).expect("a fresh name");
     let on_disk = browser.clone();
     let mut rows = ProfileRows::default();
     let moved = rig.turn(&mut browser, &on_disk, false, &mut rows, &FREE);
@@ -513,7 +580,14 @@ fn a_folio_that_does_not_write_adds_deletes_and_opens_no_named_profile() {
     let mut rows = ProfileRows::default();
     let mut scratch = browser.clone();
     assert_eq!(
-        rows.begin_add(&mut scratch, "work", 1, (window(), None), false),
+        rows.begin_add(
+            &mut scratch,
+            "work",
+            1,
+            (window(), None),
+            false,
+            ProfileKeeping::Folders
+        ),
         Err(AddProfileRefusal::NotThisFolio)
     );
     assert!(!rows.add_is_out());
@@ -733,7 +807,12 @@ fn a_profile_open_anywhere_or_running_is_not_deleted() {
 #[test]
 fn a_deletion_found_where_no_folder_is_named_keeps_its_record() {
     let removals = HeldRemovals::default();
-    let unnamed = ProfileFolders::new(None, Box::new(removals.clone()), || {});
+    let unnamed = ProfileFolders::new(
+        None,
+        ProfileKeeping::Folders,
+        Box::new(removals.clone()),
+        || {},
+    );
     let mut browser = browser_with(&["school Canvas"]);
     browser.profiles[0].state = BrowserProfileStateV1::Removing;
     let on_disk = browser.clone();
@@ -900,4 +979,222 @@ fn a_deleted_profiles_folder_is_removed_and_a_missing_one_is_no_error() {
     .expect("no panic");
     assert_eq!(removed, (true, true));
     assert!(!folder.exists());
+}
+
+// ── A Mac's stores through `settings.json` (0.5.0 T-05-BROWSER-PROFILES-MACOS, Codex review) ──
+
+const STORE_A: &str = "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b";
+
+/// The mint a test's stores take: always the same UUID, so the file can be held to it.
+fn mint_a() -> Option<String> {
+    Some(STORE_A.to_owned())
+}
+
+const STORES: ProfileKeeping = ProfileKeeping::Stores { mint: mint_a };
+
+/// A rig whose profiles are stores, removed by the test's hand.
+fn store_rig(tag: &str) -> Rig {
+    let root = bt_testpath::temp_path(tag);
+    let removals = HeldRemovals::default();
+    let woken = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let folders = ProfileFolders::new(
+        Some(root.join("Folio").join("WebKit")),
+        STORES,
+        Box::new(removals.clone()),
+        || {},
+    );
+    Rig {
+        folders,
+        removals,
+        woken,
+        root,
+    }
+}
+
+/// RED (Codex review of ticket 14, item 6) — **a Mac's add carries its store in the first write**:
+/// the reservation the file is asked to hold already names the profile's minted store, so the
+/// profile never exists on disk without one.
+///
+/// MUTATION: mint the store only once the file holds the reservation — the first persisted
+/// reservation has none.
+#[test]
+fn a_macs_add_carries_its_store_in_the_first_reservation() {
+    let mut browser = BrowserV1::default();
+    let mut rows = ProfileRows::default();
+    assert_eq!(
+        rows.begin_add(&mut browser, "work", 1, (window(), None), true, STORES),
+        Ok(true)
+    );
+    let record = &browser.profiles[0];
+    assert_eq!(record.state, BrowserProfileStateV1::Reserving);
+    assert_eq!(record.store.as_deref(), Some(STORE_A));
+}
+
+/// RED (Codex review of ticket 14, item 6) — **a profile carried without a store opens through
+/// the store it is given in the file**: the page's ask gives the record a minted store and moves
+/// nothing; a turn whose file does not hold it yet moves nothing; the turn the file holds it moves
+/// the page, and the profile then asks for that store. A refused write takes the store back out
+/// and the line says so.
+///
+/// MUTATION: move the page at the ask — it opens on a store the file never held.
+#[test]
+fn a_profile_without_a_store_opens_through_the_store_the_file_holds() {
+    let rig = store_rig("bt-app-profile-allocation");
+    let mut browser = browser_with(&["school Canvas"]);
+    browser.profiles[0].state = BrowserProfileStateV1::Ready;
+    let on_disk_before = browser.clone();
+    let mut rows = ProfileRows::default();
+    assert_eq!(named_store_of(&browser, "p1"), Ok(None));
+    let choice = rows.note_choice(page());
+    assert!(rows.begin_store_allocation(&mut browser, "p1", (window(), page(), choice), STORES));
+    assert_eq!(browser.profiles[0].store.as_deref(), Some(STORE_A));
+    let waiting = rig.turn(&mut browser, &on_disk_before, false, &mut rows, &FREE);
+    assert!(
+        waiting.allocated.is_empty(),
+        "the file does not hold it yet"
+    );
+    assert!(rows.allocation_is_out("p1"));
+    let on_disk = browser.clone();
+    let moved = rig.turn(&mut browser, &on_disk, false, &mut rows, &FREE);
+    assert_eq!(moved.allocated, [(window(), page(), String::from("p1"))]);
+    assert!(!rows.allocation_is_out("p1"));
+    let request = environment_request(
+        &PaneProfile::Named("p1".into()),
+        &web_folder(),
+        STORES,
+        named_store_of(&browser, "p1").expect("not retired"),
+    )
+    .expect("the profile asks for its store");
+    assert_eq!(request.store(), Some(STORE_A));
+
+    let mut refused = browser_with(&["home"]);
+    refused.profiles[0].state = BrowserProfileStateV1::Ready;
+    let file = refused.clone();
+    let mut rows = ProfileRows::default();
+    let choice = rows.note_choice(page());
+    assert!(rows.begin_store_allocation(&mut refused, "p1", (window(), page(), choice), STORES));
+    let moved = rig.turn(&mut refused, &file, true, &mut rows, &FREE);
+    assert!(moved.allocated.is_empty());
+    assert_eq!(refused.profiles[0].store, None, "the store goes back out");
+    assert_eq!(rows.line_note("p1"), Some(ProfileNote::NotWritten));
+}
+
+/// RED (Codex review of ticket 14, item 5) — **a deleted profile's store is retired in the write
+/// that takes its record out, and a stale record naming it is never opened**: the deletion's
+/// answer takes the record and retires its store; a restored copy of the file that still has the
+/// record `Ready` is refused before any store is asked for, offered in no ⌄ list, and its line
+/// says its store could not be found.
+///
+/// MUTATION: drop the retirement from the deletion's answer — the restored record opens, and
+/// WebKit makes a new, empty store under the removed identifier.
+#[test]
+fn a_restored_record_naming_a_retired_store_is_refused_and_no_store_is_made() {
+    let rig = store_rig("bt-app-profile-retired");
+    let mut browser = browser_with(&["school Canvas"]);
+    browser.profiles[0].state = BrowserProfileStateV1::Ready;
+    browser.profiles[0].store = Some(STORE_A.to_owned());
+    let stale = browser.clone();
+    let mut rows = ProfileRows::default();
+    rows.ask_delete("p1", true);
+    let on_disk = browser.clone();
+    rig.turn(&mut browser, &on_disk, false, &mut rows, &FREE);
+    let marked = browser.clone();
+    rig.turn(&mut browser, &marked, false, &mut rows, &FREE);
+    assert_eq!(
+        rig.removals.held_remains(),
+        [ProfileRemains::Store(STORE_A.to_owned())]
+    );
+    rig.removals.finish(None);
+    let moved = rig.turn(&mut browser, &marked, false, &mut rows, &FREE);
+    assert!(moved.records_changed);
+    assert!(browser.profiles.is_empty());
+    assert!(browser.is_retired(STORE_A), "retired in the same write");
+
+    let mut restored = BrowserV1 {
+        retired_stores: browser.retired_stores.clone(),
+        ..stale
+    };
+    assert!(named_store_of(&restored, "p1").is_err(), "never opened");
+    assert!(
+        !profile_list(&restored, true)
+            .iter()
+            .any(|(item, _)| *item == ProfileListItem::Open(PaneProfile::Named("p1".into()))),
+        "offered in no list"
+    );
+    let mut rows = ProfileRows::default();
+    let file = restored.clone();
+    rig.turn(&mut restored, &file, false, &mut rows, &FREE);
+    assert_eq!(rows.line_note("p1"), Some(ProfileNote::FolderNotFound));
+    let _ = &rig.woken;
+}
+
+/// RED (Codex's second pass on ticket 14, items 1 and 3) — **every page that chooses a profile
+/// whose store is on its way waits for the same write, and only a page's latest choice moves it**:
+/// a second choice — the same page, then another — joins the write; the turn the file holds the
+/// store moves each page whose choice is still its latest, never one that chose again since; a
+/// refused write takes the store back out and moves no page.
+///
+/// MUTATION: open a store the loaded records hold without asking the file (`begin_store_allocation`
+/// answering a store already given with nothing to wait for) — the second choice opens a store a
+/// refused write takes back.
+#[test]
+fn every_choice_of_a_store_on_its_way_waits_for_the_file_and_only_the_latest_moves() {
+    let rig = store_rig("bt-app-profile-allocation-waiters");
+    let other = crate::LeafId {
+        tab: crate::TabId(4),
+        seat: bt_layout::SeatId(1),
+    };
+    let mut browser = browser_with(&["school Canvas"]);
+    browser.profiles[0].state = BrowserProfileStateV1::Ready;
+    let before = browser.clone();
+    let mut rows = ProfileRows::default();
+    let first = rows.note_choice(page());
+    assert!(rows.begin_store_allocation(&mut browser, "p1", (window(), page(), first), STORES));
+    let again = rows.note_choice(page());
+    assert!(!rows.begin_store_allocation(&mut browser, "p1", (window(), page(), again), STORES));
+    let beside = rows.note_choice(other);
+    assert!(!rows.begin_store_allocation(&mut browser, "p1", (window(), other, beside), STORES));
+    let held = rig.turn(&mut browser, &before, false, &mut rows, &FREE);
+    assert!(
+        held.allocated.is_empty(),
+        "nothing moves while the write is held"
+    );
+    let on_disk = browser.clone();
+    let moved = rig.turn(&mut browser, &on_disk, false, &mut rows, &FREE);
+    assert_eq!(
+        moved.allocated,
+        [
+            (window(), page(), String::from("p1")),
+            (window(), other, String::from("p1"))
+        ],
+        "each page once, by its latest choice"
+    );
+
+    let mut later = browser_with(&["home"]);
+    later.profiles[0].state = BrowserProfileStateV1::Ready;
+    let file = later.clone();
+    let mut rows = ProfileRows::default();
+    let chose_a = rows.note_choice(page());
+    assert!(rows.begin_store_allocation(&mut later, "p1", (window(), page(), chose_a), STORES));
+    let _chose_b = rows.note_choice(page());
+    let on_disk = later.clone();
+    let moved = rig.turn(&mut later, &on_disk, false, &mut rows, &FREE);
+    assert!(
+        moved.allocated.is_empty(),
+        "the page chose again: the write moves it nowhere"
+    );
+    let _ = file;
+
+    let mut refused = browser_with(&["work"]);
+    refused.profiles[0].state = BrowserProfileStateV1::Ready;
+    let file = refused.clone();
+    let mut rows = ProfileRows::default();
+    for leaf in [page(), other] {
+        let choice = rows.note_choice(leaf);
+        rows.begin_store_allocation(&mut refused, "p1", (window(), leaf, choice), STORES);
+    }
+    let moved = rig.turn(&mut refused, &file, true, &mut rows, &FREE);
+    assert!(moved.allocated.is_empty(), "a refused write moves no page");
+    assert_eq!(refused.profiles[0].store, None);
+    assert!(!rows.allocation_is_out("p1"));
 }

@@ -401,12 +401,19 @@ pub enum Capability {
     /// Opening a web page on a browser profile other than Folio's own: a Blank one, or one the
     /// person named (0.5.0 T-05-BROWSER-PROFILES).
     ///
-    /// **Windows only until ticket 14**: there each profile is a WebView2 environment over a
-    /// folder of its own (ticket 6); a Mac keeps a data store per profile, its host refuses every
-    /// profile but Folio's own until that ticket, and so a Mac has no ⌄ item and no Settings block
-    /// for them. Another Unix has no build. **No first-run row**: nothing is written outside
-    /// Folio's own folder.
+    /// **Windows and macOS** (macOS since 0.5.0 T-05-BROWSER-PROFILES-MACOS): on Windows each
+    /// profile is a WebView2 environment over a folder of its own (ticket 6); a Mac keeps a WebKit
+    /// data store per profile, named by a UUID — from macOS 14, which is asked of the engine at run
+    /// time, so a Mac before it has no ⌄ item and no Settings block for them
+    /// (`browser_profiles::profiles_open_here`). Another Unix has no build. **No first-run row**:
+    /// nothing is written outside Folio's own folder.
     BrowserProfiles,
+    /// **An agent's own Blank browser, with its debugging endpoint** (0.5.0 ticket 20): Windows
+    /// only — WebView2 is the engine with an endpoint; WebKit has none, so a Mac opens no browser
+    /// pane for an agent (the coordinator's ruling 7, Q34), whatever its people's profiles do.
+    /// Apart from [`Self::BrowserProfiles`] since a Mac keeps those too (ticket 14, on the merge
+    /// with ticket 20). **No first-run row.**
+    AgentBrowserPanes,
 }
 
 impl Capability {
@@ -425,8 +432,14 @@ impl Capability {
             Self::ExplorerMenu
             | Self::AgentDiscovery
             | Self::WindowBackdrop
-            | Self::SignInStart
-            | Self::BrowserProfiles => matches!(platform, HostPlatform::Windows),
+            | Self::SignInStart => matches!(platform, HostPlatform::Windows),
+            // **A Mac keeps a profile in a WebKit store of its own** (0.5.0
+            // T-05-BROWSER-PROFILES-MACOS) — from macOS 14, which the engine is asked at run time
+            // (`browser_profiles::profiles_open_here`), not here.
+            Self::AgentBrowserPanes => matches!(platform, HostPlatform::Windows),
+            Self::BrowserProfiles => {
+                matches!(platform, HostPlatform::Windows | HostPlatform::MacOs)
+            }
             Self::KeepRunningWhenClosed => platform.a_put_away_run_has_a_way_back(),
             Self::AgentResume => matches!(platform, HostPlatform::Windows | HostPlatform::MacOs),
             Self::OptionKey => matches!(platform, HostPlatform::MacOs),

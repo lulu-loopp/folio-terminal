@@ -1097,7 +1097,7 @@ fn an_unwritable_target_keeps_the_edit_in_a_recovery_copy_and_says_where() {
 /// Three tables, each the whole of what the product does:
 ///
 /// * [`FAIL_SITES`] — every call of `FolioApp::fail`, by the item it stands in and how many: the
-///   twelve sites, each a controlled failure;
+///   fourteen sites, each a controlled failure;
 /// * [`ROAD`] — every call of `FolioApp::stop_every_window` and of
 ///   `FolioApp::stop_every_window_keeping_in`, the road that keeps every window's unsaved edits
 ///   and then closes every window with `ending`: `fail`, `exiting` (a loop stopped by something
@@ -1105,7 +1105,7 @@ fn an_unwritable_target_keeps_the_edit_in_a_recovery_copy_and_says_where() {
 ///   T-RESTART-REGISTRATION), and `stop_every_window` itself, the road's door over the data
 ///   directory's own folder;
 /// * [`CLOSES`] — every call of `Runtime::close_window` outside the road, with why it does not
-///   need the road. A thirteenth site that closed windows for a stop of its own, past the
+///   need the road. A fifteenth site that closed windows for a stop of its own, past the
 ///   preservation, is a call this table does not have.
 ///
 /// A call standing in no function (a `const`, a `static`) is refused: it has no row.
@@ -1129,12 +1129,13 @@ mod failure_road {
         Row { item, count, why }
     }
 
-    /// The thirteen sites of a controlled failure.
+    /// The fourteen sites of a controlled failure.
     pub(super) const FAIL_SITES: &[Row] = &[
         row(
             "crate::FolioApp::about_to_wait_inner",
-            6,
-            "the retirement's turn (2), the settle chain, the drag broker, the reap, a window's turn",
+            7,
+            "the retirement's turn (2), the settle chain, the agents' browser panes' settle, the drag \
+             broker, the reap, a window's turn",
         ),
         row(
             "crate::FolioApp::resumed",
@@ -1301,7 +1302,7 @@ mod failure_road {
         failures
     }
 
-    /// RED (D-4, 0.4.8 G7) — **the thirteen `fail` sites all enter through the one road, and no
+    /// RED (D-4, 0.4.8 G7) — **the fourteen `fail` sites all enter through the one road, and no
     /// other site closes a window past it.**
     ///
     /// MUTATION (planted below, and on the product): add a function to `impl FolioApp` that
@@ -1318,8 +1319,8 @@ mod failure_road {
         );
         assert_eq!(
             FAIL_SITES.iter().map(|row| row.count).sum::<usize>(),
-            13,
-            "the thirteen sites"
+            14,
+            "the fourteen sites"
         );
     }
 
@@ -1389,7 +1390,7 @@ impl Archive {
         index
     }
 
-    /// RED (D-4, 0.4.8 G7; T-RESTART-REGISTRATION review F2) — **the guard names a thirteenth
+    /// RED (D-4, 0.4.8 G7; T-RESTART-REGISTRATION review F2) — **the guard names a fifteenth
     /// site that closes past the road, a `fail` site the table does not count, and a caller of
     /// the road's body that has no road row; and passes the same crate whole.** Another type's
     /// `fail` is no site.

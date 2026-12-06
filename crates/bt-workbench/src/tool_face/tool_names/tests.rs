@@ -109,7 +109,12 @@ fn a_duplicate_without_case_is_not_exported_and_routes_stand() {
             "pane_read",
             "recent_files",
             "card_ask",
+            "browser_open",
+            "browser_list",
+            "browser_close",
             "srv__Search"
-        ]
+        ],
+        "every routed name, the three browser verbs included though tools/list leaves them out \
+         until ticket 25"
     );
 }

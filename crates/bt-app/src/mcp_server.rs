@@ -161,7 +161,7 @@ impl ToolsFault {
     }
 
     /// What a failed connection means to the agent.
-    fn of_link(fault: ToolLinkFault) -> Self {
+    pub(crate) fn of_link(fault: ToolLinkFault) -> Self {
         match fault {
             ToolLinkFault::NotAnEndpoint | ToolLinkFault::NotFolio => Self::EndpointNotFolio,
             ToolLinkFault::Absent | ToolLinkFault::Failed(_) => Self::FolioNotRunning,
@@ -179,7 +179,7 @@ impl ToolsFault {
     /// What a link that broke under a write means to every request waiting on it: a peer that did
     /// not take the frame in time did not answer; any other failure is the link's end, and each
     /// request's outcome is unknown.
-    fn of_broken_send(error: &io::Error) -> Self {
+    pub(crate) fn of_broken_send(error: &io::Error) -> Self {
         if matches!(
             error.kind(),
             io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
@@ -249,7 +249,7 @@ pub(crate) trait ToolsWorld: Send + Sync + 'static {
 }
 
 /// The product's world.
-struct Machine;
+pub(crate) struct Machine;
 
 impl ToolsWorld for Machine {
     fn connect(
@@ -401,7 +401,7 @@ impl McpBackend for LinkedTools {
 }
 
 /// The hello's body: the wire's version and the credential, once.
-fn hello_of(credential: &HeldCredential) -> Vec<u8> {
+pub(crate) fn hello_of(credential: &HeldCredential) -> Vec<u8> {
     let mut hello = Map::new();
     hello.insert("wire".to_owned(), Value::from(TOOL_WIRE_VERSION));
     hello.insert("credential".to_owned(), Value::String(credential.0.clone()));
@@ -409,7 +409,7 @@ fn hello_of(credential: &HeldCredential) -> Vec<u8> {
 }
 
 /// A request's frame kind and body.
-fn frame_of(ask: ToolsAsk) -> (ToolFrameKind, Vec<u8>) {
+pub(crate) fn frame_of(ask: ToolsAsk) -> (ToolFrameKind, Vec<u8>) {
     match ask {
         ToolsAsk::List => (ToolFrameKind::List, b"{}".to_vec()),
         ToolsAsk::Call { name, arguments } => {
@@ -425,7 +425,7 @@ fn frame_of(ask: ToolsAsk) -> (ToolFrameKind, Vec<u8>) {
 }
 
 /// **Folio's answer, as the agent is told it**: its result, or its error object, relayed.
-fn answer_of(body: &[u8]) -> Result<Value, McpError> {
+pub(crate) fn answer_of(body: &[u8]) -> Result<Value, McpError> {
     let Ok(Value::Object(mut answer)) = serde_json::from_slice::<Value>(body) else {
         return Err(ToolsFault::UnreadableAnswer.error());
     };

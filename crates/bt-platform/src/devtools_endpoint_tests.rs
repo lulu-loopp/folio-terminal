@@ -93,6 +93,33 @@ fn a_stale_or_foreign_answer_is_refused() {
     }
 }
 
+/// RED (ticket 20, P5) — **a refusal of the version answer repeats nothing of it**: its words
+/// go into a pane's `NoEndpoint` and the trace line, so they never name the answer's port or its
+/// browser's path.
+///
+/// MUTATION: `format!("the answer names another port: {url}")` — the port reaches the line.
+#[test]
+fn no_refusal_of_the_version_answer_names_its_port() {
+    let file = PortFile {
+        port: 47_123,
+        browser_path: BROWSER.to_owned(),
+    };
+    for body in [
+        answer(&format!("ws://127.0.0.1:47124{BROWSER}")),
+        answer("ws://127.0.0.1:47123/devtools/browser/another"),
+        answer(&format!("ws://10.0.0.5:47123{BROWSER}")),
+        answer(&format!("wss://127.0.0.1:47123{BROWSER}")),
+        answer("ws://127.0.0.1:47123"),
+        answer(&format!("ws://127.0.0.1{BROWSER}")),
+    ] {
+        let why = version_answer_matches(&body, &file).expect_err("refused");
+        assert!(
+            !why.contains("4712") && !why.contains("devtools"),
+            "{why:?} repeats the answer"
+        );
+    }
+}
+
 // ── When it may be told ─────────────────────────────────────────────────────
 
 fn claim() -> EndpointClaim {
@@ -117,6 +144,7 @@ fn now() -> EndpointNow {
         }),
         controller_live: true,
         closing: false,
+        downloads_inside: true,
     }
 }
 
@@ -150,6 +178,11 @@ fn an_endpoint_is_told_only_while_its_claim_is_current() {
         },
         EndpointNow {
             closing: true,
+            ..now()
+        },
+        // Ticket 20: the browser's downloads not yet kept inside its own folder.
+        EndpointNow {
+            downloads_inside: false,
             ..now()
         },
     ];

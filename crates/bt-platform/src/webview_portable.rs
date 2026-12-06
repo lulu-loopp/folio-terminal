@@ -366,6 +366,19 @@ pub fn may_remove_browser_profile(
     }
 }
 
+/// **Whether an agent's Blank browser may be asked for now** (0.5.0 ticket 20): never on
+/// this platform, whose pages carry no endpoint (the coordinator's ruling 7).
+///
+/// # Errors
+///
+/// Always [`crate::AgentBlankRefusal::NotOnThisPlatform`].
+pub fn agent_blank_admitted(
+    request: &crate::EnvironmentRequest,
+) -> Result<(), crate::AgentBlankRefusal> {
+    let _ = request;
+    Err(crate::AgentBlankRefusal::NotOnThisPlatform)
+}
+
 /// **Retire `profile`'s environment for the profile's removal.** No profile but Folio's own
 /// is opened on this platform, so there is nothing to retire: refused only for Folio's own.
 ///
@@ -376,6 +389,40 @@ pub fn retire_browser_profile(
     profile: &crate::BrowserProfile,
 ) -> Result<(), crate::RemovalRefusal> {
     may_remove_browser_profile(profile)
+}
+
+/// **Whether this machine keeps browser profiles**: no engine here, so no.
+#[must_use]
+pub const fn browser_profile_stores_available() -> bool {
+    false
+}
+
+/// **A new store identifier**: none, there being no engine to keep one.
+#[must_use]
+pub const fn mint_browser_store() -> Option<String> {
+    None
+}
+
+/// **Remove a profile's store**: there is none here, so `answer` is told it was not.
+pub fn remove_browser_store(
+    profile: &crate::BrowserProfile,
+    store: &str,
+    answer: crate::StoreAnswer,
+) {
+    let _ = store;
+    answer(Err(crate::EnvironmentRefusal::NotOnThisPlatform(
+        profile.clone(),
+    )
+    .to_string()));
+}
+
+/// **The start's sweep of left-behind stores**: there are none here.
+pub fn sweep_browser_stores(
+    records: Vec<(std::path::PathBuf, Result<crate::BlankStoreRecord, String>)>,
+    named: std::collections::BTreeSet<String>,
+    say: Box<dyn Fn(String)>,
+) {
+    let _ = (records, named, say);
 }
 
 /// **Which environment the process has** (0.4.5 ticket 60). There is no process-wide environment

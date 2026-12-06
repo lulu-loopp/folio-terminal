@@ -377,7 +377,12 @@ use serde::{Deserialize, Serialize};
 /// records: a profile's cookies and sign-ins stay in its own folder, which the engine keeps.
 ///
 /// **It lands empty**: no build before this one had a named profile.
-pub const SETTINGS_SCHEMA_VERSION: u32 = 45;
+///
+/// **v46 carries a named profile's `store`**, the identifier of its WebKit store on macOS (0.5.0
+/// T-05-BROWSER-PROFILES-MACOS; the browser note §4) — see [`BrowserProfileV1::store`]. Optional
+/// and written only where there is one: no build before this one opened a named profile on macOS,
+/// and Windows names a profile's folder after its id.
+pub const SETTINGS_SCHEMA_VERSION: u32 = 46;
 
 /// The profile id a `settings.json` that has never named one is read as.
 ///
@@ -2060,7 +2065,24 @@ pub struct BrowserV1 {
     /// later one.
     #[serde(default)]
     pub minted: u64,
+    /// **The WebKit stores of deleted named profiles** (v46, 0.5.0 T-05-BROWSER-PROFILES-MACOS,
+    /// Codex review item 5): written in the same file write that takes a deleted profile's record
+    /// out, the last [`BROWSER_RETIRED_STORES_KEPT`] of them, so that a record naming one — a
+    /// stale or restored copy of the record — is not opened again by a later Folio: WebKit would
+    /// make a new, empty store under the identifier it removed. Written only where there is one.
+    ///
+    /// **Within two limits** (Codex's second pass, nit; the coordinator's bound): the 65th
+    /// retirement lets go of the oldest, and a record naming that one opens again, on a new, empty
+    /// store; and a whole older `settings.json` restored brings its own, older list with it, so a
+    /// store retired after that file was written is not on it. Inside a process the store book's
+    /// removed set refuses every removed store regardless.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub retired_stores: Vec<String>,
 }
+
+/// **How many retired stores [`BrowserV1::retired_stores`] keeps**: the newest, by the order they
+/// were retired.
+pub const BROWSER_RETIRED_STORES_KEPT: usize = 64;
 
 /// [`BrowserV1`] as a file says it, before [`BrowserV1::accepted`].
 #[derive(Deserialize)]
@@ -2069,6 +2091,8 @@ struct BrowserRead {
     profiles: Vec<BrowserProfileV1>,
     #[serde(default)]
     minted: u64,
+    #[serde(default)]
+    retired_stores: Vec<String>,
 }
 
 impl From<BrowserRead> for BrowserV1 {
@@ -2076,6 +2100,7 @@ impl From<BrowserRead> for BrowserV1 {
         Self {
             profiles: read.profiles,
             minted: read.minted,
+            retired_stores: read.retired_stores,
         }
         .accepted()
     }
@@ -2084,7 +2109,7 @@ impl From<BrowserRead> for BrowserV1 {
 impl BrowserV1 {
     /// **The profiles this build accepts**: `minted` raised to the highest number any record
     /// carries, the records kept and dropped alike, and then every record dropped that is not well
-    /// formed or repeats an earlier record's id or (letter case aside) its name.
+    /// formed or repeats an earlier record's id, (letter case aside) its name, or its WebKit store.
     #[must_use]
     pub fn accepted(mut self) -> Self {
         let highest = self
@@ -2096,12 +2121,44 @@ impl BrowserV1 {
         self.minted = self.minted.max(highest);
         let mut ids = std::collections::BTreeSet::new();
         let mut names = std::collections::BTreeSet::new();
+        let mut stores = std::collections::BTreeSet::new();
         self.profiles.retain(|record| {
             record.is_well_formed()
                 && ids.insert(record.id.clone())
                 && names.insert(record.name.to_lowercase())
+                && record
+                    .store
+                    .as_ref()
+                    .is_none_or(|store| stores.insert(store.clone()))
         });
+        let mut retired = std::collections::BTreeSet::new();
+        self.retired_stores
+            .retain(|store| is_browser_store(store) && retired.insert(store.clone()));
+        let over = self
+            .retired_stores
+            .len()
+            .saturating_sub(BROWSER_RETIRED_STORES_KEPT);
+        self.retired_stores.drain(..over);
         self
+    }
+
+    /// **Retire a deleted profile's store**: kept with the others, the oldest let go of past
+    /// [`BROWSER_RETIRED_STORES_KEPT`]; a store already retired is not kept twice.
+    pub fn retire_store(&mut self, store: String) {
+        if !self.retired_stores.contains(&store) {
+            self.retired_stores.push(store);
+        }
+        let over = self
+            .retired_stores
+            .len()
+            .saturating_sub(BROWSER_RETIRED_STORES_KEPT);
+        self.retired_stores.drain(..over);
+    }
+
+    /// **Whether `store` was a deleted profile's**: a record naming it is never opened.
+    #[must_use]
+    pub fn is_retired(&self, store: &str) -> bool {
+        self.retired_stores.iter().any(|retired| retired == store)
     }
 
     /// **The number the next profile takes**: one past every number handed out, or `None` once
@@ -2137,6 +2194,16 @@ pub struct BrowserProfileV1 {
     /// Where the record stands between the file and the profile's folder.
     #[serde(default)]
     pub state: BrowserProfileStateV1,
+    /// **The profile's WebKit store on macOS** (0.5.0 T-05-BROWSER-PROFILES-MACOS; the browser
+    /// note §4): the identifier of its `WKWebsiteDataStore`, a UUID in lowercase canonical text
+    /// ([`is_browser_store`]). WebKit keys a store by a UUID and not by a name, so Folio mints one
+    /// when the profile is added, in the same write that reserves its number — the store is never
+    /// opened before the file holds it — and forgets it with the record once the store is
+    /// removed. Never handed out again: a removed identifier opened again is a new, empty store
+    /// (measured on macOS 26.6.2, 2026-12-05). `None` on Windows, where the profile's folder is
+    /// named after its id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub store: Option<String>,
 }
 
 /// **Where a named browser profile stands between its record and its folder** (Codex review of
@@ -2161,8 +2228,26 @@ impl BrowserProfileV1 {
     /// **Whether this build takes the record**: an id `p<number>` and a well-formed name.
     #[must_use]
     pub fn is_well_formed(&self) -> bool {
-        browser_profile_number(&self.id).is_some() && is_browser_profile_name(&self.name)
+        browser_profile_number(&self.id).is_some()
+            && is_browser_profile_name(&self.name)
+            && self.store.as_deref().is_none_or(is_browser_store)
     }
+}
+
+/// **Text that names a profile's WebKit store** ([`BrowserProfileV1::store`]): a UUID in lowercase
+/// canonical form, `8-4-4-4-12` hexadecimal digits, and not the nil UUID — WebKit refuses that one
+/// (its header: "Throws exception if identifier is 0"). One spelling per store, so two records that
+/// name one store are seen to.
+#[must_use]
+pub fn is_browser_store(text: &str) -> bool {
+    let groups: Vec<&str> = text.split('-').collect();
+    groups.iter().map(|group| group.len()).eq([8, 4, 4, 4, 12])
+        && groups.iter().all(|group| {
+            group
+                .bytes()
+                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+        })
+        && text.bytes().any(|byte| byte != b'0' && byte != b'-')
 }
 
 /// **The number in a browser profile's id**: `p<number>`, the number from 1 and written without a
@@ -2807,6 +2892,7 @@ mod tests {
             ask_before_acting: false,
             social: false,
             state: BrowserProfileStateV1::Ready,
+            store: None,
         }
     }
 
@@ -2877,8 +2963,102 @@ mod tests {
         let exhausted = BrowserV1 {
             profiles: Vec::new(),
             minted: u64::MAX,
+            retired_stores: Vec::new(),
         };
         assert_eq!(exhausted.next_number(), None);
+    }
+
+    /// RED (0.5.0 T-05-BROWSER-PROFILES-MACOS) — **a profile's WebKit store survives the file,
+    /// and a file's stores are accepted only as one spelling of a real UUID, once each**: the
+    /// identifier is what a named profile's pages open on macOS, so a store the file forgot would
+    /// open the profile on a new, empty store; a malformed one, the nil UUID (WebKit throws on it)
+    /// or one an earlier record already names (two profiles over one store) drops the record. A
+    /// record without one writes no key.
+    ///
+    /// MUTATION: drop the store check from `accepted` — the second record naming the first's
+    /// store reads, and two profiles share one store.
+    #[test]
+    fn a_profiles_store_survives_the_file_and_is_accepted_once_and_well_formed() {
+        let uuid = "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b";
+        let with = |id: &str, name: &str, store: &str| BrowserProfileV1 {
+            store: Some(store.to_owned()),
+            ..browser_profile(id, name)
+        };
+        let settings = SettingsV1 {
+            browser: BrowserV1 {
+                profiles: vec![with("p1", "work", uuid), browser_profile("p2", "home")],
+                minted: 2,
+                retired_stores: vec![String::from("0b6e8f2a-1c3d-4e5f-9a8b-7c6d5e4f3a2b")],
+            },
+            ..SettingsV1::default()
+        };
+        let text = serde_json::to_string(&settings).unwrap();
+        let read: SettingsV1 = serde_json::from_str(&text).unwrap();
+        assert_eq!(read.browser.profiles[0].store.as_deref(), Some(uuid));
+        let value = serde_json::to_value(browser_profile("p2", "home")).unwrap();
+        assert!(value.get("store").is_none(), "no store, no key");
+
+        let mut value = serde_json::to_value(SettingsV1::default()).unwrap();
+        value["browser"] = serde_json::json!({
+            "profiles": [
+                with("p1", "work", uuid),
+                with("p2", "Same store", uuid),
+                with("p3", "Upper case", "6F1C2A3B-4D5E-4F60-8A7B-9C0D1E2F3A4C"),
+                with("p4", "Nil", "00000000-0000-0000-0000-000000000000"),
+                with("p5", "Short", "6f1c2a3b-4d5e-4f60-8a7b"),
+                with("p6", "Path", "../../Library"),
+                with("p7", "Other store", "0b6e8f2a-1c3d-4e5f-9a8b-7c6d5e4f3a2b"),
+            ],
+            "minted": 7,
+        });
+        let read: SettingsV1 = serde_json::from_value(value).unwrap();
+        let ids: Vec<&str> = read
+            .browser
+            .profiles
+            .iter()
+            .map(|record| record.id.as_str())
+            .collect();
+        assert_eq!(ids, ["p1", "p7"]);
+        assert_eq!(read.browser.minted, 7);
+        assert!(is_browser_store(uuid));
+        assert!(!is_browser_store(""));
+    }
+
+    /// RED (0.5.0 T-05-BROWSER-PROFILES-MACOS, Codex review item 5) — **a deleted profile's store
+    /// is kept retired in the file, the newest 64, each once and only as a real UUID**: the list
+    /// survives a write and a read, a malformed or repeated entry is dropped where it is read, and
+    /// past the bound the oldest goes first.
+    ///
+    /// MUTATION: `#[serde(skip)]` on `retired_stores` — a later Folio forgets every retirement.
+    #[test]
+    fn a_deleted_profiles_store_stays_retired_in_the_file_within_its_bound() {
+        let uuid = |n: usize| format!("6f1c2a3b-4d5e-4f60-8a7b-{n:012x}");
+        let mut browser = BrowserV1::default();
+        browser.retire_store(uuid(1));
+        browser.retire_store(uuid(1));
+        assert_eq!(browser.retired_stores, [uuid(1)]);
+        let settings = SettingsV1 {
+            browser: browser.clone(),
+            ..SettingsV1::default()
+        };
+        let read: SettingsV1 =
+            serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
+        assert!(read.browser.is_retired(&uuid(1)));
+        assert!(!read.browser.is_retired(&uuid(2)));
+        let mut value = serde_json::to_value(SettingsV1::default()).unwrap();
+        value["browser"] = serde_json::json!({
+            "profiles": [],
+            "minted": 0,
+            "retired_stores": [uuid(1), "not a store", uuid(1), uuid(2)],
+        });
+        let read: SettingsV1 = serde_json::from_value(value).unwrap();
+        assert_eq!(read.browser.retired_stores, [uuid(1), uuid(2)]);
+        for n in 3..=BROWSER_RETIRED_STORES_KEPT + 5 {
+            browser.retire_store(uuid(n));
+        }
+        assert_eq!(browser.retired_stores.len(), BROWSER_RETIRED_STORES_KEPT);
+        assert!(!browser.is_retired(&uuid(1)), "the oldest goes first");
+        assert!(browser.is_retired(&uuid(BROWSER_RETIRED_STORES_KEPT + 5)));
     }
 
     /// RED (0.5.0 T-05-BROWSER-PROFILES) — **both of a profile's flags survive the file**: *Ask
@@ -2896,6 +3076,7 @@ mod tests {
             browser: BrowserV1 {
                 profiles: vec![marked.clone(), browser_profile("p4", "school Canvas")],
                 minted: 4,
+                retired_stores: Vec::new(),
             },
             ..SettingsV1::default()
         };

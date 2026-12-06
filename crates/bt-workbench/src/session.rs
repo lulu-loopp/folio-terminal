@@ -120,6 +120,38 @@ impl fmt::Display for SessionId {
     }
 }
 
+/// **A browser pane** (0.5.0 T-05-AGENT-BLANK-ENDPOINT; the session note §3.5, adopted by the
+/// browser note's ticket 20): 128 random bits minted when the pane opens — any browser pane, the
+/// person's too — by [`Registry::mint_browser_pane`] only, and never issued twice in a boot. Not a
+/// [`SessionId`]: a session is a terminal's. Spelled as a session is, thirty-two lowercase hex
+/// digits.
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct BrowserPaneId(u128);
+
+impl BrowserPaneId {
+    /// A browser pane id as a call spells it, or nothing.
+    #[must_use]
+    pub fn parse(text: &str) -> Option<Self> {
+        hex_128(text).map(Self)
+    }
+}
+
+impl fmt::Display for BrowserPaneId {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{:032x}", self.0)
+    }
+}
+
+/// **Who opened a browser pane** (the session note §3.5): the child and the run of the call that
+/// opened it — taken from the caller the tool credential resolved to, never from an argument — or
+/// no run for a program in the pane. Recorded once, when the pane opens; a move never changes it.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct BrowserOpener {
+    pub session: SessionId,
+    pub incarnation: Incarnation,
+    pub run: Option<AgentEpoch>,
+}
+
 /// **One child process of a session** — its generation, counted from 1 per session and never
 /// reused (the note's §2.2). Absent until there is one: a pane in birth before its child is asked
 /// for, a probe pane and a banner pane have none.
@@ -490,6 +522,8 @@ pub struct Registry<L> {
     /// Every id issued in this boot, live and ended: an ended session is a tombstone, and none of
     /// these is ever issued again.
     issued: HashSet<SessionId>,
+    /// Every browser pane id issued in this boot (the session note §3.5): none is issued again.
+    browser_panes: HashSet<BrowserPaneId>,
     live: HashMap<SessionId, LiveSession<L>>,
     attention: HashMap<AttentionCap, (SessionId, Incarnation)>,
     tools: ToolVerifiers,
@@ -555,6 +589,7 @@ impl<L> Registry<L> {
         Self {
             boot,
             issued: HashSet::new(),
+            browser_panes: HashSet::new(),
             live: HashMap::new(),
             attention: HashMap::new(),
             tools: ToolVerifiers::default(),
@@ -594,6 +629,35 @@ impl<L> Registry<L> {
             from: persisted,
             to,
         })
+    }
+
+    /// **A new browser pane's id**, named by `fresh`; refused when those bits were issued already
+    /// in this boot.
+    pub fn mint_browser_pane(&mut self, fresh: u128) -> Result<BrowserPaneId, IdIssued> {
+        let pane = BrowserPaneId(fresh);
+        if self.browser_panes.insert(pane) {
+            Ok(pane)
+        } else {
+            Err(IdIssued)
+        }
+    }
+
+    /// **Whether a browser pane's opener still stands** (the session note §3.5): its session is
+    /// live, the child it named is the session's current one and running, and — for an agent's
+    /// run — that run is the child's open run still. Once it does not, no caller is the pane's
+    /// opener again: the pane outlives its opener's run, and its access ends with it.
+    #[must_use]
+    pub fn opener_stands(&self, opener: &BrowserOpener) -> bool {
+        let running = self.live.get(&opener.session).is_some_and(|live| {
+            live.current.as_ref().is_some_and(|child| {
+                child.incarnation == opener.incarnation
+                    && matches!(child.state, ChildState::Current)
+            })
+        });
+        running
+            && opener
+                .run
+                .is_none_or(|run| self.run(opener.session, opener.incarnation) == Some(run))
     }
 
     /// Whether `session` is live (issued and not ended).
