@@ -576,8 +576,8 @@ ProfileFolders::begin_store_sweep	window	bt_platform::spawn_at_priority@2, bt_pl
 bt_platform::webview::macos::remove_blank_store_record	window	bt_platform::spawn_at_priority@2	—	—
 ActionLogFile::start	window	bt_platform::spawn_at_priority@2, bt_platform::spawn_at_priority_with_stack@3	—	lane::lock
 tool_wire::open	window	ActionLogFile::start, bt_platform::spawn_at_priority@2, bt_platform::spawn_at_priority_with_stack@3	—	lane::lock
-ToolEndpoint::say	window	std::sync::mpsc::Sender::send	—	lane::lock
-ToolEndpoint::resolve_roots	window	bt_platform::spawn_at_priority@2, bt_platform::spawn_at_priority_with_stack@3	—	lane::lock
+ToolEndpoint::say	window	std::sync::mpsc::Sender::send	—	lane::lock, tool_wire::lock
+ToolEndpoint::resolve_roots	window	bt_platform::spawn_at_priority@2, bt_platform::spawn_at_priority_with_stack@3	—	lane::lock, tool_wire::lock
 CalendarErrands::begin_calendar_errand	window	bt_platform::spawn_at_priority@2, bt_platform::spawn_at_priority_with_stack@3	—	lane::lock
 explorer_menu::request	window	bt_platform::spawn_at_priority_with_stack@3, lane::Executor::start_worker@2	—	lane::lock, explorer_menu::state, lane::Ledger::earliest_owed, lane::Ledger::worker_ended
 carry_pass::begin_carry_pass	window	bt_platform::spawn_at_priority_with_stack@3, lane::Executor::start_worker@2	carry_pass::run_carry_steps	lane::lock, lane::Ledger::earliest_owed, lane::Ledger::worker_ended
