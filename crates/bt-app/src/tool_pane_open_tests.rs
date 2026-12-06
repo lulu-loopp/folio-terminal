@@ -38,6 +38,9 @@ fn terminal_panes(bench: &mut Bench, index: usize) -> Vec<String> {
 /// agent profile's program (a stub here) starts in a split of the caller's tab, the answer names
 /// the new pane's id and the caller's tab, the pane is that profile's, and no focus moved.
 ///
+/// A build whose table ships no agent rows (macOS and other Unix ship shells only:
+/// `profiles::unix_shipped`) refuses the same open `no_such_profile`, and nothing opens or moves.
+///
 /// MUTATION: open an agent's launch as the beside pane's profile — the new pane is not the agent
 /// profile's; focus the new seat — the focus moves.
 #[test]
@@ -58,6 +61,20 @@ fn pane_open_of_an_agent_starts_its_profiles_program_beside_the_caller_unfocused
         1,
         &json!({"kind": "agent", "profile": "claude"}),
     );
+    if crate::profiles::position_of("claude").is_none() {
+        assert_eq!(opened["outcome"], "not_executed", "{opened}");
+        assert_eq!(opened["reason"], "no_such_profile", "{opened}");
+        assert_eq!(
+            terminal_panes(&mut bench, index),
+            panes_before,
+            "nothing opened"
+        );
+        assert_eq!(focus_of(&mut bench), before, "a refusal moved no focus");
+        mcp.close();
+        bench.serve_until(|app| app.tool_desk.connections.is_empty());
+        let _ = bench.finish();
+        return;
+    }
     assert_eq!(opened["source"]["tab"], tab_id.0.to_string(), "{opened}");
     let pane = opened["source"]["pane"]
         .as_str()
