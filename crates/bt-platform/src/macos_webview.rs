@@ -313,7 +313,7 @@ impl Shared {
 
     /// **A host navigation that will never start or complete** (Codex's fifth review, P1-d):
     /// its number said failed, with what went wrong, so its caller is answered.
-    fn navigation_failed(&self, number: Option<u64>, error: String) {
+    fn host_load_failed(&self, number: Option<u64>, error: String) {
         if let Some(issued) = number {
             self.push(WebEvent::NavigationFailed { issued, error });
         }
@@ -392,7 +392,7 @@ impl Shared {
             crate::stderr_road::say(format!(
                 "BT_MAC_WEB an address Foundation would not parse: {url}"
             ));
-            self.navigation_failed(
+            self.host_load_failed(
                 number,
                 format!("an address Foundation would not parse: {url}"),
             );
@@ -405,13 +405,13 @@ impl Shared {
             // `loadFileURL:` wants.
             let Some(path) = address.path() else {
                 crate::stderr_road::say(format!("BT_MAC_WEB a file URL with no path: {url}"));
-                self.navigation_failed(number, format!("a file URL with no path: {url}"));
+                self.host_load_failed(number, format!("a file URL with no path: {url}"));
                 return;
             };
             let file = NSURL::fileURLWithPath(&path);
             let Some(folder) = file.URLByDeletingLastPathComponent() else {
                 crate::stderr_road::say(format!("BT_MAC_WEB a file URL with no folder: {url}"));
-                self.navigation_failed(number, format!("a file URL with no folder: {url}"));
+                self.host_load_failed(number, format!("a file URL with no folder: {url}"));
                 return;
             };
             // SAFETY: a live view and two live file URLs, on the main thread.
@@ -438,7 +438,7 @@ impl Shared {
         if navigation.is_some() {
             self.numbers.loaded(navigation, number);
         } else {
-            self.navigation_failed(number, format!("WebKit started no load for {url}"));
+            self.host_load_failed(number, format!("WebKit started no load for {url}"));
         }
     }
 }
@@ -700,7 +700,7 @@ impl ThirdDoor {
                     cancelled: true,
                     issued: number,
                 });
-                self.shared.navigation_failed(number, error);
+                self.shared.host_load_failed(number, error);
             }
         }
     }
@@ -3434,7 +3434,7 @@ mod door_tests {
         );
         // RED — **and its number is said failed, with the compiler's words** (Codex's fifth
         // review, P1-d): no completion follows a cancelled start, so its caller is answered here.
-        // MUTATION: drop `navigation_failed` from `answer_what_waited`.
+        // MUTATION: drop `host_load_failed` from `answer_what_waited`.
         assert!(
             matches!(&events[2], WebEvent::NavigationFailed { issued: 5, error }
                 if error.contains("rule list parse error")),

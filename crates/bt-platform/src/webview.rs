@@ -3005,7 +3005,7 @@ impl NavigationNumbers {
     }
 
     /// The call failed: its number, which no start will take.
-    fn failed(&self) -> Option<u64> {
+    fn call_failed(&self) -> Option<u64> {
         self.issuing.take()
     }
 
@@ -4046,7 +4046,9 @@ impl WebHost {
                                     // The original's number went on to a substitute the engine
                                     // refused: said failed, never left for a later start.
                                     Err(error) => {
-                                        if let Some(issued) = shared.host_shared.numbers.failed() {
+                                        if let Some(issued) =
+                                            shared.host_shared.numbers.call_failed()
+                                        {
                                             shared.queue_page_event(WebEvent::NavigationFailed {
                                                 issued,
                                                 error: failure("ICoreWebView2::Navigate", &error),
@@ -4842,7 +4844,7 @@ impl WebHost {
         match &navigated {
             Ok(()) => self.shared.numbers.returned(),
             Err(error) => {
-                if let Some(issued) = self.shared.numbers.failed() {
+                if let Some(issued) = self.shared.numbers.call_failed() {
                     self.page_events()
                         .queue_page_event(WebEvent::NavigationFailed {
                             issued,
@@ -10394,7 +10396,7 @@ mod navigation_number_tests {
         );
         let (failed, _) = numbers.ask();
         assert_eq!(
-            numbers.failed(),
+            numbers.call_failed(),
             Some(failed),
             "a failed call's number, said"
         );
