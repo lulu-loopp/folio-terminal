@@ -559,6 +559,12 @@ impl<B: Backend> Runtime<'_, B> {
                 NoticeHost::Seat(seat) if !floats => self.window.grant_strips.get(&seat).cloned(),
                 NoticeHost::Seat(_) | NoticeHost::Float(_) => None,
             };
+            let offer = match host {
+                NoticeHost::Seat(seat) if !floats && grant.is_none() => {
+                    self.window.offer_strips.get(&seat).cloned()
+                }
+                NoticeHost::Seat(_) | NoticeHost::Float(_) => None,
+            };
             let saying = match (&floating, standing, &grant) {
                 (Some((words, verbs)), _, _) => notice::NoticeSay::pill(words, verbs),
                 (None, Some(state), _) => notice::NoticeSay::band(state),
@@ -568,7 +574,14 @@ impl<B: Backend> Runtime<'_, B> {
                     !strip.record.is_empty(),
                     !strip.put_away,
                 ),
-                (None, None, None) => continue,
+                // **The offer of Folio's MCP entry** (0.5.0 T-05-REGISTRATION): its two answers, no
+                // record and no `×`.
+                (None, None, None) => match &offer {
+                    Some(strip) => {
+                        notice::NoticeSay::grant(&strip.sentence, &strip.verbs, false, false)
+                    }
+                    None => continue,
+                },
             };
             let verbs = saying.verbs;
             // Measured against the font that will draw them, which is what keeps
@@ -796,6 +809,11 @@ impl<B: Backend> Runtime<'_, B> {
                     self.press_grant_strip(seat, verb)?;
                 }
             }
+            notice::NoticeElement::Verb(notice::NoticeVerb::Offer(verb)) => {
+                if let NoticeHost::Seat(seat) = host {
+                    self.press_offer_strip(seat, verb)?;
+                }
+            }
             notice::NoticeElement::Verb(notice::NoticeVerb::GrantRecord) => {
                 if let NoticeHost::Seat(seat) = host
                     && let Some(id) = self.window.grant_strips.get(&seat).map(|strip| strip.id)
@@ -897,6 +915,39 @@ impl<B: Backend> Runtime<'_, B> {
             return Ok(());
         };
         let _ = self.app.press_grant_card(id, verb);
+        self.settle_pane_notices()
+    }
+
+    /// **A press on a pane's offer of Folio's MCP entry** (0.5.0 T-05-REGISTRATION): `verb` on the
+    /// offer that pane shows, through the process's offers — *Add* writes the entry as this copy,
+    /// *Not now* records the folder — and the strips settled again. An answer that took effect takes
+    /// the offer off the row here, and every other window meets it at its next settle; one that did
+    /// not leaves the strip standing — after an *Add*, saying *The entry was not added.* with both
+    /// answers again ([`crate::mcp_offer::McpOffers::press`]). What the press answered, the reason
+    /// included, goes to the diagnostics log.
+    pub(in crate::runtime) fn press_offer_strip(
+        &mut self,
+        seat: SeatId,
+        verb: crate::mcp_offer::OfferVerb,
+    ) -> Result<()> {
+        let Some(strip) = self.window.offer_strips.get(&seat).cloned() else {
+            return Ok(());
+        };
+        let exe = crate::attention_ownership::this_copy();
+        if let Some(outcome) = self.app.mcp_offers.press(
+            &crate::mcp_registration::MCP_ENTRIES,
+            strip.agent,
+            &strip.folder,
+            verb,
+            exe.as_deref(),
+            &crate::persist::storage_dir(),
+        ) {
+            crate::diagnostics::stderr_line(format!(
+                "BT_MCP_ENTRY {} offer {verb:?}: {outcome:?} at={}",
+                strip.agent.tag(),
+                strip.folder.display()
+            ));
+        }
         self.settle_pane_notices()
     }
 

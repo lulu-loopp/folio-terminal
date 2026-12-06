@@ -1058,6 +1058,7 @@ impl<B: Backend> Runtime<'_, B> {
         // window is gone from every other at its next settle.
         let mut presence = std::collections::BTreeSet::new();
         let mut grants = std::collections::BTreeMap::new();
+        let mut offers = std::collections::BTreeMap::new();
         // *Always allow* is offered only while `grants.json` can keep it (the fix round of
         // 2026-12-04): a refused file asks every time.
         let keeps = self.app.grant_store.keeps_grants();
@@ -1068,6 +1069,11 @@ impl<B: Backend> Runtime<'_, B> {
             if let Some(strip) = self.app.grant_desk.grant_strip_of(pane.identity, keeps) {
                 presence.insert(seat);
                 grants.insert(seat, strip);
+            } else if let Some(strip) = self.app.mcp_offers.strip_of(pane.identity) {
+                // **The offer of Folio's MCP entry** (0.5.0 T-05-REGISTRATION): on the band of a
+                // pane whose agent reported the folder, behind any question an agent asks there.
+                presence.insert(seat);
+                offers.insert(seat, strip);
             }
         }
         self.close_grant_record_unless_shown(&grants);
@@ -1124,8 +1130,9 @@ impl<B: Backend> Runtime<'_, B> {
         // *wears* a strip decides the pane's height, so a change to that set is a layout change
         // and re-solves. A content-only change repaints the overlay and moves no rectangle.
         let geometry_moved = self.seats.set_notices(presence);
-        let content_changed =
-            self.window.notice_states != states || self.window.grant_strips != grants;
+        let content_changed = self.window.notice_states != states
+            || self.window.grant_strips != grants
+            || self.window.offer_strips != offers;
         self.window.notice_states = states;
         // **A proposal's record opens as its strip rises**, its picture with it (0.5.0
         // T-05-BROWSER-TOOLS, the coordinator's ruling 3): once per card, and only when no record
@@ -1144,6 +1151,7 @@ impl<B: Backend> Runtime<'_, B> {
             .proposals_shown
             .retain(|shown| grants.values().any(|strip| strip.id == *shown));
         self.window.grant_strips = grants;
+        self.window.offer_strips = offers;
         if geometry_moved {
             self.commit_seat_geometry()?;
             self.refresh_chrome();
