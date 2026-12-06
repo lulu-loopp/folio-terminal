@@ -986,3 +986,86 @@ fn a_pane_moved_out_of_a_closing_window_keeps_its_question() {
         .finish();
     assert_eq!(*heard.borrow(), vec![("asked", "no longer asked")]);
 }
+
+/// RED (plant P8; the rework of ticket 25 after Codex's review, P1-3 and P1-4) — **a proposal's
+/// card offers *Allow* only while its own picture is drawn**: its record opens as the strip rises;
+/// with no picture decoded for it — or only another call's of the same digest — the strip and the
+/// record's foot offer no *Allow*; with its own picture drawn under the record, they do; the
+/// record put back, the picture is not drawn and *Allow* goes again.
+///
+/// MUTATION: drop the second lay-out without *Allow* from `notice_layers`.
+#[test]
+fn a_proposals_allow_is_offered_only_while_its_own_picture_is_drawn() {
+    let (mut folio, seat, asker) = window_with_an_agent("grant-strip-proposal");
+    let ops = crate::agent_browsers::tests::operations(2);
+    let (mine, another) = (ops[0], ops[1]);
+    let heard = Heard::default();
+    let proposal = GrantRequest::new(
+        asker.clone(),
+        mailbox(),
+        Operation::Write(
+            ExecutionRecord::new(&mine.to_string(), "browser_propose", "https://example.org/")
+                .with_effect("action", "click")
+                .with_revision("picture", "ab12"),
+        ),
+    )
+    .asked_every_time();
+    let _ = folio.app.grant_desk.ask_grant(proposal, road(&heard));
+    let offers_allow = |folio: &HeadlessFolio| {
+        let strip = strip_on(folio, seat).expect("the pane wears the proposal's strip");
+        let allow = NoticeVerb::Grant(GrantVerb::Allow);
+        strip.bar.verbs.iter().any(|(verb, _)| *verb == allow)
+            || strip
+                .bar
+                .record
+                .as_ref()
+                .is_some_and(|record| record.verbs.iter().any(|(verb, _)| *verb == allow))
+    };
+    settle_strips_and_draw(&mut folio);
+    assert!(
+        strip_on(&folio, seat).is_some_and(|strip| strip.bar.record.is_some()),
+        "the record opens as the strip rises"
+    );
+    assert!(!offers_allow(&folio), "no picture, no Allow");
+    let picture = |key: &str| crate::agent_page_tools::ProposalPicture {
+        png: Vec::new(),
+        digest: "ab12".to_owned(),
+        element: [0.25, 0.25, 0.1, 0.1],
+        decoded: Some(crate::web_thumb::Picture {
+            key: key.to_owned(),
+            rgba: vec![128; 200 * 120 * 4].into(),
+            width_px: 200,
+            height_px: 120,
+        }),
+    };
+    folio
+        .app
+        .page_tools
+        .keep_a_proposal_picture(another, picture("another"));
+    // What the shrinker's answer does in the window's turn: the overlay is laid out again.
+    let _ = folio.runtime().refresh_overlay();
+    settle_strips_and_draw(&mut folio);
+    assert!(
+        !offers_allow(&folio),
+        "another call's picture of the same pixels is not this card's"
+    );
+    folio
+        .app
+        .page_tools
+        .keep_a_proposal_picture(mine, picture("mine"));
+    let _ = folio.runtime().refresh_overlay();
+    settle_strips_and_draw(&mut folio);
+    assert!(
+        offers_allow(&folio),
+        "its own picture drawn, its Allow offered"
+    );
+    let chevron = middle_of(&folio, seat, NoticeElement::Verb(NoticeVerb::GrantRecord));
+    click_once_at(&mut folio, chevron);
+    settle_strips_and_draw(&mut folio);
+    assert!(
+        strip_on(&folio, seat).is_some_and(|strip| strip.bar.record.is_none()),
+        "the record put back"
+    );
+    assert!(!offers_allow(&folio), "the picture not drawn, no Allow");
+    assert!(heard.borrow().is_empty());
+}

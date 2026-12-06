@@ -184,10 +184,20 @@ pub(crate) struct GrantStrip {
     /// offers *Show* — the person's way back to the oldest of them — and wears no `×`, because
     /// there is nothing left to put away (the fix round of 2026-12-04).
     pub(crate) put_away: bool,
-    /// **A proposal's picture, by its digest** (0.5.0 T-05-BROWSER-TOOLS): a `browser_propose`
-    /// card's record names the picture it froze, and the record panel draws it, the element
-    /// outlined; the panel is open the moment the strip rises.
-    pub(crate) picture: Option<String>,
+    /// **A proposal's picture** (0.5.0 T-05-BROWSER-TOOLS): a `browser_propose` card's record
+    /// names its own call and the digest of the picture it froze, and the record panel draws that
+    /// call's picture, the element outlined; the panel is open the moment the strip rises, and the
+    /// card's *Allow* is offered only while the picture is drawn.
+    pub(crate) picture: Option<ProposalShown>,
+}
+
+/// **Which proposal's picture a card shows** (0.5.0 T-05-BROWSER-TOOLS; the rework of Codex's
+/// review, P1-4): the call the record is for — as the record writes it — and the digest of the
+/// picture it froze. A picture is found by both, never by its pixels.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct ProposalShown {
+    pub(crate) operation: String,
+    pub(crate) digest: String,
 }
 
 /// **The record a window has open under a grant strip** (the fix round of 2026-12-04): whose card
@@ -276,7 +286,10 @@ pub(crate) fn grant_strip(
                 .revisions()
                 .iter()
                 .find(|(name, _)| name == "picture")
-                .map(|(_, digest)| digest.clone())
+                .map(|(_, digest)| ProposalShown {
+                    operation: written.operation().to_owned(),
+                    digest: digest.clone(),
+                })
         }
         _ => None,
     };

@@ -234,11 +234,26 @@ pub(crate) fn agent_named_request(
 }
 
 /// **The generation a named profile stands at, to the grant door** (0.5.0 T-05-BROWSER-TOOLS):
-/// one, always. A profile's id is never handed out twice, and nothing behind a profile is ever
-/// replaced by another — deleting it takes the id away, which the door reads as a profile gone —
-/// so a grant given for it holds as long as the profile does.
+/// generation 0, and never another. A profile's id is never handed out twice, and nothing behind
+/// a profile is ever replaced by another — deleting it takes the id away, which the door reads as
+/// a profile gone — so a grant given for it holds as long as the profile does. The door's facts
+/// answer it for a profile that stands ([`profile_generation_now`]).
 pub(crate) const PROFILE_GENERATION: bt_workbench::grant::Generation =
     bt_workbench::grant::Generation::new(0);
+
+/// **The generation named profile `id` stands at now**, as the grant door's facts answer it
+/// (`DoorFacts::generation_now` for a profile): [`PROFILE_GENERATION`] while it stands, `None`
+/// once it is gone or going — the same answer [`named_profile_of`] composes a call under.
+#[allow(
+    dead_code,
+    reason = "T-05-BROWSER-TOOLS until 2027-01-31: ticket 24's door facts' `generation_now` for a profile, wired by this ticket once 24's host is merged"
+)]
+pub(crate) fn profile_generation_now(
+    browser: &BrowserV1,
+    id: &str,
+) -> Option<bt_workbench::grant::Generation> {
+    named_profile_of(browser, id).map(|profile| profile.generation)
+}
 
 /// **A ready named profile as the grant door asks for it** (0.5.0 T-05-BROWSER-TOOLS): its typed
 /// id (`profile:p<n>`), its generation, and the label the card names it by.

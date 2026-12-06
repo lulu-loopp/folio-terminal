@@ -758,30 +758,38 @@ impl<B: Backend> Runtime<'_, B> {
                 // process.
                 webhost::WebOutcome::Refused(uri) => {
                     crate::diagnostics::stderr_line(format!("BT_WEB refused {uri}"));
-                    // A `browser_navigate` waiting on this pane is answered so (0.5.0
-                    // T-05-BROWSER-TOOLS).
-                    self.agent_page_heard(leaf, &webhost::WebOutcome::Refused(uri));
                 }
-                // **What a browser tool waits on** (0.5.0 T-05-BROWSER-TOOLS): a page loaded, a
-                // script's answer, a picture. A pane an agent opened without an endpoint — a named
-                // profile, a Mac's Blank — is ready when its first page has landed.
-                webhost::WebOutcome::Loaded { .. } => {
+                // **A pane an agent opened without an endpoint** — a named profile, a Mac's
+                // Blank — **is ready when its first page has arrived** (0.5.0 T-05-BROWSER-TOOLS),
+                // and its open fails — its pane closed — when that page did not: a load cancelled
+                // or refused is no page to hand over.
+                webhost::WebOutcome::Loaded { arrived, .. } => {
                     if let Some(web) = self.window.web.get(&leaf)
                         && web.opener().is_some()
                         && !web.asks_an_endpoint()
                     {
                         let pane = web.browser_pane();
-                        self.app.answer_agent_open(
-                            pane,
+                        let opened = if arrived {
                             bt_workbench::tool_face::BrowserOpened::Ready {
                                 pane,
                                 endpoint: None,
-                            },
-                        );
+                            }
+                        } else {
+                            bt_workbench::tool_face::BrowserOpened::Failed {
+                                detail: crate::agent_page_tools::PAGE_DID_NOT_LOAD.to_owned(),
+                            }
+                        };
+                        // A failed open's pane is closed, as the face's answer says.
+                        if self.app.answer_agent_open(pane, opened) && !arrived {
+                            self.close_an_agent_browser(leaf)?;
+                        }
                     }
-                    self.agent_page_heard(leaf, &outcome);
                 }
-                webhost::WebOutcome::PageTool { .. } | webhost::WebOutcome::PagePicture { .. } => {
+                // **What a browser tool waits on** (0.5.0 T-05-BROWSER-TOOLS): a script's answer,
+                // a picture, an agent's own navigation ended.
+                webhost::WebOutcome::PageTool { .. }
+                | webhost::WebOutcome::PagePicture { .. }
+                | webhost::WebOutcome::AgentNavigation { .. } => {
                     self.agent_page_heard(leaf, &outcome);
                 }
                 // **A window the page asked for** (F-SWEEP-048, #27): a new web pane, or the

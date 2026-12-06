@@ -60,7 +60,7 @@ fn a_callers_pane(
     }
     let page = Rc::new(RefCell::new(ScriptedPage {
         address: Some(address.to_owned()),
-        asked: Vec::new(),
+        ..ScriptedPage::default()
     }));
     let leaf = {
         let mut runtime = application.runtime();
@@ -128,7 +128,7 @@ fn answers(application: &mut HeadlessApplication) -> Vec<(OperationId, BrowserAn
         .take_answers()
 }
 
-const ONE_BUTTON_READ: &str = r#"{"kind":"read","elements":[{"element":"e2","role":"button","name":"Post","value":null,"frame":"0","fingerprint":"0|button|button|Post"}],"text":"A page","truncated":false,"url":"https://news.example.org/","title":"News"}"#;
+const ONE_BUTTON_READ: &str = r#"{"kind":"read","read":"t1","elements":[{"element":"e2","role":"button","name":"Post","value":null,"frame":"0","fingerprint":"0|button|button|Post"}],"text":"A page","truncated":false,"url":"https://news.example.org/","title":"News"}"#;
 
 fn click_e2() -> PageAction {
     PageAction {
@@ -171,9 +171,9 @@ fn read_it(
     );
 }
 
-/// **A read names its elements and an act names one of them**: the script is asked with the
-/// address the engine holds now and the element's fingerprint from the read, and its answer is
-/// the act's.
+/// **A read names its elements and an act names one of them**: the script is asked for the node
+/// its read kept — the read's token, the element's name and its fingerprint, and no address of the
+/// moment: the script holds the read's own — and its answer is the act's.
 #[test]
 fn a_read_names_its_elements_and_an_act_reaches_the_one_named() {
     let (mut application, caller, leaf, page) =
@@ -195,9 +195,14 @@ fn a_read_names_its_elements_and_an_act_reaches_the_one_named() {
         Some("act")
     );
     assert_eq!(
-        request.field("href").and_then(JsonValue::as_str),
-        Some("https://news.example.org/")
+        request.field("read").and_then(JsonValue::as_str),
+        Some("t1")
     );
+    assert_eq!(
+        request.field("element").and_then(JsonValue::as_str),
+        Some("e2")
+    );
+    assert_eq!(request.field("href"), None);
     assert_eq!(
         request.field("fingerprint").and_then(JsonValue::as_str),
         Some("0|button|button|Post")
@@ -304,6 +309,7 @@ fn another_document_since_the_read_refuses_the_act() {
             success: true,
             status: 0,
             http_status: Some(200),
+            issued: None,
         });
     assert_eq!(
         application
@@ -319,14 +325,52 @@ fn another_document_since_the_read_refuses_the_act() {
     );
 }
 
-/// The proposal prepared on the caller's pane: located, pictured, its record and its picture.
-fn prepare(
+/// **A picture the engine could have taken**: a PNG of `width` × `height` pixels, one colour.
+fn a_png(width: u32, height: u32) -> Vec<u8> {
+    let mut png = Vec::new();
+    image::RgbaImage::from_pixel(width, height, image::Rgba([40, 80, 120, 255]))
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .expect("a PNG");
+    png
+}
+
+/// **The shrinker's answer for `operation`'s picture**, as the window's turn hands it over: the
+/// picture decoded into the box the card draws it in, by the proposals' own decode.
+fn decoded(application: &mut HeadlessApplication, operation: OperationId, png: &[u8]) {
+    let size = image::ImageReader::new(std::io::Cursor::new(png))
+        .with_guessed_format()
+        .expect("a picture")
+        .into_dimensions()
+        .ok();
+    let picture = size
+        .and_then(proposal_picture_cell)
+        .and_then(|cell| crate::web_thumb::shrink_proposal(png, Some(cell)))
+        .map(|(rgba, width_px, height_px)| crate::web_thumb::Picture {
+            key: format!("proposal-picture:{}", operation.get()),
+            rgba: rgba.into(),
+            width_px,
+            height_px,
+        });
+    application
+        .folio
+        .app
+        .as_mut()
+        .expect("the application")
+        .page_tools
+        .picture_decoded(operation.get(), picture);
+}
+
+/// **A proposal on the caller's pane, up to its picture's decode**: the element located —
+/// scrolled into view and kept under `pin` at `rect` in a viewport of `viewport` — the page
+/// pictured as `png`, and the element asked again, unscrolled, answered at `again`.
+fn prepare_up_to_the_decode(
     application: &mut HeadlessApplication,
-    caller: &ToolCaller,
-    leaf: LeafId,
-    page: &Rc<RefCell<ScriptedPage>>,
+    (caller, leaf, page): (&ToolCaller, LeafId, &Rc<RefCell<ScriptedPage>>),
     operation: OperationId,
-) -> ProposalRecord {
+    (pin, rect, viewport): (&str, [f64; 4], [f64; 2]),
+    png: &[u8],
+    again: [f64; 4],
+) {
     application
         .folio
         .ask_agent_browser_page(
@@ -341,12 +385,18 @@ fn prepare(
         request.field("kind").and_then(JsonValue::as_str),
         Some("locate")
     );
-    engine_says(
-        application,
-        leaf,
-        ask,
-        r#"{"kind":"located","role":"button","name":"Post","rect":[100,50,40,20],"viewport":[400,200],"url":"https://news.example.org/","title":""}"#,
+    assert_eq!(
+        request.field("read").and_then(JsonValue::as_str),
+        Some("t1")
     );
+    assert_eq!(request.field("scroll"), Some(&JsonValue::Bool(true)));
+    let located = |rect: [f64; 4]| {
+        format!(
+            r#"{{"kind":"located","pin":"{pin}","role":"button","name":"Post","rect":[{},{},{},{}],"viewport":[{},{}],"url":"https://news.example.org/","title":""}}"#,
+            rect[0], rect[1], rect[2], rect[3], viewport[0], viewport[1]
+        )
+    };
+    engine_says(application, leaf, ask, &located(rect));
     let (picture, none) = page
         .borrow()
         .asked
@@ -358,37 +408,83 @@ fn prepare(
         leaf,
         &WebOutcome::PagePicture {
             ask: picture,
-            bytes: Some(b"\x89PNG\r\n\x1a\npng".to_vec()),
+            bytes: Some(png.to_vec()),
         },
     );
+    let (verify, request) = last_request(page);
+    assert_eq!(request.field("pin").and_then(JsonValue::as_str), Some(pin));
+    assert_eq!(request.field("scroll"), Some(&JsonValue::Bool(false)));
+    engine_says(application, leaf, verify, &located(again));
+}
+
+/// **The proposal prepared on the caller's pane**: located, pictured, found again where it was,
+/// its picture decoded — and only then its record answered, its picture kept under its call.
+fn prepare(
+    application: &mut HeadlessApplication,
+    (caller, leaf, page): (&ToolCaller, LeafId, &Rc<RefCell<ScriptedPage>>),
+    operation: OperationId,
+    (pin, rect, viewport): (&str, [f64; 4], [f64; 2]),
+    png: &[u8],
+) -> ProposalRecord {
+    prepare_up_to_the_decode(
+        application,
+        (caller, leaf, page),
+        operation,
+        (pin, rect, viewport),
+        png,
+        rect,
+    );
+    assert!(
+        answers(application).is_empty(),
+        "no record is answered — no card raised — before its picture is decoded"
+    );
+    decoded(application, operation, png);
     let answered = answers(application);
     let [(held, BrowserAnswer::Prepared(record))] = answered.as_slice() else {
         panic!("prepared: {answered:?}");
     };
     assert_eq!(*held, operation);
+    assert_eq!(record.pin, pin);
     let app = application.folio.app.as_ref().expect("the application");
     let kept = app
         .page_tools
         .proposal_picture(operation)
         .expect("its picture");
-    assert_eq!(kept.element, [0.25, 0.25, 0.1, 0.1]);
+    assert_eq!(
+        kept.element,
+        [
+            rect[0] / viewport[0],
+            rect[1] / viewport[1],
+            rect[2] / viewport[0],
+            rect[3] / viewport[1]
+        ]
+    );
     assert_eq!(
         record.picture,
         bt_winres::digest::hex(&bt_winres::digest::sha256(&kept.png))
     );
-    assert_eq!(kept.digest, record.picture);
+    assert!(kept.decoded.is_some(), "its picture is ready to be drawn");
     record.clone()
 }
 
-/// **What the card showed is what runs**: the record performed reaches the page with the
-/// record's own address, element and fingerprint, and its answer is `Performed`.
+/// The ordinary proposal: a 960 × 640 viewport, the element at (240, 160).
+const ORDINARY: (&str, [f64; 4], [f64; 2]) = ("p1", [240.0, 160.0, 96.0, 32.0], [960.0, 640.0]);
+
+/// **What the card showed is what runs**: the record performed reaches the page as the node the
+/// proposal kept — its own token — and its answer is `Performed`.
 #[test]
 fn a_proposal_performs_the_record_its_card_showed() {
     let (mut application, caller, leaf, page) =
         a_callers_pane("page-tools-perform", true, "https://news.example.org/");
     let ops = operations(3);
     read_it(&mut application, &caller, leaf, &page, ops[0]);
-    let record = prepare(&mut application, &caller, leaf, &page, ops[1]);
+    let record = prepare(
+        &mut application,
+        (&caller, leaf, &page),
+        ops[1],
+        ORDINARY,
+        &a_png(960, 640),
+    );
     assert_eq!(
         record.profile.as_ref().map(|id| id.id().to_owned()),
         Some("p3".to_owned())
@@ -404,12 +500,13 @@ fn a_proposal_performs_the_record_its_card_showed() {
         .expect("asked");
     let (ask, request) = last_request(&page);
     assert_eq!(
-        request.field("href").and_then(JsonValue::as_str),
-        Some(record.address.as_str())
+        request.field("pin").and_then(JsonValue::as_str),
+        Some(record.pin.as_str())
     );
     assert_eq!(
-        request.field("fingerprint").and_then(JsonValue::as_str),
-        Some(record.fingerprint.as_str())
+        request.field("read"),
+        None,
+        "the kept node, not a read's number"
     );
     engine_says(
         &mut application,
@@ -424,19 +521,38 @@ fn a_proposal_performs_the_record_its_card_showed() {
 }
 
 /// RED (plant P3, mine) — **a page that changed since the card refuses the proposal**: another
-/// document, another address, or — the page's own word in the task that acts — another element,
-/// and nothing is done.
+/// document refuses it before the page is asked; the page's own word in the task that acts — the
+/// kept node gone, the read's address left, the same address loaded again — refuses it too, and
+/// nothing is done.
 ///
 /// MUTATION: drop the record's comparison with the page in `ask_agent_browser_page`'s `Perform`.
 #[test]
 fn a_page_changed_after_the_card_refuses_the_proposal() {
     let (mut application, caller, leaf, page) =
         a_callers_pane("page-tools-changed", true, "https://news.example.org/");
-    let ops = operations(5);
+    let ops = operations(4);
     read_it(&mut application, &caller, leaf, &page, ops[0]);
-    let record = prepare(&mut application, &caller, leaf, &page, ops[1]);
-    // Another address.
-    page.borrow_mut().address = Some("https://news.example.org/other".to_owned());
+    let record = prepare(
+        &mut application,
+        (&caller, leaf, &page),
+        ops[1],
+        ORDINARY,
+        &a_png(960, 640),
+    );
+    // Another document.
+    let _ = application
+        .runtime()
+        .window
+        .web
+        .get_mut(&leaf)
+        .expect("the seat")
+        .heard(&bt_platform::WebEvent::NavigationCompleted {
+            uri: record.address.clone(),
+            success: true,
+            status: 0,
+            issued: None,
+            http_status: Some(200),
+        });
     let asks = page.borrow().asked.len();
     assert_eq!(
         application
@@ -451,34 +567,7 @@ fn a_page_changed_after_the_card_refuses_the_proposal() {
         Err(CallRefusal::PageChanged)
     );
     assert_eq!(page.borrow().asked.len(), asks, "nothing asked of the page");
-    // Another document at the same address.
-    page.borrow_mut().address = Some(record.address.clone());
-    let _ = application
-        .runtime()
-        .window
-        .web
-        .get_mut(&leaf)
-        .expect("the seat")
-        .heard(&bt_platform::WebEvent::NavigationCompleted {
-            uri: record.address.clone(),
-            success: true,
-            status: 0,
-            http_status: Some(200),
-        });
-    assert_eq!(
-        application
-            .folio
-            .ask_agent_browser_page(
-                &caller,
-                ops[3],
-                browser_pane(1),
-                BrowserPageCall::Perform(Box::new(record.clone()))
-            )
-            .map_err(|refused| refused.refusal),
-        Err(CallRefusal::PageChanged)
-    );
-    assert_eq!(page.borrow().asked.len(), asks, "nothing asked of the page");
-    // The same document, and the page's own word that the element changed.
+    // The same document, and the page's own word that the kept node is not what it was.
     let mut current = record.clone();
     current.document = application
         .runtime()
@@ -491,7 +580,7 @@ fn a_page_changed_after_the_card_refuses_the_proposal() {
         .folio
         .ask_agent_browser_page(
             &caller,
-            ops[4],
+            ops[3],
             browser_pane(1),
             BrowserPageCall::Perform(Box::new(current)),
         )
@@ -506,28 +595,215 @@ fn a_page_changed_after_the_card_refuses_the_proposal() {
     assert!(matches!(
         answers(&mut application).as_slice(),
         [(held, BrowserAnswer::Refused(refused))]
-            if *held == ops[4] && refused.refusal == CallRefusal::PageChanged
+            if *held == ops[3] && refused.refusal == CallRefusal::PageChanged
+                && refused.detail == PROPOSAL_PAGE_CHANGED
     ));
 }
 
+/// RED (plant P7) — **an ordinary viewport's proposal is shown, and nothing is asked before it
+/// is** (the rework of Codex's review, P1-3): a 960 × 640 viewport — past a card thumbnail's
+/// 263 × 320 budget once fitted to the card — and a narrow pane's are decoded by the proposals'
+/// own budget and their records answered; a picture that will not decode answers no record and
+/// raises no card.
+///
+/// MUTATION: decode a proposal's picture under the card thumbnails' budget — `shrink_proposal`
+/// calling `shrink`.
+#[test]
+fn an_ordinary_and_a_narrow_viewport_are_shown_and_an_undecodable_picture_raises_no_card() {
+    for (tag, png, viewport) in [
+        ("page-tools-ordinary", a_png(960, 640), [960.0, 640.0]),
+        ("page-tools-narrow", a_png(300, 900), [300.0, 900.0]),
+    ] {
+        let (mut application, caller, leaf, page) =
+            a_callers_pane(tag, false, "https://news.example.org/");
+        let ops = operations(2);
+        read_it(&mut application, &caller, leaf, &page, ops[0]);
+        let _ = prepare(
+            &mut application,
+            (&caller, leaf, &page),
+            ops[1],
+            ("p1", [10.0, 20.0, 30.0, 40.0], viewport),
+            &png,
+        );
+    }
+    let (mut application, caller, leaf, page) =
+        a_callers_pane("page-tools-undecodable", false, "https://news.example.org/");
+    let ops = operations(3);
+    read_it(&mut application, &caller, leaf, &page, ops[0]);
+    // A whole header, and data a decoder cannot read: its size is known, its pixels are not.
+    let mut broken = a_png(960, 640);
+    let middle = broken.len() / 2;
+    for byte in &mut broken[middle..middle + 16] {
+        *byte ^= 0xff;
+    }
+    prepare_up_to_the_decode(
+        &mut application,
+        (&caller, leaf, &page),
+        ops[1],
+        ORDINARY,
+        &broken,
+        ORDINARY.1,
+    );
+    assert!(answers(&mut application).is_empty());
+    decoded(&mut application, ops[1], &broken);
+    assert!(matches!(
+        answers(&mut application).as_slice(),
+        [(held, BrowserAnswer::Failed { detail })] if *held == ops[1] && detail == PICTURE_UNSHOWN
+    ));
+    let app = application.folio.app.as_ref().expect("the application");
+    assert!(app.page_tools.proposal_picture(ops[1]).is_none());
+    // No PNG at all: no record, at once.
+    prepare_up_to_the_decode(
+        &mut application,
+        (&caller, leaf, &page),
+        ops[2],
+        ORDINARY,
+        b"\x89PNG\r\n\x1a\npng",
+        ORDINARY.1,
+    );
+    assert!(matches!(
+        answers(&mut application).as_slice(),
+        [(held, BrowserAnswer::Failed { detail })] if *held == ops[2] && detail == PICTURE_UNSHOWN
+    ));
+}
+
+/// **Each proposal's card draws its own picture and its own outline** (the rework of Codex's
+/// review, P1-4): a second proposal prepared while the first's record waits on its card, of the
+/// same page — the same pixels, the same digest — for another element; each card's picture is
+/// found by its own call and outlines its own element.
+#[test]
+fn two_proposals_of_the_same_pixels_each_outline_their_own_element() {
+    let (mut application, caller, leaf, page) = a_callers_pane(
+        "page-tools-two-proposals",
+        false,
+        "https://news.example.org/",
+    );
+    let ops = operations(3);
+    read_it(&mut application, &caller, leaf, &page, ops[0]);
+    let png = a_png(960, 640);
+    let first = prepare(
+        &mut application,
+        (&caller, leaf, &page),
+        ops[1],
+        ORDINARY,
+        &png,
+    );
+    let second = prepare(
+        &mut application,
+        (&caller, leaf, &page),
+        ops[2],
+        ("p2", [480.0, 320.0, 96.0, 32.0], [960.0, 640.0]),
+        &png,
+    );
+    assert_eq!(first.picture, second.picture, "the same pixels");
+    let app = application.folio.app.as_ref().expect("the application");
+    let shown = |operation: OperationId, digest: &str| {
+        app.page_tools
+            .proposal_picture_of(&operation.to_string(), digest)
+            .map(|picture| picture.element)
+    };
+    assert_eq!(shown(ops[1], &first.picture), Some([0.25, 0.25, 0.1, 0.05]));
+    assert_eq!(shown(ops[2], &second.picture), Some([0.5, 0.5, 0.1, 0.05]));
+    assert_eq!(shown(ops[0], &first.picture), None, "no other call's");
+}
+
+/// **The element must be where the picture shows it** (the rework of Codex's review, P1-4): asked
+/// again after the picture, unscrolled, somewhere else — the page moved under it — and no card is
+/// raised.
+#[test]
+fn an_element_that_moved_while_the_picture_was_taken_raises_no_card() {
+    let (mut application, caller, leaf, page) =
+        a_callers_pane("page-tools-moved", false, "https://news.example.org/");
+    let ops = operations(2);
+    read_it(&mut application, &caller, leaf, &page, ops[0]);
+    prepare_up_to_the_decode(
+        &mut application,
+        (&caller, leaf, &page),
+        ops[1],
+        ORDINARY,
+        &a_png(960, 640),
+        [240.0, 200.0, 96.0, 32.0],
+    );
+    assert!(matches!(
+        answers(&mut application).as_slice(),
+        [(held, BrowserAnswer::Refused(refused))]
+            if *held == ops[1] && refused.refusal == CallRefusal::PageChanged
+                && refused.detail == PROPOSAL_MOVED
+    ));
+    let app = application.folio.app.as_ref().expect("the application");
+    assert!(app.page_tools.proposal_picture(ops[1]).is_none());
+}
+
 /// **A pane out of sight is pictured by nothing**: a screenshot and a proposal are refused
-/// `pane_not_shown` — a hidden WebView2 never answers a picture — and a read still runs.
+/// `pane_not_shown` when asked — a hidden WebView2 never answers a picture — and a read still
+/// runs; a proposal whose pane went out of sight after its element was found is refused when its
+/// picture would be asked (the rework of Codex's review, P2-c); and a picture asked while the pane
+/// was on the glass, the pane hidden before the engine answered, is refused at the tools' turn
+/// rather than waited on for ever.
 #[test]
 fn a_pane_out_of_sight_is_refused_a_picture() {
     let (mut application, caller, leaf, page) =
         a_callers_pane("page-tools-hidden", false, "https://news.example.org/");
-    let ops = operations(3);
+    let ops = operations(6);
     read_it(&mut application, &caller, leaf, &page, ops[0]);
+    let hide = |application: &mut HeadlessApplication| {
+        application
+            .runtime()
+            .window
+            .web
+            .get_mut(&leaf)
+            .expect("the seat")
+            .put_out_of_sight();
+    };
+    // Asked on the glass; hidden while it waits.
+    application.folio.settle_agent_page_tools();
     application
-        .runtime()
-        .window
-        .web
-        .get_mut(&leaf)
-        .expect("the seat")
-        .put_out_of_sight();
+        .folio
+        .ask_agent_browser_page(
+            &caller,
+            ops[1],
+            browser_pane(1),
+            BrowserPageCall::Screenshot,
+        )
+        .expect("asked on the glass");
+    // Found on the glass; hidden before its picture is asked.
+    application
+        .folio
+        .ask_agent_browser_page(
+            &caller,
+            ops[2],
+            browser_pane(1),
+            BrowserPageCall::Prepare(click_e2()),
+        )
+        .expect("asked on the glass");
+    let (locate, _) = last_request(&page);
+    hide(&mut application);
+    let asks = page.borrow().asked.len();
+    engine_says(
+        &mut application,
+        leaf,
+        locate,
+        r#"{"kind":"located","pin":"p1","role":"button","name":"Post","rect":[1,2,3,4],"viewport":[960,640],"url":"u","title":""}"#,
+    );
+    assert_eq!(
+        page.borrow().asked.len(),
+        asks,
+        "no picture asked of a hidden page"
+    );
+    application.folio.settle_agent_page_tools();
+    let answered = answers(&mut application);
+    for operation in [ops[1], ops[2]] {
+        assert!(
+            answered.iter().any(|(held, answer)| *held == operation
+                && matches!(answer, BrowserAnswer::Refused(refused)
+                    if refused.refusal == CallRefusal::PaneNotShown)),
+            "{operation}: {answered:?}"
+        );
+    }
+    // Asked out of sight.
     for (operation, call) in [
-        (ops[1], BrowserPageCall::Screenshot),
-        (ops[2], BrowserPageCall::Prepare(click_e2())),
+        (ops[3], BrowserPageCall::Screenshot),
+        (ops[4], BrowserPageCall::Prepare(click_e2())),
     ] {
         assert_eq!(
             application
@@ -537,9 +813,50 @@ fn a_pane_out_of_sight_is_refused_a_picture() {
             Err(CallRefusal::PaneNotShown)
         );
     }
+    application
+        .folio
+        .ask_agent_browser_page(
+            &caller,
+            ops[5],
+            browser_pane(1),
+            BrowserPageCall::Read { outline: false },
+        )
+        .expect("a read runs out of sight");
 }
 
-/// RED (plant P2) — **a named profile's pane has no endpoint, by any road**: its request asks
+/// **What waits on a pane whose controller changed is answered** (the rework of Codex's review,
+/// P2-c): the old controller will answer nothing it was asked, so the tools' turn answers it.
+#[test]
+fn a_pane_that_moved_to_another_controller_answers_what_waited_on_it() {
+    let (mut application, caller, leaf, page) =
+        a_callers_pane("page-tools-controller", false, "https://news.example.org/");
+    let ops = operations(2);
+    read_it(&mut application, &caller, leaf, &page, ops[0]);
+    application
+        .folio
+        .ask_agent_browser_page(
+            &caller,
+            ops[1],
+            browser_pane(1),
+            BrowserPageCall::Read { outline: true },
+        )
+        .expect("asked");
+    application
+        .runtime()
+        .window
+        .web
+        .get_mut(&leaf)
+        .expect("the seat")
+        .leave_its_controller();
+    application.folio.settle_agent_page_tools();
+    assert!(matches!(
+        answers(&mut application).as_slice(),
+        [(held, BrowserAnswer::Failed { detail })]
+            if *held == ops[1] && detail == PAGE_ENGINE_CHANGED
+    ));
+}
+
+// RED (plant P2) — **a named profile's pane has no endpoint, by any road**: its request asks
 /// none, its seat tells none even to its opener, and it is ready when its first page lands —
 /// answered with no endpoint.
 ///
@@ -603,15 +920,68 @@ fn a_named_profile_opens_with_no_endpoint_in_any_reply() {
     );
 }
 
+/// **An endpoint-free open whose first page did not arrive fails, its pane closed** (the rework
+/// of Codex's review, P2-d): a load cancelled or refused is no page to hand over.
+#[test]
+fn an_endpoint_free_open_whose_first_page_did_not_arrive_fails() {
+    let (mut application, _caller, leaf, _) =
+        a_callers_pane("page-tools-named-open-failed", true, "about:blank");
+    let operation = operations(1)[0];
+    application
+        .folio
+        .app
+        .as_mut()
+        .expect("the application")
+        .agent_browsers
+        .wait(operation, browser_pane(1));
+    application
+        .runtime()
+        .apply_web_outcomes(
+            leaf,
+            vec![WebOutcome::Loaded {
+                uri: "https://unreachable.example/".to_owned(),
+                arrived: false,
+            }],
+        )
+        .expect("applied");
+    let answered = application
+        .folio
+        .app
+        .as_mut()
+        .expect("the application")
+        .agent_browsers
+        .take_answers();
+    assert!(
+        matches!(answered.as_slice(), [(held, BrowserOpened::Failed { detail })]
+            if *held == operation && detail == PAGE_DID_NOT_LOAD),
+        "{answered:?}"
+    );
+}
+
 /// **A named pane whose opener's run ended stays on its profile, the person's now** (ruling 5 on
-/// ticket 25's §1): its opener goes and no tool reaches it; it is not moved to a Blank.
+/// ticket 25's §1): its opener goes and no tool reaches it; it is not moved to a Blank; what its
+/// agent still waited on is answered, and the pane is told to the grant door — whose Allows for
+/// it and whose record of having opened it go, so no revoke closes the person's pane (the rework
+/// of Codex's review, P2-b).
 #[test]
 fn a_named_pane_whose_run_ended_stays_on_its_profile() {
-    let (mut application, caller, leaf, _) = a_callers_pane(
+    let (mut application, caller, leaf, page) = a_callers_pane(
         "page-tools-named-release",
         true,
         "https://news.example.org/",
     );
+    let ops = operations(2);
+    read_it(&mut application, &caller, leaf, &page, ops[0]);
+    application.folio.settle_agent_page_tools();
+    application
+        .folio
+        .ask_agent_browser_page(
+            &caller,
+            ops[1],
+            browser_pane(1),
+            BrowserPageCall::Read { outline: true },
+        )
+        .expect("asked");
     application
         .runtime()
         .release_an_agent_browser(leaf)
@@ -632,6 +1002,13 @@ fn a_named_pane_whose_run_ended_stays_on_its_profile() {
             .err(),
         Some(CallRefusal::NotYours)
     );
+    application.folio.settle_agent_page_tools();
+    assert!(matches!(
+        answers(&mut application).as_slice(),
+        [(held, BrowserAnswer::Failed { detail })] if *held == ops[1] && detail == PANE_HANDED_OVER
+    ));
+    let app = application.folio.app.as_mut().expect("the application");
+    assert_eq!(app.page_tools.take_closed_panes(), [browser_pane(1)]);
 }
 
 /// **A pane that closes answers what waited on it**, and is told to the grant door.
@@ -661,13 +1038,28 @@ fn a_pane_that_closes_answers_what_waited_on_it() {
     assert_eq!(app.page_tools.take_closed_panes(), [browser_pane(1)]);
 }
 
-/// **A navigation is an http or https address, answered when it loads or when the gate refuses
-/// it**, and one replaced by another is answered `superseded`.
+/// The seat on `leaf` said `ask`'s navigation ended so.
+fn navigation_ends(
+    application: &mut HeadlessApplication,
+    leaf: LeafId,
+    ask: u64,
+    end: crate::webhost::AgentNavigationEnd,
+) {
+    application
+        .runtime()
+        .agent_page_heard(leaf, &WebOutcome::AgentNavigation { ask, end });
+}
+
+/// **A navigation is an http or https address, answered by its own end** — loaded, failed or
+/// refused — and one replaced by another is answered `superseded`; an end said for the one it
+/// replaced answers nobody (the rework of Codex's review, P2-d; the seat's half is `webhost`'s
+/// `agent_navigation_tests`).
 #[test]
-fn a_navigation_is_an_address_answered_when_it_loads_or_is_refused() {
+fn a_navigation_is_an_address_answered_by_its_own_end() {
+    use crate::webhost::AgentNavigationEnd;
     let (mut application, caller, leaf, _) =
         a_callers_pane("page-tools-navigate", false, "https://news.example.org/");
-    let ops = operations(4);
+    let ops = operations(5);
     assert_eq!(
         application
             .folio
@@ -682,7 +1074,7 @@ fn a_navigation_is_an_address_answered_when_it_loads_or_is_refused() {
             .map_err(|refused| refused.refusal),
         Err(CallRefusal::NotAnAddress)
     );
-    for operation in [ops[1], ops[2]] {
+    let navigate = |application: &mut HeadlessApplication, operation, url: &str| {
         application
             .folio
             .ask_agent_browser_page(
@@ -690,48 +1082,69 @@ fn a_navigation_is_an_address_answered_when_it_loads_or_is_refused() {
                 operation,
                 browser_pane(1),
                 BrowserPageCall::Navigate {
-                    url: "https://example.org/".to_owned(),
+                    url: url.to_owned(),
                 },
             )
             .expect("asked");
-    }
-    application.runtime().agent_page_heard(
+        application
+            .folio
+            .app
+            .as_ref()
+            .expect("the application")
+            .page_tools
+            .last_ask()
+    };
+    let first = navigate(&mut application, ops[1], "https://example.org/");
+    let second = navigate(&mut application, ops[2], "https://example.org/");
+    navigation_ends(
+        &mut application,
         leaf,
-        &WebOutcome::Loaded {
+        first,
+        AgentNavigationEnd::Loaded {
             uri: "https://example.org/".to_owned(),
-            arrived: true,
+            arrived: false,
         },
     );
     let answered = answers(&mut application);
     assert!(
-        matches!(
-            answered.as_slice(),
-            [
-                (first, BrowserAnswer::Refused(refused)),
-                (second, BrowserAnswer::Navigated { url, .. })
-            ] if *first == ops[1] && refused.refusal == CallRefusal::Superseded
-                && *second == ops[2] && url == "https://example.org/"
-        ),
-        "{answered:?}"
+        matches!(answered.as_slice(),
+            [(held, BrowserAnswer::Refused(refused))]
+                if *held == ops[1] && refused.refusal == CallRefusal::Superseded),
+        "the first is superseded, and its late end answers nobody: {answered:?}"
     );
-    application
-        .folio
-        .ask_agent_browser_page(
-            &caller,
-            ops[3],
-            browser_pane(1),
-            BrowserPageCall::Navigate {
-                url: "https://example.org/x".to_owned(),
-            },
-        )
-        .expect("asked");
-    application.runtime().agent_page_heard(
+    navigation_ends(
+        &mut application,
         leaf,
-        &WebOutcome::Refused("https://example.org/x".to_owned()),
+        second,
+        AgentNavigationEnd::Loaded {
+            uri: "https://example.org/".to_owned(),
+            arrived: true,
+        },
     );
+    assert!(matches!(
+        answers(&mut application).as_slice(),
+        [(held, BrowserAnswer::Navigated { url, .. })]
+            if *held == ops[2] && url == "https://example.org/"
+    ));
+    let third = navigate(&mut application, ops[3], "https://example.org/x");
+    navigation_ends(&mut application, leaf, third, AgentNavigationEnd::Refused);
     assert!(matches!(
         answers(&mut application).as_slice(),
         [(held, BrowserAnswer::Refused(refused))]
             if *held == ops[3] && refused.refusal == CallRefusal::NavigationRefused
+    ));
+    let fourth = navigate(&mut application, ops[4], "https://example.org/y");
+    navigation_ends(
+        &mut application,
+        leaf,
+        fourth,
+        AgentNavigationEnd::Loaded {
+            uri: "https://example.org/y".to_owned(),
+            arrived: false,
+        },
+    );
+    assert!(matches!(
+        answers(&mut application).as_slice(),
+        [(held, BrowserAnswer::Failed { detail })] if *held == ops[4] && detail == PAGE_DID_NOT_LOAD
     ));
 }

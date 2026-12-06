@@ -545,7 +545,7 @@ impl<B: Backend> Runtime<'_, B> {
             .collect();
         let mut layouts = std::collections::BTreeMap::new();
         let mut layers = Vec::new();
-        for (host, floats) in wearers {
+        'hosts: for (host, floats) in wearers {
             // The words first, because a pill's are not always a `Notice`: a
             // confirmation has no verbs and a refusal's sentence comes off the
             // buffer (see [`Self::preview_pill_say`]).
@@ -565,95 +565,65 @@ impl<B: Backend> Runtime<'_, B> {
                 }
                 NoticeHost::Seat(_) | NoticeHost::Float(_) => None,
             };
-            let saying = match (&floating, standing, &grant) {
-                (Some((words, verbs)), _, _) => notice::NoticeSay::pill(words, verbs),
-                (None, Some(state), _) => notice::NoticeSay::band(state),
-                (None, None, Some(strip)) => notice::NoticeSay::grant(
-                    &strip.sentence,
-                    &strip.verbs,
-                    !strip.record.is_empty(),
-                    !strip.put_away,
-                ),
-                // **The offer of Folio's MCP entry** (0.5.0 T-05-REGISTRATION): its two answers, no
-                // record and no `×`.
-                (None, None, None) => match &offer {
-                    Some(strip) => {
-                        notice::NoticeSay::grant(&strip.sentence, &strip.verbs, false, false)
-                    }
-                    None => continue,
-                },
+            // **A proposal's card offers *Allow* only while its picture is drawn** (0.5.0
+            // T-05-BROWSER-TOOLS; the rework of Codex's review, P1-3): laid out once, and once more
+            // without its *Allow* when its picture found no room under an open record — so what
+            // the person allows is what they could see.
+            let allows = |verb: &notice::NoticeVerb| {
+                matches!(
+                    verb,
+                    notice::NoticeVerb::Grant(
+                        crate::grant_card::GrantVerb::Allow
+                            | crate::grant_card::GrantVerb::AlwaysAllow
+                    )
+                )
             };
-            let verbs = saying.verbs;
-            // Measured against the font that will draw them, which is what keeps
-            // a Chinese verb from being given an English word's box. **Before
-            // the rectangle and not after it since the owner's ruling of
-            // 2026-09-12**: a pill is as wide as what it says, so what it says
-            // has to be measured before there is anywhere to say it.
-            let widths: Vec<f32> = verbs
-                .iter()
-                .map(|verb| {
-                    if verb.is_mark() {
-                        // A mark, not a word: the close tool's own box.
-                        notice::tool_verb_width(scale)
-                    } else {
-                        self.window.renderer.measure_chrome_text(
-                            &mut self.app.gpu,
-                            verb.text(),
-                            font,
-                        )
-                    }
+            let without_allow: Vec<notice::NoticeVerb> = grant
+                .as_ref()
+                .map(|strip| {
+                    strip
+                        .verbs
+                        .iter()
+                        .copied()
+                        .filter(|verb| !allows(verb))
+                        .collect()
                 })
-                .collect();
-            // Each host's own rectangle: a terminal's is the complement of the
-            // subtraction that made room for it, and a preview's is cut out of
-            // the body it floats over, takes nothing from it, and is no wider
-            // than the sentence and the words inside it.
-            let strip = if floats {
-                let sentence =
-                    self.window
-                        .renderer
-                        .measure_chrome_text(&mut self.app.gpu, saying.text, font);
-                let content = notice::pill_content_width(sentence, &widths, scale);
-                self.preview_surface_body_rect(self.notice_surface(host), scale)
-                    .and_then(|body| seats::news_pill_box(body, scale, content))
-            } else {
-                match host {
-                    NoticeHost::Seat(seat) => {
-                        seats::pane_notice_strip(&self.seats, &self.seat_layout, seat, scale)
-                    }
-                    // A float is never a terminal, so a window never wears the
-                    // band: the one notice a torn-off preview can carry is its
-                    // own document's, and that is a pill.
-                    NoticeHost::Float(_) => None,
-                }
-            };
-            let Some(strip) = strip else {
-                continue;
-            };
-            let mut bar = notice::lay_out(strip, saying, &widths, scale);
-            let mut picture_layers: Vec<marks::OverlayLayer> = Vec::new();
-            // **The record its `⌄` opened**, under the strip and over the pane's body — only while
-            // the `⌄` itself is still on the row, so a pane too narrow to offer it shows none. The
-            // whole of the record, wrapped to the panel and paged (the fix round of 2026-12-04),
-            // and in its foot every answer the row had no room for.
-            if let (NoticeHost::Seat(seat), Some(strip)) = (host, &grant)
-                && bar
-                    .verbs
-                    .iter()
-                    .any(|(verb, _)| *verb == notice::NoticeVerb::GrantRecord)
-                && let Some(body) =
-                    seats::pane_below_notice(&self.seats, &self.seat_layout, seat, scale)
-                && self
-                    .window
-                    .grant_record_open
-                    .as_ref()
-                    .is_some_and(|view| view.id == strip.id)
-            {
-                let spill: Vec<(notice::NoticeVerb, f32)> = bar
-                    .dropped
+                .unwrap_or_default();
+            let mut withheld = false;
+            let (saying, bar, picture_layers) = loop {
+                let saying = match (&floating, standing, &grant) {
+                    (Some((words, verbs)), _, _) => notice::NoticeSay::pill(words, verbs),
+                    (None, Some(state), _) => notice::NoticeSay::band(state),
+                    (None, None, Some(strip)) => notice::NoticeSay::grant(
+                        &strip.sentence,
+                        if withheld {
+                            &without_allow
+                        } else {
+                            &strip.verbs
+                        },
+                        !strip.record.is_empty(),
+                        !strip.put_away,
+                    ),
+                    // **The offer of Folio's MCP entry** (0.5.0 T-05-REGISTRATION): its two answers, no
+                    // record and no `×`.
+                    (None, None, None) => match &offer {
+                        Some(strip) => {
+                            notice::NoticeSay::grant(&strip.sentence, &strip.verbs, false, false)
+                        }
+                        None => continue 'hosts,
+                    },
+                };
+                let verbs = saying.verbs;
+                // Measured against the font that will draw them, which is what keeps
+                // a Chinese verb from being given an English word's box. **Before
+                // the rectangle and not after it since the owner's ruling of
+                // 2026-09-12**: a pill is as wide as what it says, so what it says
+                // has to be measured before there is anywhere to say it.
+                let widths: Vec<f32> = verbs
                     .iter()
                     .map(|verb| {
-                        let width = if verb.is_mark() {
+                        if verb.is_mark() {
+                            // A mark, not a word: the close tool's own box.
                             notice::tool_verb_width(scale)
                         } else {
                             self.window.renderer.measure_chrome_text(
@@ -661,49 +631,127 @@ impl<B: Backend> Runtime<'_, B> {
                                 verb.text(),
                                 font,
                             )
-                        };
-                        (*verb, width)
+                        }
                     })
                     .collect();
-                let width = notice::record_text_width(&bar, scale);
-                let at = (width.to_bits(), font.to_bits());
-                let (gpu, renderer) = (&mut self.app.gpu, &mut self.window.renderer);
-                if let Some(view) = self.window.grant_record_open.as_mut() {
-                    if view.wrapped.as_ref().is_none_or(|wrapped| wrapped.at != at) {
-                        let lines =
-                            notice::wrap_record(&strip.record, width, font, &mut |text, size| {
-                                renderer.measure_chrome_text(gpu, text, size)
-                            });
-                        view.wrapped = Some(crate::grant_card::WrappedRecord { at, lines });
+                // Each host's own rectangle: a terminal's is the complement of the
+                // subtraction that made room for it, and a preview's is cut out of
+                // the body it floats over, takes nothing from it, and is no wider
+                // than the sentence and the words inside it.
+                let strip = if floats {
+                    let sentence = self.window.renderer.measure_chrome_text(
+                        &mut self.app.gpu,
+                        saying.text,
+                        font,
+                    );
+                    let content = notice::pill_content_width(sentence, &widths, scale);
+                    self.preview_surface_body_rect(self.notice_surface(host), scale)
+                        .and_then(|body| seats::news_pill_box(body, scale, content))
+                } else {
+                    match host {
+                        NoticeHost::Seat(seat) => {
+                            seats::pane_notice_strip(&self.seats, &self.seat_layout, seat, scale)
+                        }
+                        // A float is never a terminal, so a window never wears the
+                        // band: the one notice a torn-off preview can carry is its
+                        // own document's, and that is a pill.
+                        NoticeHost::Float(_) => None,
                     }
-                    let wrapped = view
-                        .wrapped
+                };
+                let Some(strip) = strip else {
+                    continue 'hosts;
+                };
+                let mut bar = notice::lay_out(strip, saying, &widths, scale);
+                let mut picture_layers: Vec<marks::OverlayLayer> = Vec::new();
+                // **The record its `⌄` opened**, under the strip and over the pane's body — only while
+                // the `⌄` itself is still on the row, so a pane too narrow to offer it shows none. The
+                // whole of the record, wrapped to the panel and paged (the fix round of 2026-12-04),
+                // and in its foot every answer the row had no room for.
+                if let (NoticeHost::Seat(seat), Some(strip)) = (host, &grant)
+                    && bar
+                        .verbs
+                        .iter()
+                        .any(|(verb, _)| *verb == notice::NoticeVerb::GrantRecord)
+                    && let Some(body) =
+                        seats::pane_below_notice(&self.seats, &self.seat_layout, seat, scale)
+                    && self
+                        .window
+                        .grant_record_open
                         .as_ref()
-                        .map_or(&[][..], |wrapped| wrapped.lines.as_slice());
-                    let record =
-                        notice::lay_out_record(&bar, body, wrapped, view.page, &spill, scale);
-                    if let Some(record) = &record {
-                        view.page = record.page;
+                        .is_some_and(|view| view.id == strip.id)
+                {
+                    let spill: Vec<(notice::NoticeVerb, f32)> = bar
+                        .dropped
+                        .iter()
+                        .map(|verb| {
+                            let width = if verb.is_mark() {
+                                notice::tool_verb_width(scale)
+                            } else {
+                                self.window.renderer.measure_chrome_text(
+                                    &mut self.app.gpu,
+                                    verb.text(),
+                                    font,
+                                )
+                            };
+                            (*verb, width)
+                        })
+                        .collect();
+                    let width = notice::record_text_width(&bar, scale);
+                    let at = (width.to_bits(), font.to_bits());
+                    let (gpu, renderer) = (&mut self.app.gpu, &mut self.window.renderer);
+                    if let Some(view) = self.window.grant_record_open.as_mut() {
+                        if view.wrapped.as_ref().is_none_or(|wrapped| wrapped.at != at) {
+                            let lines = notice::wrap_record(
+                                &strip.record,
+                                width,
+                                font,
+                                &mut |text, size| renderer.measure_chrome_text(gpu, text, size),
+                            );
+                            view.wrapped = Some(crate::grant_card::WrappedRecord { at, lines });
+                        }
+                        let wrapped = view
+                            .wrapped
+                            .as_ref()
+                            .map_or(&[][..], |wrapped| wrapped.lines.as_slice());
+                        let record =
+                            notice::lay_out_record(&bar, body, wrapped, view.page, &spill, scale);
+                        if let Some(record) = &record {
+                            view.page = record.page;
+                        }
+                        // **A proposal's picture, under its record** (0.5.0 T-05-BROWSER-TOOLS, the
+                        // coordinator's ruling 3): the picture of the very proposal the record is for
+                        // — its call and its digest — fitted under the panel within the pane's body,
+                        // the element outlined.
+                        if let (Some(record), Some(shown)) = (&record, &strip.picture)
+                            && let Some(picture) = self
+                                .app
+                                .page_tools
+                                .proposal_picture_of(&shown.operation, &shown.digest)
+                            && let Some(decoded) = &picture.decoded
+                        {
+                            picture_layers = proposal_picture_layers(
+                                record.frame,
+                                body,
+                                decoded,
+                                picture.element,
+                                &palette,
+                                scale,
+                            );
+                        }
+                        bar.record = record;
                     }
-                    // **A proposal's picture, under its record** (0.5.0 T-05-BROWSER-TOOLS, the
-                    // coordinator's ruling 3): the picture the record froze — named by its digest
-                    // — fitted under the panel within the pane's body, the element outlined.
-                    if let (Some(record), Some(digest)) = (&record, &strip.picture)
-                        && let Some(picture) = self.app.page_tools.picture_named(digest)
-                        && let Some(decoded) = &picture.decoded
-                    {
-                        picture_layers = proposal_picture_layers(
-                            record.frame,
-                            body,
-                            decoded,
-                            picture.element,
-                            &palette,
-                            scale,
-                        );
-                    }
-                    bar.record = record;
                 }
-            }
+                if !withheld
+                    && picture_layers.is_empty()
+                    && let Some(strip) = &grant
+                    && strip.picture.is_some()
+                    && strip.verbs.iter().any(allows)
+                {
+                    withheld = true;
+                    continue;
+                }
+                break (saying, bar, picture_layers);
+            };
             // **And the sentence, cut to the row it was left** (§7.43). The
             // words keep their whole boxes and the prose is what gives way, so
             // what is drawn is the longest prefix of it that fits with a `…` —
