@@ -68,8 +68,11 @@ fn operations(count: usize) -> Vec<OperationId> {
                 panes: Vec::new(),
             })
         }
-        fn every_tab(&self) -> Vec<bt_workbench::tool_face::TabFacts> {
+        fn every_tab(&self, _: usize) -> Vec<bt_workbench::tool_face::TabFacts> {
             Vec::new()
+        }
+        fn title_of_tab(&self, _: bt_workbench::tool_face::TabRef) -> Option<String> {
+            None
         }
         fn read_screen(
             &self,

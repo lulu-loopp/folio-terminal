@@ -255,14 +255,21 @@ impl ToolHost for FakeHost {
     }
 
     fn caller_tab(&self, caller: SessionId) -> Option<TabFacts> {
-        self.every_tab().into_iter().find(|tab| {
+        self.every_tab(usize::MAX).into_iter().find(|tab| {
             tab.panes
                 .iter()
                 .any(|facts| facts.pane == PaneRef::Terminal(caller))
         })
     }
 
-    fn every_tab(&self) -> Vec<TabFacts> {
+    fn title_of_tab(&self, tab: TabRef) -> Option<String> {
+        self.every_tab(usize::MAX)
+            .into_iter()
+            .find(|facts| facts.tab == tab)
+            .map(|facts| facts.title)
+    }
+
+    fn every_tab(&self, _panes: usize) -> Vec<TabFacts> {
         let mut tabs: Vec<TabFacts> = self
             .tabs
             .iter()
@@ -290,7 +297,10 @@ impl ToolHost for FakeHost {
     }
 
     fn tab_recent_files(&self, tab: TabRef) -> Option<Vec<RecentFile>> {
-        let held = self.every_tab().iter().any(|facts| facts.tab == tab);
+        let held = self
+            .every_tab(usize::MAX)
+            .iter()
+            .any(|facts| facts.tab == tab);
         held.then(|| {
             if tab == TabRef(1) {
                 self.recent.clone()
@@ -327,7 +337,7 @@ impl ToolHost for FakeHost {
     }
 
     fn pane_anywhere(&self, name: &PaneName) -> Option<(TabRef, PaneFacts)> {
-        self.every_tab().into_iter().find_map(|tab| {
+        self.every_tab(usize::MAX).into_iter().find_map(|tab| {
             tab.panes
                 .into_iter()
                 .find(|facts| facts.pane.is_named(name))
@@ -342,7 +352,11 @@ impl ToolHost for FakeHost {
         launch: &PaneLaunch,
         tab: TabRef,
     ) -> Result<(), CallRefusal> {
-        if !self.every_tab().iter().any(|facts| facts.tab == tab) {
+        if !self
+            .every_tab(usize::MAX)
+            .iter()
+            .any(|facts| facts.tab == tab)
+        {
             return Err(CallRefusal::NoSuchTab);
         }
         self.pane_opens.push((operation, launch.clone(), tab));
@@ -355,7 +369,11 @@ impl ToolHost for FakeHost {
         launch: &PaneLaunch,
         tab: TabRef,
     ) -> Result<Option<ResolvedLaunch>, CallRefusal> {
-        if !self.every_tab().iter().any(|facts| facts.tab == tab) {
+        if !self
+            .every_tab(usize::MAX)
+            .iter()
+            .any(|facts| facts.tab == tab)
+        {
             return Err(CallRefusal::NoSuchTab);
         }
         Ok(
@@ -2507,6 +2525,35 @@ fn list_shows_another_agents_pane_without_its_endpoint() {
         !line.contains("50002"),
         "another agent's port is told to nobody else"
     );
+}
+
+/// RED (Codex's part-2 review, P2-4) — **`browser_list` answers at most
+/// [`BROWSER_LIST_LIMIT`] panes and says when it was cut**: one more pane than the limit lists the
+/// limit and `truncated`; the limit itself lists every pane and no `truncated`.
+///
+/// MUTATION: drop the `take` in `browser_list_reply` — the reply carries every pane.
+#[test]
+fn browser_list_answers_at_most_its_limit_and_says_it_was_cut() {
+    for (count, cut) in [(BROWSER_LIST_LIMIT, false), (BROWSER_LIST_LIMIT + 1, true)] {
+        let mut scene = scene();
+        scene.host.browsers = (0..count)
+            .map(|n| {
+                (
+                    browser_pane(u8::try_from(n % 250).expect("small") + 1),
+                    None,
+                    BrowserProfileKind::Named,
+                    None,
+                )
+            })
+            .collect();
+        let line = line_of(scene.call("browser_list", &no_arguments()));
+        assert_eq!(
+            line.matches("\"pane\":").count(),
+            BROWSER_LIST_LIMIT.min(count),
+            "{count}"
+        );
+        assert_eq!(line.contains("\"truncated\":true"), cut, "{count}: {line}");
+    }
 }
 
 /// **`browser_close`** closes the caller's own pane and refuses another's or an unknown one,

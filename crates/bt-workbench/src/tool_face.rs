@@ -765,6 +765,10 @@ pub struct TabFacts {
 /// **The most panes `pane_list` answers** (the coordinator's ruling Q-a3).
 pub const PANE_LIST_LIMIT: usize = 256;
 
+/// **The most browser panes `browser_list` answers** (Codex's part-2 review, P2-4); past it the
+/// reply says `truncated`. Ticket 20's own tests open two; a tab holds far fewer than this.
+pub const BROWSER_LIST_LIMIT: usize = 64;
+
 /// **The longest profile id `pane_open` takes**, in characters.
 pub const PROFILE_ID_BOUND: usize = 64;
 
@@ -926,8 +930,14 @@ pub trait ToolHost: DoorFacts {
     /// pane shows it.
     fn caller_tab(&self, caller: SessionId) -> Option<TabFacts>;
 
-    /// **Every tab of every window, now** (`pane_list` with every tab, *read other*).
-    fn every_tab(&self) -> Vec<TabFacts>;
+    /// **Every tab of every window, now** (`pane_list` with every tab, *read other*) — no more
+    /// than `panes` panes in all: the host stops collecting there, so a reply bounded at
+    /// [`PANE_LIST_LIMIT`] asks for one more pane than it answers, which says the list was cut.
+    fn every_tab(&self, panes: usize) -> Vec<TabFacts>;
+
+    /// **Tab `tab`'s title**, read alone — none of its panes collected; `None` when no window
+    /// holds it.
+    fn title_of_tab(&self, tab: TabRef) -> Option<String>;
 
     /// **Terminal `pane`'s screen text and revision**, or `None` when it has no screen.
     fn read_screen(&self, pane: SessionId) -> Option<ScreenRead>;
@@ -1058,7 +1068,8 @@ pub trait ToolHost: DoorFacts {
     fn withdraw_browser_open(&mut self, operation: OperationId);
 
     /// **The browser panes of the tab that shows `caller`, and `caller`'s own wherever they are**,
-    /// each with its endpoint only when its opener is `caller`; `None` when no pane shows it.
+    /// each with its endpoint only when its opener is `caller`; `None` when no pane shows it. No
+    /// more than one past [`BROWSER_LIST_LIMIT`]: the host stops collecting there.
     fn browser_panes(&self, caller: &ToolCaller) -> Option<Vec<BrowserPaneFacts>>;
 
     /// **Close `pane`**, one `caller` opened, its whole browser with it.
@@ -2572,10 +2583,8 @@ fn operate_tier() -> Result<ResourceId, CallRefusal> {
 
 /// **Tab `tab`'s title, bounded**, for its card; refused when no window holds it.
 fn tab_title<H: ToolHost>(host: &H, tab: TabRef) -> Result<String, CallRefusal> {
-    host.every_tab()
-        .into_iter()
-        .find(|facts| facts.tab == tab)
-        .map(|facts| bounded_text(&facts.title, PANE_TITLE_BOUND, false).0)
+    host.title_of_tab(tab)
+        .map(|title| bounded_text(&title, PANE_TITLE_BOUND, false).0)
         .ok_or(CallRefusal::NoSuchTab)
 }
 
@@ -2817,8 +2826,10 @@ fn folio_statement(members: Vec<(String, WireValue)>) -> ToolReply {
 /// `browser_list`'s answer: each pane's id, its profile's kind, and its endpoint when it is the
 /// caller's.
 fn browser_list_reply(panes: &[BrowserPaneFacts]) -> ToolReply {
+    let cut = panes.len() > BROWSER_LIST_LIMIT;
     let panes = panes
         .iter()
+        .take(BROWSER_LIST_LIMIT)
         .map(|facts| {
             let mut members = vec![
                 ("pane".to_owned(), browser_pane_value(facts.pane)),
@@ -2830,7 +2841,11 @@ fn browser_list_reply(panes: &[BrowserPaneFacts]) -> ToolReply {
             WireValue::Object(members)
         })
         .collect();
-    folio_statement(vec![("panes".to_owned(), WireValue::Array(panes))])
+    let mut members = vec![("panes".to_owned(), WireValue::Array(panes))];
+    if cut {
+        members.push(("truncated".to_owned(), WireValue::Bool(true)));
+    }
+    folio_statement(members)
 }
 
 fn operation_value(operation: OperationId) -> WireValue {
@@ -2880,7 +2895,8 @@ fn list_panes<H: ToolHost>(
 ) -> Result<WireValue, CallRefusal> {
     let own = host.caller_tab(caller.session).ok_or(CallRefusal::NoPane)?;
     let tabs = if every_tab {
-        host.every_tab()
+        // One past the limit: enough to know the list was cut, and no more collected.
+        host.every_tab(PANE_LIST_LIMIT + 1)
     } else {
         vec![own.clone()]
     };

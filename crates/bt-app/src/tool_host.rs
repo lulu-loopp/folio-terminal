@@ -173,12 +173,26 @@ impl<B: Backend> ProductHost<'_, B> {
     /// its previews in the order its tree holds them. The Files and Git panes are not listed in
     /// 0.5.0 (no verb acts on them; MCN §4 "as built").
     fn tab_facts(&self, window: &WindowRuntime<B>, tab: &TabState) -> TabFacts {
+        self.tab_facts_at_most(window, tab, usize::MAX)
+    }
+
+    /// [`Self::tab_facts`], no more than `limit` panes read: the rest are never looked at.
+    fn tab_facts_at_most(
+        &self,
+        window: &WindowRuntime<B>,
+        tab: &TabState,
+        limit: usize,
+    ) -> TabFacts {
         let mut panes: Vec<PaneFacts> = tab
             .sessions
             .iter()
+            .take(limit)
             .map(|(seat, pane)| self.facts_of(tab, *seat, pane))
             .collect();
         for seat in tab.seats.preview_seats() {
+            if panes.len() >= limit {
+                break;
+            }
             let Some(pane) = seat_pane(window, tab, seat) else {
                 continue;
             };
@@ -229,9 +243,12 @@ impl<B: Backend> ProductHost<'_, B> {
 /// **A terminal's screen as text**: its live rows, a soft-wrapped row joined to the next, each line
 /// without its trailing blanks — read through the session's façade.
 fn screen_text(pane: &TerminalPane) -> String {
-    let rows = pane.session.terminal_model().live_rows();
-    let mut text = String::new();
-    for row in rows {
+    // Read from the bottom, and only as far as the reply can carry (Codex's part-2 review, P2-4):
+    // past `PANE_READ_BOUND` characters of the screen's tail one more row says it was cut, and the
+    // rows above it are never captured.
+    let mut pieces: Vec<String> = Vec::new();
+    let mut counted = 0_usize;
+    for row in pane.session.terminal_model().live_rows_from_the_bottom() {
         let mut line = String::new();
         for cell in row.cells.iter().filter(|cell| !cell.wide_spacer) {
             let said = cell.text.as_str();
@@ -241,13 +258,23 @@ fn screen_text(pane: &TerminalPane) -> String {
                 line.push_str(said);
             }
         }
-        if row.continues {
-            text.push_str(&line);
+        let piece = if row.continues {
+            line
         } else {
-            text.push_str(line.trim_end());
-            text.push('\n');
+            let mut piece = line.trim_end().to_owned();
+            piece.push('\n');
+            piece
+        };
+        // The newlines below the last text are dropped, so they count for nothing.
+        if counted > 0 || piece != "\n" {
+            counted += piece.chars().count();
+        }
+        pieces.push(piece);
+        if counted > bt_workbench::tool_face::PANE_READ_BOUND {
+            break;
         }
     }
+    let mut text: String = pieces.into_iter().rev().collect();
     while text.ends_with('\n') {
         text.pop();
     }
@@ -316,13 +343,31 @@ impl<B: Backend> ToolHost for ProductHost<'_, B> {
         Some(self.tab_facts(window, tab))
     }
 
-    fn every_tab(&self) -> Vec<TabFacts> {
-        self.windows
+    fn every_tab(&self, panes: usize) -> Vec<TabFacts> {
+        let mut left = panes;
+        let mut tabs = Vec::new();
+        for (window, tab) in self
+            .windows
             .in_order()
             .filter(|(_, window)| window.leaving.is_none())
             .flat_map(|(_, window)| window.tabs.iter().map(move |tab| (window, tab)))
-            .map(|(window, tab)| self.tab_facts(window, tab))
-            .collect()
+        {
+            if left == 0 {
+                break;
+            }
+            let facts = self.tab_facts_at_most(window, tab, left);
+            left -= facts.panes.len();
+            tabs.push(facts);
+        }
+        tabs
+    }
+
+    fn title_of_tab(&self, tab: TabRef) -> Option<String> {
+        self.windows
+            .in_order()
+            .flat_map(|(_, window)| window.tabs.iter())
+            .find(|held| held.id.0 == tab.0)
+            .map(TabState::display_title)
     }
 
     fn read_screen(&self, pane: SessionId) -> Option<ScreenRead> {
@@ -374,13 +419,32 @@ impl<B: Backend> ToolHost for ProductHost<'_, B> {
         let _ = self.grant_store.record_always(record, granted_at);
     }
 
+    /// By its identity alone: only the pane named has its facts read (Codex's part-2 review,
+    /// P2-4) — no tab is listed for it.
     fn pane_anywhere(&self, name: &PaneName) -> Option<(TabRef, PaneFacts)> {
-        self.every_tab().into_iter().find_map(|tab| {
-            tab.panes
-                .into_iter()
-                .find(|facts| facts.pane.is_named(name))
-                .map(|facts| (tab.tab, facts))
-        })
+        self.windows
+            .in_order()
+            .filter(|(_, window)| window.leaving.is_none())
+            .flat_map(|(_, window)| window.tabs.iter().map(move |tab| (window, tab)))
+            .find_map(|(window, tab)| {
+                let terminal = tab
+                    .sessions
+                    .iter()
+                    .find(|(_, pane)| PaneRef::Terminal(pane.identity).is_named(name))
+                    .map(|(seat, pane)| self.facts_of(tab, *seat, pane));
+                let facts = terminal.or_else(|| {
+                    tab.seats.preview_seats().into_iter().find_map(|seat| {
+                        let pane = seat_pane(window, tab, seat)?;
+                        pane.is_named(name).then(|| PaneFacts {
+                            pane,
+                            title: tab.pane_title(seat),
+                            folder: None,
+                            agent: false,
+                        })
+                    })
+                })?;
+                Some((TabRef(tab.id.0), facts))
+            })
     }
 
     fn open_pane(

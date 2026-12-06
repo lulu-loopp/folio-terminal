@@ -367,6 +367,8 @@ pub(crate) fn agent_browser_panes_in<B: Backend>(
                     .filter(|(leaf, web)| stands(window, **leaf, web))
             })
             .filter(|(leaf, web)| leaf.tab == tab || web.opener() == Some(&opener))
+            // One past what `browser_list` answers, which says it was cut: no more collected.
+            .take(bt_workbench::tool_face::BROWSER_LIST_LIMIT + 1)
             .map(|(_, web)| BrowserPaneFacts {
                 pane: web.browser_pane(),
                 profile: web.pane_profile().kind(),

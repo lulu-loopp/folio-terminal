@@ -576,8 +576,11 @@ impl ToolHost for RevokeHost {
     ) -> Option<bt_workbench::tool_face::TabFacts> {
         None
     }
-    fn every_tab(&self) -> Vec<bt_workbench::tool_face::TabFacts> {
+    fn every_tab(&self, _: usize) -> Vec<bt_workbench::tool_face::TabFacts> {
         Vec::new()
+    }
+    fn title_of_tab(&self, _: bt_workbench::tool_face::TabRef) -> Option<String> {
+        None
     }
 
     fn read_screen(
