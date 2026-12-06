@@ -10439,7 +10439,7 @@ pub use devtools_endpoint::{
 };
 
 pub use page_tools::{
-    ElementAt, PAGE_TOOL_ANSWER_CEILING, PAGE_TOOL_LIMITS, PAGE_TOOLS_SCRIPT, PAGE_TOOLS_WORLD,
+    ElementRef, PAGE_TOOL_ANSWER_CEILING, PAGE_TOOL_LIMITS, PAGE_TOOLS_SCRIPT, PAGE_TOOLS_WORLD,
     PageToolAnswer, PageToolLimits, PageToolRequest, PictureFormat, ReadElement,
 };
 

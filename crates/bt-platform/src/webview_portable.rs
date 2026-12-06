@@ -219,6 +219,12 @@ impl WebHost {
         Err(no_engine("the web preview"))
     }
 
+    /// How many navigations [`Self::navigate`] has asked. None, here.
+    #[must_use]
+    pub fn issued_navigations(&self) -> u64 {
+        0
+    }
+
     /// Read the page again. Unreachable.
     pub fn reload(&self) -> Result<(), String> {
         Err(no_engine("the web preview"))

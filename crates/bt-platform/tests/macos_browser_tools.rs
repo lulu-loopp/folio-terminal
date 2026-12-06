@@ -16,9 +16,13 @@
 //! ① a read in Folio's world names the form's elements, and the outline its heading; ② a type and
 //! a click through the script reach the page — its own redefinition of `click` in its own world is
 //! never reached; ③ what that wrote into profile A's `localStorage` is absent from profile B's
-//! page, read by the same tools; ④ a picture in PNG and in JPEG; ⑤ a proposal's element located;
-//! ⑥ an act whose page changed since its read does nothing and says so; then both stores are
-//! removed. The report is written beside the bundle, at `tools-report.log`; every row says PASS
+//! page, read by the same tools; ④ a picture in PNG and in JPEG; ⑤ a proposal's element kept,
+//! located again where it was and clicked by its own token; ⑥ an act on a read of another
+//! document, or of the same address loaded again, does nothing and says so; ⑦ **the very node**
+//! (the rework of Codex's review, P1-1, P1-2): a removed row's *Delete* is refused and its
+//! identical twin, now at its number, is not clicked, and a read whose page moved to another
+//! address in the same document acts on nothing; ⑧ an outline past the answer's budget is a
+//! marked prefix; then both stores are removed. The report is written beside the bundle, at `tools-report.log`; every row says PASS
 //! or FAIL, and `ALL_DONE` ends it.
 
 #![allow(clippy::disallowed_methods)]
@@ -33,8 +37,8 @@ mod mac {
 
     use bt_platform::admission::doors;
     use bt_platform::{
-        Compositor, EnvironmentRequest, NativeWindow, PageToolAnswer, PageToolRequest, PageVisual,
-        PictureFormat, WebEvent, WebHost, WebNavigationVerdict, WebRequestVerdict,
+        Compositor, ElementRef, EnvironmentRequest, NativeWindow, PageToolAnswer, PageToolRequest,
+        PageVisual, PictureFormat, WebEvent, WebHost, WebNavigationVerdict, WebRequestVerdict,
     };
     use objc2::rc::{Retained, autoreleasepool};
     use objc2::{MainThreadMarker, MainThreadOnly};
@@ -147,6 +151,15 @@ mod mac {
         <p id=who></p><script>document.getElementById('who').textContent = 'who=' + \
         (localStorage.getItem('who') || 'none');</script>";
 
+    /// The rows page: two rows, each with a *Delete* that titles the page with its row; one button
+    /// removes the first row, another moves the page to another address in the same document.
+    const ROWS: &str = "<!doctype html><title>rows</title><main><ul>\
+        <li id=r1>One <button onclick=\"document.title = 'deleted:1'\">Delete</button></li>\
+        <li id=r2>Two <button onclick=\"document.title = 'deleted:2'\">Delete</button></li></ul>\
+        <button onclick=\"document.getElementById('r1').remove(); document.title = 'removed'\">Remove first</button>\
+        <button onclick=\"history.pushState(null, '', '/rows/moved'); document.title = 'moved'\">Move</button>\
+        </main>";
+
     fn serve() -> String {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a local port");
         let port = listener.local_addr().expect("its address").port();
@@ -157,9 +170,16 @@ mod mac {
                 let read = stream.read(&mut asked).unwrap_or(0);
                 let request = String::from_utf8_lossy(&asked[..read]);
                 let body = if request.starts_with("GET /next") {
-                    "<!doctype html><title>next</title><p>Another page</p>"
+                    "<!doctype html><title>next</title><p>Another page</p>".to_owned()
+                } else if request.starts_with("GET /rows") {
+                    ROWS.to_owned()
+                } else if request.starts_with("GET /wide") {
+                    format!(
+                        "<!doctype html><meta charset=utf-8><title>wide</title><main>{}</main>",
+                        format!("<button>{}</button>", "\u{754c}".repeat(300)).repeat(3000)
+                    )
                 } else {
-                    FORM
+                    FORM.to_owned()
                 };
                 let _ = write!(
                     stream,
@@ -354,21 +374,43 @@ mod mac {
         role: &str,
         name: &str,
     ) -> Option<bt_platform::ReadElement> {
+        elements_named(read, role, name).into_iter().next()
+    }
+
+    fn elements_named(
+        read: &PageToolAnswer,
+        role: &str,
+        name: &str,
+    ) -> Vec<bt_platform::ReadElement> {
         let PageToolAnswer::Read { elements, .. } = read else {
-            return None;
+            return Vec::new();
         };
         elements
             .iter()
-            .find(|element| element.role == role && element.name == name)
+            .filter(|element| element.role == role && element.name == name)
             .cloned()
+            .collect()
     }
 
-    fn at(href: &str, element: &bt_platform::ReadElement) -> bt_platform::ElementAt {
-        bt_platform::ElementAt {
-            href: href.to_owned(),
+    /// `element` as the read `read` named it: the node the script kept for it.
+    fn at(read: &PageToolAnswer, element: &bt_platform::ReadElement) -> ElementRef {
+        let token = match read {
+            PageToolAnswer::Read { read, .. } => read.clone(),
+            _ => String::new(),
+        };
+        ElementRef::Read {
+            read: token,
             element: element.element.clone(),
-            frame: element.frame.clone(),
             fingerprint: element.fingerprint.clone(),
+        }
+    }
+
+    fn click(at: ElementRef) -> PageToolRequest {
+        PageToolRequest::Act {
+            at,
+            action: "click",
+            text: None,
+            submit: false,
         }
     }
 
@@ -469,7 +511,7 @@ mod mac {
                 if outline.iter().any(|line| line.starts_with("heading 1 \"Probe\""))),
             &format!("{outline:?}"),
         );
-        let (Some(field), Some(button)) = (field, button) else {
+        let (Some(field), Some(button), Ok(read)) = (field, button, read) else {
             return;
         };
 
@@ -477,21 +519,13 @@ mod mac {
         let typed = page_a.tool(
             3,
             &PageToolRequest::Act {
-                at: at(&origin, &field),
+                at: at(&read, &field),
                 action: "type",
                 text: Some("one".to_owned()),
                 submit: false,
             },
         );
-        let clicked = page_a.tool(
-            4,
-            &PageToolRequest::Act {
-                at: at(&origin, &button),
-                action: "click",
-                text: None,
-                submit: false,
-            },
-        );
+        let clicked = page_a.tool(4, &click(at(&read, &button)));
         let titled = turn_until(5.0, || page_a.title() == "clicked:one");
         report.verdict(
             "② typed and clicked in Folio's world, the page's own click never reached",
@@ -531,38 +565,137 @@ mod mac {
             ),
         );
 
-        // ⑤ a proposal's element located.
+        // ⑤ a proposal's element kept, located again where it was, clicked by its token.
         let read = page_a.tool(9, &PageToolRequest::Read { outline: false });
-        let button = read
-            .as_ref()
-            .ok()
-            .and_then(|read| element_of(read, "button", "Send"));
-        let located = button
-            .as_ref()
-            .map(|button| page_a.tool(10, &PageToolRequest::Locate(at(&origin, button))));
+        let (Ok(read), Some(button)) = (
+            read.clone(),
+            read.as_ref()
+                .ok()
+                .and_then(|read| element_of(read, "button", "Send")),
+        ) else {
+            report.verdict(
+                "⑤ a read names the button again",
+                false,
+                &format!("{read:?}"),
+            );
+            return;
+        };
+        let located = page_a.tool(
+            10,
+            &PageToolRequest::Locate {
+                at: at(&read, &button),
+                scroll: true,
+            },
+        );
+        let (pin, again) = match &located {
+            Ok(PageToolAnswer::Located { pin, .. }) => (
+                pin.clone(),
+                page_a.tool(
+                    11,
+                    &PageToolRequest::Locate {
+                        at: ElementRef::Pin(pin.clone()),
+                        scroll: false,
+                    },
+                ),
+            ),
+            other => (String::new(), Err(format!("{other:?}"))),
+        };
+        let performed = page_a.tool(12, &click(ElementRef::Pin(pin.clone())));
         report.verdict(
-            "⑤ a proposal's element is located on the page",
-            matches!(&located, Some(Ok(PageToolAnswer::Located { rect, .. })) if rect[2] > 0.0),
-            &format!("{located:?}"),
+            "⑤ a proposal's element is kept, found where it was, and clicked by its token",
+            matches!((&located, &again),
+                (Ok(PageToolAnswer::Located { rect, viewport, .. }),
+                 Ok(PageToolAnswer::Located { rect: now, viewport: seen, .. }))
+                if rect[2] > 0.0 && rect == now && viewport == seen)
+                && matches!(performed, Ok(PageToolAnswer::Acted { .. })),
+            &format!("{located:?} / {again:?} / {performed:?}"),
         );
 
-        // ⑥ the page changed since the read.
+        // ⑥ another document, then the same address loaded again.
+        let refused = |answer: &Result<PageToolAnswer, String>| matches!(answer, Ok(PageToolAnswer::Refused { why }) if why == "page_changed");
         let _ = page_a.load(&format!("{origin}next"));
-        let stale = button.as_ref().map(|button| {
-            page_a.tool(
-                11,
-                &PageToolRequest::Act {
-                    at: at(&origin, button),
-                    action: "click",
-                    text: None,
-                    submit: false,
-                },
-            )
-        });
+        let other = page_a.tool(13, &click(at(&read, &button)));
+        let _ = page_a.load(&origin);
+        let again = page_a.tool(14, &click(at(&read, &button)));
+        let pinned = page_a.tool(15, &click(ElementRef::Pin(pin)));
         report.verdict(
-            "⑥ an act on a page that changed since its read does nothing and says so",
-            matches!(&stale, Some(Ok(PageToolAnswer::Refused { why })) if why == "page_changed"),
-            &format!("{stale:?}"),
+            "⑥ an act on another document, or on the same address loaded again, does nothing and says so",
+            refused(&other) && refused(&again) && refused(&pinned),
+            &format!("{other:?} / {again:?} / {pinned:?}"),
+        );
+
+        // ⑦ the very node, and the read's address.
+        let _ = page_a.load(&format!("{origin}rows"));
+        let rows = page_a.tool(16, &PageToolRequest::Read { outline: false });
+        let rows = rows.unwrap_or(PageToolAnswer::Refused {
+            why: String::from("no read"),
+        });
+        let deletes = elements_named(&rows, "button", "Delete");
+        let remove = element_of(&rows, "button", "Remove first");
+        let (twins, removed, first, second, deleted) = match (deletes.as_slice(), remove) {
+            ([first, second], Some(remove)) => {
+                let twins = first.fingerprint == second.fingerprint;
+                let removed = page_a.tool(17, &click(at(&rows, &remove)));
+                let removed = matches!(removed, Ok(PageToolAnswer::Acted { .. }))
+                    && turn_until(5.0, || page_a.title() == "removed");
+                let first = page_a.tool(18, &click(at(&rows, first)));
+                let second = page_a.tool(19, &click(at(&rows, second)));
+                let deleted = turn_until(5.0, || page_a.title() == "deleted:2");
+                (twins, removed, first, second, deleted)
+            }
+            _ => (
+                false,
+                false,
+                Err(format!("{rows:?}")),
+                Err(String::new()),
+                false,
+            ),
+        };
+        report.verdict(
+            "⑦ a removed row's Delete refuses, and its identical twin at its number is not clicked",
+            twins
+                && removed
+                && refused(&first)
+                && matches!(second, Ok(PageToolAnswer::Acted { .. }))
+                && deleted,
+            &format!("{first:?} / {second:?} / title {:?}", page_a.title()),
+        );
+        let fresh = page_a
+            .tool(20, &PageToolRequest::Read { outline: false })
+            .unwrap_or(PageToolAnswer::Refused {
+                why: String::from("no read"),
+            });
+        let moved = match (
+            element_of(&fresh, "button", "Move"),
+            element_of(&fresh, "button", "Delete"),
+        ) {
+            (Some(moving), Some(delete)) => {
+                let moving = page_a.tool(21, &click(at(&fresh, &moving)));
+                let titled = turn_until(5.0, || page_a.title() == "moved");
+                let after = page_a.tool(22, &click(at(&fresh, &delete)));
+                matches!(moving, Ok(PageToolAnswer::Acted { .. })) && titled && refused(&after)
+            }
+            _ => false,
+        };
+        report.verdict(
+            "⑦ a read whose page moved to another address in its document acts on nothing",
+            moved,
+            &format!("{fresh:?}"),
+        );
+
+        // ⑧ an outline past the answer's budget.
+        let _ = page_a.load(&format!("{origin}wide"));
+        let wide = page_a.tool(23, &PageToolRequest::Read { outline: true });
+        report.verdict(
+            "⑧ an outline past the answer's budget is a marked prefix, not a failure",
+            matches!(&wide, Ok(PageToolAnswer::Read { outline, elements, truncated: true, .. })
+                if !outline.is_empty() && !elements.is_empty()),
+            &match &wide {
+                Ok(PageToolAnswer::Read {
+                    outline, elements, ..
+                }) => format!("{} lines, {} elements", outline.len(), elements.len()),
+                other => format!("{other:?}"),
+            },
         );
 
         page_a.close();

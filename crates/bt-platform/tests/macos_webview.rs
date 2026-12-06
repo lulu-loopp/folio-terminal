@@ -1166,7 +1166,7 @@ function click(id) { document.getElementById(id).click(); }
             events[before..].iter().any(|event| {
                 matches!(
                     event,
-                    WebEvent::NavigationStarting { uri, cancelled: true } if uri.starts_with("data:")
+                    WebEvent::NavigationStarting { uri, cancelled: true, .. } if uri.starts_with("data:")
                 )
             })
         });
@@ -1745,7 +1745,7 @@ function click(id) { document.getElementById(id).click(); }
         run_script(&mut report, browsing_view, "doBlob()");
         catch_up(&browsing, &mut net, 1.5);
         let blob = net[before..].iter().find_map(|event| match event {
-            WebEvent::NavigationStarting { uri, cancelled } if uri.starts_with("blob:") => {
+            WebEvent::NavigationStarting { uri, cancelled, .. } if uri.starts_with("blob:") => {
                 Some(*cancelled)
             }
             _ => None,

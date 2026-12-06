@@ -171,6 +171,77 @@ fn call_devtools(
     .map_err(|error| failure("CallDevToolsProtocolMethod", &error))
 }
 
+/// **Where Folio's isolated world for one document is** (0.5.0 T-05-BROWSER-TOOLS): the main
+/// frame, its document's loader, and the world's execution context.
+#[cfg(windows)]
+type ToolWorld = Rc<RefCell<Option<(String, String, u64)>>>;
+
+/// **Make Folio's isolated world in `document`'s main frame, keep it for the document, and
+/// evaluate `expression` there** (0.5.0 T-05-BROWSER-TOOLS).
+#[cfg(windows)]
+fn make_world_and_evaluate(
+    view: &ICoreWebView2,
+    document: (String, String),
+    world: ToolWorld,
+    expression: Rc<str>,
+    tell: Rc<dyn Fn(Result<String, String>)>,
+) -> Result<(), String> {
+    let inner = view.clone();
+    let told = Rc::clone(&tell);
+    call_devtools(
+        view,
+        "Page.createIsolatedWorld",
+        &crate::page_tools::isolated_world_parameters(&document.0),
+        Box::new(move |answer| {
+            let context =
+                match answer.and_then(|json| crate::page_tools::isolated_context_of(&json)) {
+                    Ok(context) => context,
+                    Err(why) => return told(Err(why)),
+                };
+            *world.borrow_mut() = Some((document.0, document.1, context));
+            if let Err(why) =
+                evaluate_in_world(&inner, context, &expression, None, Rc::clone(&told))
+            {
+                told(Err(why));
+            }
+        }),
+    )
+}
+
+/// **Evaluate `expression` in Folio's world `context`** (0.5.0 T-05-BROWSER-TOOLS). `again` is
+/// the document a kept world was asked for: should the engine no longer know that context — the
+/// document went between the frame tree's answer and this — the world is made afresh for it once,
+/// and the script, finding nothing kept there, refuses an act as the page it is.
+#[cfg(windows)]
+fn evaluate_in_world(
+    view: &ICoreWebView2,
+    context: u64,
+    expression: &Rc<str>,
+    again: Option<((String, String), ToolWorld)>,
+    tell: Rc<dyn Fn(Result<String, String>)>,
+) -> Result<(), String> {
+    let inner = view.clone();
+    let retry_with = Rc::clone(expression);
+    call_devtools(
+        view,
+        "Runtime.evaluate",
+        &crate::page_tools::evaluate_parameters(expression, context),
+        Box::new(move |answer| match (answer, again) {
+            (Err(_), Some((document, world))) => {
+                *world.borrow_mut() = None;
+                if let Err(why) =
+                    make_world_and_evaluate(&inner, document, world, retry_with, Rc::clone(&tell))
+                {
+                    tell(Err(why));
+                }
+            }
+            (answer, _) => {
+                tell(answer.and_then(|json| crate::page_tools::evaluated_string(&json)));
+            }
+        }),
+    )
+}
+
 #[cfg(windows)]
 fn failure(step: &str, error: &windows::core::Error) -> String {
     format!(
@@ -236,11 +307,19 @@ pub enum WebEvent {
     NavigationStarting {
         uri: String,
         cancelled: bool,
+        /// **Which of this host's own navigations this is** (0.5.0 T-05-BROWSER-TOOLS): the
+        /// number [`WebHost::navigate`] gave it ([`WebHost::issued_navigations`]), carried by its
+        /// redirects and by a rewrite's substitute; `None` for a navigation the host did not ask
+        /// for — the page's own, a reload, the history.
+        issued: Option<u64>,
     },
     NavigationCompleted {
         uri: String,
         success: bool,
         status: i32,
+        /// **Which of this host's own navigations this completes**, as for
+        /// [`WebEvent::NavigationStarting`]'s.
+        issued: Option<u64>,
         /// **The HTTP status the server answered this navigation with**, when one answered
         /// (T-WEB-404-SAYS-UNKNOWN, ruling 2026-10-09) — [`http_status_of`] over WebView2's
         /// `HttpStatusCode` (`ICoreWebView2NavigationCompletedEventArgs2`) or the main-frame
@@ -2831,9 +2910,79 @@ struct Shared {
     /// last `NavigationStarting` not cancelled, redirects included, which is what
     /// [`serves_the_navigation`] matches a response against (T-PDF-CONTENT-TYPE).
     navigating_to: RefCell<Option<String>>,
+    /// **This host's own navigations, numbered** (0.5.0 T-05-BROWSER-TOOLS): how many
+    /// [`WebHost::navigate`] has asked, the ones asked whose `NavigationStarting` has not come yet
+    /// (oldest first), and the engine's `NavigationId` each one that started took — so a
+    /// completion says which navigation it completes ([`NavigationNumbers`]).
+    numbers: NavigationNumbers,
     /// Shared, because a Blank profile's keeper wakes the window with the same nudge
     /// from its own thread (ticket 6).
     wake: std::sync::Arc<dyn Fn() + Send + Sync>,
+}
+
+/// **This host's own navigations and the engine's ids for them** (0.5.0 T-05-BROWSER-TOOLS).
+///
+/// `ICoreWebView2::Navigate` answers no id: the engine names a navigation first in its
+/// `NavigationStarting`. The engine starts a host's navigations in the order they were asked, so
+/// the first start of an id not seen before takes the oldest number still waiting for one; a
+/// redirect keeps its id, and a rewrite's substitute takes over the number of the navigation it
+/// replaces. A page's own navigation that starts while one of the host's is waiting to would be
+/// taken for it — the engine starts the host's at once, so only one already on its way when the
+/// host asked can be in that instant.
+#[cfg(windows)]
+#[derive(Default)]
+struct NavigationNumbers {
+    asked: std::cell::Cell<u64>,
+    waiting: RefCell<VecDeque<u64>>,
+    started: RefCell<VecDeque<(u64, u64)>>,
+}
+
+#[cfg(windows)]
+impl NavigationNumbers {
+    /// The most started navigations remembered; the oldest go first.
+    const STARTED_KEPT: usize = 64;
+
+    fn ask(&self) -> u64 {
+        let number = self.asked.get() + 1;
+        self.asked.set(number);
+        self.waiting.borrow_mut().push_back(number);
+        number
+    }
+
+    fn withdraw(&self, number: u64) {
+        self.waiting
+            .borrow_mut()
+            .retain(|waiting| *waiting != number);
+    }
+
+    fn started(&self, id: u64) -> Option<u64> {
+        let mut started = self.started.borrow_mut();
+        if let Some((_, number)) = started.iter().find(|(known, _)| *known == id) {
+            return Some(*number);
+        }
+        let number = self.waiting.borrow_mut().pop_front()?;
+        started.push_back((id, number));
+        while started.len() > Self::STARTED_KEPT {
+            started.pop_front();
+        }
+        Some(number)
+    }
+
+    /// The navigation `id` replaced by a rewrite: its number goes to the substitute, next.
+    fn handed_on(&self, id: u64) {
+        let mut started = self.started.borrow_mut();
+        if let Some(at) = started.iter().position(|(known, _)| *known == id)
+            && let Some((_, number)) = started.remove(at)
+        {
+            self.waiting.borrow_mut().push_front(number);
+        }
+    }
+
+    fn completed(&self, id: u64) -> Option<u64> {
+        let mut started = self.started.borrow_mut();
+        let at = started.iter().position(|(known, _)| *known == id)?;
+        started.remove(at).map(|(_, number)| number)
+    }
 }
 
 #[cfg(windows)]
@@ -2928,6 +3077,10 @@ pub struct WebHost {
     /// search capsule whose match count stopped moving for the rest of the
     /// session.
     find_attached: std::cell::Cell<bool>,
+    /// **Folio's isolated world for the page's document** (0.5.0 T-05-BROWSER-TOOLS): where the
+    /// page tools' script keeps what a read named, asked again while the document stands
+    /// ([`WebHost::run_page_tool`]).
+    tool_world: ToolWorld,
     /// **The colour scheme this seat's pages are told to prefer**, as last said by the caller
     /// (0.4.4 ticket 09) — `None` until it has said one.
     ///
@@ -3006,6 +3159,7 @@ impl WebHost {
                 gate,
                 request_gate,
                 rewriting_to: RefCell::new(None),
+                numbers: NavigationNumbers::default(),
                 navigating_to: RefCell::new(None),
                 wake: std::sync::Arc::from(wake),
             }),
@@ -3016,6 +3170,7 @@ impl WebHost {
             controllers: ControllerSlots::default(),
             environment_events: None,
             find_attached: std::cell::Cell::new(false),
+            tool_world: Rc::new(RefCell::new(None)),
             color_scheme: std::cell::Cell::new(None),
             asked_for: None,
             environment_lifetime: None,
@@ -3783,6 +3938,8 @@ impl WebHost {
                     &NavigationStartingEventHandler::create(Box::new(move |view, args| {
                         let Some(args) = args else { return Ok(()) };
                         let uri = read_string(|out| args.Uri(out));
+                        let id = read::<u64>(|out| args.NavigationId(out));
+                        let issued = shared.host_shared.numbers.started(id);
                         // The rewrite already in flight arrives here as an
                         // ordinary candidate. It is not offered to the policy a
                         // second time: normalisation is idempotent, so a second
@@ -3807,6 +3964,7 @@ impl WebHost {
                                 args.SetCancel(true)?;
                                 *shared.host_shared.rewriting_to.borrow_mut() =
                                     Some(target.clone());
+                                shared.host_shared.numbers.handed_on(id);
                                 if let Some(view) = view.as_ref() {
                                     view.Navigate(&HSTRING::from(target.as_str()))?;
                                 }
@@ -3816,7 +3974,16 @@ impl WebHost {
                         if !cancelled {
                             *shared.host_shared.navigating_to.borrow_mut() = Some(uri.clone());
                         }
-                        shared.queue_page_event(WebEvent::NavigationStarting { uri, cancelled });
+                        // A rewrite's number went on to its substitute: the start it cancelled
+                        // is no longer the host's navigation.
+                        let issued = issued.filter(|_| {
+                            !matches!(verdict, WebNavigationVerdict::CancelAndNavigateTo(_))
+                        });
+                        shared.queue_page_event(WebEvent::NavigationStarting {
+                            uri,
+                            cancelled,
+                            issued,
+                        });
                         Ok(())
                     })),
                     &mut token,
@@ -3964,6 +4131,10 @@ impl WebHost {
                     &NavigationCompletedEventHandler::create(Box::new(move |view, args| {
                         let Some(args) = args else { return Ok(()) };
                         let success = read_bool(|out| args.IsSuccess(out));
+                        let issued = shared
+                            .host_shared
+                            .numbers
+                            .completed(read::<u64>(|out| args.NavigationId(out)));
                         let status =
                             read::<COREWEBVIEW2_WEB_ERROR_STATUS>(|out| args.WebErrorStatus(out)).0;
                         // The second args interface carries the server's answer (runtime 1.0.2210+);
@@ -3981,6 +4152,7 @@ impl WebHost {
                             uri,
                             success,
                             status,
+                            issued,
                             http_status,
                         });
                         Ok(())
@@ -4554,8 +4726,19 @@ impl WebHost {
         let Some(webview) = self.webview.as_ref() else {
             return Ok(());
         };
-        unsafe { webview.Navigate(&HSTRING::from(url)) }
-            .map_err(|error| failure("ICoreWebView2::Navigate", &error))
+        let number = self.shared.numbers.ask();
+        unsafe { webview.Navigate(&HSTRING::from(url)) }.map_err(|error| {
+            self.shared.numbers.withdraw(number);
+            failure("ICoreWebView2::Navigate", &error)
+        })
+    }
+
+    /// **How many navigations [`Self::navigate`] has asked of the engine** (0.5.0
+    /// T-05-BROWSER-TOOLS): the number of the last one, which its [`WebEvent::NavigationStarting`]
+    /// and [`WebEvent::NavigationCompleted`] carry as `issued`.
+    #[must_use]
+    pub fn issued_navigations(&self) -> u64 {
+        self.shared.numbers.asked.get()
     }
 
     pub fn reload(&self) -> Result<(), String> {
@@ -4900,12 +5083,14 @@ impl WebHost {
     }
 
     /// **Run the page tools' script on the page, in Folio's own world** (0.5.0
-    /// T-05-BROWSER-TOOLS; [`crate::page_tools`]). Three of the host's own calls, each on the
-    /// answer of the one before — the frame tree's main frame, an isolated world in it named for
-    /// Folio, the script evaluated there — through `CallDevToolsProtocolMethod`, the host's own
-    /// channel to its engine: no debugging endpoint is opened or used, so a named profile's page,
-    /// which has none, is reached the same way. Answered once as [`WebEvent::PageTool`], with the
-    /// script's JSON text or why there is none.
+    /// T-05-BROWSER-TOOLS; [`crate::page_tools`]), through `CallDevToolsProtocolMethod`, the
+    /// host's own channel to its engine: no debugging endpoint is opened or used, so a named
+    /// profile's page, which has none, is reached the same way. The frame tree names the main
+    /// frame and its document's loader; **one isolated world per document** — made the first time
+    /// a document is asked, and asked again while that document stands, so what a read kept in it
+    /// is there for its act; a document that went took its world with it, and the script, asked in
+    /// a fresh one, finds nothing kept. Answered once as [`WebEvent::PageTool`], with the script's
+    /// JSON text or why there is none.
     pub fn run_page_tool(&self, ask: u64, request: &str) -> Result<(), String> {
         let Some(webview) = self.webview.as_ref() else {
             return Err("the page has no engine yet".to_owned());
@@ -4914,48 +5099,41 @@ impl WebHost {
         let tell: Rc<dyn Fn(Result<String, String>)> = Rc::new(move |answer| {
             shared.queue_page_event(WebEvent::PageTool { ask, answer });
         });
-        let expression = crate::page_tools::expression(request);
+        let expression: Rc<str> = crate::page_tools::expression(request).into();
         let view = webview.clone();
+        let world = Rc::clone(&self.tool_world);
         let told = Rc::clone(&tell);
         call_devtools(
             webview,
             "Page.getFrameTree",
             "{}",
             Box::new(move |answer| {
-                let frame = match answer.and_then(|json| crate::page_tools::main_frame_of(&json)) {
-                    Ok(frame) => frame,
+                let document = match answer.and_then(|json| crate::page_tools::main_frame_of(&json))
+                {
+                    Ok(document) => document,
                     Err(why) => return told(Err(why)),
                 };
-                let inner = view.clone();
-                let told_world = Rc::clone(&told);
-                let asked = call_devtools(
-                    &view,
-                    "Page.createIsolatedWorld",
-                    &crate::page_tools::isolated_world_parameters(&frame),
-                    Box::new(move |answer| {
-                        let context = match answer
-                            .and_then(|json| crate::page_tools::isolated_context_of(&json))
-                        {
-                            Ok(context) => context,
-                            Err(why) => return told_world(Err(why)),
-                        };
-                        let told_value = Rc::clone(&told_world);
-                        let asked =
-                            call_devtools(
-                                &inner,
-                                "Runtime.evaluate",
-                                &crate::page_tools::evaluate_parameters(&expression, context),
-                                Box::new(move |answer| {
-                                    told_value(answer.and_then(|json| {
-                                        crate::page_tools::evaluated_string(&json)
-                                    }));
-                                }),
-                            );
-                        if let Err(why) = asked {
-                            told_world(Err(why));
-                        }
-                    }),
-                );
+                let standing = world
+                    .borrow()
+                    .as_ref()
+                    .filter(|(frame, loader, _)| (frame, loader) == (&document.0, &document.1))
+                    .map(|(_, _, context)| *context);
+                let asked = match standing {
+                    Some(context) => evaluate_in_world(
+                        &view,
+                        context,
+                        &expression,
+                        Some((document, Rc::clone(&world))),
+                        Rc::clone(&told),
+                    ),
+                    None => make_world_and_evaluate(
+                        &view,
+                        document,
+                        Rc::clone(&world),
+                        Rc::clone(&expression),
+                        Rc::clone(&told),
+                    ),
+                };
                 if let Err(why) = asked {
                     told(Err(why));
                 }
@@ -8265,8 +8443,11 @@ mod webview2_runtime_probe {
     /// whose click titles the page with what the field holds, a select, and a page script that
     /// redefines `HTMLElement.prototype.click` in the page's world so a click through it would
     /// title the page `hijacked`; `/next`, another document; `/big`, five megabytes of text;
-    /// `/file`, an attachment; `/links`, an `<a download>` and a blob saved through one. Answered
-    /// on a worker per connection, stopped by its drop.
+    /// `/rows`, two rows each with an identical *Delete*, a button that removes the first row and
+    /// one that moves the page to another address in the same document; `/wide`, three thousand
+    /// buttons with long names in a script of three bytes a character — an outline past the
+    /// answer's budget; `/file`, an attachment; `/links`, an `<a download>` and a blob saved
+    /// through one. Answered on a worker per connection, stopped by its drop.
     struct ToolPages {
         port: u16,
         stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -8329,6 +8510,15 @@ mod webview2_runtime_probe {
         <select id=s onchange=\"document.title = 'chose:' + this.value\"><option value=one>One</option>\
         <option value=two>Two</option></select><a href=/next>Next</a></main>";
 
+    /// The rows page: two rows, each with a *Delete* that titles the page with its row; one button
+    /// removes the first row, another moves the page to another address in the same document.
+    const TOOL_ROWS: &str = "<!doctype html><title>rows</title><main><ul>\
+        <li id=r1>One <button onclick=\"document.title = 'deleted:1'\">Delete</button></li>\
+        <li id=r2>Two <button onclick=\"document.title = 'deleted:2'\">Delete</button></li></ul>\
+        <button onclick=\"document.getElementById('r1').remove(); document.title = 'removed'\">Remove first</button>\
+        <button onclick=\"history.pushState(null, '', '/rows/moved'); document.title = 'moved'\">Move</button>\
+        </main>";
+
     /// One request read to its blank line, and its page written.
     fn answer_a_tool_page(mut stream: std::net::TcpStream) {
         use std::io::{Read as _, Write as _};
@@ -8360,6 +8550,15 @@ mod webview2_runtime_probe {
                 format!(
                     "<!doctype html><title>big</title><pre>{}</pre>",
                     "word ".repeat(1024 * 1024)
+                ),
+            ),
+            "/rows" => ("text/html", "", TOOL_ROWS.to_owned()),
+            "/wide" => (
+                "text/html",
+                "",
+                format!(
+                    "<!doctype html><meta charset=utf-8><title>wide</title><main>{}</main>",
+                    format!("<button>{}</button>", "\u{754c}".repeat(300)).repeat(3000)
                 ),
             ),
             "/file" => (
@@ -8494,40 +8693,70 @@ mod webview2_runtime_probe {
         }
     }
 
-    /// The element of `read` whose role and name these are.
+    /// The element of `read` whose role and name these are — the first, in the read's order.
     fn element_of(read: &crate::PageToolAnswer, role: &str, name: &str) -> crate::ReadElement {
+        elements_named(read, role, name)
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| panic!("no {role} \"{name}\" in {read:?}"))
+    }
+
+    /// Every element of `read` whose role and name these are, in the read's order.
+    fn elements_named(
+        read: &crate::PageToolAnswer,
+        role: &str,
+        name: &str,
+    ) -> Vec<crate::ReadElement> {
         let crate::PageToolAnswer::Read { elements, .. } = read else {
             panic!("not a read: {read:?}");
         };
         elements
             .iter()
-            .find(|element| element.role == role && element.name == name)
+            .filter(|element| element.role == role && element.name == name)
             .cloned()
-            .unwrap_or_else(|| panic!("no {role} \"{name}\" in {elements:?}"))
+            .collect()
     }
 
-    fn at(href: &str, element: &crate::ReadElement) -> crate::ElementAt {
-        crate::ElementAt {
-            href: href.to_owned(),
+    /// **`element` as the read `read` named it**: the read's token, the element's name and its
+    /// fingerprint — the node the script kept for it.
+    fn at(read: &crate::PageToolAnswer, element: &crate::ReadElement) -> crate::ElementRef {
+        let crate::PageToolAnswer::Read { read: token, .. } = read else {
+            panic!("not a read: {read:?}");
+        };
+        crate::ElementRef::Read {
+            read: token.clone(),
             element: element.element.clone(),
-            frame: element.frame.clone(),
             fingerprint: element.fingerprint.clone(),
         }
     }
 
-    /// RED (0.5.0 T-05-BROWSER-TOOLS; BMI §5, §10) — **Folio's own browser tools drive a named
-    /// profile's page with no endpoint, on the real engine**: the profile's environment has no
-    /// debugging endpoint; the script, in Folio's isolated world, reads the page's text (a five
-    /// megabyte page cut to its bound and said so) and its outline, naming its elements; types
-    /// into a field, clicks a button — the page's own redefinition of `click` in its world never
-    /// reached — and selects an option; a picture in JPEG and one in PNG; a proposal's element
-    /// located and pictured; an act whose page changed since its read — a navigation to another
-    /// document, the address checked no longer the page's — does nothing and says so; and the
-    /// downloads of BMI §10's ticket-25 row that raise one (an attachment, an `<a download>`), with
-    /// no client attached, are cancelled with nothing in the account's Downloads folder and the
-    /// foreground unmoved (the row's third, a blob, see the downloads' note below). The social-site refusal is the application's,
-    /// made before the engine is asked (`agent_page_tools`' headless tests); its engine half is
-    /// the address check here.
+    /// A click on `at`.
+    fn click(at: crate::ElementRef) -> crate::PageToolRequest {
+        crate::PageToolRequest::Act {
+            at,
+            action: "click",
+            text: None,
+            submit: false,
+        }
+    }
+
+    /// RED (0.5.0 T-05-BROWSER-TOOLS; BMI §5, §10; the rework of Codex's review, P1-1, P1-2,
+    /// P2-e, P2-f) — **Folio's own browser tools drive a named profile's page with no endpoint, on
+    /// the real engine, and act only on the very node their read named**: the profile's environment
+    /// has no debugging endpoint; the script, in Folio's isolated world, reads the page's text (a
+    /// five-megabyte page cut to its bound and said so) and its outline (an outline past the
+    /// answer's budget cut and said so, under the ceiling), naming its elements; types into a field,
+    /// clicks a button — the page's own redefinition of `click` in its world never reached — and
+    /// selects an option; a picture in JPEG and one in PNG; a proposal's element kept, located
+    /// again where it was and clicked by its own token. **Refused, nothing done**: an act on a read
+    /// of another document; on a read of the same address loaded again; on a row's *Delete* whose
+    /// row was removed — the identical *Delete* below it, now at its number, is not clicked; and on
+    /// a read whose page moved to another address in the same document. The downloads of BMI §10's
+    /// ticket-25 row that raise one (an attachment, an `<a download>`), with no client attached,
+    /// are cancelled, the foreground unmoved, and once the profile's browser has exited nothing
+    /// new is in the account's Downloads folder — an intermediate the engine wrote at the cancel
+    /// included (the row's third, a blob, see the downloads' note below). The social-site refusal
+    /// is the application's, made before the engine is asked (`agent_page_tools`' headless tests).
     ///
     /// It needs a WebView2 runtime, a window and a message pump, which session 0 (the build box
     /// over ssh) does not have: it skips there with a named reason, and runs in a desktop session
@@ -8536,7 +8765,7 @@ mod webview2_runtime_probe {
     #[ignore = "needs a WebView2 runtime, a window and a message pump: run it with --ignored"]
     fn folios_own_browser_tools_drive_a_named_profile_with_no_endpoint() {
         use crate::admission::{Role, enter_window_thread, loop_running, role};
-        use crate::{PageToolAnswer, PageToolRequest, PictureFormat};
+        use crate::{ElementRef, PageToolAnswer, PageToolRequest, PictureFormat};
         let Some(engine) = EngineThread::enter() else {
             return;
         };
@@ -8597,22 +8826,14 @@ mod webview2_runtime_probe {
         let typed = page.tool(
             3,
             &PageToolRequest::Act {
-                at: at(&form, &field),
+                at: at(&read, &field),
                 action: "type",
                 text: Some("hello".to_owned()),
                 submit: false,
             },
         );
         assert!(matches!(typed, PageToolAnswer::Acted { .. }), "{typed:?}");
-        let clicked = page.tool(
-            4,
-            &PageToolRequest::Act {
-                at: at(&form, &button),
-                action: "click",
-                text: None,
-                submit: false,
-            },
-        );
+        let clicked = page.tool(4, &click(at(&read, &button)));
         assert!(
             matches!(clicked, PageToolAnswer::Acted { .. }),
             "{clicked:?}"
@@ -8625,7 +8846,7 @@ mod webview2_runtime_probe {
         let chosen = page.tool(
             5,
             &PageToolRequest::Act {
-                at: at(&form, &select),
+                at: at(&read, &select),
                 action: "select",
                 text: Some("Two".to_owned()),
                 submit: false,
@@ -8638,10 +8859,15 @@ mod webview2_runtime_probe {
         page.on_the_glass();
         let jpeg = page.picture(6, PictureFormat::Jpeg);
         assert!(jpeg.starts_with(b"\xff\xd8\xff"), "a JPEG");
-        let png = page.picture(7, PictureFormat::Png);
-        assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"), "a PNG");
-        let located = page.tool(8, &PageToolRequest::Locate(at(&form, &button)));
+        let located = page.tool(
+            7,
+            &PageToolRequest::Locate {
+                at: at(&read, &button),
+                scroll: true,
+            },
+        );
         let PageToolAnswer::Located {
+            pin,
             rect,
             viewport,
             role,
@@ -8653,48 +8879,91 @@ mod webview2_runtime_probe {
         };
         assert_eq!((role.as_str(), name.as_str()), ("button", "Send"));
         assert!(rect[2] > 0.0 && rect[3] > 0.0 && rect[0] < viewport[0] && rect[1] < viewport[1]);
-        eprintln!("probe: pictures in JPEG and PNG, and a proposal's element located");
-
-        // The page changed since the read: another document, so the address the act was checked
-        // against is no longer the page's.
-        page.load(&pages.url("next"));
-        let stale = page.tool(
+        let png = page.picture(8, PictureFormat::Png);
+        assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"), "a PNG");
+        let again = page.tool(
             9,
-            &PageToolRequest::Act {
-                at: at(&form, &button),
-                action: "click",
-                text: None,
-                submit: false,
+            &PageToolRequest::Locate {
+                at: ElementRef::Pin(pin.clone()),
+                scroll: false,
             },
         );
-        assert_eq!(
-            stale,
-            PageToolAnswer::Refused {
-                why: "page_changed".to_owned()
-            }
+        assert!(
+            matches!(&again, PageToolAnswer::Located { pin: kept, rect: now, viewport: seen, .. }
+                if kept == pin && now == rect && seen == viewport),
+            "the kept element is where the picture shows it: {again:?}"
         );
-        // The same address, another document whose element is another: the fingerprint refuses.
+        let performed = page.tool(10, &click(ElementRef::Pin(pin.clone())));
+        assert!(
+            matches!(performed, PageToolAnswer::Acted { .. }),
+            "{performed:?}"
+        );
+        eprintln!(
+            "probe: pictures in JPEG and PNG; a proposal's element kept, found where it was, and clicked by its token"
+        );
+
+        // Another document: the read was of the one before it.
+        page.load(&pages.url("next"));
+        let refused = PageToolAnswer::Refused {
+            why: "page_changed".to_owned(),
+        };
+        assert_eq!(page.tool(11, &click(at(&read, &button))), refused);
+        // The same address loaded again: another document, whose world kept nothing.
         page.load(&form);
-        let mut other = button.clone();
-        other.fingerprint = "0|button|button|Delete".to_owned();
+        assert_eq!(page.tool(12, &click(at(&read, &button))), refused);
         assert_eq!(
-            page.tool(
-                10,
-                &PageToolRequest::Act {
-                    at: at(&form, &other),
-                    action: "click",
-                    text: None,
-                    submit: false,
-                },
-            ),
-            PageToolAnswer::Refused {
-                why: "page_changed".to_owned()
-            }
+            page.tool(13, &click(ElementRef::Pin(pin.clone()))),
+            refused,
+            "a proposal's element is its document's"
         );
-        eprintln!("probe: a changed page refuses the act");
+        eprintln!(
+            "probe: an act on another document, or on the same address loaded again, refuses"
+        );
+
+        // **The very node**: two rows each with a *Delete*; the first row removed; its *Delete*,
+        // by the read's name for it, is refused — not the identical *Delete* that now stands at
+        // its number — and the second's is clicked.
+        page.load(&pages.url("rows"));
+        let rows = page.tool(14, &PageToolRequest::Read { outline: false });
+        let deletes = elements_named(&rows, "button", "Delete");
+        assert_eq!(deletes.len(), 2, "{rows:?}");
+        assert_eq!(
+            deletes[0].fingerprint, deletes[1].fingerprint,
+            "the two look the same"
+        );
+        let remove = element_of(&rows, "button", "Remove first");
+        assert!(matches!(
+            page.tool(15, &click(at(&rows, &remove))),
+            PageToolAnswer::Acted { .. }
+        ));
+        assert_eq!(page.title_becomes("removed"), "removed");
+        assert_eq!(page.tool(16, &click(at(&rows, &deletes[0]))), refused);
+        assert!(matches!(
+            page.tool(17, &click(at(&rows, &deletes[1]))),
+            PageToolAnswer::Acted { .. }
+        ));
+        assert_eq!(
+            page.title_becomes("deleted:2"),
+            "deleted:2",
+            "the second row's own Delete, and the first's never stood in for it"
+        );
+        // **The read's address**: the page moves to another address in the same document, and an
+        // act on its read is refused.
+        let fresh = page.tool(18, &PageToolRequest::Read { outline: false });
+        let moving = element_of(&fresh, "button", "Move");
+        let delete = element_of(&fresh, "button", "Delete");
+        assert!(matches!(
+            page.tool(19, &click(at(&fresh, &moving))),
+            PageToolAnswer::Acted { .. }
+        ));
+        assert_eq!(page.title_becomes("moved"), "moved");
+        assert_eq!(page.tool(20, &click(at(&fresh, &delete))), refused);
+        eprintln!(
+            "probe: a removed row's Delete refuses and its twin is not clicked; a page moved within its document refuses"
+        );
 
         page.load(&pages.url("big"));
-        let big = page.tool(11, &PageToolRequest::Read { outline: false });
+        let big = page.tool(21, &PageToolRequest::Read { outline: false });
         let PageToolAnswer::Read {
             text, truncated, ..
         } = &big
@@ -8706,20 +8975,39 @@ mod webview2_runtime_probe {
             text.as_deref()
                 .is_some_and(|text| text.chars().count() <= crate::PAGE_TOOL_LIMITS.text)
         );
-        eprintln!("probe: a five-megabyte page is read cut to its bound, and says so");
+        page.load(&pages.url("wide"));
+        let wide = page.tool(22, &PageToolRequest::Read { outline: true });
+        let PageToolAnswer::Read {
+            outline: lines,
+            elements,
+            truncated,
+            ..
+        } = &wide
+        else {
+            panic!("an outline: {wide:?}");
+        };
+        assert!(
+            *truncated && !lines.is_empty() && !elements.is_empty(),
+            "an outline past the budget is a marked prefix, not a failure"
+        );
+        eprintln!(
+            "probe: a five-megabyte page read cut to its bound, and an outline past the answer's budget cut to it ({} lines, {} elements), each said so",
+            lines.len(),
+            elements.len()
+        );
 
         // Two downloads, each on a page of its own on the same profile and each waited for by its
         // own `DownloadStarting` (cancelled in the handler). A page of its own each: a page's later
         // downloads without a person's gesture meet Chromium's multiple-downloads permission, which
         // the pane's permission handler denies — nothing kept, but no `DownloadStarting` to count.
         // The third trigger of BMI §10's row, a blob saved through an `<a download>` made by the
-        // page's own click handler, raised no `DownloadStarting` at all when the tools' script
-        // event clicked it — the handler's click carries no person's activation — and wrote no file
-        // (seen on the guest, 2026-12-06; the report's §5): it is not waited for here, since an
-        // event that never comes cannot end a wait.
+        // page's own click handler, is an observation and not this pass: clicked by the tools'
+        // script event on the guest (2026-12-06; the report's §5) it raised no `DownloadStarting`
+        // — the handler's click carries no person's activation — and wrote no file. An event that
+        // never comes cannot end a wait, so it is not asked for here.
         close_the_probe_page(page);
         let mut cancelled = 0;
-        for (ask, trigger) in [(13, "file"), (14, "save")] {
+        for (ask, trigger) in [(23, "file"), (24, "save")] {
             let mut fresh = open_a_page_on(&named);
             fresh.on_the_glass();
             fresh.load(&pages.url("links"));
@@ -8731,15 +9019,7 @@ mod webview2_runtime_probe {
             } else {
                 let links = fresh.tool(ask, &PageToolRequest::Read { outline: false });
                 let element = element_of(&links, "link", trigger);
-                let acted = fresh.tool(
-                    ask + 10,
-                    &PageToolRequest::Act {
-                        at: at(&pages.url("links"), &element),
-                        action: "click",
-                        text: None,
-                        submit: false,
-                    },
-                );
+                let acted = fresh.tool(ask + 10, &click(at(&links, &element)));
                 assert!(
                     matches!(acted, PageToolAnswer::Acted { .. }),
                     "{trigger}: {acted:?}"
@@ -8757,31 +9037,44 @@ mod webview2_runtime_probe {
             close_the_probe_page(fresh);
         }
         assert_eq!(cancelled, 2, "each download was met and cancelled");
-        // A cancelled download can leave, for a moment, the `<guid>.tmp` Chromium writes into the
-        // account's Downloads folder before the cancel reaches it (seen on the guest, 2026-12-06,
-        // and gone by the next listing): what is asserted is that no download landed under its
-        // own name — every new entry is such an intermediate — and what was there is said.
-        let transient: Vec<_> = names_in(&downloads)
-            .into_iter()
-            .filter(|name| !downloaded_before.contains(name))
-            .collect();
-        assert!(
-            transient
-                .iter()
-                .all(|name| name.to_string_lossy().ends_with(".tmp")
-                    && !name.to_string_lossy().contains("folio-tools-probe")),
-            "no download landed in the account's Downloads: {transient:?}"
-        );
-        eprintln!(
-            "probe: no download landed in the account's Downloads ({} intermediate file(s) of the engine's at the moment of the check: {transient:?})",
-            transient.len()
-        );
         assert_eq!(
             foreground(),
             foreground_before,
             "the foreground never moved"
         );
-        eprintln!("probe: two downloads cancelled, none kept, the foreground unmoved");
+        // A cancelled download can leave, for a moment, the `<guid>.tmp` Chromium writes into the
+        // account's Downloads folder before the cancel reaches it (seen on the guest, 2026-12-06):
+        // said as it stands now, and then asserted gone once the profile's browser has exited —
+        // the one event after which nothing of its downloads can still be in flight.
+        let new_entries = |names: Vec<std::ffi::OsString>| -> Vec<std::ffi::OsString> {
+            names
+                .into_iter()
+                .filter(|name| !downloaded_before.contains(name))
+                .collect()
+        };
+        let in_flight = new_entries(names_in(&downloads));
+        assert!(
+            in_flight.iter().all(|name| {
+                let name = name.to_string_lossy();
+                name.ends_with(".tmp") && !name.contains("folio-tools-probe")
+            }),
+            "no download landed under its own name: {in_flight:?}"
+        );
+        eprintln!(
+            "probe: with the pages closed, {} intermediate file(s) of the engine's in the account's Downloads: {in_flight:?}",
+            in_flight.len()
+        );
+        let profile = crate::BrowserProfile::Named("p7".to_owned());
+        wait_on_messages(|| crate::may_remove_browser_profile(&profile).is_ok());
+        crate::retire_browser_profile(&profile).expect("the environment is retired");
+        let left = new_entries(names_in(&downloads));
+        assert!(
+            left.is_empty(),
+            "nothing new is in the account's Downloads once the browser has exited: {left:?}"
+        );
+        eprintln!(
+            "probe: two downloads cancelled, the foreground unmoved, and once the profile's browser exited nothing new in the account's Downloads"
+        );
 
         drop(pages);
         drop(engine);

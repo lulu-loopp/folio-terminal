@@ -8,16 +8,24 @@
 //! `WKContentWorld` of Folio's own. Either way the page's own scripts share its document but not
 //! its globals, so a page that redefines `HTMLElement.prototype.click` does not reach it.
 //!
-//! - **It keeps nothing in the page.** A read numbers the page's interactive elements `e1`, `e2`,
-//!   … in one walk whose order does not depend on what is shown, and answers each shown one with
-//!   its **fingerprint** — its frame, tag, role and accessible name. An act walks again, finds the
-//!   element by its number and acts only if the page is still at the address the host checked and
-//!   the element's fingerprint is the one the read answered; otherwise it answers
-//!   [`PageToolAnswer::Refused`] and does nothing.
+//! - **It keeps the elements it named, in its own world, never in the page.** A read numbers the
+//!   page's interactive elements `e1`, `e2`, … in one walk whose order does not depend on what is
+//!   shown, answers each shown one with its **fingerprint** — its frame, tag, role and accessible
+//!   name — and keeps, on its world's own global under the read's token
+//!   ([`PageToolAnswer::Read`]'s `read`), the nodes themselves with what an act on each depends on
+//!   (where a link goes, its form and where that sends, an input's type) and each frame's document
+//!   and address. A proposal's element is kept the same way under its own token
+//!   ([`PageToolAnswer::Located`]'s `pin`). An act finds **that node** — never one in its place —
+//!   and acts only if, in the same task, it is still in its document, shown, looking and going as
+//!   it did, every frame up to the top still holding the document it held at the address it had,
+//!   and the top document still at the read's address; otherwise it answers
+//!   [`PageToolAnswer::Refused`] and does nothing. A new document — a reload of the same address
+//!   included — has a world of its own with nothing kept, so nothing read before it acts on it.
 //! - **The request is data**: one JSON string handed to the script as its argument, never spliced
 //!   into its source ([`expression`]).
-//! - **Bounded twice**: the script bounds what it says ([`PageToolLimits`]), and an answer past
-//!   [`PAGE_TOOL_ANSWER_CEILING`] is refused here before it is read.
+//! - **Bounded as it is collected**: the script bounds what it walks and what it says
+//!   ([`PageToolLimits`]) — every value charged its size before it is added, every cut said — so
+//!   its answer stays under [`PAGE_TOOL_ANSWER_CEILING`]; one past it is refused here unread.
 
 use crate::JsonValue;
 
@@ -56,9 +64,15 @@ pub struct PageToolLimits {
     pub line: usize,
     /// Nodes walked.
     pub nodes: usize,
+    /// An address said.
+    pub address: usize,
+    /// The whole answer, in bytes of its JSON text.
+    pub bytes: usize,
 }
 
-/// **The limits Folio's tools ask** — the tool face's bounds, and a walk of at most 20 000 nodes.
+/// **The limits Folio's tools ask** — the tool face's bounds, a walk of at most 20 000 nodes, and
+/// an answer 64 KiB short of [`PAGE_TOOL_ANSWER_CEILING`], the room the few fixed words of its
+/// JSON take.
 pub const PAGE_TOOL_LIMITS: PageToolLimits = PageToolLimits {
     text: 32_768,
     label: 200,
@@ -66,6 +80,8 @@ pub const PAGE_TOOL_LIMITS: PageToolLimits = PageToolLimits {
     outline: 2_000,
     line: 400,
     nodes: 20_000,
+    address: 2_048,
+    bytes: PAGE_TOOL_ANSWER_CEILING - 64 * 1024,
 };
 
 /// **What the script is asked.**
@@ -73,25 +89,29 @@ pub const PAGE_TOOL_LIMITS: PageToolLimits = PageToolLimits {
 pub enum PageToolRequest {
     /// The page's text, or its outline, and its shown elements.
     Read { outline: bool },
-    /// Scroll the element into view and say where it is, for a proposal's picture.
-    Locate(ElementAt),
+    /// Say where the element is in the page's viewport — scrolled into view first when `scroll` —
+    /// for a proposal's picture; a read's element is kept under a token of its own.
+    Locate { at: ElementRef, scroll: bool },
     /// Act on the element.
     Act {
-        at: ElementAt,
+        at: ElementRef,
         action: &'static str,
         text: Option<String>,
         submit: bool,
     },
 }
 
-/// **An element as a read named it**: the address the page must still be at, its number, its
-/// frame and its fingerprint.
+/// **The element an act or a proposal is on**, as the script kept it.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ElementAt {
-    pub href: String,
-    pub element: String,
-    pub frame: String,
-    pub fingerprint: String,
+pub enum ElementRef {
+    /// The element a read named: the read's token, the element's name and its fingerprint.
+    Read {
+        read: String,
+        element: String,
+        fingerprint: String,
+    },
+    /// A proposal's element, by the token its locate answered.
+    Pin(String),
 }
 
 fn string(text: &str) -> JsonValue {
@@ -115,13 +135,21 @@ impl PageToolRequest {
                 ("outline".to_owned(), number(limits.outline)),
                 ("line".to_owned(), number(limits.line)),
                 ("nodes".to_owned(), number(limits.nodes)),
+                ("address".to_owned(), number(limits.address)),
+                ("bytes".to_owned(), number(limits.bytes)),
             ]),
         )];
-        let at = |at: &ElementAt, members: &mut Vec<(String, JsonValue)>| {
-            members.push(("href".to_owned(), string(&at.href)));
-            members.push(("element".to_owned(), string(&at.element)));
-            members.push(("frame".to_owned(), string(&at.frame)));
-            members.push(("fingerprint".to_owned(), string(&at.fingerprint)));
+        let at = |at: &ElementRef, members: &mut Vec<(String, JsonValue)>| match at {
+            ElementRef::Read {
+                read,
+                element,
+                fingerprint,
+            } => {
+                members.push(("read".to_owned(), string(read)));
+                members.push(("element".to_owned(), string(element)));
+                members.push(("fingerprint".to_owned(), string(fingerprint)));
+            }
+            ElementRef::Pin(pin) => members.push(("pin".to_owned(), string(pin))),
         };
         match self {
             Self::Read { outline } => {
@@ -131,9 +159,13 @@ impl PageToolRequest {
                     string(if *outline { "outline" } else { "text" }),
                 ));
             }
-            Self::Locate(element) => {
+            Self::Locate {
+                at: element,
+                scroll,
+            } => {
                 members.push(("kind".to_owned(), string("locate")));
                 at(element, &mut members);
+                members.push(("scroll".to_owned(), JsonValue::Bool(*scroll)));
             }
             Self::Act {
                 at: element,
@@ -179,9 +211,10 @@ pub struct ReadElement {
 /// **What the script answered.**
 #[derive(Clone, Debug, PartialEq)]
 pub enum PageToolAnswer {
-    /// A read: the page's address and title, its text or outline, its shown elements, and
-    /// whether the script's own bounds cut anything.
+    /// A read: the page's address and title, its text or outline, its shown elements, whether
+    /// the script's own bounds cut anything, and the token its elements are kept under.
     Read {
+        read: String,
         url: String,
         title: String,
         text: Option<String>,
@@ -190,8 +223,9 @@ pub enum PageToolAnswer {
         truncated: bool,
     },
     /// Where the element is now, in the page's viewport (CSS pixels): its rectangle and the
-    /// viewport's size; its role and name.
+    /// viewport's size; its role and name; the token it is kept under for the proposal.
     Located {
+        pin: String,
         url: String,
         role: String,
         name: String,
@@ -275,6 +309,7 @@ impl PageToolAnswer {
                     _ => Vec::new(),
                 };
                 Ok(Self::Read {
+                    read: text_of(&value, "read")?,
                     url,
                     title: text_of(&value, "title")?,
                     text: value
@@ -287,6 +322,7 @@ impl PageToolAnswer {
                 })
             }
             "located" => Ok(Self::Located {
+                pin: text_of(&value, "pin")?,
                 url,
                 role: text_of(&value, "role")?,
                 name: text_of(&value, "name")?,
@@ -302,21 +338,29 @@ impl PageToolAnswer {
     }
 }
 
-/// **The main frame's id in a `Page.getFrameTree` answer** (WebView2's road to Folio's isolated
-/// world).
+/// **The main frame's id and its document's loader in a `Page.getFrameTree` answer** (WebView2's
+/// road to Folio's isolated world): the loader names the document, so the world made for it is
+/// asked again while the same document stands — what a read kept there is there for its act —
+/// and a new document, a reload of the same address included, has another.
 ///
 /// # Errors
 ///
 /// Why the answer names none.
 #[cfg(any(windows, test))]
-pub fn main_frame_of(answer: &str) -> Result<String, String> {
-    JsonValue::parse(answer)?
+pub fn main_frame_of(answer: &str) -> Result<(String, String), String> {
+    let value = JsonValue::parse(answer)?;
+    let frame = value
         .field("frameTree")
         .and_then(|tree| tree.field("frame"))
-        .and_then(|frame| frame.field("id"))
-        .and_then(JsonValue::as_str)
-        .map(str::to_owned)
-        .ok_or_else(|| "the page's frame tree names no main frame".to_owned())
+        .ok_or_else(|| "the page's frame tree names no main frame".to_owned())?;
+    let text = |name: &str| {
+        frame
+            .field(name)
+            .and_then(JsonValue::as_str)
+            .map(str::to_owned)
+            .ok_or_else(|| format!("the page's main frame names no {name}"))
+    };
+    Ok((text("id")?, text("loaderId")?))
 }
 
 /// **`Page.createIsolatedWorld`'s parameters** for `frame`: Folio's world, no universal access.
@@ -367,7 +411,10 @@ pub fn evaluate_parameters(expression: &str, context: u64) -> String {
 /// That it threw, or why the answer holds no string.
 #[cfg(any(windows, test))]
 pub fn evaluated_string(answer: &str) -> Result<String, String> {
-    if answer.len() > PAGE_TOOL_ANSWER_CEILING + 4096 {
+    // The script's answer is a JSON string inside this one, each of its quotes and backslashes
+    // escaped again: twice the ceiling, and a little, is the most a lawful answer takes here; the
+    // ceiling itself is [`PageToolAnswer::parse`]'s, on the string within.
+    if answer.len() > 2 * PAGE_TOOL_ANSWER_CEILING + 4096 {
         return Err(format!(
             "the page tool's answer is {} bytes, past {PAGE_TOOL_ANSWER_CEILING}",
             answer.len()
