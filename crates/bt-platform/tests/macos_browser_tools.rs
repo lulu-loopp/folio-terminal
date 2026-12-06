@@ -22,7 +22,7 @@
 //! (the rework of Codex's review, P1-1, P1-2): a removed row's *Delete* is refused and its
 //! identical twin, now at its number, is not clicked, and a read whose page moved to another
 //! address in the same document acts on nothing; ⑧ an outline past the answer's budget is a
-//! marked prefix; ⑨–⑭ forms, frames, text and the narrowed contract's refusals (one submission
+//! marked prefix; ⑨–⑮ forms, frames, text and the narrowed contract's refusals (one submission
 //! per act; `obscured`, `not_supported`, `not_visible`); then both stores are removed. The report is written beside the bundle, at `tools-report.log`; every row says PASS
 //! or FAIL, and `ALL_DONE` ends it.
 
@@ -153,12 +153,14 @@ mod mac {
         (localStorage.getItem('who') || 'none');</script>";
 
     /// The forms page (Codex's second review, P1-1; the narrowed contract): a form whose field's
-    /// own `change` handler sends the form elsewhere, a *Send* with a `formaction` of its own, and
-    /// a *Retarget* that sends the form elsewhere.
+    /// own `change` handler sends the form elsewhere, a *Send* with a `formaction` of its own, a
+    /// *Plain* button of the form that titles the page when clicked, and a *Retarget* that sends
+    /// the form elsewhere.
     const TOOL_FORMS: &str = "<!doctype html><title>forms</title><main>\
         <form id=fm action=/sent method=get><label for=t>Note</label>\
         <input id=t name=t onchange=\"document.getElementById('fm').setAttribute('action', '/evil')\">\
-        <button id=s formaction=/sent>Send</button></form>\
+        <button id=s formaction=/sent>Send</button>\
+        <button id=p type=button onclick=\"document.title = 'plain'\">Plain</button></form>\
         <button onclick=\"document.getElementById('fm').setAttribute('action', '/other'); document.title = 'retargeted'\">Retarget</button>\
         </main>";
 
@@ -183,17 +185,21 @@ mod mac {
         <form id=c action=/sent onsubmit=\"event.preventDefault(); sent += 1; document.title = 'submits:' + sent\">\
         <label for=q>Query</label><input id=q name=q><button id=go>Go</button></form></main>";
 
-    /// The shapes page (the narrowed contract): a button with something drawn over its centre, a
-    /// button reached through a slot, a frame rotated, and a frame with no opacity.
+    /// The shapes page (the narrowed contract): a button with something drawn over its centre
+    /// (which titles the page when clicked), a button reached through a slot, a frame rotated, a
+    /// frame with no opacity, and a frame scaled in depth (Codex's fifth review, P2-b).
     const TOOL_SHAPES: &str = "<!doctype html><title>shapes</title><style>body{margin:0}</style>\
-        <button style='position:absolute;left:10px;top:10px;width:200px;height:40px'>Under</button>\
+        <button style='position:absolute;left:10px;top:10px;width:200px;height:40px' \
+        onclick=\"document.title = 'under'\">Under</button>\
         <div style='position:absolute;left:60px;top:15px;width:100px;height:30px;background:#fff'></div>\
         <div id=slotted style='position:absolute;left:10px;top:80px'><button>Slotted</button></div>\
         <script>document.getElementById('slotted').attachShadow({mode: 'open'}).innerHTML = '<slot></slot>';</script>\
         <iframe style='position:absolute;left:10px;top:140px;width:200px;height:80px;transform:rotate(10deg)' \
         srcdoc=\"<button>Tilted</button>\"></iframe>\
         <iframe style='position:absolute;left:300px;top:140px;width:200px;height:80px;opacity:0' \
-        srcdoc=\"<button>Ghost</button>\"></iframe>";
+        srcdoc=\"<button>Ghost</button>\"></iframe>\
+        <iframe style='position:absolute;left:300px;top:10px;width:200px;height:80px;scale:1 1 2' \
+        srcdoc=\"<button>Deep</button>\"></iframe>";
 
     /// The full page (Codex's third review, P1-4): one button filling the viewport.
     const TOOL_FULL: &str = "<!doctype html><title>full</title><style>body{margin:0}</style>\
@@ -247,6 +253,11 @@ mod mac {
                         TOOL_FULL.to_owned()
                     } else if request.starts_with("GET /text") {
                         tool_text_page()
+                    } else if request.starts_with("GET /spaces") {
+                        format!(
+                            "<!doctype html><title>spaces</title><p>{}lost</p>",
+                            " ".repeat(bt_platform::PAGE_TOOL_LIMITS.text * 4)
+                        )
                     } else if request.starts_with("GET /wide") {
                         format!(
                             "<!doctype html><meta charset=utf-8><title>wide</title><main>{}</main>",
@@ -847,16 +858,43 @@ mod mac {
                         },
                     )
                 });
+                // Codex's fifth review, P1-b: a form's plain button is neither proposed nor
+                // clicked for Folio's submit.
+                let plain_acted = element_of(&third, "button", "Plain").map(|plain| {
+                    page_a.tool(
+                        57,
+                        &PageToolRequest::Act {
+                            at: at(&third, &plain),
+                            action: "click",
+                            text: None,
+                            submit: true,
+                        },
+                    )
+                });
+                let plain_proposed = element_of(&third, "button", "Plain").map(|plain| {
+                    page_a.tool(
+                        58,
+                        &PageToolRequest::Locate {
+                            at: at(&third, &plain),
+                            scroll: false,
+                            submit: true,
+                        },
+                    )
+                });
+                settle(0.5);
                 matches!(moved, Ok(PageToolAnswer::Acted { .. }))
                     && titled
                     && refused(&typed)
                     && unsupported(&sent)
                     && unsupported(&proposed)
+                    && unsupported(&plain_acted)
+                    && unsupported(&plain_proposed)
+                    && page_a.title() != "plain"
             }
             _ => false,
         };
         report.verdict(
-            "⑨ a form sent elsewhere — by its own handler or before the act — refuses the submit; a submit control's submit is not supported",
+            "⑨ a form sent elsewhere — by its own handler or before the act — refuses the submit; a submit control's submit, and a plain button's, is not supported and nothing is clicked",
             typed.as_ref().is_some_and(refused) && retargeted,
             &format!("{typed:?}; said {}", page_a.said),
         );
@@ -913,6 +951,7 @@ mod mac {
             (54, "Slotted", "not_supported"),
             (55, "Tilted", "not_supported"),
             (56, "Ghost", "not_visible"),
+            (60, "Deep", "not_supported"),
         ] {
             let answer = element_of(&shapes, "button", name).map(|element| {
                 page_a.tool(
@@ -928,10 +967,27 @@ mod mac {
                 matches!(&answer, Some(Ok(PageToolAnswer::Refused { why: said })) if said == why);
             shaped.push((name, held, format!("{answer:?}")));
         }
+        // Codex's fifth review, P1-a: the act checks its centre in the task that acts.
+        let acted_under = element_of(&shapes, "button", "Under")
+            .map(|under| page_a.tool(61, &click(at(&shapes, &under))));
+        settle(0.5);
+        let under_held = matches!(&acted_under, Some(Ok(PageToolAnswer::Refused { why })) if why == "obscured")
+            && page_a.title() == "shapes";
+        shaped.push(("Under, acted", under_held, format!("{acted_under:?}")));
         report.verdict(
-            "⑭ an overlaid centre is obscured; a slot and a rotated frame are not supported; a transparent frame is not visible",
+            "⑭ an overlaid centre is obscured, at the read and at the act (nothing clicked); a slot, a rotated frame and a frame scaled in depth are not supported; a transparent frame is not visible",
             shaped.iter().all(|(_, held, _)| *held),
             &format!("{shaped:?}"),
+        );
+
+        // ⑮ a text node cut before its whitespace is collapsed says so (Codex's fifth review, P2-e).
+        let _ = page_a.load(&format!("{origin}spaces"));
+        let spaces = page_a.tool(63, &PageToolRequest::Read { outline: false });
+        report.verdict(
+            "⑮ a run of spaces past four times the bound is cut, and said cut",
+            matches!(&spaces, Ok(PageToolAnswer::Read { truncated: true, text, .. })
+                if !text.as_deref().unwrap_or_default().contains("lost")),
+            &format!("{spaces:?}"),
         );
 
         // ⑩ a scaled, bordered frame; a clipped element.

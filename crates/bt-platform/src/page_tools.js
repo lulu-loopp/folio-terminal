@@ -75,12 +75,14 @@
   var NAME_NODES = 2048;
   var nameNodes = 0;
 
-  // **An element's text, read only as far as a name needs**: its nodes in order, every visited
-  // node charged to the name's own budget, the text under its character budget, every cut at a
-  // scalar boundary and said.
+  // **An element's text, read only as far as a name needs**: its nodes in order, every node the
+  // walk crosses (a comment's, a processing instruction's included: the mask shows all, so none
+  // is crossed uncharged) charged to the name's own budget, the text under its character budget,
+  // every cut at a scalar boundary and said.
+  var SHOW_ALL = 0xFFFFFFFF;
   function textWithin(element, bound) {
     var owner = element.ownerDocument;
-    var walker = owner.createTreeWalker(element, 5, null);
+    var walker = owner.createTreeWalker(element, SHOW_ALL, null);
     var parts = [];
     var length = 0;
     var room = bound * 4 + 64;
@@ -189,10 +191,14 @@
     var label = element.getAttribute("aria-label");
     var labelled = label ? clip(label, limits.label) : "";
     if (labelled) { return labelled; }
-    if (element.labels && element.labels.length) {
+    // The element's labels, read once: past sixteen the rest are left out and said cut.
+    var native = element.labels;
+    var count = native ? native.length : 0;
+    if (count) {
+      if (count > 16) { cut = true; }
       var labels = "";
-      for (var each = 0; each < element.labels.length && each < 16; each += 1) {
-        labels += " " + textWithin(element.labels[each], limits.label);
+      for (var each = 0; each < count && each < 16; each += 1) {
+        labels += " " + textWithin(native[each], limits.label);
       }
       var byLabels = clip(labels, limits.label);
       if (byLabels) { return byLabels; }
@@ -258,16 +264,17 @@
     var proto = FORM_CONTROLS[element.tagName];
     return proto ? own(element, proto, "form") || null : null;
   }
-  // Whether `element` submits its form as the submitter when it is clicked.
-  function isSubmitter(element) {
-    if (element.tagName === "BUTTON") {
-      return own(element, "HTMLButtonElement", "type") === "submit";
-    }
+  // **Whether Folio's submit may follow an act on `element`**: only a field — an input that is no
+  // button of any kind, a text area, a select — and only one a form owns. A submit control is
+  // acted on by its own click alone; a button, a reset or anything that is no field is not sent.
+  var NOT_FIELDS = { submit: true, image: true, button: true, reset: true };
+  function submitsAsField(element) {
     if (element.tagName === "INPUT") {
-      var type = own(element, "HTMLInputElement", "type");
-      return type === "submit" || type === "image";
+      if (NOT_FIELDS[own(element, "HTMLInputElement", "type")]) { return false; }
+    } else if (element.tagName !== "TEXTAREA" && element.tagName !== "SELECT") {
+      return false;
     }
-    return false;
+    return formOf(element) !== null;
   }
   // **A form's own four settings, as the browser reads them** — where it sends, how, with which
   // encoding, to which target (the document's `<base target>` when the form names none) — each
@@ -519,6 +526,7 @@
         // Whitespace is collapsed to one space and kept: between two inline runs it is the space
         // the page shows ("Hello world", never "Helloworld"); a line's ends are trimmed below.
         var value = node.nodeValue;
+        if (value.length > limits.text * 4) { cut = true; }
         var words = (value.length > limits.text * 4 ? cutAt(value, limits.text * 4) : value)
           .replace(/\s+/g, " ");
         var block = blockOf(node.parentElement);
@@ -610,6 +618,11 @@
     if (style.scale && style.scale !== "none") {
       var scales = style.scale.split(/\s+/).map(parseFloat);
       if (scales.some(function (each) { return !(each > 0); })) { return false; }
+      if (scales.length > 2 && scales[2] !== 1) { return false; }
+    }
+    if (style.translate && style.translate !== "none") {
+      var moves = style.translate.split(/\s+/);
+      if (moves.length > 2 && parseFloat(moves[2]) !== 0) { return false; }
     }
     if (!style.transform || style.transform === "none") { return true; }
     var matrix = new view.DOMMatrixReadOnly(style.transform);
@@ -718,9 +731,9 @@
     if (request.scroll) {
       element.scrollIntoView({ block: "center", inline: "center" });
     }
-    // A submit control proposed for Folio's submit is refused before any card: its own click is
-    // the one road (BMI §6).
-    if (request.submit && isSubmitter(element)) { return refuse("not_supported", "submit_control"); }
+    // Folio's submit proposed for anything but a field a form owns is refused before any card: a
+    // submit control's own click is the one road (BMI §6).
+    if (request.submit && !submitsAsField(element)) { return refuse("not_supported", "not_a_field"); }
     var box = visibleBox(element);
     if (typeof box === "string") { return refuse(box, box); }
     var pin = request.pin;
@@ -739,11 +752,20 @@
   }
 
   var realm = element.ownerDocument.defaultView;
-  // **A submit control is acted on by its own click alone**: the browser's submission with that
-  // submitter is the one; Folio adds no second.
-  if (request.submit && isSubmitter(element)) {
-    return refuse("not_supported", "submit_control");
+  // **Folio's submit follows an act on a field a form owns, and nothing else**: a submit control
+  // is acted on by its own click alone (the browser's submission with that submitter is the one);
+  // a button, a reset or anything else is not sent. Refused before anything is done.
+  if (request.submit && !submitsAsField(element)) {
+    return refuse("not_supported", "not_a_field");
   }
+  // **Where the act lands, checked in the task that acts** (BMI §6): the element is in view —
+  // brought there, for an agent's own act; a proposal's is where its card showed it, unmoved — and
+  // its centre hits it, through every frame, or nothing is done.
+  if (!request.pin) {
+    element.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }
+  var landing = visibleBox(element);
+  if (typeof landing === "string") { return refuse(landing, landing); }
   var typed = request.text === null || request.text === undefined ? "" : String(request.text);
   if (request.action === "click") {
     element.click();
@@ -788,14 +810,13 @@
   if (request.submit) {
     // A field's form, sent by Folio with no submitter — after the page's own handlers ran on the
     // events above, in this task, the form looked up again and its own four settings compared one
-    // by one with the read's. (A submit control is never sent this way: refused above.)
+    // by one with the read's. (Only a field a form owns is sent this way: anything else is
+    // refused above.)
     var form = formOf(element);
     if (form !== kept.form || !sameSettings(formSettings(form), kept.settings)) {
       return refuse("page_changed", "form");
     }
-    if (form) {
-      realm.HTMLFormElement.prototype.requestSubmit.call(form);
-    }
+    realm.HTMLFormElement.prototype.requestSubmit.call(form);
   }
   return said({ kind: "acted" });
 })
