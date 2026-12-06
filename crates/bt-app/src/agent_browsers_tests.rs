@@ -94,6 +94,19 @@ fn operations(count: usize) -> Vec<OperationId> {
         fn withdraw_card(&mut self, _: OperationId) {
             unreachable!("only browser_open is called")
         }
+        fn keep_always(&mut self, _: &bt_workbench::grant::AlwaysRecord) {
+            unreachable!("only browser_open is called")
+        }
+        fn launch_defaults(
+            &self,
+            _: &bt_workbench::tool_face::PaneLaunch,
+            _: bt_workbench::tool_face::TabRef,
+        ) -> Result<
+            Option<bt_workbench::tool_face::ResolvedLaunch>,
+            bt_workbench::tool_face::CallRefusal,
+        > {
+            unreachable!("only browser_open is called")
+        }
         fn config_root(
             &self,
             _: &ToolCaller,
@@ -122,6 +135,7 @@ fn operations(count: usize) -> Vec<OperationId> {
         fn withdraw_pane_open(&mut self, _: OperationId) {}
         fn focus_pane(
             &mut self,
+            _: OperationId,
             _: bt_workbench::tool_face::PaneRef,
         ) -> Result<(), bt_workbench::tool_face::CallRefusal> {
             Err(bt_workbench::tool_face::CallRefusal::NoSuchPane)
@@ -943,5 +957,53 @@ fn a_ready_answer_not_yet_taken_is_withdrawn_with_its_open() {
             .collect::<Vec<_>>(),
         [operations[1]],
         "the drain hands over the other's answer alone"
+    );
+}
+
+/// RED (review P2-2) — **an agent's `pane_focus` brings a browser seat forward and focuses it**:
+/// the caller's browser stands in the tab behind; the focus the Allow carries out puts that tab in
+/// front and the layout's focus on the browser's seat — a seat no terminal holds — and answers
+/// `Focused` only then. A browser no window holds answers that it failed, and moves nothing.
+///
+/// MUTATION: walk the notification's route alone (its terminal-only seat check) — the tab comes
+/// forward, the browser's seat is not focused, and the answer is `Failed`.
+#[test]
+fn an_agents_focus_brings_a_browser_seat_in_a_tab_behind_forward() {
+    use bt_workbench::tool_face::{PaneFocused, PaneRef};
+
+    let (folio, caller) = the_caller_behind("agent-browser-focus");
+    let mut application = HeadlessApplication::of(folio);
+    let leaf = {
+        let mut runtime = application.runtime();
+        let beside = callers_seat(&runtime, 1);
+        seated(&mut runtime, 1, beside, browser_pane(1), caller.opener())
+    };
+    assert_eq!(
+        application
+            .folio
+            .focus_for_an_agent(PaneRef::Browser(browser_pane(1))),
+        PaneFocused::Focused(PaneRef::Browser(browser_pane(1)))
+    );
+    {
+        let runtime = application.runtime();
+        assert_eq!(
+            runtime.window.active_tab, 1,
+            "the browser's tab is in front"
+        );
+        assert_eq!(
+            runtime.window.tabs[1].seats.focus(),
+            leaf.seat,
+            "the browser's seat holds the focus"
+        );
+    }
+    assert!(matches!(
+        application
+            .folio
+            .focus_for_an_agent(PaneRef::Browser(browser_pane(9))),
+        PaneFocused::Failed { .. }
+    ));
+    assert_eq!(
+        application.runtime().window.tabs[1].seats.focus(),
+        leaf.seat
     );
 }

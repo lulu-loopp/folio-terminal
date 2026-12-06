@@ -1569,12 +1569,14 @@ impl<B: Backend> Runtime<'_, B> {
         self.open_the_route(route, "dock")
     }
 
-    /// The walk of [`Self::open_from_notification`], its `open` line saying `by` which door.
-    pub(in crate::runtime) fn open_the_route(
+    /// **The first half of a route's walk**: this window restored and brought forward, the
+    /// route's tab selected. Answers the tab's index and whether the window was restored; `None`
+    /// when no tab of this window is the route's. Shared by a notification's click and an
+    /// agent's `pane_focus` (`Self::focus_for_an_agent`), which then focus the seat each its way.
+    pub(in crate::runtime) fn bring_the_routes_tab_forward(
         &mut self,
         route: notify::NotificationRoute,
-        by: &str,
-    ) -> Result<()> {
+    ) -> Result<Option<(usize, bool)>> {
         let launch = route.launch();
         let Some(index) = self
             .window
@@ -1583,7 +1585,7 @@ impl<B: Backend> Runtime<'_, B> {
             .position(|tab| tab.id.0 == route.tab)
         else {
             attention_trace::line(|| format!("open route={launch} leave=no-tab"));
-            return Ok(());
+            return Ok(None);
         };
         // Un-minimised first: `focus_window` on an iconified window brings it forward without
         // restoring it on some configurations, and a restored window that never came forward is
@@ -1598,6 +1600,18 @@ impl<B: Backend> Runtime<'_, B> {
             |token| crate::owner_door::focus_window(token, &self.window.window),
         );
         self.activate_tab(index, false)?;
+        Ok(Some((index, restored)))
+    }
+
+    /// The walk of [`Self::open_from_notification`], its `open` line saying `by` which door.
+    pub(in crate::runtime) fn open_the_route(
+        &mut self,
+        route: notify::NotificationRoute,
+        by: &str,
+    ) -> Result<()> {
+        let Some((index, restored)) = self.bring_the_routes_tab_forward(route)? else {
+            return Ok(());
+        };
         let seat = route.seat_id();
         if !self.window.tabs[index].sessions.contains_key(&seat) {
             attention_trace::line(|| {

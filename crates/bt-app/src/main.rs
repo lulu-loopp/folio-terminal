@@ -37958,24 +37958,20 @@ impl<B: Backend> App<B> {
     }
 
     /// **A press on a grant card**, wherever a window shows it: `verb` on ask `id`, settled
-    /// against the session registry first, an *Always allow* handed to `grants.json`'s owner with
-    /// this second as its date ([`grant_card::GrantDesk::press_grant_verb`]). Answers whether the
-    /// card changed.
+    /// against the session registry first; an *Always allow*'s row rides with the answer and is
+    /// kept only once its call stands again at the door
+    /// ([`grant_card::GrantDesk::press_grant_verb`]). Answers whether the card changed.
     fn press_grant_card(
         &mut self,
         id: bt_workbench::grant::AskId,
         verb: grant_card::GrantVerb,
     ) -> bool {
-        let granted_at = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |since| since.as_secs());
         let registry = &self.session_registry;
         self.grant_desk.press_grant_verb(
             id,
             verb,
             |requester| grant_card::asker_is_live(registry, requester),
-            &mut self.grant_store,
-            granted_at,
+            &self.grant_store,
         )
     }
 

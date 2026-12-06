@@ -146,13 +146,10 @@ fn pane_open_into_another_tab_waits_on_its_operate_card_and_its_allow_opens_it_t
         .next()
         .expect("the operate card");
     let app = bench.app();
-    assert!(app.grant_desk.press_grant_verb(
-        asked,
-        GrantVerb::Allow,
-        |_| true,
-        &mut app.grant_store,
-        0,
-    ));
+    assert!(
+        app.grant_desk
+            .press_grant_verb(asked, GrantVerb::Allow, |_| true, &app.grant_store,)
+    );
     // The answer's turn carries the open out; the next turn answers it, as the loop's turns do.
     bench.folio.folio.serve_tools_turn();
     bench.folio.folio.serve_tools_turn();
@@ -172,6 +169,108 @@ fn pane_open_into_another_tab_waits_on_its_operate_card_and_its_allow_opens_it_t
         "the pane is in the named tab: {panes:?}"
     );
     assert_eq!(focus_of(&mut bench), before, "the Allow moved no focus");
+
+    mcp.close();
+    bench.serve_until(|app| app.tool_desk.connections.is_empty());
+    let _ = bench.finish();
+}
+
+/// RED (plant P1-2) — **an open into another tab starts only the launch its card showed**: the
+/// call names no profile and no folder, so the card shows what the tab's focused pane would hand
+/// on, frozen when the card is painted. While the card waits the tab's focused pane becomes one of
+/// another profile; the Allow then opens nothing — the answer says the tab changed — and the tab
+/// holds only the pane the person made.
+///
+/// MUTATION: resolve the omitted profile and folder at the open, from the tab's then-focused pane
+/// (no frozen launch) — the Allow opens a pane of the new profile, never shown on the card.
+#[test]
+fn pane_open_into_another_tab_opens_only_the_launch_its_card_showed() {
+    let mut bench = Bench::start_in("pane-open-frozen", LogKind::Own, CallerTab::Behind);
+    let mut mcp = bench.mcp();
+    mcp.initialize(&mut bench);
+    let callers = callers_index(&mut bench);
+    let other = 1 - callers;
+    let other_id = bench.folio.runtime().window.tabs[other].id;
+
+    mcp.call(
+        1,
+        "pane_open",
+        &json!({"kind": "shell", "tab": other_id.0.to_string()}),
+    );
+    bench.serve_until(|app| !app.host_roads.grant_asks.is_empty());
+    let shown = {
+        let runtime = bench.folio.runtime();
+        let tab = &runtime.window.tabs[other];
+        crate::agent_panes_open::resolved_launch(&crate::agent_panes_open::seed_beside(
+            tab,
+            tab.focused_leaf,
+            &runtime.app.session_registry,
+            &runtime.app.settings_store.loaded().default_profile,
+            &bt_workbench::tool_face::PaneLaunch {
+                kind: bt_workbench::tool_face::LaunchKind::Shell,
+                profile: None,
+                folder: None,
+                path: None,
+                tab: None,
+                resolved: None,
+            },
+        ))
+    };
+    // The person makes a pane of another shell profile in that tab and focuses it.
+    let another = crate::profiles::table()
+        .profiles()
+        .iter()
+        .map(|profile| profile.id.clone())
+        .find(|id| !crate::profiles::is_agent_id(id) && *id != shown.profile)
+        .expect("a second shell profile in the build's table");
+    let made = {
+        let mut runtime = bench.folio.runtime();
+        let seat = runtime.window.tabs[other].focused_leaf;
+        let seed = crate::SplitSeed::Inherit.applied(&another, None);
+        runtime
+            .split_for_an_agents_shell(other, seat, seed)
+            .expect("the split")
+            .expect("room for the person's pane")
+    };
+    {
+        let runtime = bench.folio.runtime();
+        let tab = &mut runtime.window.tabs[other];
+        let seat = tab
+            .sessions
+            .iter()
+            .find(|(_, pane)| pane.identity == made)
+            .map(|(seat, _)| *seat)
+            .expect("the person's pane");
+        tab.focused_leaf = seat;
+    }
+    let panes_before = terminal_panes(&mut bench, other);
+
+    let asked = *bench
+        .app()
+        .host_roads
+        .grant_asks
+        .values()
+        .next()
+        .expect("the operate card");
+    let app = bench.app();
+    assert!(
+        app.grant_desk
+            .press_grant_verb(asked, GrantVerb::Allow, |_| true, &app.grant_store,)
+    );
+    bench.folio.folio.serve_tools_turn();
+    bench.folio.folio.serve_tools_turn();
+    let answered = bench.next();
+    assert_eq!(answered["id"], 1);
+    let said = answered.to_string();
+    assert!(
+        said.contains("open_failed") && said.contains("The tab changed"),
+        "{answered}"
+    );
+    assert_eq!(
+        terminal_panes(&mut bench, other),
+        panes_before,
+        "nothing of the new profile opened"
+    );
 
     mcp.close();
     bench.serve_until(|app| app.tool_desk.connections.is_empty());

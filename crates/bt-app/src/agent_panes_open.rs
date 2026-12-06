@@ -19,7 +19,8 @@
 use std::path::{Path, PathBuf};
 
 use bt_workbench::tool_face::{
-    CallRefusal, LaunchKind, OperationId, PaneLaunch, PaneOpened, PaneRef, TabRef,
+    CallRefusal, LaunchKind, OperationId, PaneFocused, PaneLaunch, PaneOpened, PaneRef,
+    ResolvedLaunch, TabRef,
 };
 
 use crate::tool_host::PaneOrder;
@@ -85,7 +86,12 @@ impl<B: Backend> FolioApp<B> {
                 }
                 // Answered already, or taken back above: nothing waits for it.
                 PaneOrder::WithdrawOpen(_) => {}
-                PaneOrder::Focus(pane) => self.focus_for_an_agent(pane),
+                PaneOrder::Focus(operation, pane) => {
+                    let focused = self.focus_for_an_agent(pane);
+                    if let Some(app) = self.app.as_mut() {
+                        app.host_roads.focus_answers.push((operation, focused));
+                    }
+                }
             }
         }
     }
@@ -146,6 +152,15 @@ impl<B: Backend> FolioApp<B> {
             };
         }
         let seed = runtime.agent_pane_seed(index, seat, launch);
+        // An open into another tab starts only what its card showed: the tab resolving to another
+        // profile or folder meanwhile opens nothing.
+        if launch
+            .resolved
+            .as_ref()
+            .is_some_and(|frozen| *frozen != resolved_launch(&seed))
+        {
+            return failed("The tab changed while the card waited; nothing was opened.");
+        }
         match runtime.split_for_an_agents_shell(index, seat, seed) {
             Ok(Some(session)) => PaneOpened::Ready {
                 pane: PaneRef::Terminal(session),
@@ -159,9 +174,10 @@ impl<B: Backend> FolioApp<B> {
         }
     }
 
-    /// **Bring `pane` forward** — its window, its tab, its seat — by the road a click on its
-    /// notification takes.
-    fn focus_for_an_agent(&mut self, pane: PaneRef) {
+    /// **Bring `pane` forward** — its window, its tab, its seat, whatever kind of pane it is — by
+    /// the road a click on its notification takes; answered after the move, from where the focus
+    /// is then.
+    pub(crate) fn focus_for_an_agent(&mut self, pane: PaneRef) -> PaneFocused {
         let found = self.windows.in_order().find_map(|(id, window)| {
             window.tabs.iter().find_map(|tab| {
                 let seat = match pane {
@@ -186,14 +202,53 @@ impl<B: Backend> FolioApp<B> {
                 Some((id, tab.id, seat))
             })
         });
-        let Some((window, tab, seat)) = found else {
-            return;
+        let failed = |detail: &str| PaneFocused::Failed {
+            detail: detail.to_owned(),
         };
-        if let Some(mut runtime) = self.runtime(window)
-            && let Err(error) = runtime.focus_for_an_agent(tab, seat)
-        {
-            crate::diagnostics::stderr_line(format!("BT_TOOLS pane_focus {error:#}"));
+        let Some((window, tab, seat)) = found else {
+            return failed("The pane closed before it was brought forward.");
+        };
+        let Some(mut runtime) = self.runtime(window) else {
+            return failed("The pane's window is closing.");
+        };
+        match runtime.focus_for_an_agent(tab, seat) {
+            Ok(true) => PaneFocused::Focused(pane),
+            Ok(false) => failed("The pane could not take the focus."),
+            Err(error) => {
+                crate::diagnostics::stderr_line(format!("BT_TOOLS pane_focus {error:#}"));
+                failed("The pane could not be brought forward.")
+            }
         }
+    }
+}
+
+/// **The seed of `launch` beside `seat` of `tab`** — what that pane runs and where it stands, read
+/// through its session's façade, and the default profile ([`agent_pane_seed`]). One reading for
+/// the card ([`crate::tool_host::ProductHost`]'s `launch_defaults`) and the open.
+pub(crate) fn seed_beside(
+    tab: &crate::TabState,
+    seat: bt_layout::SeatId,
+    registry: &crate::SessionRegistry,
+    default_profile: &str,
+    launch: &PaneLaunch,
+) -> LeafSeed {
+    let beside = tab.sessions.get(&seat);
+    let profile = beside.map_or_else(
+        || profiles::fallback_profile_id().to_owned(),
+        |pane| pane.own_profile(registry).to_owned(),
+    );
+    let place = beside.and_then(|pane| pane.session.seed_place_for_a_new_shell());
+    agent_pane_seed(launch, &profile, place, default_profile)
+}
+
+/// **What a seed starts**, as a card shows it: its profile and its folder.
+pub(crate) fn resolved_launch(seed: &LeafSeed) -> ResolvedLaunch {
+    ResolvedLaunch {
+        profile: seed.profile.clone(),
+        folder: seed
+            .cwd
+            .as_ref()
+            .map(|place| place.path().to_string_lossy().into_owned()),
     }
 }
 

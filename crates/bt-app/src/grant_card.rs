@@ -446,16 +446,16 @@ impl GrantDesk {
 
     /// **A press on the card**, wherever it is shown: `verb` on ask `id`. The asks are settled
     /// against `live` first, so a card whose asker went answers nothing and records nothing. Put
-    /// away folds the card (or retires one no longer asked); an answer is taken once, its asker
-    /// hears it, and an *Always allow* hands its row to `store` with `granted_at` (seconds since
-    /// 1970). Answers whether the card changed.
+    /// away folds the card (or retires one no longer asked); an answer is taken once and its asker
+    /// hears it. An *Always allow* is taken only while `store` keeps grants, and its row rides
+    /// with the answer: the face keeps it once the call stands again at the door (its caller, its
+    /// root, its consent), never here. Answers whether the card changed.
     pub(crate) fn press_grant_verb(
         &mut self,
         id: AskId,
         verb: GrantVerb,
         live: impl Fn(&Requester) -> bool,
-        store: &mut GrantStore,
-        granted_at: u64,
+        store: &GrantStore,
     ) -> bool {
         let _ = self.settle_gone(live);
         let Some(choice) = verb.choice() else {
@@ -470,8 +470,7 @@ impl GrantDesk {
             Ok(Answered::Allowed(consent)) => self.reply(id, GrantReply::Allowed(consent)),
             Ok(Answered::Denied) => self.reply(id, GrantReply::Denied(id)),
             Ok(Answered::AlwaysAllowed(consent, record)) => {
-                store.record_always(&record, granted_at);
-                self.reply(id, GrantReply::AlwaysAllowed(consent));
+                self.reply(id, GrantReply::AlwaysAllowed(consent, record));
             }
             Err(NotAnswered::NotAsked | NotAnswered::NoLongerAsked | NotAnswered::NotOffered) => {
                 return false;

@@ -29,8 +29,8 @@ use bt_workbench::tool_face::grant_door::{
 };
 use bt_workbench::tool_face::{
     BrowserPaneFacts, BrowserRefused, CallRefusal, CardQuestion, GrantCardWithdrawal, HostedCall,
-    OperationId, PaneFacts, PaneLaunch, PaneName, PaneRef, RecentFile, RootUnresolved, ScreenRead,
-    TabFacts, TabRef, ToolCaller, ToolHost,
+    OperationId, PaneFacts, PaneLaunch, PaneName, PaneRef, RecentFile, ResolvedLaunch,
+    RootUnresolved, ScreenRead, TabFacts, TabRef, ToolCaller, ToolHost,
 };
 use winit::window::WindowId;
 
@@ -58,6 +58,8 @@ pub(crate) struct HostRoads {
     pub(crate) pane_orders: Vec<PaneOrder>,
     /// The opens carried out, each answered to the face on the next serve.
     pub(crate) pane_answers: Vec<(OperationId, bt_workbench::tool_face::PaneOpened)>,
+    /// The focuses carried out, for the face to answer: whether each pane holds the focus now.
+    pub(crate) focus_answers: Vec<(OperationId, bt_workbench::tool_face::PaneFocused)>,
 }
 
 /// **A pane verb's effect, admitted by the host and carried out after the face's call**
@@ -73,8 +75,8 @@ pub(crate) enum PaneOrder {
     },
     /// The open `operation` was cancelled before it was answered.
     WithdrawOpen(OperationId),
-    /// Bring the pane forward, on its card's Allow.
-    Focus(PaneRef),
+    /// Bring the pane forward, on its card's Allow; answered once it was.
+    Focus(OperationId, PaneRef),
 }
 
 /// **A browser verb's effect, admitted by the host and carried out after the face's call**
@@ -94,7 +96,7 @@ pub(crate) struct ProductHost<'a, B: Backend> {
     pub(crate) windows: &'a Windows<WindowId, WindowRuntime<B>>,
     pub(crate) registry: &'a crate::SessionRegistry,
     pub(crate) grant_desk: &'a mut crate::grant_card::GrantDesk,
-    pub(crate) grant_store: &'a crate::grant_records::GrantStore,
+    pub(crate) grant_store: &'a mut crate::grant_records::GrantStore,
     pub(crate) settings: &'a bt_persist::SettingsV1,
     pub(crate) questions: &'a mut crate::question_card::QuestionDesk,
     pub(crate) roads: &'a mut HostRoads,
@@ -353,6 +355,11 @@ impl<B: Backend> ToolHost for ProductHost<'_, B> {
         }
     }
 
+    fn keep_always(&mut self, record: &bt_workbench::grant::AlwaysRecord) {
+        let granted_at = self.now_seconds();
+        let _ = self.grant_store.record_always(record, granted_at);
+    }
+
     fn pane_anywhere(&self, name: &PaneName) -> Option<(TabRef, PaneFacts)> {
         self.every_tab().into_iter().find_map(|tab| {
             tab.panes
@@ -390,18 +397,45 @@ impl<B: Backend> ToolHost for ProductHost<'_, B> {
         Ok(())
     }
 
+    fn launch_defaults(
+        &self,
+        launch: &PaneLaunch,
+        tab: TabRef,
+    ) -> Result<Option<ResolvedLaunch>, CallRefusal> {
+        let held: &TabState = self
+            .windows
+            .in_order()
+            .flat_map(|(_, window)| window.tabs.iter())
+            .find(|held| held.id.0 == tab.0)
+            .ok_or(CallRefusal::NoSuchTab)?;
+        if launch.kind == bt_workbench::tool_face::LaunchKind::Preview {
+            return Ok(None);
+        }
+        Ok(Some(crate::agent_panes_open::resolved_launch(
+            &crate::agent_panes_open::seed_beside(
+                held,
+                held.focused_leaf,
+                self.registry,
+                &self.settings.default_profile,
+                launch,
+            ),
+        )))
+    }
+
     fn withdraw_pane_open(&mut self, operation: OperationId) {
         self.roads
             .pane_orders
             .push(PaneOrder::WithdrawOpen(operation));
     }
 
-    fn focus_pane(&mut self, pane: PaneRef) -> Result<(), CallRefusal> {
+    fn focus_pane(&mut self, operation: OperationId, pane: PaneRef) -> Result<(), CallRefusal> {
         let name = PaneName::of(pane);
         if self.pane_anywhere(&name).is_none() {
             return Err(CallRefusal::NoSuchPane);
         }
-        self.roads.pane_orders.push(PaneOrder::Focus(pane));
+        self.roads
+            .pane_orders
+            .push(PaneOrder::Focus(operation, pane));
         Ok(())
     }
 

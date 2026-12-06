@@ -2739,8 +2739,8 @@ impl<B: Backend> Runtime<'_, B> {
         // file costs one `metadata` on a worker thread and no decode at all.
         self.forget_the_picture_in(&path);
         // The one field of the meta line no decoder can answer, asked on the
-        // same lane a document's head goes down.
-        let tab = self.id;
+        // same lane a document's head goes down — for the surface's own tab.
+        let tab = self.window.tabs[self.preview_tab_index(surface)].id;
         if !self.app.preview_worker.request(preview::PreviewRequest {
             window: self.window_id(),
             tab,
@@ -3206,9 +3206,15 @@ impl<B: Backend> Runtime<'_, B> {
         // showing any more. Cleared before the buffer lands so no frame between
         // the two can find both.
         self.clear_preview_image(surface);
-        let tab = self.id;
-        let shown = self.preview_panes.showing();
-        let (held, buffer) = self.preview_pool.open_held(source.clone(), name, &shown);
+        // The surface's own tab — the one in front, or one behind it an agent's `pane_open`
+        // named: its pool holds the buffer, its views the caret, and the worker answers it.
+        let index = self.preview_tab_index(surface);
+        let tab = self.window.tabs[index].id;
+        let shown = self.window.tabs[index].preview_panes.showing();
+        let (held, buffer) =
+            self.window.tabs[index]
+                .preview_pool
+                .open_held(source.clone(), name, &shown);
         // Claimed rather than merely asked about: every send on this channel
         // goes through the one door, so a file already out with the worker —
         // opened into a second pane, or armed by the card column a frame ago —
@@ -3219,8 +3225,7 @@ impl<B: Backend> Runtime<'_, B> {
         // would make the switcher a thing you pay for using (ruling 8⑧). A pane
         // turned to the buffer it is already on keeps its view whole, a line it
         // still owes that buffer included, and files nothing.
-        let view = self.preview_views.restore(&source);
-        let index = self.preview_tab_index(surface);
+        let view = self.window.tabs[index].preview_views.restore(&source);
         let left = self.preview_pane_mut(surface).turn_to(held, view);
         if let Some((left, at)) = left {
             self.window.tabs[index].preview_views.remember(&left, at);

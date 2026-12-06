@@ -310,6 +310,14 @@ impl ToolHost for FakeHost {
         self.withdrawn.push(operation);
     }
 
+    fn keep_always(&mut self, record: &crate::grant::AlwaysRecord) {
+        self.grants.retain(|row| row.key != record.key);
+        self.grants.push(FakeGrant {
+            key: record.key.clone(),
+            generation: record.generation,
+        });
+    }
+
     fn config_root(&self, _caller: &ToolCaller) -> Result<Option<ConfigRoot>, RootUnresolved> {
         match &self.root {
             None => Ok(ConfigRoot::resolved("/cfg/claude")),
@@ -341,11 +349,28 @@ impl ToolHost for FakeHost {
         Ok(())
     }
 
+    /// Every tab's focused pane runs `pwsh` at `/work`, unless the call named its own.
+    fn launch_defaults(
+        &self,
+        launch: &PaneLaunch,
+        tab: TabRef,
+    ) -> Result<Option<ResolvedLaunch>, CallRefusal> {
+        if !self.every_tab().iter().any(|facts| facts.tab == tab) {
+            return Err(CallRefusal::NoSuchTab);
+        }
+        Ok(
+            (launch.kind != LaunchKind::Preview).then(|| ResolvedLaunch {
+                profile: launch.profile.clone().unwrap_or_else(|| "pwsh".to_owned()),
+                folder: launch.folder.clone().or_else(|| Some("/work".to_owned())),
+            }),
+        )
+    }
+
     fn withdraw_pane_open(&mut self, operation: OperationId) {
         self.withdrawn_pane_opens.push(operation);
     }
 
-    fn focus_pane(&mut self, pane: PaneRef) -> Result<(), CallRefusal> {
+    fn focus_pane(&mut self, _operation: OperationId, pane: PaneRef) -> Result<(), CallRefusal> {
         self.focused.push(pane);
         Ok(())
     }
@@ -2574,7 +2599,9 @@ fn grant_card_answer(
     let asked = raised_card_of(host, operation);
     match host.asks.answer_grant(asked, choice).expect("answered") {
         crate::grant::Answered::Allowed(consent) => GrantAnswer::Allowed(consent),
-        crate::grant::Answered::AlwaysAllowed(consent, _) => GrantAnswer::AlwaysAllowed(consent),
+        crate::grant::Answered::AlwaysAllowed(consent, record) => {
+            GrantAnswer::AlwaysAllowed(consent, record)
+        }
         crate::grant::Answered::Denied => GrantAnswer::Denied(asked),
     }
 }
@@ -3085,6 +3112,10 @@ fn a_revoke_reaches_waiting_cards_and_answers_on_their_way() {
         resource: ResourceId::new(ResourceKind::Server, "files").expect("an id"),
         class: OperationClass::Read,
     };
+    // The *Always allow* kept its row once A stood again (`keep_always`); the revoke takes it out
+    // of the table first, then reaches the face — as `GrantStore::revoke_grant` does.
+    assert!(scene.host.grants.iter().any(|row| row.key == key));
+    scene.host.grants.retain(|row| row.key != key);
     let ended = scene.face.revoke_access(&mut scene.host, &key);
     assert_eq!(
         ended.iter().map(|(op, _)| *op).collect::<Vec<_>>(),
@@ -3487,12 +3518,24 @@ fn pane_focus_asks_every_time_and_moves_nothing_without_its_allow() {
         scene.host.focused.is_empty(),
         "nothing moves before the card"
     );
-    let line = line_of(scene.answer_grant_card(first, GrantChoice::Allow));
-    assert!(line.contains("\"focused\""), "{line}");
+    // The Allow queues the focus; the answer waits for the application to have moved it.
+    assert_eq!(
+        waiting_on(scene.answer_grant_card(first, GrantChoice::Allow)),
+        first
+    );
     assert_eq!(
         scene.host.focused,
         [PaneRef::Terminal(scene.neighbour.session)]
     );
+    let reply = scene
+        .face
+        .pane_focused(
+            first,
+            PaneFocused::Focused(PaneRef::Terminal(scene.neighbour.session)),
+        )
+        .expect("the focus answered");
+    let line = reply.first_line().expect("a line").to_owned();
+    assert!(line.contains("\"focused\""), "{line}");
     let second = waiting_on(scene.call("pane_focus", &target));
     assert_eq!(scene.host.grant_cards.len(), 2, "asked again");
     let (_, request) = &scene.host.grant_cards[1];

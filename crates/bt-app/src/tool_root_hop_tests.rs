@@ -51,7 +51,7 @@ fn answer_the_card(bench: &mut Bench, verb: GrantVerb) {
     let app = bench.app();
     assert!(
         app.grant_desk
-            .press_grant_verb(asked, verb, |_| true, &mut app.grant_store, 0,)
+            .press_grant_verb(asked, verb, |_| true, &app.grant_store)
     );
     bench.folio.folio.serve_tools_turn();
 }
@@ -59,7 +59,8 @@ fn answer_the_card(bench: &mut Bench, verb: GrantVerb) {
 /// RED — **a call the door decides waits for its run's root, and the door is handed the
 /// canonical root**: `pane_list {"tabs":"all"}` (*read other*) is held, no card raised, until the
 /// worker answers; the card then asks under the folder's final path, not the hook's spelling. Its
-/// Allow waits for the roots again before it is applied, and then the call runs.
+/// *Always allow* waits for the roots again before it is applied — no row kept meanwhile — and
+/// then the call runs and its row is kept.
 ///
 /// MUTATION: admit the arrival at once (no hop) — the host has no root for it and the call is
 /// refused `root_moved`; hand the door the spelling — the card's root is not the canonical one.
@@ -98,16 +99,31 @@ fn a_call_the_door_decides_waits_for_its_runs_root_and_its_card_carries_the_cano
         .and_then(|request| request.requester().root())
         .map(|root| root.as_str().to_owned());
     assert_eq!(asked.as_deref(), Some(root.as_str()), "the door's root");
-    answer_the_card(&mut bench, GrantVerb::Allow);
+    answer_the_card(&mut bench, GrantVerb::AlwaysAllow);
     assert_eq!(
         bench.app().tool_desk.held.len(),
         1,
-        "the Allow waits for the roots before it is applied"
+        "the Always allow waits for the roots before it is applied"
+    );
+    assert!(
+        bench
+            .app()
+            .grant_store
+            .document()
+            .projection()
+            .grants
+            .is_empty(),
+        "its row is not kept while the call waits for its root"
     );
     let answered = bench.next();
     assert_eq!(answered["id"], 1);
     assert!(answered["error"].is_null(), "{answered}");
     assert_ne!(answered["result"]["isError"], true, "{answered}");
+    assert_eq!(
+        bench.app().grant_store.document().projection().grants.len(),
+        1,
+        "the row is kept once the call stood again"
+    );
     mcp.close();
     bench.serve_until(|app| app.tool_desk.connections.is_empty());
     let _ = bench.finish();
@@ -145,34 +161,52 @@ fn a_root_that_does_not_resolve_refuses_the_call_root_moved() {
     let _ = std::fs::remove_dir_all(&folder);
 }
 
-/// RED — **the root is resolved again before a card's answer is applied**: the agent's folder
-/// removed while its card waits, the person's Allow refuses the call `root_moved` and nothing runs.
+/// RED (plant P1-1 for *Always allow*) — **the root is resolved again before a card's answer is
+/// applied**: the agent's folder removed while its card waits, the person's Allow — or *Always
+/// allow* — refuses the call `root_moved`, nothing runs, and an *Always allow* leaves no row in
+/// `grants.json`: its row rides with the answer and is kept only once the call stands again.
 ///
-/// MUTATION: apply the answer at once, under the root of the arrival — the call runs.
+/// MUTATION: apply the answer at once, under the root of the arrival — the call runs; or keep the
+/// row at the press (`GrantDesk::press_grant_verb`) — the refused call leaves its row behind.
 #[test]
 fn a_folder_gone_while_its_card_waits_refuses_the_allow_root_moved() {
-    let folder = scratch("gone");
-    let home = folder.join("cfg");
-    std::fs::create_dir_all(&home).expect("the agent's folder");
-    let mut bench = Bench::start_at_home(
-        "root-hop-gone",
-        LogKind::Own,
-        CallerTab::Behind,
-        Some(home.to_str().expect("a Unicode path").to_owned()),
-    );
-    let mut mcp = bench.mcp();
-    mcp.initialize(&mut bench);
-    mcp.call(1, "pane_list", &json!({"tabs": "all"}));
-    bench.serve_until(|app| !app.host_roads.grant_asks.is_empty());
-    std::fs::remove_dir_all(&home).expect("the folder goes");
-    answer_the_card(&mut bench, GrantVerb::Allow);
-    let answered = bench.next();
-    assert_eq!(answered["id"], 1);
-    let status = status_of(&answered);
-    assert_eq!(status["outcome"], "not_executed", "{answered}");
-    assert_eq!(status["reason"], "root_moved", "{answered}");
-    mcp.close();
-    bench.serve_until(|app| app.tool_desk.connections.is_empty());
-    let _ = bench.finish();
-    let _ = std::fs::remove_dir_all(&folder);
+    for (tag, verb) in [
+        ("gone", GrantVerb::Allow),
+        ("gone-always", GrantVerb::AlwaysAllow),
+    ] {
+        let folder = scratch(tag);
+        let home = folder.join("cfg");
+        std::fs::create_dir_all(&home).expect("the agent's folder");
+        let mut bench = Bench::start_at_home(
+            &format!("root-hop-{tag}"),
+            LogKind::Own,
+            CallerTab::Behind,
+            Some(home.to_str().expect("a Unicode path").to_owned()),
+        );
+        let mut mcp = bench.mcp();
+        mcp.initialize(&mut bench);
+        mcp.call(1, "pane_list", &json!({"tabs": "all"}));
+        bench.serve_until(|app| !app.host_roads.grant_asks.is_empty());
+        std::fs::remove_dir_all(&home).expect("the folder goes");
+        answer_the_card(&mut bench, verb);
+        let answered = bench.next();
+        assert_eq!(answered["id"], 1);
+        let status = status_of(&answered);
+        assert_eq!(status["outcome"], "not_executed", "{tag}: {answered}");
+        assert_eq!(status["reason"], "root_moved", "{tag}: {answered}");
+        assert!(
+            bench
+                .app()
+                .grant_store
+                .document()
+                .projection()
+                .grants
+                .is_empty(),
+            "{tag}: no row is kept for a refused call"
+        );
+        mcp.close();
+        bench.serve_until(|app| app.tool_desk.connections.is_empty());
+        let _ = bench.finish();
+        let _ = std::fs::remove_dir_all(&folder);
+    }
 }

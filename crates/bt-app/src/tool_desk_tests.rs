@@ -969,6 +969,23 @@ fn pane_open_opens_beside_the_caller_in_front_and_behind_with_no_focus_moved() {
                 })
                 .collect();
             assert_eq!(minted, std::slice::from_ref(&preview_pane), "{place:?}");
+            // The document landed in the named tab — its pane on the file, its buffer in that
+            // tab's own pool, whichever tab is in front.
+            let landed: Vec<crate::preview::PreviewSource> = tab
+                .seats
+                .preview_seats()
+                .into_iter()
+                .filter_map(|seat| {
+                    tab.preview_panes
+                        .get(crate::PreviewSurface::Seat(tab.leaf_here(seat)))
+                        .and_then(|pane| pane.source().cloned())
+                })
+                .collect();
+            assert_eq!(landed.len(), 1, "{place:?}: the pane is on the file");
+            assert!(
+                tab.preview_pool.get(&landed[0]).is_some(),
+                "{place:?}: its buffer is in the named tab's pool"
+            );
             assert!(
                 tab.activity.activity_entries().is_empty(),
                 "{place:?}: the agent's open is not the person's"
@@ -1032,9 +1049,10 @@ fn pane_focus_waits_on_its_card_every_time_and_its_allow_brings_the_pane_forward
             asked,
             crate::grant_card::GrantVerb::Allow,
             |_| true,
-            &mut app.grant_store,
-            0,
+            &app.grant_store,
         ));
+        // The answer's turn carries the focus out; the next turn answers it, after the move.
+        bench.folio.folio.serve_tools_turn();
         bench.folio.folio.serve_tools_turn();
         let answered = bench.next();
         assert_eq!(answered["id"], 10 + round);
@@ -1052,6 +1070,80 @@ fn pane_focus_waits_on_its_card_every_time_and_its_allow_brings_the_pane_forward
     mcp.close();
     bench.serve_until(|app| app.tool_desk.connections.is_empty());
     let _ = bench.finish();
+}
+
+/// RED (review P2-2) — **`pane_focus` on a preview seat focuses that seat and answers after**:
+/// the agent opens a preview in its tab behind, then names it; after the card's Allow its tab is in
+/// front, the layout's focus is on the preview's seat (no terminal holds it), and the answer says
+/// `focused` with the preview's id.
+///
+/// MUTATION: walk the notification's route alone (its terminal-only seat check) — the preview's
+/// seat is not focused and the answer is `focus_failed`.
+#[test]
+fn pane_focus_on_a_preview_seat_focuses_that_seat() {
+    let folder = bt_testpath::temp_path("bt-app-tool-desk-focus-preview");
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).expect("a scratch folder");
+    let file = folder.join("notes.md");
+    std::fs::write(
+        &file, "# Notes
+",
+    )
+    .expect("a file to preview");
+    let mut bench = Bench::start_in("pane-focus-preview", LogKind::Own, CallerTab::Behind);
+    let mut mcp = bench.mcp();
+    mcp.initialize(&mut bench);
+    let index = callers_index(&mut bench);
+    let opened = pane_opened(
+        &mut bench,
+        &mut mcp,
+        1,
+        &json!({"kind": "preview", "path": file.to_str().expect("a Unicode path")}),
+    );
+    let preview = opened["source"]["pane"]
+        .as_str()
+        .expect("the preview's id")
+        .to_owned();
+    mcp.call(2, "pane_focus", &json!({"pane": preview}));
+    bench.serve_until(|app| !app.host_roads.grant_asks.is_empty());
+    let asked = *bench
+        .app()
+        .host_roads
+        .grant_asks
+        .values()
+        .next()
+        .expect("the card");
+    let app = bench.app();
+    assert!(app.grant_desk.press_grant_verb(
+        asked,
+        crate::grant_card::GrantVerb::Allow,
+        |_| true,
+        &app.grant_store,
+    ));
+    bench.folio.folio.serve_tools_turn();
+    bench.folio.folio.serve_tools_turn();
+    let answered = bench.next();
+    assert_eq!(answered["id"], 2);
+    let focused = envelope(&answered);
+    assert_eq!(focused["source"]["focused"], preview, "{answered}");
+    let runtime = bench.folio.runtime();
+    assert_eq!(
+        runtime.window.active_tab, index,
+        "the preview's tab is in front"
+    );
+    let tab = &runtime.window.tabs[index];
+    let seat = tab.seats.focus();
+    assert!(
+        tab.preview_panes
+            .get(crate::PreviewSurface::Seat(tab.leaf_here(seat)))
+            .is_some_and(|pane| pane.tool_id.get().to_string() == preview),
+        "the preview's seat holds the focus"
+    );
+    drop(runtime);
+    mcp.close();
+    bench.serve_until(|app| app.tool_desk.connections.is_empty());
+    let _ = bench.finish();
+    let _ = std::fs::remove_dir_all(&folder);
 }
 
 /// RED — **`pane_read` across a move keeps its revision source**: the caller's pane read, then

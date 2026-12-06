@@ -244,7 +244,7 @@ impl<B: Backend> FolioApp<B> {
             windows,
             registry: &app.session_registry,
             grant_desk: &mut app.grant_desk,
-            grant_store: &app.grant_store,
+            grant_store: &mut app.grant_store,
             settings: app.settings_store.loaded(),
             questions: &mut app.question_desk,
             roads: &mut app.host_roads,
@@ -533,6 +533,11 @@ impl<B: Backend> FolioApp<B> {
             }
             for (operation, opened) in std::mem::take(&mut host.roads.pane_answers) {
                 if let Some(reply) = desk.face.pane_opened(operation, opened) {
+                    desk.answered_later(operation, reply);
+                }
+            }
+            for (operation, focused) in std::mem::take(&mut host.roads.focus_answers) {
+                if let Some(reply) = desk.face.pane_focused(operation, focused) {
                     desk.answered_later(operation, reply);
                 }
             }

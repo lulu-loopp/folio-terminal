@@ -90,8 +90,8 @@ use source_envelope::{
 use tool_names::{NotExported, ServerId, ToolNamespace, ToolRoute};
 
 use crate::grant::{
-    AskId, ConfigRoot, ExecutionRecord, Generation, GrantKey, GrantRequest, Operation,
-    OperationClass, ProgramName, Requester, Resource, ResourceId, ResourceKind,
+    AlwaysRecord, AskId, ConfigRoot, ExecutionRecord, Generation, GrantKey, GrantRequest,
+    Operation, OperationClass, ProgramName, Requester, Resource, ResourceId, ResourceKind,
 };
 use crate::session::{
     AgentEpoch, BrowserOpener, BrowserPaneId, ChildPhase, ConnectionId, ConnectionStanding,
@@ -803,6 +803,20 @@ pub struct PaneLaunch {
     pub folder: Option<String>,
     pub path: Option<String>,
     pub tab: Option<TabRef>,
+    /// **The launch an open into another tab resolves to there**, frozen at its admission
+    /// ([`ToolHost::launch_defaults`]) before its card is painted; `None` as read off the wire,
+    /// and for an open into the caller's own tab.
+    pub resolved: Option<ResolvedLaunch>,
+}
+
+/// **What a terminal `pane_open` into another tab will start**, read in that tab before its card
+/// is painted: the profile and the folder — the call's own where it named them, else the ones the
+/// pane beside it would hand on. The card shows these, and the host opens the pane only while the
+/// tab still resolves to them; changed meanwhile, it opens nothing.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ResolvedLaunch {
+    pub profile: String,
+    pub folder: Option<String>,
 }
 
 impl PaneLaunch {
@@ -812,9 +826,15 @@ impl PaneLaunch {
         let mut record =
             ExecutionRecord::new(&operation.to_string(), "pane_open", &tab.to_string())
                 .with_effect("kind", self.kind.word());
+        // What will start, not only what was spelled: an omitted profile or folder as the tab
+        // resolved it.
+        let (profile, folder) = match &self.resolved {
+            Some(resolved) => (Some(resolved.profile.clone()), resolved.folder.clone()),
+            None => (self.profile.clone(), self.folder.clone()),
+        };
         for (name, value) in [
-            ("profile", &self.profile),
-            ("folder", &self.folder),
+            ("profile", &profile),
+            ("folder", &folder),
             ("path", &self.path),
         ] {
             if let Some(value) = value {
@@ -833,6 +853,17 @@ pub enum PaneOpened {
         tab: TabRef,
     },
     /// No pane was made: the sentence says why.
+    Failed {
+        detail: String,
+    },
+}
+
+/// **How an admitted `pane_focus` ended**, told after the application moved the focus: the pane
+/// holds it now, or why it does not.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum PaneFocused {
+    Focused(PaneRef),
+    /// The focus did not reach the pane: the sentence says why.
     Failed {
         detail: String,
     },
@@ -923,6 +954,13 @@ pub trait ToolHost: DoorFacts {
     /// [`RootUnresolved`] for a named root the file system does not resolve.
     fn config_root(&self, caller: &ToolCaller) -> Result<Option<ConfigRoot>, RootUnresolved>;
 
+    /// **Keep the row a person's *Always allow* proposed** (`grants.json`, `bt-app`'s
+    /// `GrantStore::record_always`): called only once the call it answered stood again at the
+    /// door — its caller live, its root resolved again, its consent spent — and before any other
+    /// waiting call is weighed, so a call the row covers is admitted by it. A press whose call
+    /// was refused after it keeps nothing. Nothing while the file is refused.
+    fn keep_always(&mut self, record: &AlwaysRecord);
+
     /// **The pane `name` names, wherever it is now** — in any tab of any window — with its tab;
     /// `None` when no pane answers to it.
     fn pane_anywhere(&self, name: &PaneName) -> Option<(TabRef, PaneFacts)>;
@@ -945,17 +983,33 @@ pub trait ToolHost: DoorFacts {
         tab: TabRef,
     ) -> Result<(), CallRefusal>;
 
+    /// **What `launch` will start in tab `tab`**, read now — the profile and folder the call named,
+    /// else the ones the tab's focused pane would hand on (its own profile unless that is an
+    /// agent's, then the default; its folder); `None` for a preview, which starts nothing. Asked
+    /// when an open into another tab is admitted, before its card is painted.
+    ///
+    /// # Errors
+    ///
+    /// [`CallRefusal::NoSuchTab`] when no window holds the tab.
+    fn launch_defaults(
+        &self,
+        launch: &PaneLaunch,
+        tab: TabRef,
+    ) -> Result<Option<ResolvedLaunch>, CallRefusal>;
+
     /// **The open `operation` was cancelled before it was answered**: nobody will be told of its
     /// pane; one already made stays, the person's like any other.
     fn withdraw_pane_open(&mut self, operation: OperationId);
 
     /// **Bring `pane` forward with the keyboard in it** — the road a person's *go there* takes:
-    /// its tab selected, its seat focused. Called only after the person's Allow on its card.
+    /// its tab selected, its seat focused, whatever kind of pane it is. Called only after the
+    /// person's Allow on its card; answered later through [`ToolFace::pane_focused`] with
+    /// `operation`, once the application has moved the focus.
     ///
     /// # Errors
     ///
     /// [`CallRefusal::NoSuchPane`] when no window holds it now.
-    fn focus_pane(&mut self, pane: PaneRef) -> Result<(), CallRefusal>;
+    fn focus_pane(&mut self, operation: OperationId, pane: PaneRef) -> Result<(), CallRefusal>;
 
     /// **Raise the grant card for `operation`** (the grant card's seam, `GrantDesk::ask_grant`),
     /// answered later through [`ToolFace::grant_answered`] with `operation`. `request` is the
@@ -1190,6 +1244,8 @@ enum WaitsOn {
     Browser,
     /// A pane `pane_open` admitted, to be made by the application.
     PaneOpen,
+    /// A pane `pane_focus` admitted, to be brought forward by the application.
+    PaneFocus,
     /// **A person, on the grant card** (not admitted: the door decides on the answer).
     Grant(Box<GrantWait>),
 }
@@ -1488,11 +1544,12 @@ impl ToolFace {
             operation,
             caller,
             credential,
-            call,
+            mut call,
             reserved,
         } = arrival;
-        if let Err(refusal) =
-            still_admitted(registry, &caller, credential).and_then(|()| self.route_stands(&call))
+        if let Err(refusal) = still_admitted(registry, &caller, credential)
+            .and_then(|()| self.route_stands(&call))
+            .and_then(|()| freeze_launch(&*host, &caller, &mut call))
         {
             return CallProgress::Replied(settle_refused(reserved, refusal));
         }
@@ -1616,24 +1673,23 @@ impl ToolFace {
                     ));
                 }
                 self.door.finish_admitted(operation);
-                let focused = host
+                // Answered once the application has moved the focus (`Self::pane_focused`).
+                let queued = host
                     .pane_anywhere(&pane)
                     .ok_or(CallRefusal::NoSuchPane)
-                    .and_then(|(_, facts)| host.focus_pane(facts.pane).map(|()| facts.pane));
-                return CallProgress::Replied(match focused {
-                    Ok(pane) => {
-                        let tool = reserved.record().tool.clone().unwrap_or_default();
-                        reserved.settle(ActionOutcome::Ok);
-                        folio_source_reply(
-                            &tool,
-                            &WireValue::Object(vec![(
-                                "focused".to_owned(),
-                                WireValue::Text(pane.to_string()),
-                            )]),
-                        )
-                    }
-                    Err(refusal) => settle_refused(reserved, refusal),
-                });
+                    .and_then(|(_, facts)| host.focus_pane(operation, facts.pane));
+                if let Err(refusal) = queued {
+                    return CallProgress::Replied(settle_refused(reserved, refusal));
+                }
+                self.waiting.insert(
+                    operation,
+                    WaitingCall {
+                        reserved,
+                        connection: caller.connection,
+                        on: WaitsOn::PaneFocus,
+                    },
+                );
+                return CallProgress::Waiting(operation);
             }
             ReadCall::CardAsk(question) => {
                 host.raise_card(&caller, operation, question);
@@ -1757,6 +1813,12 @@ impl ToolFace {
                 ))));
             }
         };
+        // The row an *Always allow* proposes rides with the answer, kept only if the call
+        // stands now.
+        let proposed = match &answer {
+            GrantAnswer::AlwaysAllowed(_, record) => Some(record.clone()),
+            _ => None,
+        };
         let answered = match self.door.answer_at_door(operation, &ask, answer, host) {
             Err(refusal) => {
                 return Some(GrantAnswered::alone(CallProgress::Replied(settle_refused(
@@ -1764,15 +1826,20 @@ impl ToolFace {
                     CallRefusal::Door(refusal),
                 ))));
             }
-            Ok(by) => self.run_effect(
-                registry,
-                host,
-                operation,
-                caller,
-                call,
-                reserved,
-                Some((by, ask.request)),
-            ),
+            Ok(by) => {
+                if let Some(record) = &proposed {
+                    host.keep_always(record);
+                }
+                self.run_effect(
+                    registry,
+                    host,
+                    operation,
+                    caller,
+                    call,
+                    reserved,
+                    Some((by, ask.request)),
+                )
+            }
         };
         Some(GrantAnswered {
             answered,
@@ -1900,6 +1967,11 @@ impl ToolFace {
                 WaitsOn::PaneOpen => {
                     reserved.settle(ActionOutcome::OutcomeUnknown(CancelCause::Revoked));
                     host.withdraw_pane_open(operation);
+                    revoked_reply(operation)
+                }
+                // Carried out on the turn it was admitted: nothing to take back.
+                WaitsOn::PaneFocus => {
+                    reserved.settle(ActionOutcome::OutcomeUnknown(CancelCause::Revoked));
                     revoked_reply(operation)
                 }
             };
@@ -2160,6 +2232,36 @@ impl ToolFace {
         })
     }
 
+    /// **An admitted `pane_focus` came back from the application**: the pane holds the focus
+    /// now, or why it does not. `None` for an operation that is not a focus waiting.
+    pub fn pane_focused(
+        &mut self,
+        operation: OperationId,
+        focused: PaneFocused,
+    ) -> Option<ToolReply> {
+        if !matches!(self.waiting.get(&operation)?.on, WaitsOn::PaneFocus) {
+            return None;
+        }
+        let WaitingCall { reserved, .. } = self.waiting.remove(&operation)?;
+        Some(match focused {
+            PaneFocused::Focused(pane) => {
+                let tool = reserved.record().tool.clone().unwrap_or_default();
+                reserved.settle(ActionOutcome::Ok);
+                folio_source_reply(
+                    &tool,
+                    &WireValue::Object(vec![(
+                        "focused".to_owned(),
+                        WireValue::Text(pane.to_string()),
+                    )]),
+                )
+            }
+            PaneFocused::Failed { detail } => {
+                reserved.settle(ActionOutcome::ToolError);
+                detailed_status_reply(operation, "tool_error", "focus_failed", &detail)
+            }
+        })
+    }
+
     /// **A waiting call ended without its answer** — withdrawn by the agent, its caller's wait
     /// run out, its connection gone. An admitted call is `outcome_unknown`, never `not_executed`
     /// (the card was raised, the server asked; what came of it is not known), and its card is
@@ -2189,7 +2291,8 @@ impl ToolFace {
             }
             WaitsOn::Browser => host.withdraw_browser_open(operation),
             WaitsOn::PaneOpen => host.withdraw_pane_open(operation),
-            WaitsOn::Grant(_) => {}
+            // Carried out on the turn it was admitted: nothing to take back.
+            WaitsOn::PaneFocus | WaitsOn::Grant(_) => {}
         }
         Some(status_reply(operation, "outcome_unknown", cause.word()))
     }
@@ -2327,6 +2430,31 @@ fn door_ask_of<L, H: ToolHost>(
         pane: None,
         root_now: root,
     }))
+}
+
+/// **An open into another tab, frozen as it will start** before its card is painted
+/// ([`ToolHost::launch_defaults`]): the card shows that launch and the host opens only it. An open
+/// into the caller's own tab is answered at once and is not frozen.
+fn freeze_launch<H: ToolHost>(
+    host: &H,
+    caller: &ToolCaller,
+    call: &mut ReadCall,
+) -> Result<(), CallRefusal> {
+    let ReadCall::PaneOpen(launch) = call else {
+        return Ok(());
+    };
+    let Some(target) = launch.tab else {
+        return Ok(());
+    };
+    // A caller with no pane is refused at the door, as before.
+    if host
+        .caller_tab(caller.session)
+        .is_none_or(|tab| tab.tab == target)
+    {
+        return Ok(());
+    }
+    launch.resolved = host.launch_defaults(launch, target)?;
+    Ok(())
 }
 
 /// **What [`door_ask_of`] puts to the door for `call`, before any requester** — its resource,
@@ -2659,6 +2787,7 @@ fn read_launch(members: &[(String, WireValue)]) -> Option<PaneLaunch> {
         folder,
         path,
         tab,
+        resolved: None,
     })
 }
 

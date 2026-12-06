@@ -297,17 +297,12 @@ impl<B: Backend> Runtime<'_, B> {
         seat: SeatId,
         launch: &bt_workbench::tool_face::PaneLaunch,
     ) -> crate::LeafSeed {
-        let beside = self.window.tabs[index].sessions.get(&seat);
-        let profile = beside.map_or_else(
-            || crate::profiles::fallback_profile_id().to_owned(),
-            |pane| pane.own_profile(&self.app.session_registry).to_owned(),
-        );
-        let place = beside.and_then(|pane| pane.session.seed_place_for_a_new_shell());
-        crate::agent_panes_open::agent_pane_seed(
-            launch,
-            &profile,
-            place,
+        crate::agent_panes_open::seed_beside(
+            &self.window.tabs[index],
+            seat,
+            &self.app.session_registry,
             &self.app.settings_store.loaded().default_profile,
+            launch,
         )
     }
 
@@ -403,15 +398,21 @@ impl<B: Backend> Runtime<'_, B> {
         Ok(Some(session))
     }
 
-    /// **Pane `seat` of tab `tab` brought forward** — the walk a click on its notification takes
-    /// (`Self::open_from_notification`): the window restored and raised, the tab selected, the seat
-    /// focused. Asked only for `pane_focus`, on its card's Allow.
-    pub(crate) fn focus_for_an_agent(&mut self, tab: crate::TabId, seat: SeatId) -> Result<()> {
+    /// **Pane `seat` of tab `tab` brought forward** — the first half of the walk a click on its
+    /// notification takes (`Self::bring_the_routes_tab_forward`: the window restored and raised,
+    /// the tab selected), then the seat focused by the door a pane chord takes
+    /// (`Self::focus_seat`), whatever the pane is — a terminal, a browser, a preview. Asked only
+    /// for `pane_focus`, on its card's Allow. Answers whether the seat holds the focus now.
+    pub(crate) fn focus_for_an_agent(&mut self, tab: crate::TabId, seat: SeatId) -> Result<bool> {
         let route = crate::notify::NotificationRoute {
             window: u64::from(self.window.window.id()),
             tab: tab.0,
             seat: seat.0,
         };
-        self.open_the_route(route, "pane_focus")
+        if self.bring_the_routes_tab_forward(route)?.is_none() {
+            return Ok(false);
+        }
+        self.focus_seat(seat)?;
+        Ok(self.seats.focus() == seat)
     }
 }
