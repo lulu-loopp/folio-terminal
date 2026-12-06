@@ -467,6 +467,27 @@ fn an_access_denied_termination_is_decided_by_the_handle() {
         vec![
             EnderCommand::Keep(refusing(
                 &world,
+                6,
+                TerminationRefused::AccessDenied(DENIED.to_owned()),
+                false,
+            )),
+            EnderCommand::Close { deadline },
+        ],
+    );
+    assert_eq!(
+        reports,
+        vec![KeeperReport::BrowserLeftRunning(DENIED.to_owned())],
+        "a refusal on a live browser stands: {log:?}"
+    );
+    assert!(log.contains(&Did::AskedTheHandle(6)), "{log:?}");
+
+    let world = self::world();
+    let deadline = at(&world, BROWSER_CLOSE_BOUND);
+    let (reports, log) = ended(
+        &world,
+        vec![
+            EnderCommand::Keep(refusing(
+                &world,
                 5,
                 TerminationRefused::AccessDenied(DENIED.to_owned()),
                 true,
@@ -487,27 +508,6 @@ fn an_access_denied_termination_is_decided_by_the_handle() {
             Did::AskedTheHandle(5),
         ]
     );
-
-    let world = self::world();
-    let deadline = at(&world, BROWSER_CLOSE_BOUND);
-    let (reports, log) = ended(
-        &world,
-        vec![
-            EnderCommand::Keep(refusing(
-                &world,
-                6,
-                TerminationRefused::AccessDenied(DENIED.to_owned()),
-                false,
-            )),
-            EnderCommand::Close { deadline },
-        ],
-    );
-    assert_eq!(
-        reports,
-        vec![KeeperReport::BrowserLeftRunning(DENIED.to_owned())],
-        "a refusal on a live browser stands: {log:?}"
-    );
-    assert!(log.contains(&Did::AskedTheHandle(6)), "{log:?}");
 }
 
 /// Ticket 6c: **any other refusal stands as it did**, whatever the handle would
