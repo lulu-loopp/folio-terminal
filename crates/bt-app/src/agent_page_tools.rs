@@ -338,7 +338,7 @@ fn act_request(href: &str, found: &ReadElement, action: &PageAction) -> String {
 }
 
 /// The lower-case hex of `bytes`' SHA-256: a picture's digest, which its record carries.
-fn digest_of(bytes: &[u8]) -> String {
+fn picture_digest(bytes: &[u8]) -> String {
     bt_winres::digest::hex(&bt_winres::digest::sha256(bytes))
 }
 
@@ -942,7 +942,7 @@ impl<B: Backend> crate::Runtime<'_, B> {
                     action: preparing.action.action,
                     text: preparing.action.text,
                     submit: preparing.action.submit,
-                    picture: digest_of(bytes),
+                    picture: picture_digest(bytes),
                 };
                 self.app.page_tools.pictures.push((
                     asked.operation,
