@@ -2929,7 +2929,7 @@ struct Shared {
 /// start at any other address is the page's own, and takes no number however many of the host's
 /// are waiting. A redirect keeps its id, and a rewrite's substitute takes over the number of the
 /// navigation it replaces, at its own address.
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 #[derive(Default)]
 struct NavigationNumbers {
     asked: std::cell::Cell<u64>,
@@ -2937,7 +2937,7 @@ struct NavigationNumbers {
     started: RefCell<VecDeque<(u64, u64)>>,
 }
 
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 impl NavigationNumbers {
     /// The most started navigations remembered; the oldest go first.
     const STARTED_KEPT: usize = 64;
@@ -3005,7 +3005,7 @@ impl NavigationNumbers {
 /// an empty path written `/`. An address the engine spells otherwise still (a host in Unicode it
 /// writes in Punycode, an escape it adds) is not taken for the host's, and its navigation is
 /// answered by nothing but a later one of the host's or the pane's end.
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 fn same_navigation_address(asked: &str, started: &str) -> bool {
     fn spelled(address: &str) -> String {
         let Some((scheme, rest)) = address.split_once("://") else {
@@ -9979,7 +9979,7 @@ mod third_door_shape_tests {
 
 /// **The host's own navigations are numbered at the platform's boundary, and only its own**
 /// (0.5.0 T-05-BROWSER-TOOLS; Codex's second review, P2-d).
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod navigation_number_tests {
     use super::{NavigationNumbers, same_navigation_address};
 
