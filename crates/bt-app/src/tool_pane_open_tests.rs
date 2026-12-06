@@ -406,11 +406,21 @@ fn a_cross_tab_cards_launch_is_the_birth_its_profile_decides() {
         "carried and named are two births of one path"
     );
 
-    let only_other = profiles::ProfilePrograms::with_only(&[second]);
-    let fell_back = crate::birth_as_decided_by(&seed, &other, &only_other, &inherit)
-        .expect("the default starts instead");
+    // The fallback is this build's own (`winps` on Windows, `sh` off it), not a row the
+    // table happens to list second.
+    let fallback = profiles::fallback_profile_id();
+    let asked = if shell == fallback { &other } else { &shell };
+    let asked_seed = crate::agent_panes_open::agent_pane_seed(
+        &launch(None),
+        asked,
+        Some(SeedPlace::Carried(standing.clone())),
+        asked,
+    );
+    let only_fallback = profiles::ProfilePrograms::with_only(&[profiles::index_of_id(fallback)]);
+    let fell_back = crate::birth_as_decided_by(&asked_seed, asked, &only_fallback, &inherit)
+        .expect("the fallback starts instead");
     assert_eq!(
-        fell_back.profile, other,
+        fell_back.profile, fallback,
         "the card names the fallback that starts"
     );
 }
