@@ -31,6 +31,10 @@ use crate::mcp_server::{ToolsWorld, environment_of, serve_tools};
 use crate::test_support::{leaf_saying, tab_holding};
 use crate::tool_wire::ToolEndpoint;
 
+/// A test's resolver for the endpoint's configuration roots.
+type Resolver =
+    std::sync::Arc<dyn Fn(&str) -> Option<bt_workbench::grant::ConfigRoot> + Send + Sync>;
+
 /// The bound the test's endpoint is retired within; its listener lets go in milliseconds.
 const RETIRE_BOUND: Duration = Duration::from_secs(10);
 
@@ -113,6 +117,18 @@ impl Bench {
 
     /// [`Self::start_in`], the agent's hook naming `home` as its configuration folder.
     fn start_at_home(tag: &str, log: LogKind, place: CallerTab, home: Option<String>) -> Self {
+        Self::start_resolving(tag, log, place, home, None)
+    }
+
+    /// [`Self::start_at_home`], the endpoint's roots asked of `resolver` when one is given — a
+    /// test's, which it can hold back.
+    fn start_resolving(
+        tag: &str,
+        log: LogKind,
+        place: CallerTab,
+        home: Option<String>,
+        resolver: Option<Resolver>,
+    ) -> Self {
         let agents = tab_holding(leaf_saying("代理 agent pane"));
         let (tabs, caller) = match place {
             CallerTab::Alone => (vec![agents], 0),
@@ -162,7 +178,12 @@ impl Bench {
                 let _ = to_events.send(Heard::Woke);
             }
         };
-        let endpoint = ToolEndpoint::new(log, wake);
+        let endpoint = match resolver {
+            Some(resolver) => {
+                ToolEndpoint::new_resolving(log, wake, move |spelled: &str| resolver(spelled))
+            }
+            None => ToolEndpoint::new(log, wake),
+        };
         folio.app.tool_desk.endpoint = Some(endpoint.clone());
         let pipe = {
             let endpoint = endpoint.clone();
@@ -664,6 +685,59 @@ fn cancels_are_carried_only_for_calls_outstanding() {
     );
     assert!(bench.app().question_desk.waiting_operations().is_empty());
     assert!(bench.app().tool_desk.cancelled_early.is_empty());
+    link_closed(&mut bench, link);
+    let _ = bench.finish();
+}
+
+/// RED (review P2-11) — **a cancel kept for a call refused *busy* is let go**: the window kept a
+/// cancel for request 7 while its line's reservation was out (as it does for a call not here yet);
+/// the inbox then has no room, so the reader answers the call *busy* on its own thread and the
+/// window never sees it. The refusal reaches the window too, and the kept cancel goes with it —
+/// nothing is left to meet a later call that reuses the id.
+///
+/// MUTATION: refuse *busy* without telling the window (`ToolInbound::Refused`) — the kept cancel
+/// stays.
+#[test]
+fn a_cancel_kept_for_a_call_refused_busy_is_let_go() {
+    let mut bench = Bench::start("cancel-busy", LogKind::None);
+    let link = bench.raw_link();
+    let say = |frame: ToolFrame| {
+        let link = std::sync::Arc::clone(&link);
+        worker(move |ctx| link.send(ctx, &frame).expect("the frame is written"))
+            .join()
+            .expect("the writer returns");
+    };
+    let on = *bench
+        .app()
+        .tool_desk
+        .connections
+        .keys()
+        .next()
+        .expect("the raw link is welcomed");
+    bench.app().tool_desk.cancelled_early.insert((on, 7));
+    for request in 0..crate::tool_wire::TOOL_INBOX_BOUND as u64 {
+        say(ToolFrame::new(
+            ToolFrameKind::List,
+            100 + request,
+            b"{}".to_vec(),
+        ));
+    }
+    while bench.endpoint.inbox_len() < crate::tool_wire::TOOL_INBOX_BOUND {
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    say(ToolFrame::new(
+        ToolFrameKind::Call,
+        7,
+        br#"{"name":"pane_list","arguments":{}}"#.to_vec(),
+    ));
+    while bench.endpoint.inbox_len() <= crate::tool_wire::TOOL_INBOX_BOUND {
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    bench.folio.folio.serve_tool_endpoint();
+    assert!(
+        bench.app().tool_desk.cancelled_early.is_empty(),
+        "the kept cancel went with its call's refusal"
+    );
     link_closed(&mut bench, link);
     let _ = bench.finish();
 }

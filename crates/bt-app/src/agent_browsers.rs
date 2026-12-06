@@ -102,18 +102,39 @@ impl AgentBrowsers {
         Some(self.waiting.remove(at).1)
     }
 
-    /// **The open waiting on `pane` answered** `opened`; `false` when none waits on it.
+    /// **The open waiting on `pane` answered** `opened`; `false` when none waits on it. **A
+    /// `Ready` queued for `pane` and not yet taken is answered again** when `opened` says the pane
+    /// went or is no longer its opener's (Codex's part-2 review, P2-10): until the turn hands it to
+    /// the tool face, an endpoint that is gone — the pane closed, its connection lost, the pane
+    /// moved or let go of — is not told; a second `Ready` changes nothing.
     fn answer(&mut self, pane: BrowserPaneId, opened: BrowserOpened) -> bool {
         let Some(at) = self
             .waiting
             .iter()
             .position(|(_, waiting)| *waiting == pane)
         else {
-            return false;
+            if matches!(opened, BrowserOpened::Ready { .. }) {
+                return false;
+            }
+            let Some(queued) = self.answers.iter_mut().find(|(_, answer)| {
+                matches!(answer, BrowserOpened::Ready { pane: ready, .. } if *ready == pane)
+            }) else {
+                return false;
+            };
+            queued.1 = opened;
+            return true;
         };
         let (operation, _) = self.waiting.remove(at);
         self.answers.push((operation, opened));
         true
+    }
+
+    /// The panes a `Ready` not yet taken names.
+    fn ready_panes(&self) -> impl Iterator<Item = BrowserPaneId> + '_ {
+        self.answers.iter().filter_map(|(_, answer)| match answer {
+            BrowserOpened::Ready { pane, .. } => Some(*pane),
+            BrowserOpened::Failed { .. } | BrowserOpened::Closed => None,
+        })
     }
 
     /// **Every answer not yet taken**, oldest first: the window's turn hands each to the tool face
@@ -580,8 +601,25 @@ impl<B: Backend> FolioApp<B> {
     /// pane stands with no opener — the person moved it to another profile while it started — is
     /// answered why ([`MOVED_BEFORE_READY`]), its pane, the person's now, left open.
     pub(crate) fn settle_agent_browsers(&mut self) -> anyhow::Result<()> {
+        let released = self.settle_agent_browser_answers();
+        for (window, leaf, _) in released {
+            if let Some(mut runtime) = self.runtime(window) {
+                runtime.release_an_agent_browser(leaf)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// **The answers of [`Self::settle_agent_browsers`], nothing let go of**: an open — waiting,
+    /// or answered `Ready` and not yet taken — whose pane is gone or whose opener no longer stands
+    /// is answered `browser_closed`; one whose pane the person moved, why. Asked again just before
+    /// the tools take the answers (`FolioApp::serve_tools_turn`), so a `Ready` never outlives its
+    /// pane between two turns. Answers the panes whose opener no longer stands, to be let go of.
+    pub(crate) fn settle_agent_browser_answers(
+        &mut self,
+    ) -> Vec<(WindowId, LeafId, BrowserPaneId)> {
         let Some(app) = self.app.as_ref() else {
-            return Ok(());
+            return Vec::new();
         };
         let mut live: Vec<BrowserPaneId> = Vec::new();
         let mut moved: Vec<BrowserPaneId> = Vec::new();
@@ -609,6 +647,7 @@ impl<B: Backend> FolioApp<B> {
                 .waiting
                 .iter()
                 .map(|(_, pane)| *pane)
+                .chain(app.agent_browsers.ready_panes())
                 .filter(|pane| !live.contains(pane))
                 .chain(released.iter().map(|(_, _, pane)| *pane))
                 .collect();
@@ -624,12 +663,7 @@ impl<B: Backend> FolioApp<B> {
                 );
             }
         }
-        for (window, leaf, _) in released {
-            if let Some(mut runtime) = self.runtime(window) {
-                runtime.release_an_agent_browser(leaf)?;
-            }
-        }
-        Ok(())
+        released
     }
 }
 

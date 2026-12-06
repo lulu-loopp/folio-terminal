@@ -49,6 +49,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, mpsc};
 
 use bt_platform::admission::WorkerCtx;
@@ -76,6 +77,16 @@ pub(crate) const MAX_CALLS_IN_FLIGHT: usize = 32;
 /// traffic many times over; one past it is answered *busy* and nothing of it runs (a call's only
 /// after its reservation came back, its slot let go).
 pub(crate) const TOOL_INBOX_BOUND: usize = 256;
+
+/// **The most configuration-root workers running at once** (the resolver lane): a cancelled
+/// call's slot is let go at once, but its worker may still be blocked on the file system, so the
+/// workers are bounded on their own. An ask past the bound is answered at once with every root
+/// unresolved — its call refused `root_moved`, never admitted — and diagnostics says so.
+pub(crate) const MAX_RESOLVERS: usize = MAX_CALLS_IN_FLIGHT;
+
+/// **How a spelled configuration root is asked of the file system** — [`resolve_root`] in the
+/// product; a test's own resolver may stand in for it ([`ToolEndpoint::new_resolving`]).
+type Resolver = Arc<dyn Fn(&str) -> Option<ConfigRoot> + Send + Sync>;
 
 /// The wire's version, as the hello says it.
 const TOOL_WIRE_VERSION: u64 = 1;
@@ -106,6 +117,10 @@ pub(crate) enum ToolInbound {
     Cancel { link: LinkId, request: u64 },
     /// The connection ended: its peer went, or one of its threads closed it.
     Closed { link: LinkId },
+    /// **Call `request` of `link` was refused *busy* before it reached the window** (the inbox
+    /// had no room): a cancel the window remembered for it is let go. Parked before the request
+    /// is outstanding no more, so it comes before any later call that reuses its id.
+    Refused { link: LinkId, request: u64 },
     /// **The configuration roots the window asked under `ticket`**
     /// ([`ToolEndpoint::resolve_roots`]), each as its hook spelled it with the file system's
     /// answer: the canonical root, or `None` for one that does not resolve.
@@ -198,6 +213,10 @@ struct Shared {
     links: Mutex<Links>,
     log: Option<ActionLogFile>,
     wake: Box<dyn Fn() + Send + Sync>,
+    /// The resolver lane: how a root is asked, and how many workers ask now
+    /// ([`MAX_RESOLVERS`]).
+    resolver: Resolver,
+    resolving: AtomicUsize,
 }
 
 #[derive(Default)]
@@ -269,14 +288,46 @@ fn start_listening(worker: &WorkerCtx, name: ToolPipeName, shared: Arc<Shared>) 
 impl ToolEndpoint {
     /// **An endpoint's window side**, before any link: its log, and the loop's wake.
     pub(crate) fn new(log: Option<ActionLogFile>, wake: impl Fn() + Send + Sync + 'static) -> Self {
+        Self::with_resolver(log, wake, Arc::new(|spelled: &str| resolve_root(spelled)))
+    }
+
+    /// [`Self::new`], its roots asked of `resolver` — a test's, which it can hold back.
+    #[cfg(test)]
+    pub(crate) fn new_resolving(
+        log: Option<ActionLogFile>,
+        wake: impl Fn() + Send + Sync + 'static,
+        resolver: impl Fn(&str) -> Option<ConfigRoot> + Send + Sync + 'static,
+    ) -> Self {
+        Self::with_resolver(log, wake, Arc::new(resolver))
+    }
+
+    fn with_resolver(
+        log: Option<ActionLogFile>,
+        wake: impl Fn() + Send + Sync + 'static,
+        resolver: Resolver,
+    ) -> Self {
         Self {
             shared: Arc::new(Shared {
                 inbox: Mutex::new(VecDeque::new()),
                 links: Mutex::new(Links::default()),
                 log,
                 wake: Box::new(wake),
+                resolver,
+                resolving: AtomicUsize::new(0),
             }),
         }
+    }
+
+    /// How many messages wait for the window.
+    #[cfg(test)]
+    pub(crate) fn inbox_len(&self) -> usize {
+        lock(&self.shared.inbox).len()
+    }
+
+    /// How many configuration-root workers run now.
+    #[cfg(test)]
+    pub(crate) fn resolvers_running(&self) -> usize {
+        self.shared.resolving.load(Ordering::SeqCst)
     }
 
     /// **Resolve the configuration roots `spelled` on a worker** (`folio-config-root`; the note's
@@ -287,12 +338,29 @@ impl ToolEndpoint {
     /// ([`ToolInbound::RootsResolved`]) and the loop woken. Every ask is answered exactly once: a
     /// worker that cannot start, or one that ends without answering, answers every root
     /// unresolved — and a root that does not resolve refuses its call `root_moved`, never admits it.
+    /// The workers are a bounded lane ([`MAX_RESOLVERS`]): each holds its place until it ends,
+    /// whether or not its call is still waiting, and an ask past the bound is answered at once.
     pub(crate) fn resolve_roots(&self, ticket: u64, spelled: Vec<String>) {
+        let Some(place) = LanePlace::take(&self.shared) else {
+            crate::diagnostics::stderr_line(
+                "BT_TOOLS every configuration-root worker is busy; the call is refused".to_owned(),
+            );
+            // Its drop answers every root unresolved.
+            drop(RootsAnswer {
+                shared: Arc::clone(&self.shared),
+                ticket,
+                spelled,
+                answered: false,
+                _place: None,
+            });
+            return;
+        };
         let answer = RootsAnswer {
             shared: Arc::clone(&self.shared),
             ticket,
             spelled,
             answered: false,
+            _place: Some(place),
         };
         let started = bt_platform::spawn_at_priority(
             "folio-config-root",
@@ -653,6 +721,8 @@ impl PendingCall {
             reservation,
         };
         if !park_bounded(shared, call) {
+            // Control traffic, one per outstanding call: the window lets go of a cancel it kept.
+            park(shared, ToolInbound::Refused { link, request });
             {
                 let mut outstanding = lock(&outstanding);
                 outstanding.calls.remove(&request);
@@ -669,7 +739,8 @@ impl PendingCall {
 
 /// **Into the inbox whatever its length, and the loop woken** — a connection's control traffic,
 /// each owed its handling and each bounded where it is said: one hello and one end per connection
-/// ([`MAX_TOOL_CONNECTIONS`]), one cancel per outstanding call ([`MAX_CALLS_IN_FLIGHT`]).
+/// ([`MAX_TOOL_CONNECTIONS`]), one cancel and one *busy* refusal per outstanding call
+/// ([`MAX_CALLS_IN_FLIGHT`]).
 /// **The answer owed to one [`ToolEndpoint::resolve_roots`]**: given once, by the worker — or by
 /// its drop, every root unresolved, when the worker never ran or ended first.
 struct RootsAnswer {
@@ -677,15 +748,41 @@ struct RootsAnswer {
     ticket: u64,
     spelled: Vec<String>,
     answered: bool,
+    /// Its place in the resolver lane, given back when the answer goes — after it is parked.
+    _place: Option<LanePlace>,
+}
+
+/// **A place in the resolver lane** ([`MAX_RESOLVERS`]), held by one worker's answer from before
+/// its thread starts until the answer is dropped.
+struct LanePlace(Arc<Shared>);
+
+impl LanePlace {
+    /// A place, or `None` when every place is taken.
+    fn take(shared: &Arc<Shared>) -> Option<Self> {
+        shared
+            .resolving
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |running| {
+                (running < MAX_RESOLVERS).then_some(running + 1)
+            })
+            .ok()
+            .map(|_| Self(Arc::clone(shared)))
+    }
+}
+
+impl Drop for LanePlace {
+    fn drop(&mut self) {
+        self.0.resolving.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 impl RootsAnswer {
     /// The worker's one step: every root asked of the file system, then the answer parked.
-    fn resolve(mut self, worker: &WorkerCtx) {
+    fn resolve(mut self, _worker: &WorkerCtx) {
+        let resolver = Arc::clone(&self.shared.resolver);
         let roots = self
             .spelled
             .iter()
-            .map(|spelled| (spelled.clone(), resolve_root(worker, spelled)))
+            .map(|spelled| (spelled.clone(), resolver(spelled)))
             .collect();
         self.park(roots);
     }
@@ -718,7 +815,7 @@ impl Drop for RootsAnswer {
 
 /// **The root `spelled` resolves to, asked of the file system** — the folder's final path when it
 /// is a folder that opens; `None` otherwise.
-fn resolve_root(_worker: &WorkerCtx, spelled: &str) -> Option<ConfigRoot> {
+fn resolve_root(spelled: &str) -> Option<ConfigRoot> {
     let root = bt_platform::config_root::resolve_config_root(Path::new(spelled), |folder| {
         let real = std::fs::canonicalize(folder).ok()?;
         std::fs::metadata(&real)

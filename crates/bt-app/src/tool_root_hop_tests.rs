@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
-use super::{Bench, CallerTab, LogKind};
+use super::{Bench, CallerTab, LogKind, Resolver};
 use crate::grant_card::GrantVerb;
 
 /// A scratch folder for one test's configuration folders, empty.
@@ -209,4 +209,78 @@ fn a_folder_gone_while_its_card_waits_refuses_the_allow_root_moved() {
         let _ = bench.finish();
         let _ = std::fs::remove_dir_all(&folder);
     }
+}
+
+/// RED (review P2-6) — **a cancelled hop keeps its worker's place in the resolver lane**: a
+/// resolver the test holds back stands for a file system that does not answer. Each call that
+/// meets the door is held for its root, and cancelled: it is withdrawn before its admission and
+/// its slot let go, but its worker still runs and keeps its place. Once every place is taken
+/// ([`crate::tool_wire::MAX_RESOLVERS`]) the next call's hop is answered at once, its root
+/// unresolved — refused `root_moved` — and no further worker starts; let go, every worker ends,
+/// its answer finds nothing held, and no card was ever raised.
+///
+/// MUTATION: give the lane's place back when the call is cancelled (or start a worker per hop
+/// unbounded) — more workers run than the lane allows.
+#[test]
+fn a_cancelled_hop_keeps_its_place_in_the_bounded_resolver_lane() {
+    use crate::tool_wire::MAX_RESOLVERS;
+
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let held = std::sync::Mutex::new(held);
+    let resolver: Resolver = std::sync::Arc::new(move |_spelled: &str| {
+        let _ = held.lock().expect("the gate").recv();
+        None
+    });
+    let folder = scratch("lane");
+    let home = folder.join("cfg");
+    std::fs::create_dir_all(&home).expect("the agent's folder");
+    let mut bench = Bench::start_resolving(
+        "root-hop-lane",
+        LogKind::Own,
+        CallerTab::Behind,
+        Some(home.to_str().expect("a Unicode path").to_owned()),
+        Some(resolver),
+    );
+    let mut mcp = bench.mcp();
+    mcp.initialize(&mut bench);
+    for id in 1..=MAX_RESOLVERS as u64 {
+        mcp.call(id, "pane_list", &json!({"tabs": "all"}));
+        bench.serve_until(|app| !app.tool_desk.held.is_empty());
+        mcp.cancel(id);
+        bench.serve_until(|app| app.tool_desk.held.is_empty());
+        assert_eq!(
+            bench.endpoint.resolvers_running(),
+            id as usize,
+            "the cancelled hop's worker keeps its place"
+        );
+    }
+    let past = MAX_RESOLVERS as u64 + 1;
+    mcp.call(past, "pane_list", &json!({"tabs": "all"}));
+    let answered = loop {
+        let heard = bench.next();
+        if heard["id"] == past {
+            break heard;
+        }
+    };
+    assert_eq!(answered["id"], past);
+    let status = status_of(&answered);
+    assert_eq!(status["outcome"], "not_executed", "{answered}");
+    assert_eq!(status["reason"], "root_moved", "{answered}");
+    assert_eq!(bench.endpoint.resolvers_running(), MAX_RESOLVERS);
+    for _ in 0..MAX_RESOLVERS {
+        release.send(()).expect("a worker waits");
+    }
+    while bench.endpoint.resolvers_running() > 0 {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    bench.folio.folio.serve_tool_endpoint();
+    assert!(bench.app().tool_desk.held.is_empty());
+    assert!(
+        bench.app().host_roads.grant_asks.is_empty(),
+        "no card was raised for a withdrawn call"
+    );
+    mcp.close();
+    bench.serve_until(|app| app.tool_desk.connections.is_empty());
+    let _ = bench.finish();
+    let _ = std::fs::remove_dir_all(&folder);
 }

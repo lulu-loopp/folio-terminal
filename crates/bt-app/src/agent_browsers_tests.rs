@@ -1007,3 +1007,54 @@ fn an_agents_focus_brings_a_browser_seat_in_a_tab_behind_forward() {
         leaf.seat
     );
 }
+
+/// RED (Codex's part-2 review, P2-10) — **a `Ready` not yet taken does not outlive its pane**:
+/// both opens are answered `Ready` and queued; before the turn hands them to the face, the first
+/// pane's browser loses Folio's connection (its news answers the pane `Closed`) and the second is
+/// closed. The drain hands over `Closed` for both — never an endpoint that is gone. A second
+/// `Ready` for a pane changes nothing.
+///
+/// MUTATION: answer only the opens still waiting in `AgentBrowsers::answer`, or settle only the
+/// waiting opens — the drain hands over a dead endpoint.
+#[test]
+fn a_queued_ready_is_answered_again_when_its_pane_goes_before_it_is_taken() {
+    let (mut application, _) = an_application_with_two_agents_browsers("agent-browser-ready-gone");
+    let operations = operations(2);
+    let app = application.folio.app.as_mut().expect("the application");
+    app.agent_browsers.wait(operations[0], browser_pane(1));
+    app.agent_browsers.wait(operations[1], browser_pane(2));
+    for pane in [browser_pane(1), browser_pane(2)] {
+        assert!(app.answer_agent_open(
+            pane,
+            BrowserOpened::Ready {
+                pane,
+                endpoint: Some("http://127.0.0.1:1".to_owned()),
+            },
+        ));
+        assert!(
+            !app.answer_agent_open(
+                pane,
+                BrowserOpened::Ready {
+                    pane,
+                    endpoint: Some("http://127.0.0.1:2".to_owned()),
+                },
+            ),
+            "a second Ready changes nothing"
+        );
+    }
+    // The first pane's connection is lost: its news answers the pane `Closed`.
+    assert!(app.answer_agent_open(browser_pane(1), BrowserOpened::Closed));
+    // The second pane is closed before the turn drains.
+    application.folio.close_browser_pane(browser_pane(2));
+    let _ = application.folio.settle_agent_browser_answers();
+    let app = application.folio.app.as_mut().expect("the application");
+    let drained = app.agent_browsers.take_answers();
+    assert_eq!(
+        drained,
+        vec![
+            (operations[0], BrowserOpened::Closed),
+            (operations[1], BrowserOpened::Closed),
+        ],
+        "no endpoint that went is handed over"
+    );
+}

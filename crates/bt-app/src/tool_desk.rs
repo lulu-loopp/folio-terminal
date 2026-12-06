@@ -405,6 +405,12 @@ impl<B: Backend> FolioApp<B> {
                     });
                 }
                 ToolInbound::Closed { link } => self.link_closed(&endpoint, link),
+                // Refused *busy* on the reader's side: a cancel kept for its arrival is let go.
+                ToolInbound::Refused { link, request } => {
+                    if let Some(app) = self.app.as_mut() {
+                        app.tool_desk.cancelled_early.remove(&(link, request));
+                    }
+                }
                 ToolInbound::RootsResolved { ticket, roots } => self.roots_resolved(ticket, roots),
             }
         }
@@ -521,6 +527,10 @@ impl<B: Backend> FolioApp<B> {
         // Each agent's browser answered — after its withdrawal has taken back what it withdrew
         // (ticket 20), so a withdrawn open is answered by nobody.
         let mut opened = Vec::new();
+        // A `Ready` queued since the last turn whose pane closed, lost its connection or changed
+        // hands meanwhile is answered so first (Codex's part-2 review, P2-10); letting such a pane
+        // go is the turn's settle's.
+        let _ = self.settle_agent_browser_answers();
         if let Some(app) = self.app.as_mut() {
             app.take_withdrawn_grants(&mut withdrawn);
             opened = app.agent_browsers.take_answers();
