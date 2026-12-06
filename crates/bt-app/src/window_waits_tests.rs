@@ -12692,7 +12692,7 @@ fn every_request_door_cut_is_a_walked_doors() {
 /// a reviewed diff: a `# request-doors` cell that names an item this list does not is refused, and
 /// so is a line here no cell names. The reason is the item's, whichever door's road meets it: what
 /// its body holds its lock across, and why the window thread waits on no worker for longer.
-const MAILBOX: [(&str, &str); 41] = [
+const MAILBOX: [(&str, &str); 42] = [
     (
         "lane::lock",
         "2026-10-24: the lane's lock helper (`Mutex::lock`, a poison read through); it holds \
@@ -12903,6 +12903,12 @@ const MAILBOX: [(&str, &str); 41] = [
          links locks (`Mutex::lock`, a poison read through), bounded: held for one queue push or \
          one link's lookup and its writer's clone, never across I/O or a wait; the endpoint's \
          threads hold them for no longer, so the window thread waits on no worker for them",
+    ),
+    (
+        "tool_wire::ToolEndpoint::writer_of",
+        "2026-12-05: T-05-MCP-PANE-TOOLS (0.5.0 plan ticket 24): the endpoint's links, held for \
+         one connection's lookup and its writer's sender cloned, let go before the frame is sent; \
+         the link's threads take them only to insert or remove one connection",
     ),
 ];
 
