@@ -4,7 +4,7 @@
 # name) with the number of calls behind it. Held equal to the tree by bt-source's call_graph test;
 # shrink-only against the merge base by scripts/ci/check-unfollowed-edges.ps1 - a key added or grown
 # carries a reason 'YYYY-MM-DD: <why>'. Never edit a key or a count by hand.
-# Ambiguous calls with exactly one candidate, not listed by site above or below (bt_source::call_graph::Unresolved::sole_candidate; a guard naming a callee's callers counts each as a call of its one candidate): 2175. A call whose name is renamed to one only one item declares leaves the list and is counted here.
+# Ambiguous calls with exactly one candidate, not listed by site above or below (bt_source::call_graph::Unresolved::sole_candidate; a guard naming a callee's callers counts each as a call of its one candidate): 2172. A call whose name is renamed to one only one item declares leaves the list and is counted here.
 file	item	kind	name	sites	reason
 crates/bt-app/src/action_log_file.rs	bt-app crate::action_log_file::<File as ActionLogFileOps>::bytes_now	Ambiguous	len	1	2026-12-04: T-05-ROUTE-ENVELOPE-LOG review fix round (0.5.0 plan ticket 19, L2): std's Metadata len of the action log's open file, asked only by the folio-action-log worker's writer
 crates/bt-app/src/action_log_file.rs	bt-app crate::action_log_file::<SystemDisk as ActionLogDisk>::open_log_file	Ambiguous	open	1	2026-12-04: T-05-ROUTE-ENVELOPE-LOG review fix round (0.5.0 plan ticket 19, L2): std's OpenOptions open of the action log, its lock or its room file, reached only from the folio-action-log worker's door body
@@ -11771,12 +11771,8 @@ crates/bt-platform/src/macos_webview.rs	bt-platform crate::webview::macos::Navig
 crates/bt-platform/src/macos_webview.rs	bt-platform crate::webview::macos::NavigationNumbers::loaded	Ambiguous	pop_front	1	2026-12-06: T-05-BROWSER-TOOLS's rework (0.5.0 plan ticket 25, Codex's review): `pop_front` is std's own (Option, Result, an iterator, a collection or a string) on a value of the browser tools; pure
 crates/bt-platform/src/macos_webview.rs	bt-platform crate::webview::macos::NavigationNumbers::loaded	Ambiguous	push_back	1	2026-12-06: T-05-BROWSER-TOOLS's rework (0.5.0 plan ticket 25, Codex's review): `push_back` is std's own (Option, Result, an iterator, a collection or a string) on a value of the browser tools; pure
 crates/bt-platform/src/macos_webview.rs	bt-platform crate::webview::macos::Shared::load	Ambiguous	URLByDeletingLastPathComponent	1	
-crates/bt-platform/src/macos_webview.rs	bt-platform crate::webview::macos::Shared::load	Ambiguous	absoluteString	2	2026-12-06: T-05-BROWSER-TOOLS's rework 3 (0.5.0 plan ticket 25, Codex's third review): `absoluteString` is Foundation's own (NSURL, through objc2): the address as WebKit will write the request, read in memory on the main thread; no wait
 crates/bt-platform/src/macos_webview.rs	bt-platform crate::webview::macos::Shared::load	Ambiguous	isFileURL	1	
-crates/bt-platform/src/macos_webview.rs	bt-platform crate::webview::macos::Shared::load	Ambiguous	map	2	2026-12-06: T-05-BROWSER-TOOLS's rework 3 (0.5.0 plan ticket 25, Codex's third review): `map` is std's own (Option, Result, an iterator, a collection or a string) on a value of the browser tools; pure
 crates/bt-platform/src/macos_webview.rs	bt-platform crate::webview::macos::Shared::load	Ambiguous	path	1	
-crates/bt-platform/src/macos_webview.rs	bt-platform crate::webview::macos::Shared::load	Ambiguous	to_string	2	2026-12-06: T-05-BROWSER-TOOLS's rework 3 (0.5.0 plan ticket 25, Codex's third review): `to_string` is std's own (Option, Result, an iterator, a collection or a string) on a value of the browser tools; pure
-crates/bt-platform/src/macos_webview.rs	bt-platform crate::webview::macos::Shared::load	Ambiguous	unwrap_or_default	2	2026-12-06: T-05-BROWSER-TOOLS's rework 3 (0.5.0 plan ticket 25, Codex's third review): `unwrap_or_default` is std's own (Option, Result, an iterator, a collection or a string) on a value of the browser tools; pure
 crates/bt-platform/src/macos_webview.rs	bt-platform crate::webview::macos::Shared::push	Ambiguous	push_back	1	
 crates/bt-platform/src/macos_webview.rs	bt-platform crate::webview::macos::Shared::push	Dynamic	(value)	1	
 crates/bt-platform/src/macos_webview.rs	bt-platform crate::webview::macos::ThirdDoor::answer_what_waited	Ambiguous	as_deref	1	
@@ -12595,6 +12591,7 @@ crates/bt-platform/src/webview.rs	bt-platform crate::webview::WebHost::attach_ev
 crates/bt-platform/src/webview.rs	bt-platform crate::webview::WebHost::attach_events	Ambiguous	contains	1	
 crates/bt-platform/src/webview.rs	bt-platform crate::webview::WebHost::attach_events	Ambiguous	expect	2	
 crates/bt-platform/src/webview.rs	bt-platform crate::webview::WebHost::attach_events	Ambiguous	is_err	1	2026-10-24: T-PDF-CONTENT-TYPE; a standard-library method (str, Option, RefCell, Result, windows::core::Interface) on a receiver the grammar does not type, which reaches no door
+crates/bt-platform/src/webview.rs	bt-platform crate::webview::WebHost::attach_events	Ambiguous	issued	1	2026-12-06: T-05-BROWSER-TOOLS's rework 4 (0.5.0 plan ticket 25, the narrowed contract): `issued` is NavigationNumbers' own (this file's): the number no start inside the rewrite's own Navigate call took, said uncorrelated; no wait
 crates/bt-platform/src/webview.rs	bt-platform crate::webview::WebHost::attach_events	Ambiguous	map	1	
 crates/bt-platform/src/webview.rs	bt-platform crate::webview::WebHost::attach_events	Ambiguous	map_err	29	2026-10-24: T-PDF-CONTENT-TYPE; a standard-library method (str, Option, RefCell, Result, windows::core::Interface) on a receiver the grammar does not type, which reaches no door
 crates/bt-platform/src/webview.rs	bt-platform crate::webview::WebHost::attach_events	Ambiguous	ok	4	
@@ -12709,9 +12706,9 @@ crates/bt-platform/src/webview.rs	bt-platform crate::webview::WebHost::leave_env
 crates/bt-platform/src/webview.rs	bt-platform crate::webview::WebHost::leave_environment	Ambiguous	with	2	2026-12-04: T-05-06 (0.5.0 plan ticket 6, contract C4); on the window thread, which owns the environments (WebView2 refuses one used from another thread): the pane let go of its environment entry; the last pane of a Blank closes its browser (LocalKey::with, borrow_mut, EnvironmentMap::panes, profile, clone, map, and_then); the close is a channel send, no wait
 crates/bt-platform/src/webview.rs	bt-platform crate::webview::WebHost::navigate	Ambiguous	Navigate	1	
 crates/bt-platform/src/webview.rs	bt-platform crate::webview::WebHost::navigate	Ambiguous	ask	1	2026-12-06: T-05-BROWSER-TOOLS's rework (0.5.0 plan ticket 25, Codex's review): `ask` is NavigationNumbers' own (this file's), on the host's shared numbering of its navigations
+crates/bt-platform/src/webview.rs	bt-platform crate::webview::WebHost::navigate	Ambiguous	is_ok	1	2026-12-06: T-05-BROWSER-TOOLS's rework 4 (0.5.0 plan ticket 25, the narrowed contract): `is_ok` is std's Result::is_ok on the Navigate call's own answer; pure
 crates/bt-platform/src/webview.rs	bt-platform crate::webview::WebHost::navigate	Ambiguous	issued	1	2026-12-06: T-05-BROWSER-TOOLS's rework 3 (0.5.0 plan ticket 25, Codex's third review): `issued` is NavigationNumbers' own (this file's): the Navigate call returned, so a start raised from here on is not raised inside it; in memory
 crates/bt-platform/src/webview.rs	bt-platform crate::webview::WebHost::navigate	Ambiguous	map_err	1	
-crates/bt-platform/src/webview.rs	bt-platform crate::webview::WebHost::navigate	Ambiguous	withdraw	1	2026-12-06: T-05-BROWSER-TOOLS's rework (0.5.0 plan ticket 25, Codex's review): `withdraw` is NavigationNumbers' own (this file's), on the host's shared numbering of its navigations
 crates/bt-platform/src/webview.rs	bt-platform crate::webview::WebHost::notify_parent_window_moved	Ambiguous	NotifyParentWindowPositionChanged	1	
 crates/bt-platform/src/webview.rs	bt-platform crate::webview::WebHost::notify_parent_window_moved	Ambiguous	map_err	1	
 crates/bt-platform/src/webview.rs	bt-platform crate::webview::WebHost::open_dev_tools	Ambiguous	OpenDevToolsWindow	1	
@@ -14259,8 +14256,6 @@ crates/bt-transcript/src/lib.rs	bt-transcript crate::valid_ipv4	Ambiguous	parse	
 crates/bt-transcript/src/lib.rs	bt-transcript crate::valid_port	Ambiguous	all	1	
 crates/bt-transcript/src/lib.rs	bt-transcript crate::valid_port	Ambiguous	is_ascii_digit	1	
 crates/bt-transcript/src/lib.rs	bt-transcript crate::valid_port	Ambiguous	is_ok_and	1	
-crates/bt-transcript/src/lib.rs	bt-transcript crate::web_address_as_browsers_write_it	Ambiguous	map	1	2026-12-06: T-05-BROWSER-TOOLS's rework 3 (0.5.0 plan ticket 25, Codex's third review): `map` is std's Option::map, the url crate's serialization taken as a String; pure
-crates/bt-transcript/src/lib.rs	bt-transcript crate::web_address_as_browsers_write_it	Ambiguous	ok	1	2026-12-06: T-05-BROWSER-TOOLS's rework 3 (0.5.0 plan ticket 25, Codex's third review): `ok` is std's Result::ok on the url crate's parse; pure
 crates/bt-transcript/src/lib.rs	bt-transcript crate::web_host_parses	Ambiguous	find	1	
 crates/bt-transcript/src/lib.rs	bt-transcript crate::web_host_parses	Ambiguous	is_ok	1	
 crates/bt-transcript/src/lib.rs	bt-transcript crate::web_host_parses	Ambiguous	map_or	3	
