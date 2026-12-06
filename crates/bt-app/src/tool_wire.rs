@@ -85,7 +85,7 @@ pub(crate) const TOOL_INBOX_BOUND: usize = 256;
 pub(crate) const MAX_RESOLVERS: usize = MAX_CALLS_IN_FLIGHT;
 
 /// **A test's own resolver for the configuration roots**, standing in for [`resolve_root`]
-/// ([`ToolEndpoint::new_resolving`]); the product has none and asks [`resolve_root`].
+/// (`ToolEndpoint::new_resolving`, a test door); the product has none and asks [`resolve_root`].
 type Resolver = Arc<dyn Fn(&WorkerCtx, &str) -> Option<ConfigRoot> + Send + Sync>;
 
 /// The wire's version, as the hello says it.

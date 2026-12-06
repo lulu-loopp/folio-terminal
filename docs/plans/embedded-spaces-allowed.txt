@@ -51,11 +51,11 @@ crates/bt-app/src/i18n.rs:9443 the command-line usage text: option descriptions 
 crates/bt-app/src/install_channel.rs:1440 a Scoop manifest sample: JSON indentation after an escaped line break
 crates/bt-app/src/install_channel.rs:1896 the Homebrew cask's own key alignment, as the cask writes it
 crates/bt-app/src/runtime/math.rs:3214 the chrome dump's tag column: `quad` padded to the width of the other tags
-crates/bt-app/src/main.rs:42445 code sample: the indentation after an escaped line break is the sample's own
-crates/bt-app/src/main.rs:45073 code sample: the indentation after an escaped line break is the sample's own
-crates/bt-app/src/main.rs:45767 code sample: the indentation after an escaped line break is the sample's own
-crates/bt-app/src/main.rs:46701 code sample: the indentation after an escaped line break is the sample's own
-crates/bt-app/src/main.rs:62156 code sample: the indentation after an escaped line break is the sample's own
+crates/bt-app/src/main.rs:42451 code sample: the indentation after an escaped line break is the sample's own
+crates/bt-app/src/main.rs:45079 code sample: the indentation after an escaped line break is the sample's own
+crates/bt-app/src/main.rs:45773 code sample: the indentation after an escaped line break is the sample's own
+crates/bt-app/src/main.rs:46707 code sample: the indentation after an escaped line break is the sample's own
+crates/bt-app/src/main.rs:62162 code sample: the indentation after an escaped line break is the sample's own
 crates/bt-app/src/preview_live.rs:1686 table fixture: each cell padded to its column
 crates/bt-app/src/preview_select.rs:777 code sample: the indentation after an escaped line break is the sample's own
 crates/bt-app/src/preview.rs:11878 a diff line sample: the code's indentation after the `+`/`-` sign is the input
@@ -127,10 +127,10 @@ crates/bt-source/tests/index.rs:487 code sample: the indentation after an escape
 crates/bt-source/tests/index.rs:1435 code sample: the indentation after an escaped line break is the sample's own
 crates/bt-source/tests/tripwire.rs:9024 code sample: the indentation after an escaped line break is the sample's own
 crates/bt-source/tests/tripwire.rs:9406 code sample: the indentation after an escaped line break is the sample's own
-crates/bt-term/src/session.rs:22620 recorded terminal byte stream: the blank cells a repaint wrote
-crates/bt-term/src/session.rs:22737 terminal screen fixture: the columns are where the terminal draws them
-crates/bt-term/src/session.rs:36020 terminal screen fixture: the columns are where the terminal draws them
-crates/bt-term/src/session.rs:38894 terminal screen fixture: the columns are where the terminal draws them
+crates/bt-term/src/session.rs:22629 recorded terminal byte stream: the blank cells a repaint wrote
+crates/bt-term/src/session.rs:22746 terminal screen fixture: the columns are where the terminal draws them
+crates/bt-term/src/session.rs:36029 terminal screen fixture: the columns are where the terminal draws them
+crates/bt-term/src/session.rs:38903 terminal screen fixture: the columns are where the terminal draws them
 crates/bt-term/src/session/pane_columns_tests.rs:135 terminal screen fixture: the columns are where the terminal draws them
 crates/bt-term/src/session/pane_columns_tests.rs:137 terminal screen fixture: the columns are where the terminal draws them
 crates/bt-term/src/session/pane_columns_tests.rs:144 terminal screen fixture: the columns are where the terminal draws them
