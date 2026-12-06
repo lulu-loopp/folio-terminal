@@ -55,6 +55,9 @@ enum Remover {
     Profiles,
     PsReadLine,
     Agent(usize),
+    /// Folio's MCP entry in an agent's configuration (0.5.0 T-05-REGISTRATION; MCN §9), by its
+    /// index in `mcp_registration::McpAgent::ALL`.
+    McpEntry(usize),
     Explorer,
     Toast,
     /// The update's entrance at logon (U-22): `HKCU\...\Run\FolioUpdate-*`.
@@ -124,6 +127,7 @@ const DATA_FOLDER_READERS: &[&str] = &[
     "../bt-persist/src/migrate.rs:parse_document",
     "shell_integration/profile_marks.rs:Marks::read",
     "shell_integration/profile_marks.rs:ProfileFiles::read",
+    "mcp_registration.rs:EntryRecord::read",
 ];
 
 /// **A data folder's refused copies, the newest three of each document kept** (0.4.10 plan row
@@ -210,6 +214,34 @@ const INVENTORY: &[Mark] = &[
         writer: "attention_copilot.rs:apply_at",
         carry: &[CarryRule::OwnerChecked {
             check: CarryCheck::AgentHooks(2),
+            writer: Writer::AgentHooksRepair,
+        }],
+    },
+    // Folio's MCP entry, one mark per agent (MCN §9): taken out by the same edit that writes it,
+    // with the same check — every value of `.claude.json` outside Folio's key kept, every byte of
+    // `config.toml` outside Folio's table. The marks live here, never as a comment in the agent's
+    // file.
+    Mark {
+        name: "Claude Code MCP entry",
+        says: Text::CleanupMarkMcpClaude,
+        kind: Kind::PerCopy,
+        remover: Remover::McpEntry(0),
+        writer: "mcp_registration.rs:apply_at;mcp_registration.rs:apply_resolved",
+        // A moved copy's entry and this copy's drifted one, repaired by the carry pass's member,
+        // held during a trial with the hooks' repair.
+        carry: &[CarryRule::OwnerChecked {
+            check: CarryCheck::McpEntry(0),
+            writer: Writer::AgentHooksRepair,
+        }],
+    },
+    Mark {
+        name: "Codex MCP entry",
+        says: Text::CleanupMarkMcpCodex,
+        kind: Kind::PerCopy,
+        remover: Remover::McpEntry(1),
+        writer: "mcp_registration.rs:apply_at;mcp_registration.rs:apply_resolved",
+        carry: &[CarryRule::OwnerChecked {
+            check: CarryCheck::McpEntry(1),
             writer: Writer::AgentHooksRepair,
         }],
     },
@@ -841,6 +873,10 @@ struct Scope {
     profiles: Option<Vec<PathBuf>>,
     documents: Vec<PathBuf>,
     agents: [Vec<PathBuf>; 3],
+    /// The folders Folio's MCP entry may be in, per agent (`mcp_registration::McpAgent::ALL`):
+    /// the account's own — `.claude.json`'s folder is the home folder itself unless
+    /// `CLAUDE_CONFIG_DIR` names one — then those the data folder's record names.
+    mcp_folders: [Vec<PathBuf>; 2],
     purge_roots: Vec<(&'static Mark, PathBuf)>,
     /// macOS: `~/Library/LaunchAgents`, where the update entrances are.
     launch_agents: Option<PathBuf>,
@@ -1007,12 +1043,19 @@ impl Scope {
                 push_unique(&mut agents[index], named(variable)?);
             }
         }
+        let mut mcp_folders: [Vec<PathBuf>; 2] = Default::default();
+        mcp_folders[0].push(home.clone());
+        if env("CLAUDE_CONFIG_DIR").is_some() {
+            push_unique(&mut mcp_folders[0], named("CLAUDE_CONFIG_DIR")?);
+        }
+        mcp_folders[1] = agents[1].clone();
         Ok(Self {
             exe,
             data,
             profiles,
             documents,
             agents,
+            mcp_folders,
             purge_roots,
             launch_agents,
             update_home,
@@ -1093,6 +1136,20 @@ fn agent_apply(index: usize, path: &Path, decision: Decision, exe: &Path, data: 
         0 => crate::attention_hooks::apply_at(path, decision, exe, data),
         1 => crate::attention_codex::apply_at(path, decision, exe, data),
         _ => crate::attention_copilot::apply_at(path, decision, exe, data),
+    }
+}
+/// What a removal of Folio's MCP entry did, as the door says it. A person's own entry named
+/// `folio` is not Folio's: nothing of Folio's was there.
+fn mcp_fate(outcome: crate::mcp_registration::EntryOutcome) -> Fate {
+    use crate::mcp_registration::EntryOutcome;
+    match outcome {
+        EntryOutcome::Removed => Fate::Removed,
+        EntryOutcome::Unchanged | EntryOutcome::LeftTheirs(_) => Fate::Absent,
+        EntryOutcome::LeftOther(paths) => Fate::Left(paths),
+        EntryOutcome::Refused(reason) => Fate::Refused(Why::Other(reason.to_owned())),
+        EntryOutcome::Installed | EntryOutcome::TakeOverRequired(_) => {
+            Fate::Refused(Why::Said(Text::CleanupUnexpected))
+        }
     }
 }
 fn agent_fate(outcome: Outcome) -> Fate {
@@ -1205,7 +1262,30 @@ fn execute_over<T>(
     let mut entries = Vec::new();
     let mut agents = scope.agents.clone();
     let mut documents = scope.documents.clone();
+    let mut mcp_folders = scope.mcp_folders.clone();
     for data in &scope.data {
+        match crate::mcp_registration::recorded_folders(data) {
+            Ok(recorded) => {
+                for (index, folders) in recorded.into_iter().enumerate() {
+                    for folder in folders {
+                        if usable_recorded_directory(scope, &folder) {
+                            push_unique(&mut mcp_folders[index], folder);
+                        } else {
+                            entries.push(Entry::new(
+                                folder.display().to_string(),
+                                Fate::Refused(Why::Said(Text::CleanupRecorded)),
+                            ));
+                        }
+                    }
+                }
+            }
+            Err(e) => entries.push(Entry::new(
+                data.join(crate::mcp_registration::RECORD_FILE)
+                    .display()
+                    .to_string(),
+                Fate::Refused(Why::of(&e)),
+            )),
+        }
         match Marks::read(data) {
             Ok(marks) => {
                 for (index, roots) in [
@@ -1320,6 +1400,22 @@ fn execute_over<T>(
                         format!("{label}: {}", path.display()),
                         agent_fate(agent_apply(
                             index,
+                            &path,
+                            Decision::Remove,
+                            &scope.exe,
+                            &scope.data[0],
+                        )),
+                    ));
+                }
+            }
+            Remover::McpEntry(index) => {
+                let agent = crate::mcp_registration::McpAgent::ALL[index];
+                for folder in &mcp_folders[index] {
+                    let path = crate::mcp_registration::entry_file(agent, folder);
+                    entries.push(Entry::new(
+                        format!("{label}: {}", path.display()),
+                        mcp_fate(crate::mcp_registration::apply_at(
+                            agent,
                             &path,
                             Decision::Remove,
                             &scope.exe,

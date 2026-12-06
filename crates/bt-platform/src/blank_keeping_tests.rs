@@ -25,6 +25,8 @@ enum Did {
     WaitedFor(u32, Duration),
     /// Ended this browser, at this time on the clock (since the start).
     Terminated(u32, Duration),
+    /// Asked this browser's handle whether it is ending or has ended.
+    AskedTheHandle(u32),
 }
 
 /// The stand-ins' shared clock and log.
@@ -60,10 +62,14 @@ fn at(world: &Shared, offset: Duration) -> Instant {
     world.lock().expect("the clock").start + offset
 }
 
-/// A browser that exits at `exits_at` (since the start), or never.
+/// A browser that exits at `exits_at` (since the start), or never; its
+/// termination is refused with `refused` when there is one, and its handle says
+/// `ending` when asked.
 struct Browser {
     pid: u32,
     exits_at: Option<Duration>,
+    refused: Option<TerminationRefused>,
+    ending: bool,
     world: Shared,
 }
 
@@ -89,10 +95,14 @@ impl KeptProcess for Browser {
             }
         }
     }
-    fn terminate(&self) -> Result<(), String> {
+    fn terminate(&self) -> Result<(), TerminationRefused> {
         let now = self.world.lock().expect("the clock").at;
         did(&self.world, Did::Terminated(self.pid, now));
-        Ok(())
+        self.refused.clone().map_or(Ok(()), Err)
+    }
+    fn ending_or_ended(&self, _: &WorkerCtx) -> bool {
+        did(&self.world, Did::AskedTheHandle(self.pid));
+        self.ending
     }
 }
 
@@ -235,7 +245,19 @@ fn browser(world: &Shared, pid: u32, exits_at: Option<Duration>) -> Browser {
     Browser {
         pid,
         exits_at,
+        refused: None,
+        ending: false,
         world: Arc::clone(world),
+    }
+}
+
+/// A browser that does not exit by the deadline, whose termination is refused
+/// with `refused`, and whose handle says `ending` when asked.
+fn refusing(world: &Shared, pid: u32, refused: TerminationRefused, ending: bool) -> Browser {
+    Browser {
+        refused: Some(refused),
+        ending,
+        ..browser(world, pid, None)
     }
 }
 
@@ -426,6 +448,94 @@ fn a_browser_kept_after_its_close_is_ended_by_the_closes_deadline() {
     assert!(
         !log.contains(&Did::StartedOpening),
         "no endpoint for a closing pane"
+    );
+}
+
+/// RED (plant `plant-05-06c-P1.py`) — 0.5.0 ticket 6c (the coordinator's ruling
+/// of 2026-12-05, on ticket 6b's guest run 7): **a termination refused with
+/// `ERROR_ACCESS_DENIED` is decided from the kept handle, never from the error
+/// alone.** A browser already ending (its handle signalled, or its exit code set)
+/// has ended, and was not ended by Folio; one the handle shows still active was
+/// refused, and is left running, with the system's words.
+#[test]
+fn an_access_denied_termination_is_decided_by_the_handle() {
+    const DENIED: &str = "TerminateProcess: Access is denied. (0x80070005)";
+    let world = world();
+    let deadline = at(&world, BROWSER_CLOSE_BOUND);
+    let (reports, log) = ended(
+        &world,
+        vec![
+            EnderCommand::Keep(refusing(
+                &world,
+                6,
+                TerminationRefused::AccessDenied(DENIED.to_owned()),
+                false,
+            )),
+            EnderCommand::Close { deadline },
+        ],
+    );
+    assert_eq!(
+        reports,
+        vec![KeeperReport::BrowserLeftRunning(DENIED.to_owned())],
+        "a refusal on a live browser stands: {log:?}"
+    );
+    assert!(log.contains(&Did::AskedTheHandle(6)), "{log:?}");
+
+    let world = self::world();
+    let deadline = at(&world, BROWSER_CLOSE_BOUND);
+    let (reports, log) = ended(
+        &world,
+        vec![
+            EnderCommand::Keep(refusing(
+                &world,
+                5,
+                TerminationRefused::AccessDenied(DENIED.to_owned()),
+                true,
+            )),
+            EnderCommand::Close { deadline },
+        ],
+    );
+    assert_eq!(
+        reports,
+        vec![KeeperReport::BrowserEnded { terminated: false }],
+        "a browser already ending has ended: {log:?}"
+    );
+    assert_eq!(
+        log,
+        vec![
+            Did::WaitedFor(5, BROWSER_CLOSE_BOUND),
+            Did::Terminated(5, BROWSER_CLOSE_BOUND),
+            Did::AskedTheHandle(5),
+        ]
+    );
+}
+
+/// Ticket 6c: **any other refusal stands as it did**, whatever the handle would
+/// say — only `ERROR_ACCESS_DENIED` is the answer an ending process gets.
+#[test]
+fn any_other_refused_termination_leaves_the_browser_running() {
+    const INVALID: &str = "TerminateProcess: The handle is invalid. (0x80070006)";
+    let world = world();
+    let deadline = at(&world, BROWSER_CLOSE_BOUND);
+    let (reports, log) = ended(
+        &world,
+        vec![
+            EnderCommand::Close { deadline },
+            EnderCommand::Keep(refusing(
+                &world,
+                8,
+                TerminationRefused::Other(INVALID.to_owned()),
+                true,
+            )),
+        ],
+    );
+    assert_eq!(
+        reports,
+        vec![KeeperReport::BrowserLeftRunning(INVALID.to_owned())]
+    );
+    assert!(
+        !log.contains(&Did::AskedTheHandle(8)),
+        "the handle decides only an access-denied refusal: {log:?}"
     );
 }
 

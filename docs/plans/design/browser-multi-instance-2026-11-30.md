@@ -432,7 +432,12 @@ environment's owner:
    `TerminateProcess` — which only **starts** the termination
    (<https://learn.microsoft.com/windows/win32/api/processthreadsapi/nf-processthreadsapi-terminateprocess>):
    neither its return nor the handle becoming signalled stands in for the next
-   step;
+   step *(2026-12-05, ticket 6c: a termination refused with
+   `ERROR_ACCESS_DENIED`, which Windows also answers for a process already
+   ending, counts as the browser's exit when the kept handle shows it ending or
+   ended — signalled, or its exit code set — and stands, the browser left
+   running, when the handle shows it still active; the error alone decides
+   nothing.)*;
 4. keeps the environment referenced until `BrowserProcessExited` fires — when
    the spike's host released it earlier, the event never arrived, as
    Microsoft's sample warns ("Release the environment only after the handler
