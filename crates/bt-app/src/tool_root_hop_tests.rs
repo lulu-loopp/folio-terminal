@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 
 use super::{Bench, CallerTab, LogKind, Resolver};
 use crate::grant_card::GrantVerb;
+use bt_platform::admission::WorkerCtx;
 
 /// A scratch folder for one test's configuration folders, empty.
 fn scratch(tag: &str) -> PathBuf {
@@ -227,7 +228,7 @@ fn a_cancelled_hop_keeps_its_place_in_the_bounded_resolver_lane() {
 
     let (release, held) = std::sync::mpsc::channel::<()>();
     let held = std::sync::Mutex::new(held);
-    let resolver: Resolver = std::sync::Arc::new(move |_spelled: &str| {
+    let resolver: Resolver = std::sync::Arc::new(move |_: &WorkerCtx, _spelled: &str| {
         let _ = held.lock().expect("the gate").recv();
         None
     });
@@ -270,8 +271,9 @@ fn a_cancelled_hop_keeps_its_place_in_the_bounded_resolver_lane() {
     for _ in 0..MAX_RESOLVERS {
         release.send(()).expect("a worker waits");
     }
-    while bench.endpoint.resolvers_running() > 0 {
-        std::thread::sleep(std::time::Duration::from_millis(5));
+    // Each worker parks its answer and wakes the loop: the wakes are the completion signal.
+    while bench.endpoint.inbox_len() < MAX_RESOLVERS {
+        let _ = bench.events.recv().expect("a wake");
     }
     bench.folio.folio.serve_tool_endpoint();
     assert!(bench.app().tool_desk.held.is_empty());

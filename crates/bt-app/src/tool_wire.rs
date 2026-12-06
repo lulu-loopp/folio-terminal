@@ -84,9 +84,9 @@ pub(crate) const TOOL_INBOX_BOUND: usize = 256;
 /// unresolved — its call refused `root_moved`, never admitted — and diagnostics says so.
 pub(crate) const MAX_RESOLVERS: usize = MAX_CALLS_IN_FLIGHT;
 
-/// **How a spelled configuration root is asked of the file system** — [`resolve_root`] in the
-/// product; a test's own resolver may stand in for it ([`ToolEndpoint::new_resolving`]).
-type Resolver = Arc<dyn Fn(&str) -> Option<ConfigRoot> + Send + Sync>;
+/// **A test's own resolver for the configuration roots**, standing in for [`resolve_root`]
+/// ([`ToolEndpoint::new_resolving`]); the product has none and asks [`resolve_root`].
+type Resolver = Arc<dyn Fn(&WorkerCtx, &str) -> Option<ConfigRoot> + Send + Sync>;
 
 /// The wire's version, as the hello says it.
 const TOOL_WIRE_VERSION: u64 = 1;
@@ -221,7 +221,7 @@ struct Shared {
     wake: Box<dyn Fn() + Send + Sync>,
     /// The resolver lane: how a root is asked, and how many workers ask now
     /// ([`MAX_RESOLVERS`]).
-    resolver: Resolver,
+    resolver: Option<Resolver>,
     resolving: AtomicUsize,
 }
 
@@ -294,7 +294,7 @@ fn start_listening(worker: &WorkerCtx, name: ToolPipeName, shared: Arc<Shared>) 
 impl ToolEndpoint {
     /// **An endpoint's window side**, before any link: its log, and the loop's wake.
     pub(crate) fn new(log: Option<ActionLogFile>, wake: impl Fn() + Send + Sync + 'static) -> Self {
-        Self::with_resolver(log, wake, Arc::new(|spelled: &str| resolve_root(spelled)))
+        Self::with_resolver(log, wake, None)
     }
 
     /// [`Self::new`], its roots asked of `resolver` — a test's, which it can hold back.
@@ -302,15 +302,15 @@ impl ToolEndpoint {
     pub(crate) fn new_resolving(
         log: Option<ActionLogFile>,
         wake: impl Fn() + Send + Sync + 'static,
-        resolver: impl Fn(&str) -> Option<ConfigRoot> + Send + Sync + 'static,
+        resolver: impl Fn(&WorkerCtx, &str) -> Option<ConfigRoot> + Send + Sync + 'static,
     ) -> Self {
-        Self::with_resolver(log, wake, Arc::new(resolver))
+        Self::with_resolver(log, wake, Some(Arc::new(resolver)))
     }
 
     fn with_resolver(
         log: Option<ActionLogFile>,
         wake: impl Fn() + Send + Sync + 'static,
-        resolver: Resolver,
+        resolver: Option<Resolver>,
     ) -> Self {
         Self {
             shared: Arc::new(Shared {
@@ -406,9 +406,9 @@ impl ToolEndpoint {
         let started = bt_platform::spawn_at_priority(
             "folio-page-file",
             bt_platform::ThreadPriority::Normal,
-            move |_worker| {
+            move |worker| {
                 let mut answer = answer;
-                answer.park(resolve_page(&path));
+                answer.park(resolve_page(worker, &path));
             },
         );
         if started.is_err() {
@@ -821,12 +821,18 @@ impl Drop for LanePlace {
 
 impl RootsAnswer {
     /// The worker's one step: every root asked of the file system, then the answer parked.
-    fn resolve(mut self, _worker: &WorkerCtx) {
-        let resolver = Arc::clone(&self.shared.resolver);
+    fn resolve(mut self, worker: &WorkerCtx) {
+        let resolver = self.shared.resolver.clone();
         let roots = self
             .spelled
             .iter()
-            .map(|spelled| (spelled.clone(), resolver(spelled)))
+            .map(|spelled| {
+                let root = match &resolver {
+                    Some(resolver) => resolver(worker, spelled),
+                    None => resolve_root(worker, spelled),
+                };
+                (spelled.clone(), root)
+            })
             .collect();
         self.park(roots);
     }
@@ -891,13 +897,13 @@ impl Drop for PageAnswer {
 }
 
 /// **The final path of an agent's page's file, asked of the file system.**
-fn resolve_page(path: &Path) -> std::io::Result<PathBuf> {
+fn resolve_page(_worker: &WorkerCtx, path: &Path) -> std::io::Result<PathBuf> {
     std::fs::canonicalize(path)
 }
 
 /// **The root `spelled` resolves to, asked of the file system** — the folder's final path when it
 /// is a folder that opens; `None` otherwise.
-fn resolve_root(spelled: &str) -> Option<ConfigRoot> {
+fn resolve_root(_worker: &WorkerCtx, spelled: &str) -> Option<ConfigRoot> {
     let root = bt_platform::config_root::resolve_config_root(Path::new(spelled), |folder| {
         let real = std::fs::canonicalize(folder).ok()?;
         std::fs::metadata(&real)

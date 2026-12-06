@@ -32,8 +32,9 @@ use crate::test_support::{leaf_saying, tab_holding};
 use crate::tool_wire::ToolEndpoint;
 
 /// A test's resolver for the endpoint's configuration roots.
-type Resolver =
-    std::sync::Arc<dyn Fn(&str) -> Option<bt_workbench::grant::ConfigRoot> + Send + Sync>;
+type Resolver = std::sync::Arc<
+    dyn Fn(&WorkerCtx, &str) -> Option<bt_workbench::grant::ConfigRoot> + Send + Sync,
+>;
 
 /// The bound the test's endpoint is retired within; its listener lets go in milliseconds.
 const RETIRE_BOUND: Duration = Duration::from_secs(10);
@@ -180,7 +181,9 @@ impl Bench {
         };
         let endpoint = match resolver {
             Some(resolver) => {
-                ToolEndpoint::new_resolving(log, wake, move |spelled: &str| resolver(spelled))
+                ToolEndpoint::new_resolving(log, wake, move |worker: &WorkerCtx, spelled: &str| {
+                    resolver(worker, spelled)
+                })
             }
             None => ToolEndpoint::new(log, wake),
         };
@@ -722,8 +725,9 @@ fn a_cancel_kept_for_a_call_refused_busy_is_let_go() {
             b"{}".to_vec(),
         ));
     }
+    // Each park wakes the loop: the wakes are the completion signal, and the window serves none.
     while bench.endpoint.inbox_len() < crate::tool_wire::TOOL_INBOX_BOUND {
-        std::thread::sleep(Duration::from_millis(2));
+        let _ = bench.events.recv().expect("a wake");
     }
     say(ToolFrame::new(
         ToolFrameKind::Call,
@@ -731,7 +735,7 @@ fn a_cancel_kept_for_a_call_refused_busy_is_let_go() {
         br#"{"name":"pane_list","arguments":{}}"#.to_vec(),
     ));
     while bench.endpoint.inbox_len() <= crate::tool_wire::TOOL_INBOX_BOUND {
-        std::thread::sleep(Duration::from_millis(2));
+        let _ = bench.events.recv().expect("a wake");
     }
     bench.folio.folio.serve_tool_endpoint();
     assert!(

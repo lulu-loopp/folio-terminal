@@ -210,6 +210,30 @@ impl<B: Backend> ProductHost<'_, B> {
         }
     }
 
+    /// **The pane of `tab` named `name`, its facts alone read**: a terminal by its session, else
+    /// a preview seat by [`seat_pane`]'s id.
+    fn named_pane_in(
+        &self,
+        window: &WindowRuntime<B>,
+        tab: &TabState,
+        name: &PaneName,
+    ) -> Option<PaneFacts> {
+        for (seat, pane) in &tab.sessions {
+            if PaneRef::Terminal(pane.identity).is_named(name) {
+                return Some(self.facts_of(tab, *seat, pane));
+            }
+        }
+        tab.seats.preview_seats().into_iter().find_map(|seat| {
+            let pane = seat_pane(window, tab, seat)?;
+            pane.is_named(name).then(|| PaneFacts {
+                pane,
+                title: tab.pane_title(seat),
+                folder: None,
+                agent: false,
+            })
+        })
+    }
+
     /// **Terminal pane `session`**, wherever it stands, with its tab.
     fn pane_of(&self, session: SessionId) -> Option<(&TabState, &TerminalPane)> {
         self.windows.in_order().find_map(|(_, window)| {
@@ -422,29 +446,17 @@ impl<B: Backend> ToolHost for ProductHost<'_, B> {
     /// By its identity alone: only the pane named has its facts read (Codex's part-2 review,
     /// P2-4) — no tab is listed for it.
     fn pane_anywhere(&self, name: &PaneName) -> Option<(TabRef, PaneFacts)> {
-        self.windows
-            .in_order()
-            .filter(|(_, window)| window.leaving.is_none())
-            .flat_map(|(_, window)| window.tabs.iter().map(move |tab| (window, tab)))
-            .find_map(|(window, tab)| {
-                let terminal = tab
-                    .sessions
-                    .iter()
-                    .find(|(_, pane)| PaneRef::Terminal(pane.identity).is_named(name))
-                    .map(|(seat, pane)| self.facts_of(tab, *seat, pane));
-                let facts = terminal.or_else(|| {
-                    tab.seats.preview_seats().into_iter().find_map(|seat| {
-                        let pane = seat_pane(window, tab, seat)?;
-                        pane.is_named(name).then(|| PaneFacts {
-                            pane,
-                            title: tab.pane_title(seat),
-                            folder: None,
-                            agent: false,
-                        })
-                    })
-                })?;
-                Some((TabRef(tab.id.0), facts))
-            })
+        for (_, window) in self.windows.in_order() {
+            if window.leaving.is_some() {
+                continue;
+            }
+            for tab in &window.tabs {
+                if let Some(facts) = self.named_pane_in(window, tab, name) {
+                    return Some((TabRef(tab.id.0), facts));
+                }
+            }
+        }
+        None
     }
 
     fn open_pane(
