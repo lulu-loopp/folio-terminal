@@ -3691,6 +3691,9 @@ text_entries! {
     GrantStripWaiting,
     /// That strip's one verb, which shows the oldest of the questions put away again.
     GrantStripShow,
+    /// **A question strip's verb** (`card_ask`, 0.5.0 T-05-MCP-PANE-TOOLS, the coordinator's ruling
+    /// of 2026-12-05): sends the line typed into the strip's field, as `Enter` there does.
+    QuestionAnswer,
     // ── Settings ▸ Connectors ▸ Calendars (0.5.0 T-05-ICS-READER) ───────────────────────────
     //
     // The page's own words where a mail account's say "app password" or "account"; its verbs,
@@ -7393,6 +7396,8 @@ impl Text {
                 "{agent} 正在等待你的回答",
             ),
             Self::GrantStripShow => pick(lang, "Show", "显示"),
+            // The builder's Chinese (T-05-MCP-PANE-TOOLS), for the Chinese pass to review.
+            Self::QuestionAnswer => pick(lang, "Answer", "回答"),
             // The builder's Chinese for the calendars (T-05-ICS-READER), reviewed in Chinese pass 6.
             Self::RowCalendars => pick(lang, "Calendars", "日历"),
             Self::DescCalendars => pick(

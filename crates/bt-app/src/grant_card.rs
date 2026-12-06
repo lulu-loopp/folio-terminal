@@ -303,7 +303,13 @@ pub(crate) fn grant_reminder_strip(id: AskId, request: &GrantRequest, count: usi
 /// **The agent as the card names it**: its product's name when this build knows the program, the
 /// program as its hook named it otherwise, and *An agent* when no program is established.
 fn agent_named(requester: &Requester) -> String {
-    match requester.program() {
+    agent_named_by(requester.program())
+}
+
+/// **The agent as a card names it, from the program its hook named** — [`agent_named`]'s answer
+/// for a question that is not a grant request (`card_ask`'s strip, [`crate::question_card`]).
+pub(crate) fn agent_named_by(program: Option<&bt_workbench::grant::ProgramName>) -> String {
+    match program {
         Some(program) => {
             let name: &str = match crate::agent_resume::vendor(program.as_str()) {
                 Some(vendor) => vendor.title,

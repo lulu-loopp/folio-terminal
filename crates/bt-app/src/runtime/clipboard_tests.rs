@@ -221,6 +221,8 @@ fn paste_into(field: crate::TextFieldSeat, road: PasteRoad) -> (String, bool) {
         let seat = runtime.seats.identity();
         match field {
             TextFieldSeat::FindBar => runtime.open_search(seat).expect("the find bar opens"),
+            // Its own test raises a question first (`question_strip_tests`).
+            TextFieldSeat::QuestionField => unreachable!("not on this test's list"),
             TextFieldSeat::Palette => runtime.open_command_palette().expect("the palette opens"),
             TextFieldSeat::TabName => {
                 runtime.window.rename = Some(crate::TabRename::open(tab, None));
@@ -293,6 +295,7 @@ fn paste_into(field: crate::TextFieldSeat, road: PasteRoad) -> (String, bool) {
     let mut runtime = folio.runtime();
     let text = match field {
         TextFieldSeat::FindBar => runtime.window.search.query().to_string(),
+        TextFieldSeat::QuestionField => unreachable!("not on this test's list"),
         TextFieldSeat::Palette => runtime
             .window
             .palette

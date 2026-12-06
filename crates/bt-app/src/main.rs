@@ -11692,6 +11692,14 @@ struct WindowRuntime<B: Backend = Native> {
     /// The grant strip whose `⌄` has its record open, if one has: which card, which page, and its
     /// lines as last wrapped.
     grant_record_open: Option<grant_card::GrantRecordView>,
+    /// **The question strip each terminal seat of the tab in front wears** (`card_ask`, 0.5.0
+    /// T-05-MCP-PANE-TOOLS): a seat whose agent has no grant card up wears its oldest question,
+    /// settled with the grant strips from the process's question desk.
+    question_strips: std::collections::BTreeMap<SeatId, question_card::QuestionStrip>,
+    /// **The question strip's field that holds the keyboard**, if the person clicked into one:
+    /// which question, on which seat, and the line typed so far. `None` until a click — the field
+    /// never takes the keyboard on its own.
+    question_field: Option<question_card::QuestionFieldHold>,
     /// **Who has just tried to edit a page that will not take it, and when**
     /// (owner's ruling 2026-09-12).
     ///
@@ -17043,6 +17051,10 @@ struct KeyboardOwner {
     /// key ladder's own condition, so the field that gets the keys is the field that gets the
     /// composition.
     settings_field: bool,
+    /// **A question strip's field holds it** (`card_ask`, 0.5.0 T-05-MCP-PANE-TOOLS): only after
+    /// the person clicked into it, and until `Escape` or a press elsewhere gives it back. A text
+    /// field standing over a terminal, as the search capsule's is, and on the same terms.
+    question_field: bool,
 }
 
 impl KeyboardOwner {
@@ -17127,6 +17139,12 @@ enum ImeOwner {
     /// swallow-everything `Modal` treatment: a query you cannot compose is a
     /// query you cannot type.
     Search,
+    /// **A question strip's field** (`card_ask`, 0.5.0 T-05-MCP-PANE-TOOLS): a one-line field
+    /// on a terminal's band that holds the keyboard only after the person clicked into it.
+    /// **Above `Search`**: the two never hold the keyboard at once — a press into either gives
+    /// the other's back — and the one clicked last is the one a composition belongs to. An
+    /// answer the person cannot type in Chinese is a question they cannot answer.
+    QuestionField,
     /// **The command palette's field** (DESIGN.md §7.55).
     ///
     /// **Above `Modal`**, which is the whole reason this rung exists and the
@@ -17158,7 +17176,7 @@ impl ImeOwner {
     /// that has to answer for every rung, checked by walking it. Test-only
     /// because nothing that ships iterates the rungs; the window is always
     /// holding exactly one.
-    const ALL: [Self; 10] = [
+    const ALL: [Self; 11] = [
         Self::Rename,
         Self::GraphSearch,
         Self::GitPrompt,
@@ -17166,6 +17184,7 @@ impl ImeOwner {
         Self::FilesTree,
         Self::Preview,
         Self::Search,
+        Self::QuestionField,
         Self::Palette,
         Self::SettingsField,
         Self::Shell,
@@ -17194,6 +17213,8 @@ enum TextFieldSeat {
     GraphSearch,
     /// The in-pane find bar.
     FindBar,
+    /// A question strip's field (`card_ask`).
+    QuestionField,
 }
 
 /// What a clipboard write should say once the platform's clipboard path has
@@ -17291,6 +17312,8 @@ enum CompositionOrigin {
     Preview(Option<PreviewSurface>),
     GraphSearch(Option<PreviewSurface>),
     Search(Option<LeafId>),
+    /// A question strip's field, by the question it answers.
+    QuestionField(Option<bt_workbench::tool_face::OperationId>),
     FilesTree(Option<LeafId>),
     Rename(Option<RenameSubject>),
     GitPrompt,
@@ -35190,6 +35213,8 @@ fn new_window_runtime<B: Backend>(parts: NewWindowParts<B>) -> WindowRuntime<B> 
         notice_states: std::collections::BTreeMap::new(),
         grant_strips: std::collections::BTreeMap::new(),
         grant_record_open: None,
+        question_strips: std::collections::BTreeMap::new(),
+        question_field: None,
         preview_refusal: None,
         video_meta: std::collections::BTreeMap::new(),
         search_hover: None,
@@ -37769,6 +37794,11 @@ impl<B: Backend> Runtime<'_, B> {
                 }
             }
             ImeOwner::Search => self.window.search.field_mut().set_preedit(""),
+            ImeOwner::QuestionField => {
+                if let Some(hold) = self.window.question_field.as_mut() {
+                    hold.field.set_preedit("");
+                }
+            }
             ImeOwner::Palette => {
                 if let Some(state) = self.window.palette.as_mut() {
                     state.field_mut().set_preedit("");

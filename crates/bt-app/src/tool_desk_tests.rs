@@ -1099,3 +1099,6 @@ fn pane_read_across_a_move_keeps_its_revision_source() {
     bench.serve_until(|app| app.tool_desk.connections.is_empty());
     let _ = bench.finish();
 }
+
+#[path = "question_strip_tests.rs"]
+mod question_strip_tests;

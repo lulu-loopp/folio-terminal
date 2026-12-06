@@ -300,7 +300,17 @@ impl<B: Backend> ToolHost for ProductHost<'_, B> {
     }
 
     fn raise_card(&mut self, caller: &ToolCaller, operation: OperationId, question: CardQuestion) {
-        self.questions.raise(caller, operation, question);
+        // The agent as the strip names it: the program its hook named, for a run; *An agent* for
+        // a program in the pane, which no hook line names.
+        let program = match caller.principal {
+            bt_workbench::tool_face::ToolPrincipal::Run(_) => self
+                .registry
+                .record(caller.session, caller.incarnation)
+                .and_then(|record| bt_workbench::grant::ProgramName::recognised(&record.vendor)),
+            bt_workbench::tool_face::ToolPrincipal::ProgramInPane => None,
+        };
+        let agent = crate::grant_card::agent_named_by(program.as_ref());
+        self.questions.raise(caller, operation, question, agent);
     }
 
     fn withdraw_card(&mut self, operation: OperationId) {

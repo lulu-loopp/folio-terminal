@@ -490,6 +490,7 @@ impl<B: Backend> Runtime<'_, B> {
         let line = Ime::Commit(text_field::one_line(text));
         match field {
             TextFieldSeat::FindBar => self.search_ime(&line),
+            TextFieldSeat::QuestionField => self.question_ime(&line),
             TextFieldSeat::GraphSearch => self.graph_search_ime(&line),
             TextFieldSeat::GitPrompt => self.git_prompt_ime(&line),
             TextFieldSeat::Palette => self.palette_ime(&line),
@@ -1435,6 +1436,7 @@ pub(crate) fn text_field_holding(rung: ImeOwner) -> Option<TextFieldSeat> {
         ImeOwner::Palette => Some(TextFieldSeat::Palette),
         ImeOwner::GraphSearch => Some(TextFieldSeat::GraphSearch),
         ImeOwner::Search => Some(TextFieldSeat::FindBar),
+        ImeOwner::QuestionField => Some(TextFieldSeat::QuestionField),
         ImeOwner::SettingsField => Some(TextFieldSeat::Settings),
         ImeOwner::Modal | ImeOwner::FilesTree | ImeOwner::Preview | ImeOwner::Shell => None,
     }

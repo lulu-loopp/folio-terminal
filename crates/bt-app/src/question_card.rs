@@ -16,19 +16,71 @@
 //! - **Gone with its asker** ([`QuestionDesk::settle_gone`]): its session ended, its child was
 //!   replaced, its run ended or its connection went — the agent hears `gone`, once.
 //! - **Withdrawn by its asker** ([`QuestionDesk::withdraw`]): the agent cancelled; the card goes.
+//!
+//! **Where it stands** (the coordinator's ruling of 2026-12-05 on Q-b3): beside the grant strip, on
+//! the same pane band ([`QuestionStrip`], drawn and pressed by `runtime::attention`). A pane shows
+//! its agent's grant card first when one waits — Folio's own question holds the agent's call — and
+//! its oldest question otherwise. The choices are the strip's buttons, in the agent's order and in
+//! the agent's words; the text form is a field and one verb, *Answer*. A row too narrow for every
+//! choice offers none of them ([`crate::notice::NoticeDrops::Together`]): a row that offered some
+//! of the agent's answers and not the others would lean the person towards them.
 
-use bt_workbench::tool_face::{CardAnswer, CardQuestion, OperationId, ToolCaller};
+use bt_workbench::session::SessionId;
+use bt_workbench::tool_face::{CardAnswer, CardAnswerForm, CardQuestion, OperationId, ToolCaller};
+
+use crate::i18n::Text;
+use crate::notice::NoticeVerb;
+
+/// The most choices a question offers (`card_ask`'s schema says four).
+pub(crate) const CHOICES_SHOWN: usize = 4;
 
 /// One question waiting for the person.
 #[derive(Clone, Debug)]
 struct Question {
     operation: OperationId,
     asker: ToolCaller,
-    #[allow(
-        dead_code,
-        reason = "T-05-MCP-PANE-TOOLS until 2026-12-31: the pane's strip (this ticket's second part) reads the question"
-    )]
     question: CardQuestion,
+    /// The agent as the strip names it, from the program its hook named when it asked.
+    agent: String,
+    /// The `×` or `Escape` put it away: it keeps waiting, and the pane only says so.
+    put_away: bool,
+}
+
+/// **What one pane's question strip says**: the question it shows, its buttons, and the agent's
+/// choices those buttons carry.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct QuestionStrip {
+    /// The question the strip shows, which its verbs answer.
+    pub(crate) operation: OperationId,
+    /// The question in the agent's words, marked as the agent's, with *n more* when more of the
+    /// same agent's questions wait behind it; or, put away, that the agent is waiting.
+    pub(crate) sentence: String,
+    /// The agent's choices, in its order: [`NoticeVerb::QuestionChoice`]`(n)` draws `choices[n]`.
+    pub(crate) choices: Vec<String>,
+    /// The choices, or the field and *Answer*; *Show* on the strip that only says the agent waits.
+    pub(crate) verbs: Vec<NoticeVerb>,
+    /// Every question this pane's agent asked was put away: the strip wears no `×`.
+    pub(crate) put_away: bool,
+}
+
+/// **A question strip's field holding the keyboard** (the person clicked into it): the question
+/// it answers, the seat whose strip it is on, and the line typed so far. Enter or *Answer* sends
+/// the line; `Escape` gives the keyboard back and keeps the line.
+#[derive(Debug)]
+pub(crate) struct QuestionFieldHold {
+    pub(crate) operation: OperationId,
+    pub(crate) seat: crate::SeatId,
+    pub(crate) field: crate::text_field::TextField,
+    /// Whether the field holds the keyboard now: a click into it gives it, `Escape` and a press
+    /// elsewhere take it back — and the line stays.
+    pub(crate) holds_keyboard: bool,
+}
+
+impl QuestionFieldHold {
+    /// Whether the field holds the keyboard now.
+    pub(crate) fn holds(hold: Option<&Self>) -> bool {
+        hold.is_some_and(|hold| hold.holds_keyboard)
+    }
 }
 
 /// **The questions agents asked, and the answers not yet carried back** — one desk for every
@@ -42,18 +94,21 @@ pub(crate) struct QuestionDesk {
 }
 
 impl QuestionDesk {
-    /// **`asker` asks `question`** under `operation`: it joins the queue behind every question
-    /// already waiting.
+    /// **`asker` asks `question`** under `operation`, named `agent` on the strip: it joins the
+    /// queue behind every question already waiting.
     pub(crate) fn raise(
         &mut self,
         asker: &ToolCaller,
         operation: OperationId,
         question: CardQuestion,
+        agent: String,
     ) {
         self.asks.push(Question {
             operation,
             asker: *asker,
             question,
+            agent,
+            put_away: false,
         });
     }
 
@@ -64,29 +119,106 @@ impl QuestionDesk {
     }
 
     /// **The person answered `operation`'s question** with `answer`; `false` when it no longer
-    /// waits (answered elsewhere, gone, withdrawn) — then nothing is taken.
-    #[cfg(test)]
+    /// waits (answered elsewhere, gone, withdrawn) or the answer is not one this card offers (a
+    /// choice it does not have, text to a card of choices, an empty line) — then nothing is taken.
     pub(crate) fn answer(&mut self, operation: OperationId, answer: CardAnswer) -> bool {
         let Some(at) = self.asks.iter().position(|ask| ask.operation == operation) else {
             return false;
         };
-        let ask = self.asks.remove(at);
-        let answer = match (answer, &ask.question.answer) {
-            (
-                CardAnswer::Chosen(choice),
-                bt_workbench::tool_face::CardAnswerForm::Choices(choices),
-            ) if choice < choices.len() => CardAnswer::Chosen(choice),
-            (CardAnswer::Typed(text), bt_workbench::tool_face::CardAnswerForm::Text) => {
-                CardAnswer::Typed(text)
+        let offered = match (&answer, &self.asks[at].question.answer) {
+            (CardAnswer::Chosen(choice), CardAnswerForm::Choices(choices)) => {
+                *choice < choices.len().min(CHOICES_SHOWN)
             }
-            // An answer of the other form is not this card's: the question waits on.
-            _ => {
-                self.asks.insert(at, ask);
-                return false;
-            }
+            (CardAnswer::Typed(text), CardAnswerForm::Text) => !text.is_empty(),
+            _ => false,
         };
+        if !offered {
+            return false;
+        }
+        self.asks.remove(at);
         self.answers.push((operation, answer));
         true
+    }
+
+    /// **The `×` or `Escape` on `operation`'s strip**: the question is put away and keeps
+    /// waiting; its asker hears nothing. `false` when it no longer waits.
+    pub(crate) fn put_away(&mut self, operation: OperationId) -> bool {
+        let Some(ask) = self.asks.iter_mut().find(|ask| ask.operation == operation) else {
+            return false;
+        };
+        ask.put_away = true;
+        true
+    }
+
+    /// **The person asks for the questions `session`'s agent put away**: the oldest of them is
+    /// shown again in its own place in the queue. Its asker hears nothing.
+    pub(crate) fn reopen(&mut self, session: SessionId) -> Option<OperationId> {
+        let ask = self
+            .asks
+            .iter_mut()
+            .find(|ask| ask.asker.session == session && ask.put_away)?;
+        ask.put_away = false;
+        Some(ask.operation)
+    }
+
+    /// **What the pane of `session` shows**: its agent's oldest question not put away, with the
+    /// number of its other questions waiting behind it; or, when every one of them was put away,
+    /// the strip that says the agent is waiting and offers *Show*. `None` when it asked nothing.
+    pub(crate) fn question_strip_of(&self, session: SessionId) -> Option<QuestionStrip> {
+        let mine: Vec<&Question> = self
+            .asks
+            .iter()
+            .filter(|ask| ask.asker.session == session)
+            .collect();
+        let first = *mine.first()?;
+        let more = |sentence: &mut String, n: usize| {
+            if n > 0 {
+                sentence.push_str(" · ");
+                sentence.push_str(&Text::GrantStripMore.text().replace("{n}", &n.to_string()));
+            }
+        };
+        let Some(shown) = mine.iter().find(|ask| !ask.put_away) else {
+            let mut sentence = Text::GrantStripWaiting
+                .text()
+                .replace("{agent}", &first.agent);
+            more(&mut sentence, mine.len() - 1);
+            return Some(QuestionStrip {
+                operation: first.operation,
+                sentence,
+                choices: Vec::new(),
+                verbs: vec![NoticeVerb::QuestionReopen],
+                put_away: true,
+            });
+        };
+        let asked: Vec<&str> = std::iter::once(shown.question.title.as_str())
+            .chain(shown.question.lines.iter().map(String::as_str))
+            .filter(|part| !part.is_empty())
+            .collect();
+        let mut sentence = Text::GrantCardReason
+            .text()
+            .replace("{agent}", &shown.agent)
+            .replace("{reason}", &asked.join(" · "));
+        more(&mut sentence, mine.len() - 1);
+        let (choices, verbs) = match &shown.question.answer {
+            CardAnswerForm::Choices(choices) => {
+                let choices: Vec<String> = choices.iter().take(CHOICES_SHOWN).cloned().collect();
+                let verbs = (0..choices.len())
+                    .map(|n| NoticeVerb::QuestionChoice(n as u8))
+                    .collect();
+                (choices, verbs)
+            }
+            CardAnswerForm::Text => (
+                Vec::new(),
+                vec![NoticeVerb::QuestionField, NoticeVerb::QuestionAnswer],
+            ),
+        };
+        Some(QuestionStrip {
+            operation: shown.operation,
+            sentence,
+            choices,
+            verbs,
+            put_away: false,
+        })
     }
 
     /// **Every question whose asker is no longer live, gone**: `live` answers whether a caller's
