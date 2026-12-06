@@ -533,6 +533,7 @@ impl<B: Backend> FolioApp<B> {
                 )
             }
             BrowserPageCall::Perform(record) => {
+                let record: &ProposalRecord = &record;
                 // **What the card showed is what runs**: the profile, the document and the address
                 // as the record froze them, or nothing — and the script checks the element.
                 let profile_now = match &profile {
@@ -805,7 +806,7 @@ impl<B: Backend> crate::Runtime<'_, B> {
                 let read = format!("r{}", tools.reads_made);
                 let named: Vec<PageElement> = elements
                     .iter()
-                    .map(|element| PageElement {
+                    .map(|element: &ReadElement| PageElement {
                         name: element.element.clone(),
                         role: element.role.clone(),
                         label: element.name.clone(),

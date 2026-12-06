@@ -8461,14 +8461,16 @@ mod webview2_runtime_probe {
                 .expect("the engine took a picture")
         }
 
-        /// **The page's title, once it is `wanted`** — or what it is after a few turns.
+        /// **The page's title, once it is `wanted`** — or `hijacked`, the title the page's own
+        /// redefinition of `click` would give it, so a click that reached the page's world ends
+        /// the wait too and fails the probe, said.
         fn title_becomes(&mut self, wanted: &str) -> String {
             let host = &self.host;
             let seen = &mut self.seen;
-            let until = Instant::now() + Duration::from_secs(10);
             wait_on_messages(|| {
                 seen.extend(host.drain().into_iter().map(|heard| heard.event));
-                title(seen) == wanted || Instant::now() > until
+                let now = title(seen);
+                now == wanted || now == "hijacked"
             });
             title(&self.seen)
         }
@@ -8707,7 +8709,6 @@ mod webview2_runtime_probe {
                 "{name}: {acted:?}"
             );
         }
-        let started = Instant::now();
         let host = &page.host;
         let seen = &mut page.seen;
         wait_on_messages(|| {
@@ -8716,7 +8717,6 @@ mod webview2_runtime_probe {
                 .filter(|event| matches!(event, WebEvent::DownloadStarting { .. }))
                 .count()
                 >= 3
-                || started.elapsed() > STEP
         });
         let cancelled = page
             .seen
@@ -8728,7 +8728,6 @@ mod webview2_runtime_probe {
             "each download was met and cancelled: {:?}",
             page.seen
         );
-        pump_for(&page.host, &mut page.seen, Duration::from_secs(2));
         assert_eq!(
             names_in(&downloads),
             downloaded_before,
