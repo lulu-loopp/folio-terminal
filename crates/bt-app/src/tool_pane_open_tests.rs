@@ -69,39 +69,35 @@ fn pane_open_of_an_agent_starts_its_profiles_program_beside_the_caller_unfocused
             panes_before,
             "nothing opened"
         );
-        assert_eq!(focus_of(&mut bench), before, "a refusal moved no focus");
-        mcp.close();
-        bench.serve_until(|app| app.tool_desk.connections.is_empty());
-        let _ = bench.finish();
-        return;
-    }
-    assert_eq!(opened["source"]["tab"], tab_id.0.to_string(), "{opened}");
-    let pane = opened["source"]["pane"]
-        .as_str()
-        .expect("the new pane's id")
-        .to_owned();
-    assert_eq!(pane.len(), 32, "a minted id: {opened}");
-    assert!(!panes_before.contains(&pane), "a new pane: {opened}");
-    let panes = terminal_panes(&mut bench, index);
-    assert_eq!(
-        panes.len(),
-        2,
-        "the agent's pane beside the caller: {panes:?}"
-    );
-    assert!(panes.contains(&pane), "{panes:?}");
-    {
-        let runtime = bench.folio.runtime();
-        let tab = &runtime.window.tabs[index];
-        let profile = tab
-            .sessions
-            .values()
-            .find(|held| held.identity.to_string() == pane)
-            .map(|held| held.own_profile(&runtime.app.session_registry).to_owned());
+    } else {
+        assert_eq!(opened["source"]["tab"], tab_id.0.to_string(), "{opened}");
+        let pane = opened["source"]["pane"]
+            .as_str()
+            .expect("the new pane's id")
+            .to_owned();
+        assert_eq!(pane.len(), 32, "a minted id: {opened}");
+        assert!(!panes_before.contains(&pane), "a new pane: {opened}");
+        let panes = terminal_panes(&mut bench, index);
         assert_eq!(
-            profile.as_deref(),
-            Some("claude"),
-            "the agent profile's pane"
+            panes.len(),
+            2,
+            "the agent's pane beside the caller: {panes:?}"
         );
+        assert!(panes.contains(&pane), "{panes:?}");
+        {
+            let runtime = bench.folio.runtime();
+            let tab = &runtime.window.tabs[index];
+            let profile = tab
+                .sessions
+                .values()
+                .find(|held| held.identity.to_string() == pane)
+                .map(|held| held.own_profile(&runtime.app.session_registry).to_owned());
+            assert_eq!(
+                profile.as_deref(),
+                Some("claude"),
+                "the agent profile's pane"
+            );
+        }
     }
     assert_eq!(
         focus_of(&mut bench),
