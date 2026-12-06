@@ -58,7 +58,9 @@ pub(crate) const PROPOSAL_NOT_VISIBLE: &str =
 pub(crate) const OBSCURED: &str =
     "Something else is drawn over the element's centre, so nothing was proposed.";
 /// What a shape Folio does not establish in 0.5.0 is refused with (BMI §6, the narrowed contract).
-pub(crate) const NOT_SUPPORTED: &str = "Folio's browser tools do not act on this element in this way: a submit      control is clicked, never submitted by Folio; an element in a slot or in a frame that is      rotated, skewed or moved along a path is not proposed.";
+pub(crate) const NOT_SUPPORTED: &str = "Folio's browser tools do not do this: a submit control is \
+     clicked, never submitted by Folio, and an element in a slot or in a rotated, skewed or moving \
+     frame is not proposed.";
 /// What a navigation asked while another of the pane is on its way is refused with.
 pub(crate) const BUSY: &str =
     "Another navigation of this pane is on its way: wait for its answer, then ask again.";
