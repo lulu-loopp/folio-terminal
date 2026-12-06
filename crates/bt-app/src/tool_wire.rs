@@ -48,7 +48,7 @@
 //! verifier crosses to the window) and the endpoint's name.
 
 use std::collections::{HashMap, VecDeque};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, mpsc};
 
@@ -117,6 +117,12 @@ pub(crate) enum ToolInbound {
     Cancel { link: LinkId, request: u64 },
     /// The connection ended: its peer went, or one of its threads closed it.
     Closed { link: LinkId },
+    /// **The file of an agent's page, asked of the disk under `ticket`**
+    /// ([`ToolEndpoint::resolve_page`]): its final path, or why there is none.
+    PageResolved {
+        ticket: u64,
+        canonical: std::io::Result<PathBuf>,
+    },
     /// **Call `request` of `link` was refused *busy* before it reached the window** (the inbox
     /// had no room): a cancel the window remembered for it is let go. Parked before the request
     /// is outstanding no more, so it comes before any later call that reuses its id.
@@ -370,6 +376,44 @@ impl ToolEndpoint {
         if started.is_err() {
             crate::diagnostics::stderr_line(
                 "BT_TOOLS a configuration root's worker did not start; its call is refused"
+                    .to_owned(),
+            );
+        }
+    }
+
+    /// **Ask the disk for the final path of `path`, the file of an agent's page** (`pane_open`
+    /// of a page; Codex's part-2 review, P2-5) on a worker of the same bounded lane as the
+    /// configuration roots: `canonicalize` touches the file system and is never asked on the
+    /// window thread. Returns at once; the answer is parked ([`ToolInbound::PageResolved`]) and
+    /// the loop woken, exactly once — an error when the lane is full, the worker cannot start, or
+    /// it ends without answering.
+    pub(crate) fn resolve_page(&self, ticket: u64, path: PathBuf) {
+        let place = LanePlace::take(&self.shared);
+        let full = place.is_none();
+        let answer = PageAnswer {
+            shared: Arc::clone(&self.shared),
+            ticket,
+            answered: false,
+            _place: place,
+        };
+        if full {
+            crate::diagnostics::stderr_line(
+                "BT_TOOLS every resolver worker is busy; an agent's page is not opened".to_owned(),
+            );
+            drop(answer);
+            return;
+        }
+        let started = bt_platform::spawn_at_priority(
+            "folio-page-file",
+            bt_platform::ThreadPriority::Normal,
+            move |_worker| {
+                let mut answer = answer;
+                answer.park(resolve_page(&path));
+            },
+        );
+        if started.is_err() {
+            crate::diagnostics::stderr_line(
+                "BT_TOOLS an agent's page's worker did not start; its page is not opened"
                     .to_owned(),
             );
         }
@@ -811,6 +855,44 @@ impl Drop for RootsAnswer {
             .collect();
         self.park(unresolved);
     }
+}
+
+/// **The answer owed to one [`ToolEndpoint::resolve_page`]**: given once, by the worker — or by
+/// its drop, an error, when the lane was full or the worker never ran or ended first.
+struct PageAnswer {
+    shared: Arc<Shared>,
+    ticket: u64,
+    answered: bool,
+    /// Its place in the resolver lane, given back when the answer goes — after it is parked.
+    _place: Option<LanePlace>,
+}
+
+impl PageAnswer {
+    fn park(&mut self, canonical: std::io::Result<PathBuf>) {
+        if self.answered {
+            return;
+        }
+        self.answered = true;
+        park(
+            &self.shared,
+            ToolInbound::PageResolved {
+                ticket: self.ticket,
+                canonical,
+            },
+        );
+    }
+}
+
+impl Drop for PageAnswer {
+    fn drop(&mut self) {
+        // Unread, by the kind the preview's card already says (`PreviewFault::Unreadable`).
+        self.park(Err(std::io::Error::from(std::io::ErrorKind::TimedOut)));
+    }
+}
+
+/// **The final path of an agent's page's file, asked of the file system.**
+fn resolve_page(path: &Path) -> std::io::Result<PathBuf> {
+    std::fs::canonicalize(path)
 }
 
 /// **The root `spelled` resolves to, asked of the file system** — the folder's final path when it

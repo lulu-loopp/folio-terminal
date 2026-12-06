@@ -23,6 +23,7 @@ use bt_workbench::tool_face::{
     ResolvedLaunch, TabRef,
 };
 
+use crate::runtime::AgentPreview;
 use crate::tool_host::PaneOrder;
 use crate::window_seam::Backend;
 use crate::{FolioApp, LeafSeed, profiles};
@@ -79,8 +80,10 @@ impl<B: Backend> FolioApp<B> {
                     tab,
                     beside,
                 } => {
-                    let opened = self.open_an_agents_pane(&launch, tab, beside);
-                    if let Some(app) = self.app.as_mut() {
+                    // `None`: a page, answered once its file was asked of the disk and it landed.
+                    if let Some(opened) = self.open_an_agents_pane(operation, &launch, tab, beside)
+                        && let Some(app) = self.app.as_mut()
+                    {
                         app.host_roads.pane_answers.push((operation, opened));
                     }
                 }
@@ -118,15 +121,20 @@ impl<B: Backend> FolioApp<B> {
         })
     }
 
-    /// **Open `launch` in `tab`**, unfocused: its new pane, or why there is none.
+    /// **Open `launch` in `tab`**, unfocused: its new pane, or why there is none — `None` for a
+    /// page, whose open is answered once its file was asked of the disk on a worker and it landed
+    /// ([`Self::agents_page_resolved`]).
     fn open_an_agents_pane(
         &mut self,
+        operation: OperationId,
         launch: &PaneLaunch,
         tab: TabRef,
         beside: Option<bt_workbench::session::SessionId>,
-    ) -> PaneOpened {
-        let failed = |detail: &str| PaneOpened::Failed {
-            detail: detail.to_owned(),
+    ) -> Option<PaneOpened> {
+        let failed = |detail: &str| {
+            Some(PaneOpened::Failed {
+                detail: detail.to_owned(),
+            })
         };
         let Some((window, index, seat)) = self.place_beside(tab, beside) else {
             return failed("The tab closed before the pane was opened.");
@@ -139,11 +147,32 @@ impl<B: Backend> FolioApp<B> {
             let Some(path) = launch.path.as_deref().map(PathBuf::from) else {
                 return failed("A preview pane needs a file.");
             };
-            return match runtime.open_a_preview_for_an_agent(index, seat, path) {
-                Ok(Some(preview)) => PaneOpened::Ready {
-                    pane: PaneRef::Preview(preview),
-                    tab,
+            let made = runtime.open_a_preview_for_an_agent(index, seat, path.clone());
+            drop(runtime);
+            return match made {
+                Ok(Some(AgentPreview::Landed(leaf))) => match self.pane_at(window, leaf) {
+                    Some(pane) => Some(PaneOpened::Ready { pane, tab }),
+                    None => failed("The pane closed as it was opened."),
                 },
+                Ok(Some(AgentPreview::PageToAsk { leaf, preview })) => {
+                    let page = crate::tool_desk::PendingPage {
+                        operation,
+                        window,
+                        leaf,
+                        preview,
+                        tab,
+                        path,
+                    };
+                    let asked = self
+                        .app
+                        .as_mut()
+                        .is_some_and(|app| app.tool_desk.ask_for_page(page));
+                    if asked {
+                        None
+                    } else {
+                        failed("The page could not be opened.")
+                    }
+                }
                 Ok(None) => failed("The tab has no room for another pane."),
                 Err(error) => {
                     crate::diagnostics::stderr_line(format!("BT_TOOLS pane_open {error:#}"));
@@ -162,15 +191,68 @@ impl<B: Backend> FolioApp<B> {
             return failed("The tab changed while the card waited; nothing was opened.");
         }
         match runtime.split_for_an_agents_shell(index, seat, seed) {
-            Ok(Some(session)) => PaneOpened::Ready {
+            Ok(Some(session)) => Some(PaneOpened::Ready {
                 pane: PaneRef::Terminal(session),
                 tab,
-            },
+            }),
             Ok(None) => failed("The tab has no room for another pane."),
             Err(error) => {
                 crate::diagnostics::stderr_line(format!("BT_TOOLS pane_open {error:#}"));
                 failed("The pane could not be started.")
             }
+        }
+    }
+
+    /// **The pane on `leaf` of `window`, as the tools name it** ([`crate::tool_host::seat_pane`]).
+    fn pane_at(&self, window: winit::window::WindowId, leaf: crate::LeafId) -> Option<PaneRef> {
+        let (_, held) = self.windows.in_order().find(|(id, _)| *id == window)?;
+        let tab = held.tabs.iter().find(|tab| tab.id == leaf.tab)?;
+        crate::tool_host::seat_pane(held, tab, leaf.seat)
+    }
+
+    /// **An agent's page, its file asked of the disk under `ticket`**: landed on the seat its open
+    /// made while that seat stands as it was made, and the open answered with the pane as the
+    /// tools name it — or why there is no page there. A ticket no page waits under is let go.
+    pub(crate) fn agents_page_resolved(
+        &mut self,
+        ticket: u64,
+        canonical: std::io::Result<std::path::PathBuf>,
+    ) {
+        let Some(page) = self
+            .app
+            .as_mut()
+            .and_then(|app| app.tool_desk.pages.remove(&ticket))
+        else {
+            return;
+        };
+        let landed = match self.runtime(page.window) {
+            Some(mut runtime) => {
+                runtime.land_an_agents_page(page.leaf, page.preview, page.path, canonical)
+            }
+            None => Ok(false),
+        };
+        let opened = match landed {
+            Ok(true) => match self.pane_at(page.window, page.leaf) {
+                Some(pane) => PaneOpened::Ready {
+                    pane,
+                    tab: page.tab,
+                },
+                None => PaneOpened::Failed {
+                    detail: "The pane closed as its page was opened.".to_owned(),
+                },
+            },
+            Ok(false) => PaneOpened::Failed {
+                detail: "The pane changed before its page was opened.".to_owned(),
+            },
+            Err(error) => {
+                crate::diagnostics::stderr_line(format!("BT_TOOLS pane_open {error:#}"));
+                PaneOpened::Failed {
+                    detail: "The page could not be opened.".to_owned(),
+                }
+            }
+        };
+        if let Some(app) = self.app.as_mut() {
+            app.host_roads.pane_answers.push((page.operation, opened));
         }
     }
 

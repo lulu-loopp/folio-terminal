@@ -1146,6 +1146,49 @@ fn pane_focus_waits_on_its_card_every_time_and_its_allow_brings_the_pane_forward
     let _ = bench.finish();
 }
 
+/// RED (Codex's part-2 review, P2-3 and P2-5) — **an agent's page opens through a worker and is
+/// named by one id everywhere**: `pane_open` of a local page asks the disk for its file on the
+/// resolver lane, not on the window thread; once its answer lands the open's id is the one
+/// `pane_list` names that pane by. (A headless window hosts no engine, so the page here is one the
+/// disk does not have: the worker's answer lands the disk's own card on the pane, by the same road
+/// a page takes; a page that lands is named by `seat_pane` for the answer and the list alike.)
+///
+/// MUTATION: answer the open with the preview's own id while the page stands as a browser pane —
+/// `pane_list` names another id; land the page at once — the open is answered before any worker
+/// was asked.
+#[test]
+fn an_agents_page_opens_through_a_worker_and_is_named_by_one_id() {
+    let folder = bt_testpath::temp_path("bt-app-tool-desk-page-id");
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).expect("a scratch folder");
+    let file = folder.join("gone.html");
+    let mut bench = Bench::start("pane-open-page", LogKind::Own);
+    let mut mcp = bench.mcp();
+    mcp.initialize(&mut bench);
+    mcp.call(
+        1,
+        "pane_open",
+        &json!({"kind": "preview", "path": file.to_str().expect("a Unicode path")}),
+    );
+    bench.serve_until(|app| !app.tool_desk.pages.is_empty());
+    let opened = envelope(&bench.next());
+    assert!(bench.app().tool_desk.pages.is_empty(), "its page landed");
+    let pane = opened["source"]["pane"]
+        .as_str()
+        .unwrap_or_else(|| panic!("the new pane's id: {opened}"))
+        .to_owned();
+    mcp.call(2, "pane_list", &json!({}));
+    let listed = envelope(&bench.next());
+    assert!(
+        listed.to_string().contains(&format!("\"{pane}\"")),
+        "pane_list names the pane by the id its open answered: {listed}"
+    );
+    mcp.close();
+    bench.serve_until(|app| app.tool_desk.connections.is_empty());
+    let _ = bench.finish();
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
 /// RED (review P2-2) — **`pane_focus` on a preview seat focuses that seat and answers after**:
 /// the agent opens a preview in its tab behind, then names it; after the card's Allow its tab is in
 /// front, the layout's focus is on the preview's seat (no terminal holds it), and the answer says

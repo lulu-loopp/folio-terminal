@@ -2719,7 +2719,7 @@ impl<B: Backend> Runtime<'_, B> {
 
     /// [`Self::open_preview_image_on`], told who opened it: only the person's open
     /// is the tab's activity.
-    fn open_preview_image_by(
+    pub(in crate::runtime) fn open_preview_image_by(
         &mut self,
         surface: PreviewSurface,
         path: PathBuf,
@@ -2937,7 +2937,21 @@ impl<B: Backend> Runtime<'_, B> {
         path: PathBuf,
         by: OpenedBy,
     ) -> Result<()> {
-        let canonical = match std::fs::canonicalize(&path) {
+        let canonical = std::fs::canonicalize(&path);
+        self.land_preview_web_file_by(surface, path, canonical, by)
+    }
+
+    /// [`Self::open_preview_web_file_by`] with the disk already asked — `canonical` is the
+    /// file's final path, or why there is none. An agent's `pane_open` of a page asks the disk on
+    /// a worker and lands its answer here, once its pane is found to stand as it was opened.
+    pub(in crate::runtime) fn land_preview_web_file_by(
+        &mut self,
+        surface: PreviewSurface,
+        path: PathBuf,
+        canonical: std::io::Result<PathBuf>,
+        by: OpenedBy,
+    ) -> Result<()> {
+        let canonical = match canonical {
             Ok(canonical) => canonical,
             Err(error) => {
                 self.mouse_trace(|| format!("open_preview_web_file leave=no-disk error={error}"));
@@ -3174,6 +3188,19 @@ impl<B: Backend> Runtime<'_, B> {
         // work before the landing (the unwatched files' re-read) leaves the tab's
         // activity as it was. A source with no file behind it (a revision of one,
         // from the git surfaces) is not a file this tab touched on the disk.
+        self.land_document_by(surface, source, name, by)
+    }
+
+    /// [`Self::open_preview_source_by`] past its page fork — **a document landed and, once it
+    /// is, recorded as `by` opened it**. An agent's `pane_open` comes here for a document, never
+    /// through the fork, whose page arm asks the disk on this thread.
+    pub(in crate::runtime) fn land_document_by(
+        &mut self,
+        surface: PreviewSurface,
+        source: preview::PreviewSource,
+        name: String,
+        by: OpenedBy,
+    ) -> Result<()> {
         let file = source.file_path().map(Path::to_path_buf);
         self.land_preview_source_on(surface, source, name)?;
         if let Some(path) = file {
@@ -16340,7 +16367,7 @@ pub(crate) fn preview_tab_index_among(tabs: &[TabState], tab: TabId) -> Option<u
 /// (T-05-RECENT-MODEL); an agent's `pane_open` (T-05-MCP-PANE-TOOLS, ruling Q-b1
 /// 2026-12-05) lands the same file by the same lanes and leaves it as it was.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::runtime) enum OpenedBy {
+pub(crate) enum OpenedBy {
     /// A door the person used: a click, a drop, a switcher row, a restore.
     Person,
     /// An agent's `pane_open`.

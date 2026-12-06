@@ -4540,6 +4540,12 @@ impl PreviewPane {
         &self.content
     }
 
+    /// **Whether nothing has landed on this surface** — no document, no picture: an agent's new
+    /// preview seat waiting for its page's file to be asked of the disk.
+    fn is_empty_for_an_agent(&self) -> bool {
+        self.content.document().is_none() && self.content.picture().is_none()
+    }
+
     /// The view of the pool buffer this surface is on, when it is on one.
     fn document(&self) -> Option<&pane_content::DocumentView> {
         self.content.document()
@@ -34508,6 +34514,9 @@ fn create_tab_state<G: Glass>(
     // number, and every window-level door had to guess which.
     let surface_of = |seat: SeatId| PreviewSurface::Seat(LeafId { tab: id, seat });
     for seat in seats.preview_seats() {
+        // **Every restored preview seat is a pane with its own id** (Codex's part-2 review,
+        // P2-3), an empty one included: the tools name it whatever it comes to show.
+        let _ = preview_panes.entry(surface_of(seat));
         let Some(source) = preview.cur.get(&seat) else {
             continue;
         };

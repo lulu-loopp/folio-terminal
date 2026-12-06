@@ -106,9 +106,37 @@ pub(crate) struct ToolDesk {
     /// Calls and grant answers waiting for their configuration roots, by ticket.
     held: HashMap<u64, Held>,
     last_ticket: u64,
+    /// Agents' pages whose file a worker is asking the disk for, by ticket: each open's answer
+    /// waits for its page to land (`FolioApp::agents_page_resolved`).
+    pub(crate) pages: HashMap<u64, PendingPage>,
+}
+
+/// **An agent's page open waiting for its file's final path**: the open, the seat it made and
+/// that seat's preview id, the window and tab it stands in, and the file as named.
+#[derive(Debug)]
+pub(crate) struct PendingPage {
+    pub(crate) operation: OperationId,
+    pub(crate) window: winit::window::WindowId,
+    pub(crate) leaf: crate::LeafId,
+    pub(crate) preview: bt_workbench::session::PreviewPaneId,
+    pub(crate) tab: bt_workbench::tool_face::TabRef,
+    pub(crate) path: std::path::PathBuf,
 }
 
 impl ToolDesk {
+    /// **An agent's page asked of the disk**: kept under a fresh ticket and its file handed to
+    /// the endpoint's resolver lane. Answers whether it was asked (an endpoint is open).
+    pub(crate) fn ask_for_page(&mut self, page: PendingPage) -> bool {
+        let Some(endpoint) = &self.endpoint else {
+            return false;
+        };
+        self.last_ticket += 1;
+        let ticket = self.last_ticket;
+        endpoint.resolve_page(ticket, page.path.clone());
+        self.pages.insert(ticket, page);
+        true
+    }
+
     /// **Answer request `request` of `link` with `reply`.**
     fn answer(&self, link: LinkId, request: u64, reply: &ToolReply) {
         if let Some(endpoint) = &self.endpoint {
@@ -412,6 +440,9 @@ impl<B: Backend> FolioApp<B> {
                     }
                 }
                 ToolInbound::RootsResolved { ticket, roots } => self.roots_resolved(ticket, roots),
+                ToolInbound::PageResolved { ticket, canonical } => {
+                    self.agents_page_resolved(ticket, canonical);
+                }
             }
         }
         self.serve_tools_turn();

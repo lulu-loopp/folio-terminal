@@ -40,30 +40,78 @@ impl<B: Backend> Runtime<'_, B> {
 
     /// **A preview pane opened on `path` by an agent's `pane_open`**, beside `beside` in tab
     /// `index` (T-05-MCP-PANE-TOOLS, ruling 2026-12-05): the agent browser's split
-    /// ([`Self::split_for_an_agent_browser`]), then the drop's door onto the new seat
-    /// ([`Self::open_preview_onto_by`]) — a picture, a video, a document or a page by the lane its
-    /// name takes, the disk's own sentence on the pane when there is nothing there. **No focus
-    /// moves** (neither door focuses; only the landing-rule page door does, and this is not it), and
-    /// the open is not the person's, so the tab's activity is left as it was. Answers the new pane's
-    /// own id; `None` when the tree has no room or holds no `beside`.
+    /// ([`Self::split_for_an_agent_browser`]), then the file by the lane its name takes — a
+    /// picture or a video by the picture lane, a document by the document lane past its page fork
+    /// ([`Self::land_document_by`]). **A page is not landed here**: its file is asked of the disk on
+    /// a worker first (Codex's part-2 review, P2-5), and lands through [`Self::land_an_agents_page`].
+    /// **No focus moves**, and the open is not the person's, so the tab's activity is left as it
+    /// was. The new seat wears its preview id from the start. `None` when the tree has no room or
+    /// holds no `beside`.
     pub(crate) fn open_a_preview_for_an_agent(
         &mut self,
         index: usize,
         beside: SeatId,
         path: std::path::PathBuf,
-    ) -> Result<Option<bt_workbench::session::PreviewPaneId>> {
+    ) -> Result<Option<AgentPreview>> {
         let Some(leaf) = self.split_for_an_agent_browser(index, beside)? else {
             return Ok(None);
         };
         let surface = PreviewSurface::Seat(leaf);
-        self.open_preview_onto_by(surface, path, super::preview::OpenedBy::Agent)?;
-        Ok(Some(
-            self.window.tabs[index]
-                .preview_panes
-                .entry(surface)
-                .tool_id
-                .get(),
-        ))
+        let preview = self.window.tabs[index]
+            .preview_panes
+            .entry(surface)
+            .tool_id
+            .get();
+        let by = super::preview::OpenedBy::Agent;
+        match crate::preview_open_lane(&path) {
+            crate::PreviewOpenLane::Page => {
+                return Ok(Some(AgentPreview::PageToAsk { leaf, preview }));
+            }
+            crate::PreviewOpenLane::Picture | crate::PreviewOpenLane::Video => {
+                self.open_preview_image_by(surface, path, by)?;
+            }
+            crate::PreviewOpenLane::Document => {
+                let name = crate::files_row_display_name(&path);
+                self.land_document_by(
+                    surface,
+                    crate::preview::PreviewSource::file(path),
+                    name,
+                    by,
+                )?;
+            }
+        }
+        Ok(Some(AgentPreview::Landed(leaf)))
+    }
+
+    /// **An agent's page, its file asked of the disk**, landed on the preview seat `leaf` the
+    /// open made — only while that seat still stands as it was made: its preview id `preview`,
+    /// nothing landed on it meanwhile (no page, no document, no picture). Answers whether it
+    /// landed; a seat that changed or went is left as it is.
+    pub(crate) fn land_an_agents_page(
+        &mut self,
+        leaf: LeafId,
+        preview: bt_workbench::session::PreviewPaneId,
+        path: std::path::PathBuf,
+        canonical: std::io::Result<std::path::PathBuf>,
+    ) -> Result<bool> {
+        let surface = PreviewSurface::Seat(leaf);
+        let stands = self
+            .window
+            .tabs
+            .iter()
+            .find(|tab| tab.id == leaf.tab)
+            .is_some_and(|tab| {
+                tab.seats.preview_seats().contains(&leaf.seat)
+                    && tab.preview_panes.get(surface).is_some_and(|pane| {
+                        pane.tool_id.get() == preview && pane.is_empty_for_an_agent()
+                    })
+            })
+            && !self.window.web.contains_key(&leaf);
+        if !stands {
+            return Ok(false);
+        }
+        self.land_preview_web_file_by(surface, path, canonical, super::preview::OpenedBy::Agent)?;
+        Ok(true)
     }
 
     /// **The axis a direction-less split of `seat` in tab `index` takes** —
@@ -283,6 +331,17 @@ impl<B: Backend> Runtime<'_, B> {
             }
         }
     }
+}
+
+/// **What an agent's preview open made**: a seat with its file on it, or a seat whose page's
+/// file is still to be asked of the disk (`Runtime::land_an_agents_page`).
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum AgentPreview {
+    Landed(LeafId),
+    PageToAsk {
+        leaf: LeafId,
+        preview: bt_workbench::session::PreviewPaneId,
+    },
 }
 
 #[cfg(test)]

@@ -37,6 +37,28 @@ use winit::window::WindowId;
 use crate::window_seam::Backend;
 use crate::{TabState, TerminalPane, WindowRuntime, Windows};
 
+/// **The pane on preview seat `seat` of `tab`, as every tool names it** — `pane_list`,
+/// `pane_anywhere` and the answer of the `pane_open` that made it (Codex's part-2 review, P2-3):
+/// the browser pane standing there by its browser id (an agent's Blank, a page), else the preview
+/// by its own id. `None` for a browser seat that is closing, and for a seat with no preview yet.
+pub(crate) fn seat_pane<B: Backend>(
+    window: &WindowRuntime<B>,
+    tab: &TabState,
+    seat: crate::SeatId,
+) -> Option<PaneRef> {
+    let leaf = tab.leaf_here(seat);
+    match window.web.get(&leaf) {
+        Some(web) if crate::agent_browsers::stands(window, leaf, web) => {
+            Some(PaneRef::Browser(web.browser_pane()))
+        }
+        Some(_) => None,
+        None => tab
+            .preview_panes
+            .get(crate::PreviewSurface::Seat(leaf))
+            .map(|preview| PaneRef::Preview(preview.tool_id.get())),
+    }
+}
+
 /// **A named profile's generation**: a profile's id (`p<number>`) is never handed out twice, so
 /// what stands behind it changes only by its deletion — a profile that is there stands at this one
 /// generation, and a deleted one is gone.
@@ -157,16 +179,8 @@ impl<B: Backend> ProductHost<'_, B> {
             .map(|(seat, pane)| self.facts_of(tab, *seat, pane))
             .collect();
         for seat in tab.seats.preview_seats() {
-            let leaf = tab.leaf_here(seat);
-            let pane = match window.web.get(&leaf) {
-                Some(web) if crate::agent_browsers::stands(window, leaf, web) => {
-                    PaneRef::Browser(web.browser_pane())
-                }
-                Some(_) => continue,
-                None => match tab.preview_panes.get(crate::PreviewSurface::Seat(leaf)) {
-                    Some(preview) => PaneRef::Preview(preview.tool_id.get()),
-                    None => continue,
-                },
+            let Some(pane) = seat_pane(window, tab, seat) else {
+                continue;
             };
             panes.push(PaneFacts {
                 pane,
