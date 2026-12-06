@@ -11775,7 +11775,7 @@ crates/bt-platform/src/macos_webview.rs	bt-platform crate::webview::macos::Share
 crates/bt-platform/src/macos_webview.rs	bt-platform crate::webview::macos::Shared::load	Ambiguous	path	1	
 crates/bt-platform/src/macos_webview.rs	bt-platform crate::webview::macos::Shared::push	Ambiguous	push_back	1	
 crates/bt-platform/src/macos_webview.rs	bt-platform crate::webview::macos::Shared::push	Dynamic	(value)	1	
-crates/bt-platform/src/macos_webview.rs	bt-platform crate::webview::macos::ThirdDoor::answer_what_waited	Ambiguous	as_deref	2	
+crates/bt-platform/src/macos_webview.rs	bt-platform crate::webview::macos::ThirdDoor::answer_what_waited	Ambiguous	as_deref	2	2026-12-06: T-05-BROWSER-TOOLS's rework 5 (0.5.0 plan ticket 25, Codex's fifth review): std's Option::as_deref on the door's own refusal text, grown by one: a parked load the rules failed is said failed with the compiler's words; pure
 crates/bt-platform/src/macos_webview.rs	bt-platform crate::webview::macos::ThirdDoor::answer_what_waited	Ambiguous	clone	1	
 crates/bt-platform/src/macos_webview.rs	bt-platform crate::webview::macos::ThirdDoor::answer_what_waited	Ambiguous	is_empty	1	
 crates/bt-platform/src/macos_webview.rs	bt-platform crate::webview::macos::ThirdDoor::answer_what_waited	Ambiguous	take	1	
@@ -12586,7 +12586,7 @@ crates/bt-platform/src/webview.rs	bt-platform crate::webview::WebHost::attach_ev
 crates/bt-platform/src/webview.rs	bt-platform crate::webview::WebHost::attach_events	Ambiguous	add_WebResourceRequested	1	
 crates/bt-platform/src/webview.rs	bt-platform crate::webview::WebHost::attach_events	Ambiguous	and_then	4	
 crates/bt-platform/src/webview.rs	bt-platform crate::webview::WebHost::attach_events	Ambiguous	as_deref	2	2026-10-24: T-PDF-CONTENT-TYPE; a standard-library method (str, Option, RefCell, Result, windows::core::Interface) on a receiver the grammar does not type, which reaches no door
-crates/bt-platform/src/webview.rs	bt-platform crate::webview::WebHost::attach_events	Ambiguous	borrow_mut	5	2026-10-24: T-PDF-CONTENT-TYPE; a standard-library method (str, Option, RefCell, Result, windows::core::Interface) on a receiver the grammar does not type, which reaches no door
+crates/bt-platform/src/webview.rs	bt-platform crate::webview::WebHost::attach_events	Ambiguous	borrow_mut	5	2026-12-06: T-05-BROWSER-TOOLS's rework 5 (0.5.0 plan ticket 25, Codex's fifth review): std's borrow_mut on the host's own RefCells (the rewrite's target, the numbers' engine ids), grown by one: a failed rewrite's substitute lets go of its target; in memory, no wait
 crates/bt-platform/src/webview.rs	bt-platform crate::webview::WebHost::attach_events	Ambiguous	cast	12	2026-10-24: T-PDF-CONTENT-TYPE; a standard-library method (str, Option, RefCell, Result, windows::core::Interface) on a receiver the grammar does not type, which reaches no door
 crates/bt-platform/src/webview.rs	bt-platform crate::webview::WebHost::attach_events	Ambiguous	completed	1	2026-12-06: T-05-BROWSER-TOOLS's rework (0.5.0 plan ticket 25, Codex's review): `completed` is NavigationNumbers' own (this file's), on the host's shared numbering of its navigations
 crates/bt-platform/src/webview.rs	bt-platform crate::webview::WebHost::attach_events	Ambiguous	contains	1	
