@@ -264,12 +264,20 @@ struct Shared {
 #[derive(Default)]
 struct NavigationNumbers {
     asked: Cell<u64>,
-    /// Loaded: WebKit's handle, the number, the address as WebKit wrote the request, and whether
-    /// its policy question has been asked.
-    loaded: RefCell<VecDeque<(Retained<WKNavigation>, u64, String, bool)>>,
+    /// Loaded, oldest first.
+    loaded: RefCell<VecDeque<Loaded>>,
     /// The number a rewrite's substitute is to be loaded under, between the policy answer that
     /// cancels its navigation and the load that replaces it.
     substitute: Cell<Option<u64>>,
+}
+
+/// **One load of the host's**: WebKit's handle, its number, its address as a browser writes it,
+/// and whether its policy question has been asked.
+struct Loaded {
+    navigation: Retained<WKNavigation>,
+    number: u64,
+    address: String,
+    asked: bool,
 }
 
 impl NavigationNumbers {
@@ -296,7 +304,12 @@ impl NavigationNumbers {
     ) {
         if let (Some(navigation), Some(number)) = (navigation, number) {
             let mut loaded = self.loaded.borrow_mut();
-            loaded.push_back((navigation, number, Self::written(address), false));
+            loaded.push_back(Loaded {
+                navigation,
+                number,
+                address: Self::written(address),
+                asked: false,
+            });
             while loaded.len() > Self::LOADED_KEPT {
                 loaded.pop_front();
             }
@@ -307,12 +320,12 @@ impl NavigationNumbers {
     /// cancelled here goes no further, and a rewrite hands its number to its substitute.
     fn decided(&self, uri: &str, cancelled: bool, rewritten: bool) -> Option<u64> {
         let mut loaded = self.loaded.borrow_mut();
-        let at = loaded.iter().position(|(_, _, _, asked)| !asked)?;
-        if loaded[at].2 != Self::written(uri) {
+        let at = loaded.iter().position(|load| !load.asked)?;
+        if loaded[at].address != Self::written(uri) {
             return None;
         }
-        loaded[at].3 = true;
-        let number = loaded[at].1;
+        loaded[at].asked = true;
+        let number = loaded[at].number;
         if cancelled {
             loaded.remove(at);
         }
@@ -327,8 +340,8 @@ impl NavigationNumbers {
         let mut loaded = self.loaded.borrow_mut();
         let at = loaded
             .iter()
-            .position(|(held, _, _, _)| std::ptr::eq(&**held, navigation))?;
-        loaded.remove(at).map(|(_, number, _, _)| number)
+            .position(|load| std::ptr::eq(&*load.navigation, navigation))?;
+        loaded.remove(at).map(|load| load.number)
     }
 }
 
