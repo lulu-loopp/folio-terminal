@@ -64,8 +64,9 @@ pub(crate) const NOT_SUPPORTED: &str = "Folio's browser tools do not do this: a 
 /// What a navigation asked while another of the pane is on its way is refused with.
 pub(crate) const BUSY: &str =
     "Another navigation of this pane is on its way: wait for its answer, then ask again.";
-/// What a navigation the engine named no start for is answered.
-pub(crate) const UNCORRELATED: &str = "The browser went before it began this navigation, so nothing answers it: ask again.";
+/// What a navigation the engine never began before its browser went is answered.
+pub(crate) const UNCORRELATED: &str =
+    "The browser went before it began this navigation, so nothing answers it: ask again.";
 /// What a proposal fails with when its picture cannot be shown on the card.
 pub(crate) const PICTURE_UNSHOWN: &str =
     "The page's picture could not be shown on the card, so nothing was proposed.";
