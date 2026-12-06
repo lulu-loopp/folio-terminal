@@ -41,17 +41,49 @@
   // **Every cut is said**: anything this answer leaves out or shortens sets `cut`.
   var cut = false;
 
+  // **A prefix of at most `bound` UTF-16 units that never ends inside a surrogate pair**: a lone
+  // high surrogate is no Unicode scalar, and the host's JSON reader refuses the whole answer for one.
+  function prefix(text, bound) {
+    if (text.length <= bound) { return text; }
+    var end = bound;
+    var last = text.charCodeAt(end - 1);
+    if (end > 0 && last >= 0xd800 && last <= 0xdbff) { end -= 1; }
+    return text.slice(0, end);
+  }
+
   function collapsed(text) {
     return String(text === null || text === undefined ? "" : text).replace(/\s+/g, " ").trim();
   }
 
+  // **A label, clipped as it is made**: only a bounded prefix of the source is collapsed — four
+  // times the bound and a little, since collapsing only shortens — and the clip is said.
   function clip(text, bound) {
-    var said = collapsed(text);
-    if (said.length > bound) {
+    var source = String(text === null || text === undefined ? "" : text);
+    var room = bound * 4 + 64;
+    var longer = source.length > room;
+    var said = collapsed(longer ? prefix(source, room) : source);
+    if (said.length > bound || longer) {
       cut = true;
-      return said.slice(0, bound);
+      return prefix(said, bound);
     }
     return said;
+  }
+
+  // **An element's text, read only as far as a label needs**: its text nodes in order, stopped
+  // once the bound is passed — never `textContent` whole.
+  function textWithin(element, bound) {
+    var owner = element.ownerDocument;
+    var walker = owner.createTreeWalker(element, 4, null);
+    var parts = [];
+    var length = 0;
+    var room = bound * 4 + 64;
+    for (var node = walker.nextNode(); node; node = walker.nextNode()) {
+      var piece = node.nodeValue;
+      parts.push(piece.length > room - length ? piece.slice(0, room - length) : piece);
+      length += piece.length;
+      if (length >= room) { break; }
+    }
+    return parts.join("");
   }
 
   // **The answer's size, budgeted as it is collected**: every value is charged its UTF-8 length as
@@ -115,9 +147,9 @@
 
   function textOfIds(element, ids) {
     var owner = element.ownerDocument;
-    return ids.split(/\s+/).map(function (id) {
+    return prefix(ids, limits.label * 4).split(/\s+/).slice(0, 16).map(function (id) {
       var named = owner.getElementById(id);
-      return named ? named.textContent : "";
+      return named ? textWithin(named, limits.label) : "";
     }).join(" ");
   }
 
@@ -130,9 +162,10 @@
     var label = element.getAttribute("aria-label");
     if (label && collapsed(label)) { return clip(label, limits.label); }
     if (element.labels && element.labels.length) {
-      var labels = Array.prototype.map.call(element.labels, function (each) {
-        return each.textContent;
-      }).join(" ");
+      var labels = "";
+      for (var each = 0; each < element.labels.length && each < 16; each += 1) {
+        labels += " " + textWithin(element.labels[each], limits.label);
+      }
       if (collapsed(labels)) { return clip(labels, limits.label); }
     }
     var alt = element.getAttribute("alt");
@@ -144,7 +177,8 @@
       }
     } else if (element.tagName !== "SELECT" && element.tagName !== "TEXTAREA"
         && !(element.isContentEditable && element.getAttribute("contenteditable") !== null)) {
-      if (collapsed(element.textContent)) { return clip(element.textContent, limits.label); }
+      var own = textWithin(element, limits.label);
+      if (collapsed(own)) { return clip(own, limits.label); }
     }
     return clip(element.getAttribute("title") || element.getAttribute("placeholder") || "",
       limits.label);
@@ -180,17 +214,50 @@
     return typeof element.href === "string" ? element.href
       : (element.getAttribute("href") || null);
   }
-  function formOf(element) {
-    return element.form || (element.closest ? element.closest("form") : null) || null;
+  // The getter of `name` on `proto` in `element`'s own realm, called on it — so a form control
+  // named `action` or `method` (which shadows the form's own property) changes nothing read here.
+  function own(element, proto, name) {
+    var realm = element.ownerDocument.defaultView;
+    var descriptor = realm && Object.getOwnPropertyDescriptor(realm[proto].prototype, name);
+    return descriptor ? descriptor.get.call(element) : undefined;
   }
-  function sendsTo(form) {
-    return form ? String(form.getAttribute("action") === null ? "" : form.action) + "|"
-      + String(form.getAttribute("method") || "get").toLowerCase() : null;
+  function formOf(element) {
+    var owner = element.tagName === "BUTTON" || element.tagName === "INPUT"
+      || element.tagName === "SELECT" || element.tagName === "TEXTAREA"
+      ? own(element, "HTML" + { BUTTON: "Button", INPUT: "Input", SELECT: "Select",
+        TEXTAREA: "TextArea" }[element.tagName] + "Element", "form") : null;
+    return owner || (element.closest ? element.closest("form") : null) || null;
+  }
+  // Whether `element` submits its form as the submitter when it is clicked.
+  function isSubmitter(element) {
+    if (element.tagName === "BUTTON") {
+      return own(element, "HTMLButtonElement", "type") === "submit";
+    }
+    if (element.tagName === "INPUT") {
+      var type = own(element, "HTMLInputElement", "type");
+      return type === "submit" || type === "image";
+    }
+    return false;
+  }
+  // **Where an act on `element` would send its form, and how**: the resolved destination, the
+  // method, the encoding and the target — the submitter's own `formaction`, `formmethod`,
+  // `formenctype` and `formtarget` where it has them, else the form's — or null with no form.
+  function sendsTo(element) {
+    var form = formOf(element);
+    if (!form) { return null; }
+    var submitter = isSubmitter(element);
+    var proto = element.tagName === "BUTTON" ? "HTMLButtonElement" : "HTMLInputElement";
+    function pick(attribute, ownName, formName) {
+      return submitter && element.hasAttribute(attribute) ? own(element, proto, ownName)
+        : own(form, "HTMLFormElement", formName);
+    }
+    return [pick("formaction", "formAction", "action"), pick("formmethod", "formMethod", "method"),
+      pick("formenctype", "formEnctype", "enctype"), pick("formtarget", "formTarget", "target")]
+      .map(String).join("|");
   }
   function typeOf(element) {
     return element.tagName === "INPUT" || element.tagName === "BUTTON"
-      ? String(element.getAttribute("type") || "").toLowerCase() + "|"
-        + String(element.getAttribute("formaction") || "") : null;
+      ? String(element.getAttribute("type") || "").toLowerCase() : null;
   }
 
   // The walk: the top document, the open shadow roots and the same-origin frames, in one order
@@ -219,7 +286,7 @@
         if (name) { line += " \"" + name + "\""; }
         if (index > 0) { line += " [e" + index + "]"; }
         if (line.length > limits.line) {
-          line = line.slice(0, limits.line);
+          line = prefix(line, limits.line);
           cut = true;
         }
         if (outline.length < limits.outline) {
@@ -275,21 +342,16 @@
           }
         }
       }
-      var children = [];
-      if (node.shadowRoot) {
-        Array.prototype.push.apply(children, node.shadowRoot.children);
-      }
-      if (node.children) {
-        Array.prototype.push.apply(children, node.children);
-      }
-      // Queued last first, so they are visited in order; past the bound the rest are not queued.
+      // The shadow root's children, then the node's own — counted, and only as many queued as
+      // the bound has room for, last first so they are visited in order.
+      var shadow = node.shadowRoot ? node.shadowRoot.children : null;
+      var light = node.children || null;
+      var inShadow = shadow ? shadow.length : 0;
+      var total = inShadow + (light ? light.length : 0);
       var room = Math.max(0, limits.nodes - queued);
-      if (children.length > room) {
-        cut = true;
-        children = children.slice(0, room);
-      }
-      for (var at2 = children.length - 1; at2 >= 0; at2 -= 1) {
-        enqueue(stack, children[at2], below, at.frame);
+      if (total > room) { cut = true; }
+      for (var at2 = Math.min(total, room) - 1; at2 >= 0; at2 -= 1) {
+        enqueue(stack, at2 < inShadow ? shadow[at2] : light[at2 - inShadow], below, at.frame);
       }
     }
   }
@@ -323,20 +385,19 @@
     if (!shown(element)) { return "hidden"; }
     if (fingerprintOf(element, kept.frame.name) !== kept.fingerprint) { return "look"; }
     if (linkOf(element) !== kept.link) { return "link"; }
-    if (formOf(element) !== kept.form || sendsTo(kept.form) !== kept.sends) { return "form"; }
+    if (formOf(element) !== kept.form || sendsTo(element) !== kept.sends) { return "form"; }
     if (typeOf(element) !== kept.type) { return "type"; }
     return null;
   }
 
   function keep(element, frame, fingerprint) {
-    var form = formOf(element);
     return {
       element: element,
       frame: frame.record,
       fingerprint: fingerprint,
       link: linkOf(element),
-      form: form,
-      sends: sendsTo(form),
+      form: formOf(element),
+      sends: sendsTo(element),
       type: typeOf(element)
     };
   }
@@ -351,7 +412,7 @@
 
   function said(answer) {
     var href = String(location.href);
-    answer.url = href.length > limits.address ? href.slice(0, limits.address) : href;
+    answer.url = prefix(href, limits.address);
     answer.title = clip(document.title, limits.label);
     return JSON.stringify(answer);
   }
@@ -410,27 +471,31 @@
         parts.push("\n");
         lastBlock = null;
       } else if (node.nodeType === 3 && node.parentElement && !factsOf(node.parentElement).hidden) {
-        var words = node.nodeValue.replace(/\s+/g, " ");
-        if (words.trim()) {
-          var block = blockOf(node.parentElement);
-          if (lastBlock !== null && block !== lastBlock) {
-            parts.push("\n");
-            length += 1;
-          }
-          lastBlock = block;
-          if (length + words.length > limits.text) {
-            parts.push(words.slice(0, Math.max(0, limits.text - length)));
-            length = limits.text;
-            cut = true;
-            break;
-          }
-          parts.push(words);
-          length += words.length;
+        // Whitespace is collapsed to one space and kept: between two inline runs it is the space
+        // the page shows ("Hello world", never "Helloworld"); a line's ends are trimmed below.
+        var value = node.nodeValue;
+        var words = (value.length > limits.text * 4 ? prefix(value, limits.text * 4) : value)
+          .replace(/\s+/g, " ");
+        var block = blockOf(node.parentElement);
+        if (lastBlock !== null && block !== lastBlock) {
+          parts.push("\n");
+          length += 1;
         }
+        lastBlock = block;
+        if (length + words.length > limits.text) {
+          parts.push(prefix(words, Math.max(0, limits.text - length)));
+          length = limits.text;
+          cut = true;
+          break;
+        }
+        parts.push(words);
+        length += words.length;
       }
       node = walker.nextNode();
     }
-    return parts.join("").split("\n").map(function (line) { return line.trim(); })
+    return parts.join("").split("\n").map(function (line) {
+      return line.replace(/ {2,}/g, " ").trim();
+    })
       .filter(function (line) { return line; }).join("\n");
   }
 
@@ -438,7 +503,7 @@
     // The address and the title are charged first: they are always said.
     var answer = { kind: "read", elements: [] };
     if (String(location.href).length > limits.address) { cut = true; }
-    spend(String(location.href).slice(0, limits.address));
+    spend(prefix(String(location.href), limits.address));
     spend(clip(document.title, limits.label));
     walk(document.documentElement, { name: "0", record: top }, 0);
     var token = mint();
@@ -470,7 +535,7 @@
       var text = document.body ? readText(document.body) : "";
       if (!spend(text)) {
         // What is left of the budget, at the most a character can cost.
-        text = text.slice(0, Math.max(0, Math.floor((budget - 8) / 6)));
+        text = prefix(text, Math.max(0, Math.floor((budget - 8) / 6)));
         cut = true;
         spend(text);
       }
@@ -480,6 +545,61 @@
     answer.read = token;
     answer.truncated = cut;
     return said(answer);
+  }
+
+  // **The part of `element` the person can see, in the top viewport's CSS pixels**: its box,
+  // cut by every ancestor that clips and by its frame's viewport, then carried out through each
+  // frame — past the frame's border and padding, at the frame's own scale — and cut again there;
+  // [left, top, right, bottom], empty when nothing is in view. Null when a frame on the way is
+  // rotated or skewed, a placement this outline cannot draw.
+  function intersect(box, other) {
+    return [Math.max(box[0], other[0]), Math.max(box[1], other[1]),
+      Math.min(box[2], other[2]), Math.min(box[3], other[3])];
+  }
+  function clippedByAncestors(node, box) {
+    var view = node.ownerDocument.defaultView;
+    for (var at = node.parentElement, depth = 0; at && depth < 256; at = at.parentElement, depth += 1) {
+      var style = view.getComputedStyle(at);
+      if (style.overflowX !== "visible" || style.overflowY !== "visible") {
+        var r = at.getBoundingClientRect();
+        box = intersect(box, [r.left, r.top, r.right, r.bottom]);
+      }
+    }
+    return box;
+  }
+  function placedPlainly(node) {
+    var view = node.ownerDocument.defaultView;
+    for (var at = node, depth = 0; at && at.nodeType === 1 && depth < 256; at = at.parentElement, depth += 1) {
+      var transform = view.getComputedStyle(at).transform;
+      if (transform && transform !== "none") {
+        var matrix = /^matrix\(([^)]*)\)$/.exec(transform);
+        if (!matrix) { return false; }
+        var values = matrix[1].split(",").map(parseFloat);
+        if (Math.abs(values[1]) > 1e-6 || Math.abs(values[2]) > 1e-6) { return false; }
+      }
+    }
+    return true;
+  }
+  function visibleBox(element) {
+    var r = element.getBoundingClientRect();
+    var box = clippedByAncestors(element, [r.left, r.top, r.right, r.bottom]);
+    var view = element.ownerDocument.defaultView;
+    box = intersect(box, [0, 0, view.innerWidth, view.innerHeight]);
+    while (view.frameElement) {
+      var frame = view.frameElement;
+      if (!placedPlainly(frame) || !frame.offsetWidth || !frame.offsetHeight) { return null; }
+      var outer = frame.getBoundingClientRect();
+      var sx = outer.width / frame.offsetWidth;
+      var sy = outer.height / frame.offsetHeight;
+      var style = frame.ownerDocument.defaultView.getComputedStyle(frame);
+      var x = outer.left + (frame.clientLeft + parseFloat(style.paddingLeft || "0")) * sx;
+      var y = outer.top + (frame.clientTop + parseFloat(style.paddingTop || "0")) * sy;
+      box = [x + box[0] * sx, y + box[1] * sy, x + box[2] * sx, y + box[3] * sy];
+      box = clippedByAncestors(frame, box);
+      view = frame.ownerDocument.defaultView;
+      box = intersect(box, [0, 0, view.innerWidth, view.innerHeight]);
+    }
+    return box;
   }
 
   // **An act, a proposal's preparation and its check**: the element is the node the read or the
@@ -509,16 +629,9 @@
     if (request.scroll) {
       element.scrollIntoView({ block: "center", inline: "center" });
     }
-    var box = element.getBoundingClientRect();
-    var left = box.left;
-    var topEdge = box.top;
-    var view = element.ownerDocument.defaultView;
-    while (view && view.frameElement) {
-      var outer = view.frameElement.getBoundingClientRect();
-      left += outer.left;
-      topEdge += outer.top;
-      view = view.parent;
-    }
+    var box = visibleBox(element);
+    if (box === null) { return refuse("not_visible", "geometry"); }
+    if (box[2] <= box[0] || box[3] <= box[1]) { return refuse("not_visible", "clipped"); }
     var pin = request.pin;
     if (!pin) {
       pin = mint();
@@ -529,7 +642,7 @@
       pin: pin,
       role: roleOf(element),
       name: nameOf(element),
-      rect: [left, topEdge, box.width, box.height],
+      rect: [box[0], box[1], box[2] - box[0], box[3] - box[1]],
       viewport: [window.innerWidth, window.innerHeight]
     });
   }
@@ -577,9 +690,15 @@
     element.dispatchEvent(new realm.Event("change", { bubbles: true }));
   }
   if (request.submit) {
+    // The page's own handlers ran on the events above, in this task: the form is looked up and
+    // checked again — the one kept, sending where and how it did — right before it is sent.
     var form = formOf(element);
+    if (form !== kept.form || sendsTo(element) !== kept.sends) {
+      return refuse("page_changed", "form");
+    }
     if (form) {
-      if (form.requestSubmit) { form.requestSubmit(); } else { form.submit(); }
+      var formProto = realm.HTMLFormElement.prototype;
+      if (formProto.requestSubmit) { formProto.requestSubmit.call(form); } else { formProto.submit.call(form); }
     }
   }
   return said({ kind: "acted" });

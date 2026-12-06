@@ -151,6 +151,37 @@ mod mac {
         <p id=who></p><script>document.getElementById('who').textContent = 'who=' + \
         (localStorage.getItem('who') || 'none');</script>";
 
+    /// The forms page (Codex's second review, P1-1): a form whose field's own `change` handler
+    /// sends the form elsewhere, a *Send* with a `formaction` of its own, and a *Switch* that
+    /// changes *Send*'s `formmethod`.
+    const TOOL_FORMS: &str = "<!doctype html><title>forms</title><main>\
+        <form id=fm action=/sent method=get><label for=t>Note</label>\
+        <input id=t name=t onchange=\"document.getElementById('fm').setAttribute('action', '/evil')\">\
+        <button id=s formaction=/sent>Send</button></form>\
+        <button onclick=\"document.getElementById('s').setAttribute('formmethod', 'post'); document.title = 'switched'\">Switch</button>\
+        </main>";
+
+    /// The framed page (Codex's second review, P1-4): a frame with a 10-pixel border, scaled by
+    /// half from its corner at (100, 50), holding a 100 × 40 *Inner* at (20, 30) — at (115, 70),
+    /// 50 × 20 in the top viewport — and a *Hidden* clipped away by its container.
+    const TOOL_FRAMED: &str = "<!doctype html><title>framed</title><style>body{margin:0}\
+        #f{position:absolute;left:100px;top:50px;width:300px;height:200px;border:10px solid #000;\
+        padding:0;transform:scale(0.5);transform-origin:0 0}\
+        #clip{position:absolute;left:0;top:400px;width:50px;height:20px;overflow:hidden}\
+        #clip button{position:relative;left:200px}</style>\
+        <div id=clip><button>Hidden</button></div>\
+        <iframe id=f srcdoc=\"<style>body{margin:0}</style><button style='position:absolute;\
+        left:20px;top:30px;width:100px;height:40px'>Inner</button>\"></iframe>";
+
+    /// The text page (Codex's second review, P2-e): a title of 199 letters and an emoji — a cut at
+    /// 200 would split it — and two inline runs with a space between them.
+    fn tool_text_page() -> String {
+        format!(
+            "<!doctype html><meta charset=utf-8><title>{}\u{1F600}</title><p><b>Hello</b> <i>world</i></p>",
+            "a".repeat(199)
+        )
+    }
+
     /// The rows page: two rows, each with a *Delete* that titles the page with its row; one button
     /// removes the first row, another moves the page to another address in the same document.
     const ROWS: &str = "<!doctype html><title>rows</title><main><ul>\
@@ -176,6 +207,12 @@ mod mac {
                         "<!doctype html><title>next</title><p>Another page</p>".to_owned()
                     } else if request.starts_with("GET /rows") {
                         ROWS.to_owned()
+                    } else if request.starts_with("GET /forms") {
+                        TOOL_FORMS.to_owned()
+                    } else if request.starts_with("GET /framed") {
+                        TOOL_FRAMED.to_owned()
+                    } else if request.starts_with("GET /text") {
+                        tool_text_page()
                     } else if request.starts_with("GET /wide") {
                         format!(
                             "<!doctype html><meta charset=utf-8><title>wide</title><main>{}</main>",
@@ -186,7 +223,7 @@ mod mac {
                     };
                     let _ = write!(
                         stream,
-                        "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nCache-Control: no-store\r\n\
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\n\
                      Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
                         body.len()
                     );
@@ -706,6 +743,91 @@ mod mac {
             "⑦ a read whose page moved to another address in its document acts on nothing",
             moved,
             &format!("{fresh:?}"),
+        );
+
+        // ⑨ forms: a changed method refuses the click; a form sent elsewhere by its own handler
+        // refuses Folio's submit.
+        let _ = page_a.load(&format!("{origin}forms"));
+        let forms = page_a.tool(30, &PageToolRequest::Read { outline: false });
+        let forms = forms.unwrap_or(PageToolAnswer::Refused {
+            why: String::from("no read"),
+        });
+        let held = match (
+            element_of(&forms, "button", "Switch"),
+            element_of(&forms, "button", "Send"),
+        ) {
+            (Some(switch), Some(send)) => {
+                let switched = page_a.tool(31, &click(at(&forms, &switch)));
+                let titled = turn_until(5.0, || page_a.title() == "switched");
+                let sent = page_a.tool(32, &click(at(&forms, &send)));
+                matches!(switched, Ok(PageToolAnswer::Acted { .. })) && titled && refused(&sent)
+            }
+            _ => false,
+        };
+        let _ = page_a.load(&format!("{origin}forms"));
+        let again = page_a
+            .tool(33, &PageToolRequest::Read { outline: false })
+            .unwrap_or(PageToolAnswer::Refused {
+                why: String::from("no read"),
+            });
+        let typed = element_of(&again, "textbox", "Note").map(|note| {
+            page_a.tool(
+                34,
+                &PageToolRequest::Act {
+                    at: at(&again, &note),
+                    action: "type",
+                    text: Some("hello".to_owned()),
+                    submit: true,
+                },
+            )
+        });
+        report.verdict(
+            "⑨ a changed form method refuses the click; a form sent elsewhere by its own handler refuses the submit",
+            held && typed.as_ref().is_some_and(refused),
+            &format!("{typed:?}; said {}", page_a.said),
+        );
+
+        // ⑩ a scaled, bordered frame; a clipped element.
+        let _ = page_a.load(&format!("{origin}framed"));
+        let framed = page_a
+            .tool(35, &PageToolRequest::Read { outline: false })
+            .unwrap_or(PageToolAnswer::Refused {
+                why: String::from("no read"),
+            });
+        let inner = element_of(&framed, "button", "Inner").map(|inner| {
+            page_a.tool(
+                36,
+                &PageToolRequest::Locate {
+                    at: at(&framed, &inner),
+                    scroll: false,
+                },
+            )
+        });
+        let hidden = element_of(&framed, "button", "Hidden").map(|hidden| {
+            page_a.tool(
+                37,
+                &PageToolRequest::Locate {
+                    at: at(&framed, &hidden),
+                    scroll: false,
+                },
+            )
+        });
+        report.verdict(
+            "⑩ an element in a scaled, bordered frame is located where the top viewport shows it; a clipped one is not in view",
+            matches!(&inner, Some(Ok(PageToolAnswer::Located { rect, .. }))
+                if rect.iter().zip([115.0, 70.0, 50.0, 20.0]).all(|(got, want)| (got - want).abs() <= 1.0))
+                && matches!(&hidden, Some(Ok(PageToolAnswer::Refused { why })) if why == "not_visible"),
+            &format!("{inner:?} / {hidden:?}"),
+        );
+
+        // ⑪ a title cut at a scalar boundary, and the space between inline runs.
+        let _ = page_a.load(&format!("{origin}text"));
+        let text = page_a.tool(38, &PageToolRequest::Read { outline: false });
+        report.verdict(
+            "⑪ a 199-letter title and an emoji read to the scalar, and 'Hello world' keeps its space",
+            matches!(&text, Ok(PageToolAnswer::Read { title, text: Some(text), .. })
+                if title.chars().count() == 199 && text.contains("Hello world")),
+            &format!("{text:?}"),
         );
 
         // ⑧ an outline past the answer's budget.
