@@ -536,8 +536,29 @@ departs from or fills in the table above:
   caller's own tab it raises no card. A preview opens a real preview pane
   beside the caller by the drop's door, with no focus moved, and is not
   recorded as the person's open in the tab's activity.
+  The launch is frozen as it will start (2026-12-06, the part-2 review): a
+  profile or folder the call left out is read in the target tab before the
+  card is painted, shown on it, and the pane opens only while the tab still
+  resolves to it — changed meanwhile, nothing opens and the answer says why. A
+  page's file is asked of the disk on a worker, never on the window thread;
+  its open is answered once the page or the disk's card has landed, by the id
+  `pane_list` names it by.
+- **`pane_open {"kind":"agent"}` on macOS and other Unix is refused
+  `no_such_profile`** (2026-12-06): those builds ship no agent profile rows
+  (`profiles::unix_shipped`: shells only), so there is no agent's launch to
+  open. Agent profiles for macOS are a later ticket; until then the refusal is
+  the build's honest answer, and the end-to-end test asserts it where the row
+  is missing.
 - **`pane_focus` is a card every time**, a standing *Always allow* row
-  included; its Allow takes the road a click on the pane's notification takes.
+  included; its Allow takes the road a click on the pane's notification takes
+  for the window and the tab, then focuses the pane whatever it is — a
+  terminal, a browser, a preview — and the call is answered after the move,
+  from where the focus is then (2026-12-06).
+- **An *Always allow* keeps its row only once its call stands again**
+  (2026-12-06): the press carries the proposed row with the answer, and the
+  row reaches `grants.json` after the caller, the root hop and the consent
+  stood again at the door — a call refused then (`root_moved`, for one) keeps
+  nothing.
 - **No mute.** `card_ask`'s "muted per agent" is not built in 0.5.0: the only
   mute is V5's/V9b's, which silences a notification, and a question card has
   none (a deviation from the table, dated here).

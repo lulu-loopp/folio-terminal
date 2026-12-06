@@ -2643,6 +2643,7 @@ impl WebSeat {
     ) -> Result<(Self, Vec<WebOutcome>), String> {
         let mint = Rc::new(RefCell::new(Mint::Nothing));
         let gate = Rc::clone(&mint);
+        let agents = opener.is_some();
         let request_gate = Rc::clone(&mint);
         let refusal = Rc::new(RefCell::new(None));
         let refusal_sink = Rc::clone(&refusal);
@@ -2650,7 +2651,7 @@ impl WebSeat {
         let (gate_label, request_label) = (Rc::clone(&label), Rc::clone(&label));
         let host = WebHost::new(
             Box::new(move |candidate| {
-                let decision = navigation_starting(candidate, &gate.borrow());
+                let decision = pane_navigation_verdict(candidate, &gate, agents);
                 // **The one place the verdict exists** — the same sentence the
                 // 「导航被拦」card is built from, said out loud for the trace as
                 // well, because `NavigationStarting` reports *that* a navigation
@@ -5646,6 +5647,55 @@ mod machine_tests {
         preview.on_navigation_completed(stale, "https://attacker.example/", true);
         assert_eq!(preview.recoverable_url(), None);
     }
+}
+
+/// **The gate on a pane's own navigations**, for the seat whose mint `mint` holds: the mint's
+/// answer ([`navigation_starting`]) — and on **an agent's** pane resting on the host's blank page
+/// ([`Mint::Blank`]), what the mint does not admit is judged by the browsing rule a person's
+/// browsing seat has ([`Mint::Nothing`]): the pane is the agent's browser, and Folio checks its
+/// own navigations, as BMI §3 says, rather than refusing every one. A navigation that rule admits
+/// leaves the seat browsing (`Mint::Nothing`), so the page's own requests are judged as a browsing
+/// seat's are. A person's Blank and every other mint answer as before.
+fn pane_navigation_verdict(candidate: &str, mint: &RefCell<Mint>, agents: bool) -> Decision {
+    let resting = mint.borrow().clone();
+    let decision = navigation_starting(candidate, &resting);
+    if !(agents && resting == Mint::Blank && decision == Decision::Refuse(Refusal::NotMinted)) {
+        return decision;
+    }
+    let browsing = navigation_starting(candidate, &Mint::Nothing);
+    if matches!(browsing, Decision::Navigate(_)) {
+        *mint.borrow_mut() = Mint::Nothing;
+    }
+    browsing
+}
+
+/// RED (the guest run of T-05-MCP-PANE-TOOLS, finding (a)) — **an agent's Blank browses under
+/// the gate**: resting on the host's blank page, its own navigation to a web address passes and
+/// the seat rests browsing; a `file:` address is refused as a browsing seat refuses it. A
+/// person's Blank on the same mint refuses what the mint did not make.
+///
+/// MUTATION: answer the mint alone for an agent's pane — every navigation of the agent's own
+/// page is refused `NotMinted`, as the guest run found.
+#[cfg(test)]
+#[test]
+fn an_agents_blank_browses_under_the_gate_and_a_persons_does_not_leave_its_mint() {
+    let agents = RefCell::new(Mint::Blank);
+    assert!(matches!(
+        pane_navigation_verdict("http://127.0.0.1:8080/set", &agents, true),
+        Decision::Navigate(_)
+    ));
+    assert_eq!(*agents.borrow(), Mint::Nothing, "the seat browses now");
+    let again = RefCell::new(Mint::Blank);
+    assert!(matches!(
+        pane_navigation_verdict("file:///C:/Users/x/secret.html", &again, true),
+        Decision::Refuse(_)
+    ));
+    assert_eq!(*again.borrow(), Mint::Blank);
+    let persons = RefCell::new(Mint::Blank);
+    assert_eq!(
+        pane_navigation_verdict("http://127.0.0.1:8080/set", &persons, false),
+        Decision::Refuse(Refusal::NotMinted)
+    );
 }
 
 #[cfg(test)]
