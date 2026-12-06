@@ -24,7 +24,7 @@ use anyhow::Result;
 use bt_workbench::grant::{GrantKey, OperationClass, ResourceKind};
 
 use crate::attention_ownership::{self as ownership, HooksFound};
-use crate::grant_records::{self, EndsAccess, GrantStore, ListedState};
+use crate::grant_records::{self, EndsAccess, GrantStore, ListedGrant, ListedState};
 use crate::hosted_servers::HostedServersRead;
 use crate::i18n::{self, Text};
 use crate::mcp_registration::{
@@ -260,7 +260,7 @@ pub(crate) fn grant_lines(
     let mut lines: AgentLines = store
         .listed()
         .into_iter()
-        .map(|listed| {
+        .map(|listed: ListedGrant| {
             let key = listed.key;
             let program = key.program.as_str();
             let agent = McpAgent::of_family(program)
