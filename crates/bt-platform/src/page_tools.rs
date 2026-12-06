@@ -91,7 +91,13 @@ pub enum PageToolRequest {
     Read { outline: bool },
     /// Say where the element is in the page's viewport — scrolled into view first when `scroll` —
     /// for a proposal's picture; a read's element is kept under a token of its own.
-    Locate { at: ElementRef, scroll: bool },
+    /// `submit`: the proposal would have Folio submit the element's form — refused for a submit
+    /// control before any card (BMI §6, the narrowed contract).
+    Locate {
+        at: ElementRef,
+        scroll: bool,
+        submit: bool,
+    },
     /// Act on the element.
     Act {
         at: ElementRef,
@@ -162,10 +168,12 @@ impl PageToolRequest {
             Self::Locate {
                 at: element,
                 scroll,
+                submit,
             } => {
                 members.push(("kind".to_owned(), string("locate")));
                 at(element, &mut members);
                 members.push(("scroll".to_owned(), JsonValue::Bool(*scroll)));
+                members.push(("submit".to_owned(), JsonValue::Bool(*submit)));
             }
             Self::Act {
                 at: element,

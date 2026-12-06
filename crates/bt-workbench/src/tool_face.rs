@@ -599,6 +599,18 @@ pub enum CallRefusal {
     NoSuchElement,
     /// A proposal could not be prepared: the engine failed before the card (nothing was done).
     BrowserFailed,
+    /// An agent navigation is already on its way on the pane — its own, or the open's first load:
+    /// one at a time (BMI §6, the narrowed contract of 2026-12-06).
+    Busy,
+    /// The engine named no navigation of its own for the host's ask, inside the call that asked
+    /// it: Folio cannot tell which navigation would answer it, so it is answered at once; the agent
+    /// asks again.
+    Uncorrelated,
+    /// A shape Folio does not establish in 0.5.0: a submit control asked for Folio's submit, an
+    /// element reached through a slot, a frame placed by anything but a plain scale.
+    NotSupported,
+    /// Something else is drawn at the element's centre: no picture of it is offered.
+    Obscured,
     /// The grant door refused it ([`grant_door`]): the person's Deny, a stale generation, a root
     /// that moved, a revoke, a record that changed, a hosted write 0.5.0 does not offer.
     Door(DoorRefusal),
@@ -647,6 +659,10 @@ impl CallRefusal {
             Self::NotAnAddress => "not_an_address",
             Self::NoSuchElement => "no_such_element",
             Self::BrowserFailed => "browser_failed",
+            Self::Busy => "busy",
+            Self::Uncorrelated => "uncorrelated",
+            Self::NotSupported => "not_supported",
+            Self::Obscured => "obscured",
         }
     }
 }

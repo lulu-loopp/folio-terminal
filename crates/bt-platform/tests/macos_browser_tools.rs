@@ -22,7 +22,8 @@
 //! (the rework of Codex's review, P1-1, P1-2): a removed row's *Delete* is refused and its
 //! identical twin, now at its number, is not clicked, and a read whose page moved to another
 //! address in the same document acts on nothing; ⑧ an outline past the answer's budget is a
-//! marked prefix; then both stores are removed. The report is written beside the bundle, at `tools-report.log`; every row says PASS
+//! marked prefix; ⑨–⑭ forms, frames, text and the narrowed contract's refusals (one submission
+//! per act; `obscured`, `not_supported`, `not_visible`); then both stores are removed. The report is written beside the bundle, at `tools-report.log`; every row says PASS
 //! or FAIL, and `ALL_DONE` ends it.
 
 #![allow(clippy::disallowed_methods)]
@@ -151,15 +152,14 @@ mod mac {
         <p id=who></p><script>document.getElementById('who').textContent = 'who=' + \
         (localStorage.getItem('who') || 'none');</script>";
 
-    /// The forms page (Codex's second review, P1-1): a form whose field's own `change` handler
-    /// sends the form elsewhere, a *Send* with a `formaction` of its own, and a *Switch* that
-    /// changes *Send*'s `formmethod`.
+    /// The forms page (Codex's second review, P1-1; the narrowed contract): a form whose field's
+    /// own `change` handler sends the form elsewhere, a *Send* with a `formaction` of its own, and
+    /// a *Retarget* that sends the form elsewhere.
     const TOOL_FORMS: &str = "<!doctype html><title>forms</title><main>\
         <form id=fm action=/sent method=get><label for=t>Note</label>\
         <input id=t name=t onchange=\"document.getElementById('fm').setAttribute('action', '/evil')\">\
         <button id=s formaction=/sent>Send</button></form>\
         <button onclick=\"document.getElementById('fm').setAttribute('action', '/other'); document.title = 'retargeted'\">Retarget</button>\
-        <button onclick=\"document.getElementById('s').setAttribute('formmethod', 'post'); document.title = 'switched'\">Switch</button>\
         </main>";
 
     /// The framed page (Codex's second review, P1-4): a frame with a 10-pixel border, scaled by
@@ -176,6 +176,24 @@ mod mac {
         '<div style=\"width:40px;height:20px;overflow:hidden\"><button style=\"margin-left:100px\">InShadow</button></div>';</script>\
         <iframe id=f srcdoc=\"<style>body{margin:0}</style><button style='position:absolute;\
         left:20px;top:30px;width:100px;height:40px'>Inner</button>\"></iframe>";
+
+    /// The counted page (the narrowed contract): a form whose every `submit` event is counted in
+    /// the title and goes nowhere.
+    const TOOL_COUNTED: &str = "<!doctype html><title>counted</title><main><script>var sent = 0;</script>\
+        <form id=c action=/sent onsubmit=\"event.preventDefault(); sent += 1; document.title = 'submits:' + sent\">\
+        <label for=q>Query</label><input id=q name=q><button id=go>Go</button></form></main>";
+
+    /// The shapes page (the narrowed contract): a button with something drawn over its centre, a
+    /// button reached through a slot, a frame rotated, and a frame with no opacity.
+    const TOOL_SHAPES: &str = "<!doctype html><title>shapes</title><style>body{margin:0}</style>\
+        <button style='position:absolute;left:10px;top:10px;width:200px;height:40px'>Under</button>\
+        <div style='position:absolute;left:60px;top:15px;width:100px;height:30px;background:#fff'></div>\
+        <div id=slotted style='position:absolute;left:10px;top:80px'><button>Slotted</button></div>\
+        <script>document.getElementById('slotted').attachShadow({mode: 'open'}).innerHTML = '<slot></slot>';</script>\
+        <iframe style='position:absolute;left:10px;top:140px;width:200px;height:80px;transform:rotate(10deg)' \
+        srcdoc=\"<button>Tilted</button>\"></iframe>\
+        <iframe style='position:absolute;left:300px;top:140px;width:200px;height:80px;opacity:0' \
+        srcdoc=\"<button>Ghost</button>\"></iframe>";
 
     /// The full page (Codex's third review, P1-4): one button filling the viewport.
     const TOOL_FULL: &str = "<!doctype html><title>full</title><style>body{margin:0}</style>\
@@ -221,6 +239,10 @@ mod mac {
                         TOOL_FORMS.to_owned()
                     } else if request.starts_with("GET /framed") {
                         TOOL_FRAMED.to_owned()
+                    } else if request.starts_with("GET /counted") {
+                        TOOL_COUNTED.to_owned()
+                    } else if request.starts_with("GET /shapes") {
+                        TOOL_SHAPES.to_owned()
                     } else if request.starts_with("GET /full") {
                         TOOL_FULL.to_owned()
                     } else if request.starts_with("GET /text") {
@@ -336,16 +358,19 @@ mod mac {
         fn load(&mut self, url: &str) -> Result<(), String> {
             self.seen.clear();
             self.host.navigate(url)?;
+            // **Its own** navigation's completion, by the load's handle (the narrowed contract).
+            let asked = Some(self.host.issued_navigations());
             let host = &self.host;
             let seen = &mut self.seen;
             if turn_until(10.0, || {
                 seen.extend(host.drain().into_iter().map(|heard| heard.event));
-                seen.iter()
-                    .any(|event| matches!(event, WebEvent::NavigationCompleted { .. }))
+                seen.iter().any(|event| {
+                    matches!(event, WebEvent::NavigationCompleted { issued, .. } if *issued == asked)
+                })
             }) {
                 Ok(())
             } else {
-                Err(format!("{url} did not load: {:?}", self.seen))
+                Err(format!("{url} did not load as the host's own navigation {asked:?}: {:?}", self.seen))
             }
             .map(|()| {
                 self.said = format!("loaded {url}: {:?}", self.seen);
@@ -651,6 +676,7 @@ mod mac {
             &PageToolRequest::Locate {
                 at: at(&read, &button),
                 scroll: true,
+                submit: false,
             },
         );
         let (pin, again) = match &located {
@@ -661,6 +687,7 @@ mod mac {
                     &PageToolRequest::Locate {
                         at: ElementRef::Pin(pin.clone()),
                         scroll: false,
+                        submit: false,
                     },
                 ),
             ),
@@ -757,25 +784,8 @@ mod mac {
             &format!("{fresh:?}"),
         );
 
-        // ⑨ forms: a changed method refuses the click; a form sent elsewhere by its own handler
-        // refuses Folio's submit.
-        let _ = page_a.load(&format!("{origin}forms"));
-        let forms = page_a.tool(30, &PageToolRequest::Read { outline: false });
-        let forms = forms.unwrap_or(PageToolAnswer::Refused {
-            why: String::from("no read"),
-        });
-        let held = match (
-            element_of(&forms, "button", "Switch"),
-            element_of(&forms, "button", "Send"),
-        ) {
-            (Some(switch), Some(send)) => {
-                let switched = page_a.tool(31, &click(at(&forms, &switch)));
-                let titled = turn_until(5.0, || page_a.title() == "switched");
-                let sent = page_a.tool(32, &click(at(&forms, &send)));
-                matches!(switched, Ok(PageToolAnswer::Acted { .. })) && titled && refused(&sent)
-            }
-            _ => false,
-        };
+        // ⑨ forms: a form sent elsewhere by its own handler refuses Folio's submit; a submit
+        // control's submit is not supported; each act sends a form once (the narrowed contract).
         let _ = page_a.load(&format!("{origin}forms"));
         let again = page_a
             .tool(33, &PageToolRequest::Read { outline: false })
@@ -815,6 +825,7 @@ mod mac {
                         submit: true,
                     },
                 );
+                let unsupported = |answer: &Option<Result<PageToolAnswer, String>>| matches!(answer, Some(Ok(PageToolAnswer::Refused { why })) if why == "not_supported");
                 let sent = element_of(&third, "button", "Send").map(|send| {
                     page_a.tool(
                         46,
@@ -826,17 +837,101 @@ mod mac {
                         },
                     )
                 });
+                let proposed = element_of(&third, "button", "Send").map(|send| {
+                    page_a.tool(
+                        47,
+                        &PageToolRequest::Locate {
+                            at: at(&third, &send),
+                            scroll: false,
+                            submit: true,
+                        },
+                    )
+                });
                 matches!(moved, Ok(PageToolAnswer::Acted { .. }))
                     && titled
                     && refused(&typed)
-                    && matches!(sent, Some(Ok(PageToolAnswer::Acted { .. })))
+                    && unsupported(&sent)
+                    && unsupported(&proposed)
             }
             _ => false,
         };
         report.verdict(
-            "⑨ a changed form method refuses the click; a form sent elsewhere — by its own handler or before the act — refuses the submit",
-            held && typed.as_ref().is_some_and(refused) && retargeted,
+            "⑨ a form sent elsewhere — by its own handler or before the act — refuses the submit; a submit control's submit is not supported",
+            typed.as_ref().is_some_and(refused) && retargeted,
             &format!("{typed:?}; said {}", page_a.said),
+        );
+
+        // ⑬ one submission per act: a submit control's click, and a field's submit.
+        let _ = page_a.load(&format!("{origin}counted"));
+        let counted = page_a
+            .tool(48, &PageToolRequest::Read { outline: false })
+            .unwrap_or(PageToolAnswer::Refused {
+                why: String::from("no read"),
+            });
+        let once = match (
+            element_of(&counted, "button", "Go"),
+            element_of(&counted, "textbox", "Query"),
+        ) {
+            (Some(go), Some(query)) => {
+                let clicked = page_a.tool(49, &click(at(&counted, &go)));
+                let first = turn_until(5.0, || page_a.title() == "submits:1");
+                let typed = page_a.tool(
+                    50,
+                    &PageToolRequest::Act {
+                        at: at(&counted, &query),
+                        action: "type",
+                        text: Some("q".to_owned()),
+                        submit: true,
+                    },
+                );
+                let second = turn_until(5.0, || page_a.title() == "submits:2");
+                settle(0.5);
+                matches!(clicked, Ok(PageToolAnswer::Acted { .. }))
+                    && first
+                    && matches!(typed, Ok(PageToolAnswer::Acted { .. }))
+                    && second
+                    && page_a.title() == "submits:2"
+            }
+            _ => false,
+        };
+        report.verdict(
+            "⑬ a submit control's click and a field's submit each send the form once",
+            once,
+            &format!("title {}; said {}", page_a.title(), page_a.said),
+        );
+
+        // ⑭ the shapes 0.5.0 does not establish.
+        let _ = page_a.load(&format!("{origin}shapes"));
+        let shapes = page_a
+            .tool(52, &PageToolRequest::Read { outline: false })
+            .unwrap_or(PageToolAnswer::Refused {
+                why: String::from("no read"),
+            });
+        let mut shaped = Vec::new();
+        for (ask, name, why) in [
+            (53, "Under", "obscured"),
+            (54, "Slotted", "not_supported"),
+            (55, "Tilted", "not_supported"),
+            (56, "Ghost", "not_visible"),
+        ] {
+            let answer = element_of(&shapes, "button", name).map(|element| {
+                page_a.tool(
+                    ask,
+                    &PageToolRequest::Locate {
+                        at: at(&shapes, &element),
+                        scroll: false,
+                        submit: false,
+                    },
+                )
+            });
+            let held =
+                matches!(&answer, Some(Ok(PageToolAnswer::Refused { why: said })) if said == why);
+            shaped.push((name, held, format!("{answer:?}")));
+        }
+        report.verdict(
+            "⑭ an overlaid centre is obscured; a slot and a rotated frame are not supported; a transparent frame is not visible",
+            shaped.iter().all(|(_, held, _)| *held),
+            &format!("{shaped:?}"),
         );
 
         // ⑩ a scaled, bordered frame; a clipped element.
@@ -852,6 +947,7 @@ mod mac {
                 &PageToolRequest::Locate {
                     at: at(&framed, &inner),
                     scroll: false,
+                    submit: false,
                 },
             )
         });
@@ -861,6 +957,7 @@ mod mac {
                 &PageToolRequest::Locate {
                     at: at(&framed, &hidden),
                     scroll: false,
+                    submit: false,
                 },
             )
         });
@@ -870,6 +967,7 @@ mod mac {
                 &PageToolRequest::Locate {
                     at: at(&framed, &in_shadow),
                     scroll: false,
+                    submit: false,
                 },
             )
         });
@@ -885,21 +983,22 @@ mod mac {
                 &PageToolRequest::Locate {
                     at: at(&full, &filling),
                     scroll: false,
+                    submit: false,
                 },
             )
         });
         report.verdict(
-            "⑫ a shadow host's clip hides its button; a viewport-filling button is located whole",
-            matches!(&shadowed, Some(Ok(PageToolAnswer::Refused { why })) if why == "not_visible")
+            "⑫ a shadow host's clip hides its button (obscured); a viewport-filling button is located whole",
+            matches!(&shadowed, Some(Ok(PageToolAnswer::Refused { why })) if why == "obscured")
                 && matches!(&whole, Some(Ok(PageToolAnswer::Located { rect, viewport, .. }))
                     if rect[0] == 0.0 && rect[1] == 0.0 && rect[2] == viewport[0] && rect[3] == viewport[1]),
             &format!("{shadowed:?} / {whole:?}"),
         );
         report.verdict(
-            "⑩ an element in a scaled, bordered frame is located where the top viewport shows it; a clipped one is not in view",
+            "⑩ an element in a scaled, bordered frame is located where the top viewport shows it; a clipped one is obscured",
             matches!(&inner, Some(Ok(PageToolAnswer::Located { rect, .. }))
                 if rect.iter().zip([115.0, 70.0, 50.0, 20.0]).all(|(got, want)| (got - want).abs() <= 1.0))
-                && matches!(&hidden, Some(Ok(PageToolAnswer::Refused { why })) if why == "not_visible"),
+                && matches!(&hidden, Some(Ok(PageToolAnswer::Refused { why })) if why == "obscured"),
             &format!("{inner:?} / {hidden:?}"),
         );
 

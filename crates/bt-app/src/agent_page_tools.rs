@@ -54,6 +54,16 @@ pub(crate) const PROPOSAL_MOVED: &str =
 /// away, or placed by a rotated or skewed frame its outline cannot be drawn through.
 pub(crate) const PROPOSAL_NOT_VISIBLE: &str =
     "The element is not in view on the page, so nothing was proposed.";
+/// What a proposal is refused with when something else is drawn at its element's centre.
+pub(crate) const OBSCURED: &str =
+    "Something else is drawn over the element's centre, so nothing was proposed.";
+/// What a shape Folio does not establish in 0.5.0 is refused with (BMI §6, the narrowed contract).
+pub(crate) const NOT_SUPPORTED: &str = "Folio's browser tools do not act on this element in this way: a submit      control is clicked, never submitted by Folio; an element in a slot or in a frame that is      rotated, skewed or moved along a path is not proposed.";
+/// What a navigation asked while another of the pane is on its way is refused with.
+pub(crate) const BUSY: &str =
+    "Another navigation of this pane is on its way: wait for its answer, then ask again.";
+/// What a navigation the engine named no start for is answered.
+pub(crate) const UNCORRELATED: &str = "The browser did not say which navigation answers this one, so nothing is waited for: ask again.";
 /// What a proposal fails with when its picture cannot be shown on the card.
 pub(crate) const PICTURE_UNSHOWN: &str =
     "The page's picture could not be shown on the card, so nothing was proposed.";
@@ -495,6 +505,8 @@ fn refused(refusal: CallRefusal, detail: &str) -> BrowserRefused {
 fn script_refusal(why: &str, proposal: bool) -> BrowserRefused {
     match why {
         "not_visible" => refused(CallRefusal::PageChanged, PROPOSAL_NOT_VISIBLE),
+        "obscured" => refused(CallRefusal::Obscured, OBSCURED),
+        "not_supported" => refused(CallRefusal::NotSupported, NOT_SUPPORTED),
         "no_such_element" if !proposal => refused(CallRefusal::NoSuchElement, NO_SUCH_ELEMENT),
         _ if proposal => refused(CallRefusal::PageChanged, PROPOSAL_PAGE_CHANGED),
         _ => refused(CallRefusal::PageChanged, PAGE_CHANGED),
@@ -729,6 +741,7 @@ impl<B: Backend> FolioApp<B> {
                 let request = PageToolRequest::Locate {
                     at: read_element(read, &found),
                     scroll: true,
+                    submit: action.submit,
                 }
                 .to_json(PAGE_TOOL_LIMITS);
                 let preparing = Preparing {
@@ -797,8 +810,9 @@ impl<B: Backend> FolioApp<B> {
 
     /// **`browser_navigate`**: an http or https address, through `webnav::address_bar` and then the
     /// seat's machine and its navigation gate — answered when **its own** navigation ends
-    /// (`WebOutcome::AgentNavigation`), never by another that ended around it. A navigation
-    /// waiting on the same pane is answered `superseded`.
+    /// (`WebOutcome::AgentNavigation`), never by another that ended around it. One at a time on a
+    /// pane: a second while one is on its way — or while the open's first load is — is refused
+    /// `busy`.
     fn navigate_agent_browser(
         &mut self,
         operation: OperationId,
@@ -817,27 +831,22 @@ impl<B: Backend> FolioApp<B> {
         let Some(mut runtime) = self.runtime(window) else {
             return Err(refused(CallRefusal::NoSuchPane, ""));
         };
-        let controller = runtime
+        let (controller, pending) = runtime
             .window
             .web
             .get(&leaf)
-            .map(webhost::WebSeat::controller_stamp)
+            .map(|web| (web.controller_stamp(), web.agent_navigation_pending()))
             .ok_or_else(|| refused(CallRefusal::NoSuchPane, ""))?;
         let tools = &mut runtime.app.page_tools;
-        let earlier: Vec<OperationId> = tools
-            .navigations
-            .iter()
-            .filter(|navigation| navigation.pane == pane)
-            .map(|navigation| navigation.operation)
-            .collect();
-        tools
-            .navigations
-            .retain(|navigation| navigation.pane != pane);
-        for superseded in earlier {
-            tools.answer(
-                superseded,
-                BrowserAnswer::Refused(refused(CallRefusal::Superseded, SUPERSEDED)),
-            );
+        // **One agent navigation in flight per pane** (BMI §6, the narrowed contract): its own
+        // earlier one, or the open's first load, still on its way refuses this one.
+        if pending
+            || tools
+                .navigations
+                .iter()
+                .any(|navigation| navigation.pane == pane)
+        {
+            return Err(refused(CallRefusal::Busy, BUSY));
         }
         let ask = tools.mint_ask();
         tools.navigations.push(Navigation {
@@ -947,6 +956,9 @@ impl<B: Backend> crate::Runtime<'_, B> {
                     )),
                     webhost::AgentNavigationEnd::Superseded => {
                         BrowserAnswer::Refused(refused(CallRefusal::Superseded, SUPERSEDED))
+                    }
+                    webhost::AgentNavigationEnd::Uncorrelated => {
+                        BrowserAnswer::Refused(refused(CallRefusal::Uncorrelated, UNCORRELATED))
                     }
                 };
                 tools.answer(navigation.operation, answer);
@@ -1188,6 +1200,7 @@ impl<B: Backend> crate::Runtime<'_, B> {
                 let request = PageToolRequest::Locate {
                     at: ElementRef::Pin(located.pin.clone()),
                     scroll: false,
+                    submit: preparing.action.submit,
                 }
                 .to_json(PAGE_TOOL_LIMITS);
                 let step = Step::Verify {

@@ -834,13 +834,15 @@ endpoint — which every named profile's is in 0.5.0 (Q34).
 act is on.)* A read's elements are kept by the page tools' script **as the
 nodes themselves**, in Folio's own world for the document it read — never in
 the page, whose scripts do not share that world — under the read's token, with
-what an act on each depends on: where a link goes, the form it belongs to and
-where that sends, an input's type, and each frame's document and address. An
-act, and a proposal's Allow, acts only on **that node**, and only if, in the
-task that acts, it is still in its document, shown, looking and going as it
-did, every frame up to the top still holding the document it held at the
-address it had, and the top document still at the read's address; otherwise
-nothing is done. So a row removed under a read never lets its identical twin
+what an act on each depends on: where a link goes, the form that owns it and
+that form's own four settings, and each frame's document and address. An act,
+and a proposal's Allow, acts only on **that node**, and only if, in the task
+that acts, it is still connected and in its document, visible as the browser
+says (`checkVisibility`), its tag, role and name unchanged, going where it went
+and owned by the form that owned it, every frame up to the top still holding
+the document it held at the address it had, and the top document still at the
+read's address; otherwise nothing is done (what this promises, and what it
+does not, is §6's *What the card guarantees in 0.5.0*). So a row removed under a read never lets its identical twin
 stand in for it, a reload of the same address — another document, another
 world — acts on nothing read before it, and a page moved within its document
 to another address refuses. A proposal's element is kept the same way under a
@@ -937,6 +939,48 @@ The door is C5's (the MCP note, §5). For the browser:
   answer comes (another address or frame, the element gone or changed), the
   action is refused and the agent proposes again. The picture shows the page;
   it cannot prove what the site does with the action afterwards.
+- **What the card guarantees in 0.5.0** (2026-12-06, the coordinator's ruling
+  on Codex's fourth review of ticket 25 — the contract narrowed, under the
+  owner's rule *不防人*: Folio builds no security boundary against a hostile
+  page). `browser_act` and an allowed `browser_propose` act on **the kept
+  element and its document**, and on nothing else: the node the read (or the
+  proposal) kept, still connected, in the document its frame held at the
+  read, visible as the browser says, with its tag, role, name, link and form
+  owner unchanged. A page that reacts differently to the click — a handler
+  that changes where its form sends, an overlay drawn after the picture, a
+  slot or a motion that moves what is shown — is the page's doing, and outside
+  the promise. Within it:
+  - **One submission per act.** A click on a submit control is that control's
+    own `click()`: the browser's one submission with it as the submitter, and
+    no second from Folio. `submit: true` is for a field: after the field's own
+    events, Folio looks its form up again, compares that form's own four
+    settings (where it sends, how, its encoding, its target — each read through
+    the browser's own getters, field by field) with the read's, and sends it
+    with `requestSubmit()` and no submitter. A submit control with
+    `submit: true` is refused `not_supported`.
+  - **The picture's outline.** A proposal is located by the element's box,
+    clipped by each frame it is in and mapped out through each frame's plain
+    scale; one hit test at the box's centre must find the element (or what it
+    holds) — something else there is refused `obscured`. An element placed
+    through a slot, or in a frame whose element or any ancestor of it is placed
+    by anything but a positive axis-aligned scale (a rotation, a skew, a
+    negative or 3-D scale, the `rotate` property or a motion path), is refused
+    `not_supported`; a frame the browser says is not visible (an `opacity: 0`
+    one, say), or an element wholly outside the viewport, `not_visible`. The
+    card's ring is drawn inset, inside the box.
+  - **One agent navigation per pane at a time.** A `browser_navigate` asked
+    while the pane's agent navigation — or `browser_open`'s first load — is on
+    its way is refused `busy`. Each is answered by its own navigation's end,
+    never by another's: on Windows the navigation id the engine names inside
+    the `Navigate` call (none named inside the call: answered `uncorrelated`
+    at once, and the agent asks again); on macOS the handle of the load the
+    host issued (or parked until the third door stands). Nothing is matched
+    by address. The pane closing, or its controller changing, also answers
+    it; a navigation the page starts never does.
+  - **Names.** An element's name is computed once per answer, under a budget
+    of its own (the nodes its text walk visits, the characters it keeps), and
+    the same name is the outline's, the fingerprint's and the one shown; a
+    name, a list of label ids or a text cut short sets `truncated`.
 - **The grant's lifetime and revoke** follow the MCP note §5: Allow on a named
   profile holds for the pane it opens (open: the owner's packet Q9), and a
   revoke stops new calls, cancels those not yet sent and closes the panes the
@@ -1191,6 +1235,18 @@ numbers are used everywhere now, and the old ones are given in brackets.
   acting* refuses `browser_act`, and `browser_propose` raises the card each
   time; `browser_act` on a listed social site refused on any named profile;
   a proposal whose page changed before the answer refused.
+  *(2026-12-06, ticket 25's narrowed contract, §6.)* On both engines: a
+  submit control's click and a field's `submit: true` each raise one `submit`
+  event; a submit control with `submit: true` refused `not_supported`, as an
+  act and as a proposal; something drawn over an element's centre `obscured`;
+  an element through a slot and one in a rotated frame `not_supported`; one in
+  an `opacity: 0` frame `not_visible`; an element in a bordered, half-scaled
+  frame located where the top viewport shows it; every test load completed
+  as the host's own numbered navigation. In the app: a second
+  `browser_navigate` while one is on its way — or while the open's first load
+  is — refused `busy`; an uncorrelated navigation answered at once and an
+  open waiting on it answered, not re-armed; a controller change answers a
+  waiting open.
 - Focus: no tool and no page message moves the window's focus.
 - An evidence run, on a machine with Playwright installed in its own folder:
   two agents in two tabs, each with a script against its own pane, run at once.

@@ -56,6 +56,7 @@ fn a_request_reaches_the_script_as_one_string_literal() {
     let pinned = PageToolRequest::Locate {
         at: ElementRef::Pin("p1".to_owned()),
         scroll: false,
+        submit: false,
     }
     .to_json(PAGE_TOOL_LIMITS);
     let pinned = JsonValue::parse(&pinned).expect("JSON");

@@ -85,12 +85,10 @@ fn a_callers_pane(
                 WebSeat::shown_for_an_agent(BOUNDS, browser_pane(1), caller.opener(), request);
             runtime.window.web.insert(leaf, seat);
         }
-        runtime
-            .window
-            .web
-            .get_mut(&leaf)
-            .expect("the seat")
-            .script_the_page(Rc::clone(&page));
+        let seat = runtime.window.web.get_mut(&leaf).expect("the seat");
+        seat.script_the_page(Rc::clone(&page));
+        // The pane is at its page: the open that made it was answered.
+        seat.its_open_answered();
         leaf
     };
     (application, caller, leaf, page)
@@ -1102,6 +1100,57 @@ fn an_element_not_in_view_raises_no_card() {
     ));
 }
 
+/// RED — **the narrowed contract's refusals reach the agent in their own words** (BMI §6): the
+/// proposal's Locate carries whether Folio would submit, so the script can refuse a submit
+/// control's submit before any card; its `obscured` and `not_supported` are said as such.
+///
+/// MUTATION: map `obscured` to `page_changed` in `script_refusal`.
+#[test]
+fn the_narrowed_contracts_refusals_are_said_in_their_own_words() {
+    let (mut application, caller, leaf, page) =
+        a_callers_pane("page-tools-narrowed", false, "https://news.example.org/");
+    let ops = operations(3);
+    read_it(&mut application, &caller, leaf, &page, ops[0]);
+    for (operation, submit, why, refusal) in [
+        (ops[1], true, "not_supported", CallRefusal::NotSupported),
+        (ops[2], false, "obscured", CallRefusal::Obscured),
+    ] {
+        application
+            .folio
+            .ask_agent_browser_page(
+                &caller,
+                operation,
+                browser_pane(1),
+                BrowserPageCall::Prepare(PageAction {
+                    submit,
+                    ..click_e2()
+                }),
+            )
+            .expect("asked");
+        let (ask, request) = last_request(&page);
+        assert_eq!(
+            request.field("submit"),
+            Some(&JsonValue::Bool(submit)),
+            "the Locate says whether Folio would submit"
+        );
+        engine_says(
+            &mut application,
+            leaf,
+            ask,
+            &format!(
+                r#"{{"kind":"refused","why":"{why}","because":"{why}","url":"u","title":""}}"#
+            ),
+        );
+        let answered = answers(&mut application);
+        assert!(
+            matches!(answered.as_slice(),
+                [(held, BrowserAnswer::Refused(refused))]
+                    if *held == operation && refused.refusal == refusal),
+            "{why}: {answered:?}"
+        );
+    }
+}
+
 /// **A pane that closes answers what waited on it**, and is told to the grant door.
 #[test]
 fn a_pane_that_closes_answers_what_waited_on_it() {
@@ -1136,15 +1185,26 @@ fn navigation_ends(
     ask: u64,
     end: crate::webhost::AgentNavigationEnd,
 ) {
-    application
+    let said = application
         .runtime()
-        .agent_page_heard(leaf, &WebOutcome::AgentNavigation { ask, end });
+        .window
+        .web
+        .get_mut(&leaf)
+        .expect("the seat")
+        .end_its_agents_navigation(end);
+    assert!(
+        matches!(said.as_slice(), [WebOutcome::AgentNavigation { ask: said, .. }] if *said == ask),
+        "the seat's navigation was {ask}: {said:?}"
+    );
+    application.runtime().agent_page_heard(leaf, &said[0]);
 }
 
 /// **A navigation is an http or https address, answered by its own end** — loaded, failed or
-/// refused — and one replaced by another is answered `superseded`; an end said for the one it
-/// replaced answers nobody (the rework of Codex's review, P2-d; the seat's half is `webhost`'s
-/// `agent_navigation_tests`).
+/// refused — and **one at a time** on a pane: a second asked while the first is on its way is
+/// refused `busy`, and the first is still answered by its own end (the narrowed contract; the
+/// seat's half is `webhost`'s `agent_navigation_tests`).
+///
+/// MUTATION: drop the `busy` refusal from `navigate_agent_browser`.
 #[test]
 fn a_navigation_is_an_address_answered_by_its_own_end() {
     use crate::webhost::AgentNavigationEnd;
@@ -1186,27 +1246,25 @@ fn a_navigation_is_an_address_answered_by_its_own_end() {
             .last_ask()
     };
     let first = navigate(&mut application, ops[1], "https://example.org/");
-    let second = navigate(&mut application, ops[2], "https://example.org/");
+    assert_eq!(
+        application
+            .folio
+            .ask_agent_browser_page(
+                &caller,
+                ops[2],
+                browser_pane(1),
+                BrowserPageCall::Navigate {
+                    url: "https://example.org/other".to_owned()
+                }
+            )
+            .map_err(|refused| refused.refusal),
+        Err(CallRefusal::Busy),
+        "one at a time"
+    );
     navigation_ends(
         &mut application,
         leaf,
         first,
-        AgentNavigationEnd::Loaded {
-            uri: "https://example.org/".to_owned(),
-            arrived: false,
-        },
-    );
-    let answered = answers(&mut application);
-    assert!(
-        matches!(answered.as_slice(),
-            [(held, BrowserAnswer::Refused(refused))]
-                if *held == ops[1] && refused.refusal == CallRefusal::Superseded),
-        "the first is superseded, and its late end answers nobody: {answered:?}"
-    );
-    navigation_ends(
-        &mut application,
-        leaf,
-        second,
         AgentNavigationEnd::Loaded {
             uri: "https://example.org/".to_owned(),
             arrived: true,
@@ -1215,7 +1273,7 @@ fn a_navigation_is_an_address_answered_by_its_own_end() {
     assert!(matches!(
         answers(&mut application).as_slice(),
         [(held, BrowserAnswer::Navigated { url, .. })]
-            if *held == ops[2] && url == "https://example.org/"
+            if *held == ops[1] && url == "https://example.org/"
     ));
     let third = navigate(&mut application, ops[3], "https://example.org/x");
     navigation_ends(&mut application, leaf, third, AgentNavigationEnd::Refused);

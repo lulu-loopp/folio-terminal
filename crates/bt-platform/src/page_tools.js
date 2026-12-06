@@ -41,8 +41,6 @@
   // **Every cut is said**: anything this answer leaves out or shortens sets `cut`.
   var cut = false;
 
-  // **A prefix of at most `bound` UTF-16 units that never ends inside a surrogate pair**: a lone
-  // high surrogate is no Unicode scalar, and the host's JSON reader refuses the whole answer for one.
   // **The one way a string is cut** (title, labels, values, lines, text, the address): at most
   // `units` UTF-16 units, never ending inside a surrogate pair — a lone high surrogate is no
   // Unicode scalar, and the host's JSON reader refuses the whole answer for one.
@@ -59,8 +57,6 @@
   }
 
   // **A label, clipped as it is made**: only a bounded prefix of the source is collapsed — four
-  // times the bound and a little, since collapsing only shortens — and the clip is said.
-  // **A label, clipped as it is made**: only a bounded prefix of the source is collapsed — four
   // times the bound and a little, since collapsing only shortens — and every cut is said.
   function clip(text, bound) {
     var source = String(text === null || text === undefined ? "" : text);
@@ -74,22 +70,24 @@
     return said;
   }
 
-  // The nodes every label of this answer may read, all told — the walk's own bound.
-  var labelNodes = 0;
+  // **The nodes one name may visit**, every node counted (elements included), so a name is the same
+  // whenever it is computed — at the read, in the outline and at the act — and never unbounded.
+  var NAME_NODES = 2048;
+  var nameNodes = 0;
 
-  // **An element's text, read only as far as a label needs**: its text nodes in order, stopped
-  // once the bound is passed — never `textContent` whole.
-  // **An element's text, read only as far as a label needs**: its text nodes in order, under the
-  // answer's node budget and the label's character budget, every cut at a scalar boundary and said.
+  // **An element's text, read only as far as a name needs**: its nodes in order, every visited
+  // node charged to the name's own budget, the text under its character budget, every cut at a
+  // scalar boundary and said.
   function textWithin(element, bound) {
     var owner = element.ownerDocument;
-    var walker = owner.createTreeWalker(element, 4, null);
+    var walker = owner.createTreeWalker(element, 5, null);
     var parts = [];
     var length = 0;
     var room = bound * 4 + 64;
     for (var node = walker.nextNode(); node; node = walker.nextNode()) {
-      labelNodes += 1;
-      if (labelNodes > limits.nodes) { cut = true; break; }
+      nameNodes += 1;
+      if (nameNodes > NAME_NODES) { cut = true; break; }
+      if (node.nodeType !== 3) { continue; }
       var piece = node.nodeValue;
       if (piece.length > room - length) {
         parts.push(cutAt(piece, room - length));
@@ -163,13 +161,26 @@
 
   function textOfIds(element, ids) {
     var owner = element.ownerDocument;
-    return cutAt(ids, limits.label * 4).split(/\s+/).slice(0, 16).map(function (id) {
+    if (ids.length > limits.label * 4) { cut = true; }
+    var named = cutAt(ids, limits.label * 4).split(/\s+/);
+    if (named.length > 16) { cut = true; }
+    return named.slice(0, 16).map(function (id) {
       var named = owner.getElementById(id);
       return named ? textWithin(named, limits.label) : "";
     }).join(" ");
   }
 
+  // **The one name of an element in this answer**: computed once, with its own budget, and kept.
+  var names = new Map();
   function nameOf(element) {
+    var known = names.get(element);
+    if (known !== undefined) { return known; }
+    nameNodes = 0;
+    var name = computeName(element);
+    names.set(element, name);
+    return name;
+  }
+  function computeName(element) {
     var labelledby = element.getAttribute("aria-labelledby");
     if (labelledby) {
       var byIds = clip(textOfIds(element, labelledby), limits.label);
@@ -258,35 +269,30 @@
     }
     return false;
   }
-  // **The submission the browser makes when `form` is submitted by `submitter` (or by none)**:
-  // the destination resolved, the method, the encoding and the target — the submitter's own
-  // overrides where it has them, else the form's, the target falling back to the document's
-  // `<base target>` — as one string, the same at the read, after the page's handlers and at the
-  // submit. Null with no form.
-  function submission(form, submitter) {
+  // **A form's own four settings, as the browser reads them** — where it sends, how, with which
+  // encoding, to which target (the document's `<base target>` when the form names none) — each
+  // read through the native getter or method, so a control named `action`, `method`,
+  // `hasAttribute` … shadows nothing here. Compared field by field.
+  function formSettings(form) {
     if (!form) { return null; }
-    var proto = submitter && submitter.tagName === "BUTTON" ? "HTMLButtonElement" : "HTMLInputElement";
-    function pick(attribute, ownName, formName) {
-      return submitter && submitter.hasAttribute(attribute) ? own(submitter, proto, ownName)
-        : own(form, "HTMLFormElement", formName);
-    }
-    var target = submitter && submitter.hasAttribute("formtarget")
-      ? own(submitter, proto, "formTarget")
-      : form.hasAttribute("target") ? own(form, "HTMLFormElement", "target") : null;
+    var realm = form.ownerDocument.defaultView;
+    var hasAttribute = realm.Element.prototype.hasAttribute;
+    var target = hasAttribute.call(form, "target") ? own(form, "HTMLFormElement", "target") : null;
     if (target === null) {
-      var base = form.ownerDocument.querySelector("base[target]");
+      var base = realm.Document.prototype.querySelector.call(form.ownerDocument, "base[target]");
       target = base ? own(base, "HTMLBaseElement", "target") : "";
     }
-    return [pick("formaction", "formAction", "action"), pick("formmethod", "formMethod", "method"),
-      pick("formenctype", "formEnctype", "enctype"), target].map(String).join("|");
+    return {
+      action: String(own(form, "HTMLFormElement", "action")),
+      method: String(own(form, "HTMLFormElement", "method")),
+      enctype: String(own(form, "HTMLFormElement", "enctype")),
+      target: String(target)
+    };
   }
-  // What an act on `element` would submit: by the element itself when it is a submitter (a
-  // click's own submission, and Folio's), else by none (Folio's submit of the field's form).
-  function submitterOf(element) {
-    return isSubmitter(element) ? element : null;
-  }
-  function sendsTo(element) {
-    return submission(formOf(element), submitterOf(element));
+  function sameSettings(one, other) {
+    if (one === null || other === null) { return one === other; }
+    return one.action === other.action && one.method === other.method
+      && one.enctype === other.enctype && one.target === other.target;
   }
   function typeOf(element) {
     return element.tagName === "INPUT" || element.tagName === "BUTTON"
@@ -411,15 +417,22 @@
   // **Whether a kept element is still the one frozen**: the node itself, still in its document,
   // its frame standing, shown, looking as it did, and going where it went. Answers what differs,
   // or null.
+  // **What 0.5.0 promises of the target** (BMI §6, the narrowed contract): the kept node itself,
+  // connected, in the document its frame held at the read, visible as the browser says, its tag,
+  // role and name unchanged, going where it went (its link) and owned by the form it was owned by.
+  // What a page draws over it, slots, motion and how the page reacts are outside it.
+  function visibleNow(element) {
+    return typeof element.checkVisibility === "function"
+      ? element.checkVisibility({ visibilityProperty: true, opacityProperty: true }) : shown(element);
+  }
   function whatDiffers(kept) {
     var element = kept.element;
     if (!element.isConnected || element.ownerDocument !== kept.frame.document) { return "gone"; }
     if (!frameStands(kept.frame)) { return "frame"; }
-    if (!shown(element)) { return "hidden"; }
+    if (!visibleNow(element)) { return "hidden"; }
     if (fingerprintOf(element, kept.frame.name) !== kept.fingerprint) { return "look"; }
     if (linkOf(element) !== kept.link) { return "link"; }
-    if (formOf(element) !== kept.form || sendsTo(element) !== kept.sends) { return "form"; }
-    if (typeOf(element) !== kept.type) { return "type"; }
+    if (formOf(element) !== kept.form) { return "form"; }
     return null;
   }
 
@@ -430,8 +443,7 @@
       fingerprint: fingerprint,
       link: linkOf(element),
       form: formOf(element),
-      sends: sendsTo(element),
-      type: typeOf(element)
+      settings: formSettings(formOf(element))
     };
   }
 
@@ -580,20 +592,21 @@
     return said(answer);
   }
 
-  // **The part of `element` the person can see, in the top viewport's CSS pixels**, asked of the
-  // browser rather than worked out by hand: [left, top, right, bottom], or a word for why there is
-  // none. The element must be rendered and visible (`checkVisibility`, its opacity and visibility
-  // included); its box is cut by its frame's viewport and then **hit-tested** — the centre and the
-  // four inner corners must each hit the element itself or what it holds, in its own document or
-  // shadow root (so a clipping ancestor, a shadow host's included, or anything drawn over it fails
-  // the test). The box is carried out through each frame by the frame's own box and computed
-  // transform: only a positive, axis-aligned scale and a translation are carried — a rotation, a
-  // skew, a negative scale, a 3-D transform or the `rotate` property anywhere on the frame's
-  // composed ancestry refuses — and the same five points must hit the frame element in its parent.
+  // **The part of `element` the person can see, in the top viewport's CSS pixels** (BMI §6, the
+  // narrowed contract): [left, top, right, bottom], or the refusal word. Only what can be
+  // established cheaply is offered: the element visible as the browser says (`checkVisibility`);
+  // its box cut by its frame's viewport; one hit test at the centre, which must hit the element
+  // (or what it holds) — anything else there is `obscured`; then out through each frame, which must
+  // itself be visible, and whose element and every ancestor (a shadow host's included) are placed
+  // by no transform but a positive axis-aligned scale and a translation — a rotation, a skew, a
+  // negative or 3-D scale, the `rotate` property or a motion path anywhere there, or a slot on the
+  // way, is `not_supported`; mapped by the frame's box and scale, cut by the frame's content box
+  // and its viewport, and its centre must hit the frame element. Fully out of view: `not_visible`.
   var COMPOSED_DEPTH = 1024;
-  function plainMatrix(view, node) {
+  function plainlyPlaced(view, node) {
     var style = view.getComputedStyle(node);
     if (style.rotate && style.rotate !== "none") { return false; }
+    if (style.offsetPath && style.offsetPath !== "none") { return false; }
     if (style.scale && style.scale !== "none") {
       var scales = style.scale.split(/\s+/).map(parseFloat);
       if (scales.some(function (each) { return !(each > 0); })) { return false; }
@@ -602,15 +615,17 @@
     var matrix = new view.DOMMatrixReadOnly(style.transform);
     return matrix.is2D && matrix.b === 0 && matrix.c === 0 && matrix.a > 0 && matrix.d > 0;
   }
-  // Every node of `node`'s composed ancestry in its document placed plainly, or false — also when
-  // the ancestry is deeper than can be walked.
-  function placedPlainly(node) {
+  // `node` and every ancestor in its document placed plainly and reached through no slot, or false.
+  function plainAncestry(node) {
     var view = node.ownerDocument.defaultView;
     var depth = 0;
     for (var at = node; at; ) {
       depth += 1;
       if (depth > COMPOSED_DEPTH) { return false; }
-      if (at.nodeType === 1 && !plainMatrix(view, at)) { return false; }
+      if (at.nodeType === 1) {
+        if (at.assignedSlot) { return false; }
+        if (!plainlyPlaced(view, at)) { return false; }
+      }
       if (at.parentElement) {
         at = at.parentElement;
       } else {
@@ -620,35 +635,42 @@
     }
     return true;
   }
-  function samples(box) {
-    var inset = 1;
-    var cx = (box[0] + box[2]) / 2;
-    var cy = (box[1] + box[3]) / 2;
-    return [[cx, cy], [box[0] + inset, box[1] + inset], [box[2] - inset, box[1] + inset],
-      [box[0] + inset, box[3] - inset], [box[2] - inset, box[3] - inset]];
+  // Whether `element`, or anything it is drawn inside in its document — through shadow roots to
+  // their hosts — is placed through a slot. Past the bound it is said to be (refused).
+  function slotted(element) {
+    var depth = 0;
+    for (var at = element; at; ) {
+      depth += 1;
+      if (depth > COMPOSED_DEPTH) { return true; }
+      if (at.assignedSlot) { return true; }
+      if (at.parentElement) {
+        at = at.parentElement;
+      } else {
+        var root = at.getRootNode ? at.getRootNode() : null;
+        at = root && root.host ? root.host : null;
+      }
+    }
+    return false;
   }
-  function hitsAt(node, points) {
+  function hitAtCentre(node, box) {
     var root = node.getRootNode ? node.getRootNode() : node.ownerDocument;
     if (!root.elementFromPoint) { root = node.ownerDocument; }
-    return points.every(function (point) {
-      var hit = root.elementFromPoint(point[0], point[1]);
-      return hit !== null && (hit === node || node.contains(hit));
-    });
+    var hit = root.elementFromPoint((box[0] + box[2]) / 2, (box[1] + box[3]) / 2);
+    return hit !== null && (hit === node || node.contains(hit));
   }
   function visibleBox(element) {
-    if (typeof element.checkVisibility !== "function") { return "geometry"; }
-    if (!element.checkVisibility({ visibilityProperty: true, opacityProperty: true })) {
-      return "hidden";
-    }
-    if (element.getClientRects().length === 0) { return "hidden"; }
+    if (typeof element.checkVisibility !== "function") { return "not_supported"; }
+    if (slotted(element)) { return "not_supported"; }
+    if (!visibleNow(element) || element.getClientRects().length === 0) { return "not_visible"; }
     var r = element.getBoundingClientRect();
     var view = element.ownerDocument.defaultView;
     var box = intersect([r.left, r.top, r.right, r.bottom], [0, 0, view.innerWidth, view.innerHeight]);
-    if (box[2] - box[0] < 2 || box[3] - box[1] < 2) { return "clipped"; }
-    if (!hitsAt(element, samples(box))) { return "covered"; }
+    if (box[2] - box[0] < 1 || box[3] - box[1] < 1) { return "not_visible"; }
+    if (!hitAtCentre(element, box)) { return "obscured"; }
     while (view.frameElement) {
       var frame = view.frameElement;
-      if (!placedPlainly(frame) || !frame.offsetWidth || !frame.offsetHeight) { return "geometry"; }
+      if (!visibleNow(frame)) { return "not_visible"; }
+      if (!plainAncestry(frame) || !frame.offsetWidth || !frame.offsetHeight) { return "not_supported"; }
       var outer = frame.getBoundingClientRect();
       var sx = outer.width / frame.offsetWidth;
       var sy = outer.height / frame.offsetHeight;
@@ -656,10 +678,11 @@
       var x = outer.left + (frame.clientLeft + parseFloat(style.paddingLeft || "0")) * sx;
       var y = outer.top + (frame.clientTop + parseFloat(style.paddingTop || "0")) * sy;
       box = [x + box[0] * sx, y + box[1] * sy, x + box[2] * sx, y + box[3] * sy];
+      box = intersect(box, [x, y, x + frame.clientWidth * sx, y + frame.clientHeight * sy]);
       view = frame.ownerDocument.defaultView;
       box = intersect(box, [0, 0, view.innerWidth, view.innerHeight]);
-      if (box[2] - box[0] < 2 || box[3] - box[1] < 2) { return "clipped"; }
-      if (!hitsAt(frame, samples(box))) { return "covered"; }
+      if (box[2] - box[0] < 1 || box[3] - box[1] < 1) { return "not_visible"; }
+      if (!hitAtCentre(frame, box)) { return "obscured"; }
     }
     return box;
   }
@@ -695,8 +718,11 @@
     if (request.scroll) {
       element.scrollIntoView({ block: "center", inline: "center" });
     }
+    // A submit control proposed for Folio's submit is refused before any card: its own click is
+    // the one road (BMI §6).
+    if (request.submit && isSubmitter(element)) { return refuse("not_supported", "submit_control"); }
     var box = visibleBox(element);
-    if (typeof box === "string") { return refuse("not_visible", box); }
+    if (typeof box === "string") { return refuse(box, box); }
     var pin = request.pin;
     if (!pin) {
       pin = mint();
@@ -713,6 +739,11 @@
   }
 
   var realm = element.ownerDocument.defaultView;
+  // **A submit control is acted on by its own click alone**: the browser's submission with that
+  // submitter is the one; Folio adds no second.
+  if (request.submit && isSubmitter(element)) {
+    return refuse("not_supported", "submit_control");
+  }
   var typed = request.text === null || request.text === undefined ? "" : String(request.text);
   if (request.action === "click") {
     element.click();
@@ -755,17 +786,15 @@
     element.dispatchEvent(new realm.Event("change", { bubbles: true }));
   }
   if (request.submit) {
-    // The page's own handlers ran on the events above, in this task: the form is looked up and
-    // checked again — the one kept, sending where and how it did — right before it is sent.
+    // A field's form, sent by Folio with no submitter — after the page's own handlers ran on the
+    // events above, in this task, the form looked up again and its own four settings compared one
+    // by one with the read's. (A submit control is never sent this way: refused above.)
     var form = formOf(element);
-    var submitter = submitterOf(element);
-    if (form !== kept.form || submission(form, submitter) !== kept.sends) {
+    if (form !== kept.form || !sameSettings(formSettings(form), kept.settings)) {
       return refuse("page_changed", "form");
     }
     if (form) {
-      // The very submission checked: by the kept submitter when the act was on one.
-      var formProto = realm.HTMLFormElement.prototype;
-      if (submitter) { formProto.requestSubmit.call(form, submitter); } else { formProto.requestSubmit.call(form); }
+      realm.HTMLFormElement.prototype.requestSubmit.call(form);
     }
   }
   return said({ kind: "acted" });

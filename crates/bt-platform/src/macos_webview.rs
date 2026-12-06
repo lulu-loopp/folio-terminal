@@ -256,28 +256,23 @@ struct Shared {
 /// [`WebHost::navigate`] numbers each navigation it asks, and the number travels with the load
 /// that performs it — now, or parked with it until the third door stands (the door keeps one
 /// destination, so a navigation superseded while it waited is never loaded under another's
-/// number; one displaced there is said superseded at once, rework 3). The load hands back WebKit's
-/// `WKNavigation`, which every completion names. The main frame's policy question names no handle:
-/// it is a load's only when it asks about that load's own address — the oldest load not asked
-/// yet, as WebKit writes the request it made of it — so a page's navigation in between never takes
-/// a host number; a rewrite's substitute is loaded under the number of the navigation it replaces.
+/// number; one displaced there is said superseded at once). The load hands back WebKit's
+/// `WKNavigation`, which every completion names: a host navigation is answered **by its handle
+/// alone** (the narrowed contract). The main frame's policy question names no handle and numbers
+/// nothing, so a page's navigation never takes a host number; a rewrite's substitute is loaded
+/// unnumbered, and a host navigation the policy cancels outright is answered by the pane closing
+/// or its controller changing.
 #[derive(Default)]
 struct NavigationNumbers {
     asked: Cell<u64>,
     /// Loaded, oldest first.
     loaded: RefCell<VecDeque<Loaded>>,
-    /// The number a rewrite's substitute is to be loaded under, between the policy answer that
-    /// cancels its navigation and the load that replaces it.
-    substitute: Cell<Option<u64>>,
 }
 
-/// **One load of the host's**: WebKit's handle, its number, its address as a browser writes it,
-/// and whether its policy question has been asked.
+/// **One load of the host's**: WebKit's handle and its number.
 struct Loaded {
     navigation: Retained<WKNavigation>,
     number: u64,
-    address: String,
-    asked: bool,
 }
 
 impl NavigationNumbers {
@@ -290,49 +285,14 @@ impl NavigationNumbers {
         number
     }
 
-    /// An address as a browser writes it, for the policy question's comparison.
-    fn written(address: &str) -> String {
-        bt_transcript::web_address_as_browsers_write_it(address)
-            .unwrap_or_else(|| address.to_owned())
-    }
-
-    fn loaded(
-        &self,
-        navigation: Option<Retained<WKNavigation>>,
-        number: Option<u64>,
-        address: &str,
-    ) {
+    fn loaded(&self, navigation: Option<Retained<WKNavigation>>, number: Option<u64>) {
         if let (Some(navigation), Some(number)) = (navigation, number) {
             let mut loaded = self.loaded.borrow_mut();
-            loaded.push_back(Loaded {
-                navigation,
-                number,
-                address: Self::written(address),
-                asked: false,
-            });
+            loaded.push_back(Loaded { navigation, number });
             while loaded.len() > Self::LOADED_KEPT {
                 loaded.pop_front();
             }
         }
-    }
-
-    /// The main frame's policy asked: the number of the oldest load not asked yet. A navigation
-    /// cancelled here goes no further, and a rewrite hands its number to its substitute.
-    fn decided(&self, uri: &str, cancelled: bool, rewritten: bool) -> Option<u64> {
-        let mut loaded = self.loaded.borrow_mut();
-        let at = loaded.iter().position(|load| !load.asked)?;
-        if loaded[at].address != Self::written(uri) {
-            return None;
-        }
-        loaded[at].asked = true;
-        let number = loaded[at].number;
-        if cancelled {
-            loaded.remove(at);
-        }
-        if rewritten {
-            self.substitute.set(Some(number));
-        }
-        Some(number)
     }
 
     fn completed(&self, navigation: Option<&WKNavigation>) -> Option<u64> {
@@ -443,22 +403,14 @@ impl Shared {
             // SAFETY: a live view and two live file URLs, on the main thread.
             let navigation =
                 unsafe { web_view.loadFileURL_allowingReadAccessToURL(&file, &folder) };
-            let written = file
-                .absoluteString()
-                .map(|text| text.to_string())
-                .unwrap_or_default();
-            self.numbers.loaded(navigation, number, &written);
+            self.numbers.loaded(navigation, number);
             return;
         }
         let request = NSURLRequest::requestWithURL(&address);
         // SAFETY: a live view and a request this call just made, on the main
         // thread.
         let navigation = unsafe { web_view.loadRequest(&request) };
-        let written = address
-            .absoluteString()
-            .map(|text| text.to_string())
-            .unwrap_or_default();
-        self.numbers.loaded(navigation, number, &written);
+        self.numbers.loaded(navigation, number);
     }
 }
 
@@ -1004,9 +956,7 @@ define_class!(
             // answered is asking it to run this callback inside itself.
             if let Some(target) = renavigate_to {
                 guarded("the substitute navigation", (), || {
-                    let shared = self.shared_state();
-                    let number = shared.numbers.substitute.take();
-                    shared.load(web_view, &target, number);
+                    self.shared_state().load(web_view, &target, None);
                 });
             }
         }
@@ -1400,16 +1350,11 @@ impl Gate {
             // answered is not this one's (T-WEB-404-SAYS-UNKNOWN).
             shared.last_status.set(0);
         }
-        // A rewrite's number goes on to its substitute: the start it cancels is no longer the
-        // host's navigation.
-        let issued = shared
-            .numbers
-            .decided(&uri, cancelled, renavigate_to.is_some())
-            .filter(|_| renavigate_to.is_none());
+        // The policy question names no handle: it numbers nothing (the narrowed contract).
         shared.push(WebEvent::NavigationStarting {
             uri,
             cancelled,
-            issued,
+            issued: None,
         });
         if cancelled {
             WKNavigationActionPolicy::Cancel
