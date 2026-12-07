@@ -558,15 +558,11 @@ impl<B: Backend> Runtime<'_, B> {
         // **A hosted browser takes the keyboard only by the native handoff** (Codex's part-2 r3
         // review, P2-1) — the one a press on its page makes: the layout's focus alone leaves the
         // keystrokes with the window. A handoff the engine refuses is a focus not taken.
-        let leaf = self.leaf_here(seat);
-        if let Some(web) = self.window.web.get(&leaf) {
-            if let Err(error) = web.focus_page() {
-                crate::diagnostics::stderr_line(format!(
-                    "BT_TOOLS pane_focus the page did not take the keyboard: {error}"
-                ));
-                return Ok(false);
-            }
-            self.window.web_keyboard = Some(leaf);
+        if let Some(Err(error)) = self.hand_the_page_the_keyboard(self.leaf_here(seat)) {
+            crate::diagnostics::stderr_line(format!(
+                "BT_TOOLS pane_focus the page did not take the keyboard: {error}"
+            ));
+            return Ok(false);
         }
         Ok(self.seats.focus() == seat && self.the_keys_go_to(seat))
     }

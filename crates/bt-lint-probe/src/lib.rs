@@ -206,17 +206,7 @@ pub fn probe_37(
     wake: bt_pty::OutputWake,
     p: &bt_pty::PtyRecording,
 ) -> impl Sized {
-    bt_pty::PtySession::spawn_shell_in(
-        "probe",
-        &[],
-        bt_pty::StandIns::Allowed(&Vec::new),
-        &[],
-        size,
-        wake,
-        None,
-        p,
-        &[],
-    ) // probe: bt_pty::PtySession::spawn_shell_in
+    bt_pty::PtySession::spawn_shell_in("probe", &[], bt_pty::StandIns::Allowed(&Vec::new), &[], size, wake, None, p, &[]) // probe: bt_pty::PtySession::spawn_shell_in
 }
 
 /// `bt_pty::PtySession::spawn_refreshed` - all
@@ -226,19 +216,7 @@ pub fn probe_38(
     w: bt_pty::OutputWake,
     p: &bt_pty::PtyRecording,
 ) -> impl Sized {
-    bt_pty::PtySession::spawn_refreshed(
-        "probe",
-        &[],
-        bt_pty::StandIns::Allowed(&Vec::new),
-        &[],
-        &[],
-        r,
-        s,
-        w,
-        None,
-        p,
-        &[],
-    ) // probe: bt_pty::PtySession::spawn_refreshed
+    bt_pty::PtySession::spawn_refreshed("probe", &[], bt_pty::StandIns::Allowed(&Vec::new), &[], &[], r, s, w, None, p, &[]) // probe: bt_pty::PtySession::spawn_refreshed
 }
 
 /// `bt_pty::PtySession::resize` - all

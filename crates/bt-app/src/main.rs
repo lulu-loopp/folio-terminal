@@ -8399,6 +8399,9 @@ enum BirthWait {
     /// lands, which the reading's one budget bounds — its child reserved as `purpose`.
     Locale {
         purpose: bt_workbench::session::ChildPurpose,
+        /// Whether it is an agent's approved pane (`Construction::AsApproved`), born as approved
+        /// when it is made again.
+        approved: bool,
     },
     /// Its pseudoconsole and process, asked of `bt-pty-birth` with everything decided.
     Shell(ShellLanding),
@@ -33199,6 +33202,7 @@ mod shell_birth_tests {
             typed: std::cell::RefCell::default(),
             waiting: BirthWait::Locale {
                 purpose: bt_workbench::session::ChildPurpose::Spawn,
+                approved: false,
             },
         });
         assert_eq!(
@@ -33264,6 +33268,7 @@ mod shell_birth_tests {
             typed: std::cell::RefCell::default(),
             waiting: BirthWait::Locale {
                 purpose: bt_workbench::session::ChildPurpose::Spawn,
+                approved: false,
             },
         });
         let frame = leaf
@@ -33397,6 +33402,8 @@ enum Construction {
     Rebuild {
         session: SessionId,
         purpose: bt_workbench::session::ChildPurpose,
+        /// An approved pane's birth made again once its locale landed: still born as approved.
+        approved: bool,
     },
     /// A successor in a session that goes on: *Restart shell* (`Spawn`) or an ended agent's
     /// hand-back (`HandBack`).
@@ -33648,10 +33655,14 @@ fn create_leaf_session(
     let spawn_place = place.directory.clone();
     let wake = LeafWake::bound_to(wake);
     // **An approved birth is decided when it is asked for, or it is not started**: one that
-    // would wait in birth — for rows or a locale — would be decided again when they land, and
-    // what that decides is not what the card showed.
-    let exact = matches!(construction, Construction::AsApproved);
-    if exact && in_birth {
+    // would wait for its program rows would be decided again when they land, and what that
+    // decides is not what the card showed. One that waits for the locale alone (a cold first
+    // pane on macOS) is decided already, and is made again as approved.
+    let exact = matches!(
+        construction,
+        Construction::AsApproved | Construction::Rebuild { approved: true, .. }
+    );
+    if exact && rows_wait {
         anyhow::bail!("the approved launch is not decided now; nothing was started");
     }
     let (identity, purpose) = match construction {
@@ -33659,7 +33670,9 @@ fn create_leaf_session(
             readmitted_session(registry, seed.saved_session)?,
             bt_workbench::session::ChildPurpose::Spawn,
         ),
-        Construction::Rebuild { session, purpose }
+        Construction::Rebuild {
+            session, purpose, ..
+        }
         | Construction::Successor { session, purpose } => (session, purpose),
     };
     // A session this call created ends with it when nothing comes of the construction.
@@ -33886,7 +33899,10 @@ fn create_leaf_session(
                     probe_input: probe_input.map(<[u8]>::to_vec),
                     typed: std::cell::RefCell::default(),
                     waiting: if locale_waits {
-                        BirthWait::Locale { purpose }
+                        BirthWait::Locale {
+                            purpose,
+                            approved: exact,
+                        }
                     } else {
                         BirthWait::Programs {
                             _waits: programs_lane::pane_waits(),

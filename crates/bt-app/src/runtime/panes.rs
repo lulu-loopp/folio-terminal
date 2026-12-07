@@ -171,7 +171,6 @@ impl<B: Backend> Runtime<'_, B> {
                     tab: waiting.tab,
                 },
                 Some(refusal) => {
-                    diagnostics::note(&format!("BT_TOOLS pane_open refused at birth: {refusal:#}"));
                     self.close_terminal_pane_in(tab_index, seat)?;
                     bt_workbench::tool_face::PaneOpened::Failed {
                         detail: format!(
@@ -310,8 +309,9 @@ impl<B: Backend> Runtime<'_, B> {
         let probe_input = birth.birth_probe_input().clone();
         // **What the child is reserved as when the pane is made again**: what the birth was begun
         // for — a hand-back whose shell waited for its rows is a hand-back still (decided by A3c).
-        let purpose = match birth.birth_wait() {
-            BirthWait::Programs { purpose, .. } | BirthWait::Locale { purpose } => *purpose,
+        let (purpose, approved) = match birth.birth_wait() {
+            BirthWait::Programs { purpose, .. } => (*purpose, false),
+            BirthWait::Locale { purpose, approved } => (*purpose, *approved),
             BirthWait::Shell(_) => return Ok(()),
         };
         // **The same session, made again** (the note's §2.4): its child is reserved now, if this
@@ -359,7 +359,11 @@ impl<B: Backend> Runtime<'_, B> {
             view,
             body,
             LeafId { tab: tab_id, seat },
-            crate::Construction::Rebuild { session, purpose },
+            crate::Construction::Rebuild {
+                session,
+                purpose,
+                approved,
+            },
             &mut self.app.session_registry,
             &self.window.pty_wake,
             probe_input.as_deref(),

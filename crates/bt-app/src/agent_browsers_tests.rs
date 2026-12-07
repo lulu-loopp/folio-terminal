@@ -989,6 +989,7 @@ fn an_agents_focus_brings_a_browser_seat_in_a_tab_behind_forward() {
         let beside = callers_seat(&runtime, 1);
         seated(&mut runtime, 1, beside, browser_pane(1), caller.opener())
     };
+    crate::webhost::WebSeat::answer_the_next_page_focus(Ok(()));
     assert_eq!(
         application
             .folio
@@ -1037,7 +1038,7 @@ fn an_agents_focus_on_a_browser_hands_its_page_the_keyboard_or_says_it_did_not()
         let beside = callers_seat(&runtime, 1);
         seated(&mut runtime, 1, beside, browser_pane(1), caller.opener())
     };
-    crate::webhost::WebSeat::refuse_the_next_page_focus();
+    crate::webhost::WebSeat::answer_the_next_page_focus(Err("refused".to_owned()));
     assert!(
         matches!(
             application
@@ -1048,6 +1049,7 @@ fn an_agents_focus_on_a_browser_hands_its_page_the_keyboard_or_says_it_did_not()
         "a refused handoff is a focus not taken"
     );
     assert_eq!(application.runtime().window.web_keyboard, None);
+    crate::webhost::WebSeat::answer_the_next_page_focus(Ok(()));
     assert_eq!(
         application
             .folio

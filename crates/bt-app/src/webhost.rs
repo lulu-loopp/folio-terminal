@@ -939,8 +939,9 @@ pub(crate) fn claim_for(claims: &[ClaimedChord], chord: WebChord) -> Option<&Cla
 
 #[cfg(test)]
 thread_local! {
-    /// [`WebSeat::refuse_the_next_page_focus`]'s switch.
-    static PAGE_FOCUS_REFUSED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// [`WebSeat::answer_the_next_page_focus`]'s answer, taken once.
+    static PAGE_FOCUS_ANSWER: std::cell::Cell<Option<Result<(), String>>> =
+        const { std::cell::Cell::new(None) };
 }
 
 /// Whether this list claims that key with those modifiers.
@@ -5237,29 +5238,21 @@ impl WebSeat {
     }
 
     /// Put the keyboard inside the page.
-    #[cfg(not(test))]
     pub(crate) fn focus_page(&self) -> Result<(), String> {
+        // A test's seat has no engine behind it: the handoff answers as the test said
+        // ([`Self::answer_the_next_page_focus`]), and as the engine would otherwise.
+        #[cfg(test)]
+        if let Some(answer) = PAGE_FOCUS_ANSWER.with(std::cell::Cell::take) {
+            return answer;
+        }
         self.host.focus_page()
     }
 
-    /// [`Self::focus_page`] in a test, whose seat has no engine to hand the keyboard to: taken,
-    /// or refused once when the test says so ([`Self::refuse_the_next_page_focus`]).
+    /// **The next page handed the keyboard on this thread answers `answer`** — a test's stand-in
+    /// for an engine that takes it, or refuses it.
     #[cfg(test)]
-    pub(crate) fn focus_page(&self) -> Result<(), String> {
-        if PAGE_FOCUS_REFUSED.with(|refused| refused.replace(false)) {
-            return Err(format!(
-                "the test refused the page of {:?} the keyboard",
-                self.pane
-            ));
-        }
-        Ok(())
-    }
-
-    /// **The next page handed the keyboard on this thread refuses it** — a test's stand-in for an
-    /// engine that would not take it.
-    #[cfg(test)]
-    pub(crate) fn refuse_the_next_page_focus() {
-        PAGE_FOCUS_REFUSED.with(|refused| refused.set(true));
+    pub(crate) fn answer_the_next_page_focus(answer: Result<(), String>) {
+        PAGE_FOCUS_ANSWER.with(|next| next.set(Some(answer)));
     }
 
     /// **Whether this seat has been asked to go** (W2 slice 5).
