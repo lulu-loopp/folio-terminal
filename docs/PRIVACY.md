@@ -7,14 +7,14 @@ vulnerability privately.
 
 ## English
 
-Folio has no telemetry, no analytics and no crash reporting. These things reach
-the network: a page you open in the web preview, fetched by the web engine your
-operating system provides — WebView2 on Windows, WebKit on macOS; the update
-check below, which can lead to downloading the newer release, and only when you
-press it (see *Updating* below); and the mail accounts and calendars you add in
-Settings > Connectors, each of which talks to the servers you named for it (a
-calendar also to a server its own server redirects the request to), and only when
-you press **Test** or a calendar is read (see *Connectors* below).
+Folio has no telemetry, no analytics and no crash reporting. Three things reach
+the network: a page opened in a web or browser pane, by you or by an agent,
+fetched by the web engine your operating system provides — WebView2 on Windows,
+WebKit on macOS; the update check below, which can lead to downloading the newer
+release, and only when you press it (see *Updating* below); and **Test** on a
+mail account or calendar you added in Settings > Connectors, which connects to
+the mail servers or the calendar address you entered (a calendar also to a
+server its own server redirects the request to; see *Connectors* below).
 
 Everything Folio remembers is on your machine, in two directories. Where those
 two are is the one thing in this document that depends on which machine you are
@@ -112,7 +112,7 @@ already has.
 | --- | --- | --- |
 | **Which servers** | The incoming (IMAP) and outgoing (SMTP) servers you typed, on the ports you typed: TLS from the first byte (IMAP 993, SMTP 465) or `STARTTLS` (IMAP 143, SMTP 587). A server that offers no TLS on the `STARTTLS` road is refused before credentials are sent. | The host the ICS address you pasted names, over HTTPS on port 443 (a `webcal://` address is read as `https://`). Plain `http://`, another port, or a user name in the address is refused when you add it. If that server answers with a redirect, the fetch follows it to the server the redirect names, which the calendar's publisher chooses: over HTTPS only, and at most ten redirects in a row (a redirect to plain `http://` is not followed). |
 | **What is sent** | Your login and the app password you pasted, under TLS, to log in (`AUTHENTICATE PLAIN` or `LOGIN` for IMAP, `AUTH PLAIN` or `AUTH LOGIN` for SMTP, whichever the server offers under TLS); then `LOGOUT` and `QUIT`. | One `GET` of the address, which carries its private token (Google's "secret address", Outlook's published link): anyone holding the address can read the calendar. One header, `User-Agent: Folio`; no cookie (cookies are turned off for the request, so not even one a redirect sets is sent back), no conditional request. |
-| **When** | Only when you press **Test** on the account's line, which logs in to both servers and leaves. Adding an account does not contact it. | When you press **Test** on the calendar's line, and when the calendar's events are read and the copy held in memory is older than its refresh time (30 minutes unless `refresh_minutes` in `settings.json` says otherwise) or was read before its address changed. Adding a calendar does not fetch it, and nothing fetches in the background. |
+| **When** | Only when you press **Test** on the account's line, which logs in to both servers and leaves. Adding an account does not contact it. | When you press **Test** on the calendar's line, and when the calendar's events are read and the copy held in memory is older than its refresh time (30 minutes unless `refresh_minutes` in `settings.json` says otherwise) or was read before its address changed. Adding a calendar does not fetch it, and nothing fetches in the background. In this version nothing but **Test** reads a calendar: agents cannot reach calendars yet. |
 | **What is kept** | In `settings.json` (`connectors.mail`): the name, the address, the login, the two servers, ports and TLS choices. The app password is not in that file: it is in the secret store (below). | In `settings.json` (`connectors.calendar`): the name, the host and the refresh time. The address is not in that file: it is in the secret store (below). A read feed is held in memory only and is never written to disk. The refresh time decides when the copy held is used again instead of fetching; the copy stays in memory until a newer fetch replaces it, the calendar is given a new address or removed, or Folio quits. |
 | **What is logged** | One line per errand in `diagnostics.log`: what was done, the server's host and how it ended in Folio's own words. Never the password, the login or what a server said in reply. | One line per errand in `diagnostics.log`: what was done, the host and how it ended (a count of events, or Folio's word for the failure). Never the address, an event's text, or what a server said in reply. |
 
@@ -154,6 +154,9 @@ Delete it and Folio starts as it did the first time.
 | `shell-integration` | The scripts Folio writes for the PowerShell, bash and zsh integrations. On Windows the PowerShell one is referenced from a line added to your own `$PROFILE`; the bash and zsh ones are handed to the shell as Folio starts it and touch no file of yours. |
 | `diagnostics.log`, `diagnostics.prev.log` | Program output for a run started without a console. Checked once at startup: at 4 MiB the current log becomes `.prev.log`, replacing the older one. |
 | `hang-reports` | Written only when the window stops answering. Module names and offsets, not stack contents — and on macOS not even those: the entry says that a stack capture is a Windows facility and records the times instead. |
+| `grants.json` | Each **Always allow** you gave an agent. See *Agents* below. |
+| `mcp-entries.json` | The configuration folders Folio wrote its MCP entry in, and the ones you answered **Not now** for. See *Agents* below. |
+| `agent-actions.log`, `agent-actions.1.log` | One line per call an agent makes to Folio's tools. See *Agents* below. |
 
 ```powershell
 # Windows: everything Folio remembers about your settings and session
@@ -224,6 +227,49 @@ Remove-Item -Recurse -Force "$env:LOCALAPPDATA\Folio\WebView2"
 # macOS: the same. Quit Folio first.
 rm -rf ~/Library/WebKit/<Folio's bundle identifier> ~/Library/Caches/<Folio's bundle identifier>
 ```
+
+### Browser profiles
+
+A page can also open in a browser profile of its own instead of the preview's
+profile above: a named profile, or a Blank.
+
+| | |
+| --- | --- |
+| **A named profile** | Keeps its own cookies, sign-ins, storage and cache, apart from the preview's profile and from every other profile. On Windows they are in a folder of its own, `%LOCALAPPDATA%\Folio\BrowserProfiles\Named\<id>`; on macOS in a WebKit data store of its own, under `~/Library/WebKit/<Folio's bundle identifier>/WebsiteDataStore`. Its name and its two switches are in `settings.json`. **Delete** in Settings > Connectors > Browser profiles removes the profile and its folder or store, once no page or browser uses it. |
+| **A Blank** | Starts signed out. Its folder on Windows, under `%LOCALAPPDATA%\Folio\BrowserProfiles\Blank`, or its WebKit data store on macOS, with a record of it under `~/Library/Application Support/Folio/BrowserProfiles/Blank`, is deleted when its pane closes. One that a Folio which ended suddenly left behind is deleted at the next start. |
+| **The social sites** | The list of sites Folio treats as social is in `settings.json`, as `browser.social_sites`. Folio fills it with common social and video sites, and you can edit it there. |
+
+An agent's own browser pane opens on a Blank. On Windows the agent that opened
+it is told a local debugging address for it, `http://127.0.0.1:<port>`: it
+answers on this machine only, and any program on this machine that has the
+address can drive that pane. Folio writes the address to no log; the browser
+keeps it in a file inside the Blank's folder, which is deleted with the folder.
+On macOS there is no such address, and a named profile is never given one on
+either platform.
+
+### Agents
+
+- **Folio's MCP entry.** When you press **Add** on a pane's band or in
+  Settings > Agents, Folio writes one entry named `folio` into the agent's own
+  configuration file: for Claude Code, `mcpServers.folio` in `.claude.json`, in
+  the folder `CLAUDE_CONFIG_DIR` names or else your home folder; for Codex,
+  `[mcp_servers.folio]` in `config.toml`, in the folder `CODEX_HOME` names or
+  else `~/.codex`. The entry holds the path of this copy of Folio and the
+  argument `mcp`, and for Codex the names of the two variables it passes on.
+  Everything else in the file stays as it was. `mcp-entries.json` in the
+  settings directory records the folders Folio wrote its entry in, and the ones
+  you answered **Not now** for. Settings > Agents removes the entry, and
+  uninstalling removes it from every folder that record names.
+- **Always allow.** `grants.json` in the settings directory holds each
+  **Always allow**: the agent program, its configuration folder, what it reaches
+  and the kind of access. **Revoke** in Settings > Agents > Authorized takes it
+  out of the file.
+- **The action log.** Each call an agent makes to Folio's tools leaves one line
+  in `agent-actions.log` in the settings directory: the time, the agent program,
+  the tool, its outcome and, for a call you allowed, what allowed it. A line never holds the call's
+  arguments, its result or a secret. The log keeps its newest 1 to 2 MiB in two
+  files, `agent-actions.log` and `agent-actions.1.log`, and only an uninstall
+  with `--purge` removes it.
 
 ### What is in `session.json` and `pins.json`
 
@@ -309,6 +355,8 @@ profile. Do not put a secret in one.
   Claude Code's, Codex's and Copilot CLI's own configuration directories. A dated
   copy of the file as it stood is kept beside it first. `SECURITY.md` has the
   details.
+- Folio's MCP entry, when you press **Add** for it: one entry in Claude Code's
+  `.claude.json` or Codex's `config.toml` — *Agents* above.
 - **An update in progress, on Windows**: one `FolioUpdate-<id>` value under your
   account's `Run` key, removed when the update ends — *Updating* above.
 - **An update in progress, on macOS**: one LaunchAgent file,
@@ -376,11 +424,11 @@ the whole of it; the download it can lead to happens only when you press
 
 ## 中文
 
-Folio 没有遥测、没有统计、没有崩溃上报。联网的只有这几件事：你在网页预览里打开的那个页面，
-由操作系统自带的网页引擎抓取——Windows 上是 WebView2，macOS 上是 WebKit；下面的更新检查，
-它还可引出下载较新的版本（见下文「更新」一节），只在你主动按下时发生；以及你在设置 > 连接器
-中添加的邮件账户和日历，每一项连接你为它填写的服务器（日历还会连接其服务器重定向到的服务器），
-并且只在你按下**测试**或读取日历时连接（见下文「连接器」一节）。
+Folio 没有遥测、没有统计、没有崩溃上报。联网的只有三件事：在网页窗格或浏览器窗格中打开的页面，
+无论由你还是由 agent 打开，由操作系统自带的网页引擎抓取——Windows 上是 WebView2，macOS 上是
+WebKit；下面的更新检查，它还可引出下载较新的版本（见下文「更新」一节），只在你主动按下时发生；
+以及对你在设置 > 连接器中添加的邮件账户或日历按下**测试**，它会连接你填写的邮件服务器或日历地址
+（日历还会连接其服务器重定向到的服务器；见下文「连接器」一节）。
 
 Folio 记住的一切都在本机，分在两个目录里。
 
@@ -446,7 +494,7 @@ macOS 上是 Network.framework）以及本机已有的证书存储和吊销检�
 | --- | --- | --- |
 | **连接哪些服务器** | 你填写的收信（IMAP）和发信（SMTP）服务器，使用你填写的端口：连接一开始即加密的 TLS（IMAP 993，SMTP 465），或 `STARTTLS`（IMAP 143，SMTP 587）。选择 `STARTTLS` 时，服务器若不提供 TLS，Folio 在发送凭据之前即拒绝连接。 | 你粘贴的 ICS 地址中的主机，使用 HTTPS 和 443 端口（`webcal://` 地址按 `https://` 处理）。地址为明文 `http://`、使用其他端口或带有用户名时，Folio 在添加时拒绝。该服务器若返回重定向，Folio 会跟随到重定向指向的服务器，这台服务器由日历的发布方决定：只走 HTTPS，连续最多十次重定向（不跟随指向明文 `http://` 的重定向）。 |
 | **发送什么** | 你的登录名和你粘贴的应用密码，经 TLS 发送，用于登录（IMAP 用 `AUTHENTICATE PLAIN` 或 `LOGIN`，SMTP 用 `AUTH PLAIN` 或 `AUTH LOGIN`，取服务器在 TLS 下提供的那一种）；随后发送 `LOGOUT` 和 `QUIT`。 | 对该地址发送一次 `GET`。地址本身带有私密令牌（Google 的「私密地址」、Outlook 发布的链接）：任何持有该地址的人都能读取这份日历。带一个请求头 `User-Agent: Folio`；不带 cookie（该请求关闭了 cookie，重定向设置的 cookie 也不会发回），也不发条件请求。 |
-| **何时连接** | 只在你按下该账户所在行的**测试**时：登录两台服务器后即退出。添加账户时不连接。 | 你按下该日历所在行的**测试**时；以及读取日历事件时，内存中的副本已超过刷新时间（默认 30 分钟，`settings.json` 中的 `refresh_minutes` 可另行设定），或读取于地址更换之前。添加日历时不获取，也不在后台获取。 |
+| **何时连接** | 只在你按下该账户所在行的**测试**时：登录两台服务器后即退出。添加账户时不连接。 | 你按下该日历所在行的**测试**时；以及读取日历事件时，内存中的副本已超过刷新时间（默认 30 分钟，`settings.json` 中的 `refresh_minutes` 可另行设定），或读取于地址更换之前。添加日历时不获取，也不在后台获取。这一版中只有**测试**会读取日历：agent 暂时还无法访问日历。 |
 | **保存什么** | `settings.json`（`connectors.mail`）中：名称、地址、登录名、两台服务器及其端口和 TLS 选择。应用密码不在这个文件里，而在凭据存储中（见下文）。 | `settings.json`（`connectors.calendar`）中：名称、主机和刷新时间。地址不在这个文件里，而在凭据存储中（见下文）。获取到的日历只保存在内存中，从不写入磁盘。刷新时间决定何时直接使用内存中的副本而不重新获取；副本留在内存中，直到较新的一次获取取代它、日历更换地址或移除，或 Folio 退出。 |
 | **日志记录什么** | 每次操作在 `diagnostics.log` 中记一行：做了什么、服务器的主机名，以及用 Folio 自己的措辞写的结果。从不记录密码、登录名或服务器的回复。 | 每次操作在 `diagnostics.log` 中记一行：做了什么、主机名和结果（事件数，或用 Folio 自己的措辞写的失败原因）。从不记录地址、事件内容或服务器的回复。 |
 
@@ -484,6 +532,9 @@ DPAPI 按你的 Windows 账户加密（换一台机器或换一个账户都无�
 | `shell-integration\` | Folio 为 PowerShell 与 bash 整合写出的脚本。 |
 | `diagnostics.log`、`diagnostics.prev.log` | 无控制台启动时的程序输出。只在启动时查一次：到 4 MiB 就把当前这份转成 `.prev.log`，顶掉上一代。 |
 | `hang-reports\` | 只在窗口失去响应时写。记模块名与偏移，不记栈内容。 |
+| `grants.json` | 你给 agent 的每一项「始终允许」。见下文「Agent」一节。 |
+| `mcp-entries.json` | Folio 写入过 MCP 条目的配置文件夹，以及你选过「暂不」的配置文件夹。见下文「Agent」一节。 |
+| `agent-actions.log`、`agent-actions.1.log` | agent 每次调用 Folio 的工具记一行。见下文「Agent」一节。 |
 
 ```powershell
 # Windows：Folio 记住的全部设置与会话
@@ -530,6 +581,34 @@ Remove-Item -Recurse -Force "$env:LOCALAPPDATA\Folio\WebView2"
 rm -rf ~/Library/WebKit/<Folio 的 bundle identifier> ~/Library/Caches/<Folio 的 bundle identifier>
 ```
 
+### 浏览器档案
+
+页面也可以不用上面预览的 profile，而在单独的浏览器档案中打开：命名档案，或 Blank。
+
+| | |
+| --- | --- |
+| **命名档案** | 有自己的 cookie、登录状态、存储和缓存，与预览的 profile 和其他档案都分开。在 Windows 上，它们在档案自己的文件夹 `%LOCALAPPDATA%\Folio\BrowserProfiles\Named\<id>` 中；在 macOS 上，在档案自己的 WebKit 数据存储中，位于 `~/Library/WebKit/<Folio 的 bundle identifier>/WebsiteDataStore` 下。档案的名称和两个开关在 `settings.json` 中。设置 > 连接器 >「浏览器档案」中的「删除」会移除档案及其文件夹或数据存储，前提是已没有页面或浏览器在使用它。 |
+| **Blank** | 打开时未登录任何网站。它在 Windows 上的文件夹（位于 `%LOCALAPPDATA%\Folio\BrowserProfiles\Blank` 下），或在 macOS 上的 WebKit 数据存储（其记录位于 `~/Library/Application Support/Folio/BrowserProfiles/Blank` 下），在窗格关闭时删除。Folio 意外结束时遗留的，在下次启动时删除。 |
+| **社交网站** | Folio 视为社交网站的列表在 `settings.json` 中，即 `browser.social_sites`。Folio 预先填入常见的社交和视频网站，你可以在那里编辑。 |
+
+agent 自己的浏览器窗格用 Blank 打开。在 Windows 上，打开它的 agent 会得到它的本地调试地址 `http://127.0.0.1:<port>`：这个地址只在本机可用，本机任何拿到该地址的程序都可以操控那个窗格。Folio 不把这个地址写入任何日志；浏览器把它保存在 Blank 文件夹中的一个文件里，随文件夹一起删除。macOS 上没有这种地址；两个平台上，命名档案都从不提供调试地址。
+
+### Agent
+
+- **Folio 的 MCP 条目。** 你在窗格的横条上或在设置 > Agent 中按下「添加」时，Folio 在 agent
+  自己的配置文件中写入一个名为 `folio` 的条目：Claude Code 是 `.claude.json` 中的
+  `mcpServers.folio`，位于 `CLAUDE_CONFIG_DIR` 指定的文件夹，未指定时位于你的主文件夹；Codex
+  是 `config.toml` 中的 `[mcp_servers.folio]`，位于 `CODEX_HOME` 指定的文件夹，未指定时位于
+  `~/.codex`。条目中是这份 Folio 的路径和参数 `mcp`，Codex 的条目还有它要传递的两个变量的名称。
+  文件中的其他内容保持原样。设置目录中的 `mcp-entries.json` 记录 Folio 写入过条目的文件夹，以及
+  你选过「暂不」的文件夹。设置 > Agent 可以移除这个条目；卸载时，从该记录列出的每个文件夹中移除。
+- **始终允许。** 设置目录中的 `grants.json` 保存每一项「始终允许」：agent 程序、它的配置文件夹、
+  访问的对象和访问的类型。在设置 > Agent >「已授权」中按「撤销」，会把它从文件中删除。
+- **操作日志。** agent 每次调用 Folio 的工具，都会在设置目录的 `agent-actions.log` 中留下一行：
+  时间、agent 程序、工具、结果，以及经你允许的调用是由什么允许的。一行中从不记录调用的参数、
+  结果或任何凭据。日志分 `agent-actions.log` 和 `agent-actions.1.log` 两个文件，保留最新的 1 到
+  2 MiB；只有带 `--purge` 的卸载才会移除它。
+
 ### `session.json` 与 `pins.json` 里有什么
 
 两份都是明文，不加密，任何以你的身份运行的程序都能读。这跟你的 shell 历史是一个待遇；
@@ -567,6 +646,8 @@ rm -rf ~/Library/WebKit/<Folio 的 bundle identifier> ~/Library/Caches/<Folio �
 - 打开「登录时启动」行（设置 > 常规，仅 Windows）时，在当前账户的 `Run` 键（`HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run`）下写入一个名为 `Folio` 的值，内容仅为这份 Folio 的 `folio.exe` 路径（带引号），别无其他；登录时 Windows 启动该程序。这份 Folio 换了位置后，下次启动时把该值改为指向新位置。关闭该行或卸载 Folio 时，移除该值，连同 Windows「启动应用」为它保存的同名值（位于 `HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run`）。打开时也会删除该同名值，「启动应用」中随之显示为开启。只针对当前账户，无需管理员。
 - 三个 agent 安装行打开时，各写一个文件到 Claude Code、Codex、Copilot CLI 自己的配置
   目录里；写之前先在旁边留一份带日期的原件副本。细节见 `SECURITY.md`。
+- 你为 Folio 的 MCP 条目按下「添加」时，在 Claude Code 的 `.claude.json` 或 Codex 的
+  `config.toml` 中写入一个条目——见上文「Agent」一节。
 - **更新进行中（Windows）**：在当前账户的 `Run` 键下写入一个 `FolioUpdate-<id>` 值，更新
   结束时删除——见上文「更新」一节。
 - **更新进行中（macOS）**：一个 LaunchAgent 文件 `~/Library/LaunchAgents/io.github.lulu-loopp.folio.update-<id>.plist`，更新结束时删除；应用旁边的隐藏文件夹 `.Folio.app.folio-update`，存放暂存的更新并在完成后保留两个小锁文件——见上文「更新（macOS）」一节。

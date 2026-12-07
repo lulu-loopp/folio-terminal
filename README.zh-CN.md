@@ -106,7 +106,7 @@ scoop install folio
 
 ## 隐私
 
-Folio 不收集任何数据：没有遥测，没有统计，没有崩溃上报。联网的只有两件事——网页预览里打开的页面，以及更新检查，向 `https://api.github.com/repos/lulu-loopp/folio-terminal/releases` 发一次 `GET`，不携带版本号和标识符——每天自动一次，在**设置 > 关于 > 自动检查**（或 `"update_check": false`）关闭；每次按下版本行的**检查**也会询问一次。设置、配置和会话留在本机，不发往任何地方；[`docs/PRIVACY.md`](docs/PRIVACY.md) 列出每个文件的内容。
+Folio 不收集任何数据：没有遥测，没有统计，没有崩溃上报。联网的只有三件事：在网页窗格或浏览器窗格中打开的页面，无论由你还是由 agent 打开；更新检查，向 `https://api.github.com/repos/lulu-loopp/folio-terminal/releases` 发一次 `GET`，不携带版本号和标识符，每天自动一次，在**设置 > 关于 > 自动检查**（或 `"update_check": false`）关闭，每次按下版本行的**检查**也会询问一次；以及对连接器账户按「测试」，它会连接你填写的邮件服务器或日历地址。设置、配置和会话留在本机，不发往任何地方；[`docs/PRIVACY.md`](docs/PRIVACY.md) 列出每个文件的内容。
 
 ## 反馈
 
