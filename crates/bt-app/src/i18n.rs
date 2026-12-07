@@ -7439,11 +7439,9 @@ impl Text {
                 "此档案还有页面或浏览器开着，因此保留。",
             ),
             Self::RowBrowserProfileName => pick(lang, "Name", "名称"),
-            Self::DescBrowserProfileName => pick(
-                lang,
-                "Shown in a page's ⌄ menu.",
-                "显示在网页的 ⌄ 菜单中。",
-            ),
+            Self::DescBrowserProfileName => {
+                pick(lang, "Shown in a page's ⌄ menu.", "显示在网页的 ⌄ 菜单中。")
+            }
             Self::BrowserProfileAddVerb => pick(lang, "Add", "添加"),
             Self::BrowserProfileRenameVerb => pick(lang, "Rename", "重命名"),
             Self::BrowserProfileNameMissing => pick(lang, "Type a name.", "名称不能为空。"),
@@ -7457,11 +7455,9 @@ impl Text {
                 "Another profile has this name.",
                 "已有档案使用此名称。",
             ),
-            Self::BrowserProfileNoNumber => pick(
-                lang,
-                "No more profiles can be added.",
-                "无法再添加档案。",
-            ),
+            Self::BrowserProfileNoNumber => {
+                pick(lang, "No more profiles can be added.", "无法再添加档案。")
+            }
             Self::BrowserProfileAddNotWritten => pick(
                 lang,
                 "Settings could not be saved. No profile was added.",
