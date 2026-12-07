@@ -9612,7 +9612,9 @@ mod refusal_card_tests {
         let start = source
             .find(concat!("WebEffect::", "Navigate(url)=>{"))
             .expect("the arm that issues a navigation");
-        let arm = &source[start..start + 700];
+        // The arm's opening: the door, the trace line, the rules, then the call — which grew by
+        // a test engine's answer and its failure's road in ticket 25's rework 5.
+        let arm = &source[start..start + 1000];
         assert!(
             arm.contains(concat!("self.", "issue(url,&minted,outcomes)?")),
             "the arm issues a navigation without asking the host's own door:\n{arm}"
