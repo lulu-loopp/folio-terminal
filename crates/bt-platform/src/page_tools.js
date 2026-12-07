@@ -172,6 +172,36 @@
     }).join(" ");
   }
 
+  // **An element's labels, found within a bound** (Codex's sixth review): not the browser's live
+  // `labels`, whose length alone can walk the whole document for a control with none. A labelable
+  // control's label is the one around it (when that label names no other control) and, when it
+  // has an id, those whose `for` names it — at most sixteen, more said cut.
+  var LABELABLE = { BUTTON: true, INPUT: true, METER: true, OUTPUT: true, PROGRESS: true,
+    SELECT: true, TEXTAREA: true };
+  var LABELS_KEPT = 16;
+  function labelsOf(element) {
+    if (!LABELABLE[element.tagName]) { return []; }
+    if (element.tagName === "INPUT" && own(element, "HTMLInputElement", "type") === "hidden") {
+      return [];
+    }
+    var found = [];
+    var around = element.parentElement ? element.parentElement.closest("label") : null;
+    var id = element.getAttribute("id");
+    if (around && (!around.hasAttribute("for") || around.getAttribute("for") === id)) {
+      found.push(around);
+    }
+    if (id) {
+      var escaped = String(id).replace(/["\\]/g, "\\$&");
+      var named = element.ownerDocument.querySelectorAll('label[for="' + escaped + '"]');
+      for (var at = 0; at < named.length; at += 1) {
+        if (named[at] === around) { continue; }
+        if (found.length >= LABELS_KEPT) { cut = true; break; }
+        found.push(named[at]);
+      }
+    }
+    return found;
+  }
+
   // **The one name of an element in this answer**: computed once, with its own budget, and kept.
   var names = new Map();
   function nameOf(element) {
@@ -191,14 +221,12 @@
     var label = element.getAttribute("aria-label");
     var labelled = label ? clip(label, limits.label) : "";
     if (labelled) { return labelled; }
-    // The element's labels, read once: past sixteen the rest are left out and said cut.
-    var native = element.labels;
-    var count = native ? native.length : 0;
-    if (count) {
-      if (count > 16) { cut = true; }
+    // The element's labels, found within a bound and past sixteen said cut.
+    var found = labelsOf(element);
+    if (found.length) {
       var labels = "";
-      for (var each = 0; each < count && each < 16; each += 1) {
-        labels += " " + textWithin(native[each], limits.label);
+      for (var each = 0; each < found.length; each += 1) {
+        labels += " " + textWithin(found[each], limits.label);
       }
       var byLabels = clip(labels, limits.label);
       if (byLabels) { return byLabels; }
@@ -611,17 +639,38 @@
   // way, is `not_supported`; mapped by the frame's box and scale, cut by the frame's content box
   // and its viewport, and its centre must hit the frame element. Fully out of view: `not_visible`.
   var COMPOSED_DEPTH = 1024;
+  // A computed value's components, split on whitespace outside parentheses: `calc(50% + 10px)`
+  // is one component, never three.
+  function components(value) {
+    var parts = [];
+    var depth = 0;
+    var part = "";
+    for (var at = 0; at < value.length; at += 1) {
+      var unit = value.charAt(at);
+      if (unit === "(") { depth += 1; }
+      if (unit === ")") { depth = Math.max(0, depth - 1); }
+      if (depth === 0 && /\s/.test(unit)) {
+        if (part) { parts.push(part); }
+        part = "";
+      } else {
+        part += unit;
+      }
+    }
+    if (part) { parts.push(part); }
+    return parts;
+  }
   function plainlyPlaced(view, node) {
     var style = view.getComputedStyle(node);
     if (style.rotate && style.rotate !== "none") { return false; }
     if (style.offsetPath && style.offsetPath !== "none") { return false; }
     if (style.scale && style.scale !== "none") {
-      var scales = style.scale.split(/\s+/).map(parseFloat);
+      var scales = components(style.scale).map(parseFloat);
       if (scales.some(function (each) { return !(each > 0); })) { return false; }
       if (scales.length > 2 && scales[2] !== 1) { return false; }
     }
     if (style.translate && style.translate !== "none") {
-      var moves = style.translate.split(/\s+/);
+      // A depth is a length, and only a zero one keeps the frame flat.
+      var moves = components(style.translate);
       if (moves.length > 2 && parseFloat(moves[2]) !== 0) { return false; }
     }
     if (!style.transform || style.transform === "none") { return true; }
@@ -762,7 +811,7 @@
   // brought there, for an agent's own act; a proposal's is where its card showed it, unmoved — and
   // its centre hits it, through every frame, or nothing is done.
   if (!request.pin) {
-    element.scrollIntoView({ block: "nearest", inline: "nearest" });
+    element.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
   }
   var landing = visibleBox(element);
   if (typeof landing === "string") { return refuse(landing, landing); }
