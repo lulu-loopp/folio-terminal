@@ -4,7 +4,7 @@
 # name) with the number of calls behind it. Held equal to the tree by bt-source's call_graph test;
 # shrink-only against the merge base by scripts/ci/check-unfollowed-edges.ps1 - a key added or grown
 # carries a reason 'YYYY-MM-DD: <why>'. Never edit a key or a count by hand.
-# Ambiguous calls with exactly one candidate, not listed by site above or below (bt_source::call_graph::Unresolved::sole_candidate; a guard naming a callee's callers counts each as a call of its one candidate): 2183. A call whose name is renamed to one only one item declares leaves the list and is counted here.
+# Ambiguous calls with exactly one candidate, not listed by site above or below (bt_source::call_graph::Unresolved::sole_candidate; a guard naming a callee's callers counts each as a call of its one candidate): 2184. A call whose name is renamed to one only one item declares leaves the list and is counted here.
 file	item	kind	name	sites	reason
 crates/bt-app/src/action_log_file.rs	bt-app crate::action_log_file::<File as ActionLogFileOps>::bytes_now	Ambiguous	len	1	2026-12-04: T-05-ROUTE-ENVELOPE-LOG review fix round (0.5.0 plan ticket 19, L2): std's Metadata len of the action log's open file, asked only by the folio-action-log worker's writer
 crates/bt-app/src/action_log_file.rs	bt-app crate::action_log_file::<SystemDisk as ActionLogDisk>::open_log_file	Ambiguous	open	1	2026-12-04: T-05-ROUTE-ENVELOPE-LOG review fix round (0.5.0 plan ticket 19, L2): std's OpenOptions open of the action log, its lock or its room file, reached only from the folio-action-log worker's door body
@@ -6071,12 +6071,15 @@ crates/bt-app/src/runtime/tooltips.rs	bt-app crate::runtime::tooltips::Runtime::
 crates/bt-app/src/runtime/tooltips.rs	bt-app crate::runtime::tooltips::Runtime::rebuild_tooltip_anchors	Ambiguous	map	1	
 crates/bt-app/src/runtime/tooltips.rs	bt-app crate::runtime::tooltips::Runtime::rebuild_tooltip_anchors	Ambiguous	text	7	
 crates/bt-app/src/runtime/tooltips.rs	bt-app crate::runtime::tooltips::Runtime::rebuild_tooltip_anchors	Ambiguous	unwrap_or_default	1	
-crates/bt-app/src/runtime/tooltips.rs	bt-app crate::runtime::tooltips::Runtime::tooltip_layer	Ambiguous	clone	1	
+crates/bt-app/src/runtime/tooltips.rs	bt-app crate::runtime::tooltips::Runtime::tooltip_anchor_at	Ambiguous	find	1	2026-12-06: T-05-MCP-PANE-TOOLS (0.5.0 plan ticket 24, the part-2 r3 review's fix round): std's Vec iterator `find` over the question strip's choice tips as laid out now, hit-tested against the point
+crates/bt-app/src/runtime/tooltips.rs	bt-app crate::runtime::tooltips::Runtime::tooltip_anchor_at	Ambiguous	map	1	2026-12-06: T-05-MCP-PANE-TOOLS (0.5.0 plan ticket 24, the part-2 r3 review's fix round): std's Option::map turning the anchor or the choice under the point into its id and face
 crates/bt-app/src/runtime/tooltips.rs	bt-app crate::runtime::tooltips::Runtime::tooltip_layer	Ambiguous	collect	2	
 crates/bt-app/src/runtime/tooltips.rs	bt-app crate::runtime::tooltips::Runtime::tooltip_layer	Ambiguous	join	1	
 crates/bt-app/src/runtime/tooltips.rs	bt-app crate::runtime::tooltips::Runtime::tooltip_layer	Ambiguous	map	2	
 crates/bt-app/src/runtime/tooltips.rs	bt-app crate::runtime::tooltips::Runtime::tooltip_layer	Ambiguous	split	2	
 crates/bt-app/src/runtime/tooltips.rs	bt-app crate::runtime::tooltips::Runtime::tooltip_layer	Ambiguous	wraps	1	
+crates/bt-app/src/runtime/tooltips.rs	bt-app crate::runtime::tooltips::Runtime::tooltip_of	Ambiguous	find	1	2026-12-06: T-05-MCP-PANE-TOOLS (0.5.0 plan ticket 24, the part-2 r3 review's fix round): std's Vec iterator `find` picking the choice tip of one index from the strip as laid out now
+crates/bt-app/src/runtime/tooltips.rs	bt-app crate::runtime::tooltips::Runtime::tooltip_of	Ambiguous	map	1	2026-12-06: T-05-MCP-PANE-TOOLS (0.5.0 plan ticket 24, the part-2 r3 review's fix round): std's Option::map turning that tip into its words, box and face
 crates/bt-app/src/runtime/tooltips.rs	bt-app crate::runtime::tooltips::pane_control_tip	Ambiguous	map_or	1	2026-10-24: T-SPLIT-2B batch 1; the same site, moved with `pane_control_tip` from main.rs into runtime/tooltips.rs: K2 moves the item, not the call
 crates/bt-app/src/runtime/tooltips.rs	bt-app crate::runtime::tooltips::pane_control_tip	Ambiguous	text	1	2026-10-24: T-SPLIT-2B batch 1; the same site, moved with `pane_control_tip` from main.rs into runtime/tooltips.rs: K2 moves the item, not the call
 crates/bt-app/src/runtime/tooltips.rs	bt-app crate::runtime::tooltips::tab_surface_tip_boxes	Ambiguous	filter_map	1	2026-10-24: T-SPLIT-2B batch 1; the same site, moved with `tab_surface_tip_boxes` from main.rs into runtime/tooltips.rs: K2 moves the item, not the call
@@ -6263,8 +6266,7 @@ crates/bt-app/src/seats.rs	bt-app crate::seats::Seats::plan_drop	Ambiguous	into_
 crates/bt-app/src/seats.rs	bt-app crate::seats::Seats::plan_drop	Ambiguous	map	1	
 crates/bt-app/src/seats.rs	bt-app crate::seats::Seats::preview	Ambiguous	find	1	
 crates/bt-app/src/seats.rs	bt-app crate::seats::Seats::preview	Ambiguous	map	1	
-crates/bt-app/src/seats.rs	bt-app crate::seats::Seats::preview_seats	Ambiguous	collect	1	
-crates/bt-app/src/seats.rs	bt-app crate::seats::Seats::preview_seats	Ambiguous	map	1	
+crates/bt-app/src/seats.rs	bt-app crate::seats::Seats::preview_seat_walk	Ambiguous	map	1	2026-12-06: T-05-MCP-PANE-TOOLS (0.5.0 plan ticket 24, the part-2 r3 review's fix round): std's Iterator::map over bt-layout's lazy seat walk, turning each preview seat into its id
 crates/bt-app/src/seats.rs	bt-app crate::seats::Seats::restore_focus_token	Ambiguous	and_then	1	
 crates/bt-app/src/seats.rs	bt-app crate::seats::Seats::restore_focus_token	Ambiguous	ok	1	
 crates/bt-app/src/seats.rs	bt-app crate::seats::Seats::restore_focus_token	Ambiguous	parse	1	
@@ -7516,7 +7518,8 @@ crates/bt-app/src/tool_host.rs	bt-app crate::tool_host::tail_of_rows	Ambiguous	l
 crates/bt-app/src/tool_host.rs	bt-app crate::tool_host::tail_of_rows	Ambiguous	rev	1	2026-12-06: T-05-MCP-PANE-TOOLS (0.5.0 plan ticket 24, the part-2 r2 review's fix round): std's (or a foreign crate's) `rev` on a receiver the walk does not type, in crate::tool_host::tail_of_rows; no first-party body behind it
 crates/bt-app/src/tool_wire.rs	bt-app crate::tool_wire::LanePlace::take	Ambiguous	map	1	2026-12-06: T-05-MCP-PANE-TOOLS (0.5.0 plan ticket 24, the part-2 review's fix round): std's (or a foreign crate's) `map` on a receiver the walk does not type, in crate::tool_wire::LanePlace::take; no first-party body behind it, no file, no wait
 crates/bt-app/src/tool_wire.rs	bt-app crate::tool_wire::LanePlace::take	Ambiguous	ok	1	2026-12-06: T-05-MCP-PANE-TOOLS (0.5.0 plan ticket 24, the part-2 review's fix round): std's (or a foreign crate's) `ok` on a receiver the walk does not type, in crate::tool_wire::LanePlace::take; no first-party body behind it, no file, no wait
-crates/bt-app/src/tool_wire.rs	bt-app crate::tool_wire::Outstanding::cancel	Ambiguous	then_some	1	2026-12-06: T-05-MCP-PANE-TOOLS (0.5.0 plan ticket 24, the part-2 r2 review's fix round): std's (or a foreign crate's) `then_some` on a receiver the walk does not type, in crate::tool_wire::Outstanding::cancel; no first-party body behind it
+crates/bt-app/src/tool_wire.rs	bt-app crate::tool_wire::Outstanding::take_cancels	Ambiguous	collect	1	2026-12-06: T-05-MCP-PANE-TOOLS (0.5.0 plan ticket 24, the part-2 r3 review's fix round): std's Iterator::collect of a connection's untaken cancels into a Vec under its lock
+crates/bt-app/src/tool_wire.rs	bt-app crate::tool_wire::Outstanding::take_cancels	Ambiguous	filter_map	1	2026-12-06: T-05-MCP-PANE-TOOLS (0.5.0 plan ticket 24, the part-2 r3 review's fix round): std's Iterator::filter_map pairing each untaken cancel with its call's instance from the HashMap
 crates/bt-app/src/tool_wire.rs	bt-app crate::tool_wire::PendingCall::park	Ambiguous	let_go	1	2026-12-06: T-05-MCP-PANE-TOOLS (0.5.0 plan ticket 24, the part-2 r2 review's fix round): first-party items share the name `let_go`; the call in crate::tool_wire::PendingCall::park is the receiver's own (Outstanding::let_go, P2-7), which the walk does not type
 crates/bt-app/src/tool_wire.rs	bt-app crate::tool_wire::RootsAnswer::resolve	Dynamic	resolver	1	2026-12-06: T-05-MCP-PANE-TOOLS (0.5.0 plan ticket 24, the part-2 review's fix round): `resolver` is the endpoint's resolver, a function value: `resolve_root` in the product, a test's own in tests; it runs on the resolver lane's worker, never the window thread
 crates/bt-app/src/tool_wire.rs	bt-app crate::tool_wire::ToolEndpoint::call_settled	Ambiguous	get	1	2026-12-05: T-05-MCP-PANE-TOOLS (0.5.0 plan ticket 24): std's (or a foreign crate's) `get` on a receiver the walk does not type, in crate::tool_wire::ToolEndpoint::call_settled; no first-party body behind it
@@ -7527,7 +7530,7 @@ crates/bt-app/src/tool_wire.rs	bt-app crate::tool_wire::ToolEndpoint::is_outstan
 crates/bt-app/src/tool_wire.rs	bt-app crate::tool_wire::ToolEndpoint::is_outstanding	Ambiguous	is	1	2026-12-06: T-05-MCP-PANE-TOOLS (0.5.0 plan ticket 24, the part-2 r2 review's fix round): first-party items share the name `is`; the call in crate::tool_wire::ToolEndpoint::is_outstanding is the receiver's own (Outstanding::is, P2-7), which the walk does not type
 crates/bt-app/src/tool_wire.rs	bt-app crate::tool_wire::ToolEndpoint::is_outstanding	Ambiguous	is_some_and	1	2026-12-05: T-05-MCP-PANE-TOOLS (0.5.0 plan ticket 24): std's (or a foreign crate's) `is_some_and` on a receiver the walk does not type, in crate::tool_wire::ToolEndpoint::is_outstanding; no first-party body behind it
 crates/bt-app/src/tool_wire.rs	bt-app crate::tool_wire::ToolEndpoint::say	Ambiguous	is_ok	1	2026-12-05: T-05-MCP-PANE-TOOLS (0.5.0 plan ticket 24): std's (or a foreign crate's) `is_ok` on a receiver the walk does not type, in crate::tool_wire::ToolEndpoint::say; no first-party body behind it
-crates/bt-app/src/tool_wire.rs	bt-app crate::tool_wire::ToolEndpoint::take	Ambiguous	collect	1	2026-12-05: T-05-MCP-PANE-TOOLS (0.5.0 plan ticket 24): std's (or a foreign crate's) `collect` on a receiver the walk does not type, in crate::tool_wire::ToolEndpoint::take; no first-party body behind it
+crates/bt-app/src/tool_wire.rs	bt-app crate::tool_wire::ToolEndpoint::take	Ambiguous	collect	2	2026-12-05: T-05-MCP-PANE-TOOLS (0.5.0 plan ticket 24): std's (or a foreign crate's) `collect` on a receiver the walk does not type, in crate::tool_wire::ToolEndpoint::take; no first-party body behind it
 crates/bt-app/src/tool_wire.rs	bt-app crate::tool_wire::ToolEndpoint::take	Ambiguous	drain	1	2026-12-05: T-05-MCP-PANE-TOOLS (0.5.0 plan ticket 24): std's (or a foreign crate's) `drain` on a receiver the walk does not type, in crate::tool_wire::ToolEndpoint::take; no first-party body behind it
 crates/bt-app/src/tool_wire.rs	bt-app crate::tool_wire::ToolEndpoint::writer_of	Ambiguous	clone	1	2026-12-05: T-05-MCP-PANE-TOOLS (0.5.0 plan ticket 24): std's (or a foreign crate's) `clone` on a receiver the walk does not type, in crate::tool_wire::ToolEndpoint::writer_of; no first-party body behind it
 crates/bt-app/src/tool_wire.rs	bt-app crate::tool_wire::ToolEndpoint::writer_of	Ambiguous	get	1	2026-12-05: T-05-MCP-PANE-TOOLS (0.5.0 plan ticket 24): std's (or a foreign crate's) `get` on a receiver the walk does not type, in crate::tool_wire::ToolEndpoint::writer_of; no first-party body behind it
@@ -7556,6 +7559,7 @@ crates/bt-app/src/tool_wire.rs	bt-app crate::tool_wire::park_bounded	Ambiguous	l
 crates/bt-app/src/tool_wire.rs	bt-app crate::tool_wire::park_bounded	Ambiguous	push_back	1	2026-12-05: T-05-MCP-PANE-TOOLS (0.5.0 plan ticket 24): std's (or a foreign crate's) `push_back` on a receiver the walk does not type, in crate::tool_wire::park_bounded; no first-party body behind it
 crates/bt-app/src/tool_wire.rs	bt-app crate::tool_wire::park_bounded	Dynamic	(value)	1	2026-12-05: T-05-MCP-PANE-TOOLS (0.5.0 plan ticket 24): `(value)` is a closure or function value crate::tool_wire::park_bounded is handed and calls where it stands; its bodies are its callers' own, walked there
 crates/bt-app/src/tool_wire.rs	bt-app crate::tool_wire::read_link	Ambiguous	cancel	1	2026-12-06: T-05-MCP-PANE-TOOLS (0.5.0 plan ticket 24, the part-2 r2 review's fix round): first-party items share the name `cancel`; the call in crate::tool_wire::read_link is the receiver's own (Outstanding::cancel, P2-7), which the walk does not type
+crates/bt-app/src/tool_wire.rs	bt-app crate::tool_wire::read_link	Dynamic	(value)	1	2026-12-06: T-05-MCP-PANE-TOOLS (0.5.0 plan ticket 24, the part-2 r3 review's fix round): the endpoint's wake (`Shared::wake`, the loop proxy's send the window installs), called once for a call's first cancel instead of parking it
 crates/bt-app/src/tool_wire.rs	bt-app crate::tool_wire::reply_body	Ambiguous	to_string	1	2026-12-05: T-05-MCP-PANE-TOOLS (0.5.0 plan ticket 24): std's (or a foreign crate's) `to_string` on a receiver the walk does not type, in crate::tool_wire::reply_body; no first-party body behind it
 crates/bt-app/src/tool_wire.rs	bt-app crate::tool_wire::resolve_root	Ambiguous	is_ok_and	1	2026-12-05: T-05-MCP-PANE-TOOLS (0.5.0 plan ticket 24): std's (or a foreign crate's) `is_ok_and` on a receiver the walk does not type, in crate::tool_wire::resolve_root; no first-party body behind it
 crates/bt-app/src/tool_wire.rs	bt-app crate::tool_wire::resolve_root	Ambiguous	ok	1	2026-12-05: T-05-MCP-PANE-TOOLS (0.5.0 plan ticket 24): std's (or a foreign crate's) `ok` on a receiver the walk does not type, in crate::tool_wire::resolve_root; no first-party body behind it
@@ -13060,9 +13064,7 @@ crates/bt-pty/src/lib.rs	bt-pty crate::PtySession::spawn_interactive_with	Ambigu
 crates/bt-pty/src/lib.rs	bt-pty crate::PtySession::spawn_interactive_with	Ambiguous	working_directory	1	
 crates/bt-pty/src/lib.rs	bt-pty crate::PtySession::spawn_interactive_with	Dynamic	fallback_args	2	
 crates/bt-pty/src/lib.rs	bt-pty crate::PtySession::spawn_interactive_with	Dynamic	spawn	2	
-crates/bt-pty/src/lib.rs	bt-pty crate::PtySession::spawn_refreshed	Ambiguous	then_some	1	
 crates/bt-pty/src/lib.rs	bt-pty crate::PtySession::spawn_refreshed	Dynamic	into	1	
-crates/bt-pty/src/lib.rs	bt-pty crate::PtySession::spawn_shell_in_with	Ambiguous	then_some	1	
 crates/bt-pty/src/lib.rs	bt-pty crate::PtySession::spawn_shell_in_with	Dynamic	into	1	
 crates/bt-pty/src/lib.rs	bt-pty crate::PtySession::take_apart	Ambiguous	finish	1	
 crates/bt-pty/src/lib.rs	bt-pty crate::PtySession::take_apart	Ambiguous	into_inner	1	
@@ -13073,6 +13075,7 @@ crates/bt-pty/src/lib.rs	bt-pty crate::PtySession::try_wait	Dynamic	try_wait	1
 crates/bt-pty/src/lib.rs	bt-pty crate::Retirements::end	Ambiguous	saturating_sub	1	
 crates/bt-pty/src/lib.rs	bt-pty crate::Retirements::wait_within	Ambiguous	is_zero	1	
 crates/bt-pty/src/lib.rs	bt-pty crate::Retirements::wait_within	Ambiguous	saturating_duration_since	1	
+crates/bt-pty/src/lib.rs	bt-pty crate::StandIns::for_program	Ambiguous	then_some	1	2026-12-06: T-05-MCP-PANE-TOOLS (0.5.0 plan ticket 24, the part-2 r3 review's fix round): std's bool::then_some choosing the last-resort retry unless the program is that shell already (moved here from the two spawn doors)
 crates/bt-pty/src/lib.rs	bt-pty crate::backend	Dynamic	to_string	1	
 crates/bt-pty/src/lib.rs	bt-pty crate::drain_to_the_end	Dynamic	read	1	
 crates/bt-pty/src/lib.rs	bt-pty crate::environment_key_eq	Ambiguous	eq_ignore_ascii_case	1	
