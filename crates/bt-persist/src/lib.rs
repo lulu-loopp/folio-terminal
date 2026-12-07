@@ -123,10 +123,10 @@ pub use settings::{
     DEFAULT_TERMINAL_FONT_FAMILY, DEFAULT_TERMINAL_FONT_SIZE, FirstHideToastV1, FirstRunCardV1,
     LanguageV1, LaunchOpensV1, MAXIMUM_QUAKE_TOP_GAP, MINIMUM_BACKGROUND_OPACITY,
     MINIMUM_QUAKE_HEIGHT, MINIMUM_QUAKE_WIDTH, MailAccountStateV1, MailAccountV1, MailSecurityV1,
-    MailServerV1, MinimumContrastV1, QuakeRestoreV1, SETTINGS_SCHEMA_VERSION, SearchEngineV1,
-    SettingsV1, SplitDirectionV1, ThemeModeV1, WebColorSchemeV1, WebPagesUsedV1,
+    MailServerV1, MinimumContrastV1, QuakeRestoreV1, SETTINGS_SCHEMA_VERSION, SOCIAL_SITES_SEED,
+    SearchEngineV1, SettingsV1, SplitDirectionV1, ThemeModeV1, WebColorSchemeV1, WebPagesUsedV1,
     browser_profile_number, calendar_account_number, is_browser_profile_name, is_browser_store,
-    is_mail_address, is_mail_host, mail_account_number,
+    is_mail_address, is_mail_host, is_social_site_entry, mail_account_number, social_sites_seed,
 };
 pub use update::{UPDATE_CHECK_SCHEMA_VERSION, UpdateCheckV1};
 pub use write_tracker::{WriteAlertAction, WriteFailureTracker};

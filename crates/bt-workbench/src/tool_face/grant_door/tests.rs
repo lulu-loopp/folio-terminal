@@ -6,10 +6,16 @@ use super::*;
 use crate::grant::{
     Answered, ExecutionRecord, GrantAsks, GrantChoice, Operation, ProgramName, Resource,
 };
-use crate::session::{AgentEpoch, Incarnation};
+use crate::session::{AgentEpoch, Incarnation, SessionId};
 
 fn session(n: u128) -> SessionId {
     SessionId::parse(&format!("{n:032x}")).expect("thirty-two hex digits")
+}
+
+/// Browser pane `n`, as a call spells it (0.5.0 T-05-BROWSER-TOOLS: the door's pane is a browser
+/// pane's id).
+fn browser_pane(n: u128) -> BrowserPaneId {
+    BrowserPaneId::parse(&format!("{n:032x}")).expect("thirty-two hex digits")
 }
 
 /// Run `run` of the first child of session `n`, its program and root established.
@@ -114,7 +120,7 @@ fn resource(id: &ResourceId, generation: u64) -> Resource {
     Resource::new(id.clone(), Generation::new(generation), "a resource")
 }
 
-fn ask(request: GrantRequest, pane: Option<SessionId>) -> DoorAsk {
+fn ask(request: GrantRequest, pane: Option<BrowserPaneId>) -> DoorAsk {
     let root_now = request.requester().root().cloned();
     DoorAsk {
         request,
@@ -241,7 +247,10 @@ fn expected(
     if hosted_act && hosted == HostedWrites::ReadsOnly {
         return Expect::Refused(DoorRefusal::HostedReadsOnly);
     }
-    if never.social || never.every_time || hosted_act {
+    // A named profile's social mark is never-always for all but its reads: its pages are read
+    // freely (BMI §6; the rework of ticket 25, P2-a).
+    let social = never.social && !(kind == ResourceKind::Profile && class == OperationClass::Read);
+    if social || never.every_time || hosted_act {
         return Expect::Ask {
             always_offered: false,
         };
@@ -312,7 +321,7 @@ fn the_precedence_holds_for_every_class_and_every_state_of_the_lists() {
         DenyState::RootMoved,
     ];
     let flags = [false, true];
-    let pane = session(0x9a);
+    let pane = browser_pane(0x9a);
     let mut cases = 0;
     for kind in kinds {
         for class in classes {
@@ -362,7 +371,7 @@ struct PrecedenceCase {
 }
 
 /// One case of [`the_precedence_holds_for_every_class_and_every_state_of_the_lists`].
-fn precedence_case(at: PrecedenceCase, never: Never, standing: Standing, pane: SessionId) {
+fn precedence_case(at: PrecedenceCase, never: Never, standing: Standing, pane: BrowserPaneId) {
     let PrecedenceCase {
         kind,
         class,
@@ -632,7 +641,7 @@ fn a_profiles_allow_holds_for_its_pane_while_it_lives() {
     let profile = id(ResourceKind::Profile, "p1");
     let facts = Facts::at_one(&[&profile]);
     let mut door = GrantDoor::default();
-    let (first, second) = (session(0x51), session(0x52));
+    let (first, second) = (browser_pane(0x51), browser_pane(0x52));
     let on = |pane, class| {
         ask(
             GrantRequest::new(caller(1), resource(&profile, 1), op_of(class)),
@@ -685,7 +694,7 @@ fn a_profiles_allow_holds_for_its_pane_while_it_lives() {
         &facts,
     );
     assert_eq!(door.held_allowances(), 0, "nothing to hold for yet");
-    let opened = session(0x53);
+    let opened = browser_pane(0x53);
     door.opened_pane(operation(6), opened);
     assert_eq!(
         door.door_decides(
@@ -962,13 +971,14 @@ fn an_answer_is_applied_once_to_its_own_call_and_its_own_card() {
 }
 
 /// **The never-always policy is the one that stands at the effect** (the review's item 6): a
-/// profile act admitted by a row, or a profile read admitted by the master switch, whose profile
-/// is marked *Ask before acting* or social between its admission and its effect, does not run —
-/// it is a call that runs only on its card now.
+/// profile act admitted by a row whose profile is marked *Ask before acting* or social between its
+/// admission and its effect does not run — it is a call that runs only on its card now. A read
+/// admitted by the master switch still runs once its profile is marked social: a marked profile's
+/// pages are read freely (BMI §6; the rework of ticket 25, P2-a).
 #[test]
 fn a_mark_set_between_admission_and_effect_refuses_the_call() {
     let profile = id(ResourceKind::Profile, "p1");
-    let pane = Some(session(0x9b));
+    let pane = Some(browser_pane(0x9b));
     for (class, marks) in [
         (
             OperationClass::Operate,
@@ -1030,7 +1040,7 @@ fn a_mark_set_between_admission_and_effect_refuses_the_call() {
     ));
     assert_eq!(
         door.execute_admitted(operation(2), &request, &facts),
-        Err(DoorRefusal::AskedEveryTime)
+        Ok(())
     );
 }
 
@@ -1189,20 +1199,20 @@ fn revoke_ends_what_the_grant_admitted_and_nothing_else() {
     );
     door.execute_admitted(operation(4), &open.request, &facts)
         .expect("runs");
-    door.opened_pane(operation(4), session(0x77));
+    door.opened_pane(operation(4), browser_pane(0x77));
     door.finish_admitted(operation(4));
 
     let revoked = door.revoke_access(&key);
     assert_eq!(revoked.running, [operation(1)]);
     assert_eq!(revoked.queued, [operation(2)]);
-    assert_eq!(revoked.panes, Vec::<SessionId>::new());
+    assert_eq!(revoked.panes, Vec::<BrowserPaneId>::new());
     assert_eq!(revoked.instances, [(caller(1), server.clone())]);
     assert_eq!(
         door.execute_admitted(operation(2), &read(&server).request, &facts),
         Err(DoorRefusal::Revoked)
     );
     let ended_panes = door.revoke_access(&profile_key);
-    assert_eq!(ended_panes.panes, [session(0x77)]);
+    assert_eq!(ended_panes.panes, [browser_pane(0x77)]);
     // The other key's call still runs and finishes.
     door.finish_admitted(operation(3));
     assert!(door.revoke_access(&key).running.is_empty(), "said once");
@@ -1272,7 +1282,7 @@ fn a_revoke_voids_the_cards_still_asked_under_its_key() {
 #[test]
 fn the_profile_marks_read_through_the_seam_decide_what_is_asked() {
     let profile = id(ResourceKind::Profile, "p1");
-    let pane = Some(session(0x61));
+    let pane = Some(browser_pane(0x61));
     let on = |class| {
         ask(
             GrantRequest::new(caller(1), resource(&profile, 1), op_of(class)),
@@ -1322,22 +1332,10 @@ fn the_profile_marks_read_through_the_seam_decide_what_is_asked() {
         social: true,
     };
     let mut door = GrantDoor::default();
-    let read = asked(door.door_decides(operation(4), &on(OperationClass::Read), &facts));
-    assert!(read.resource().is_social());
     assert_eq!(
-        read.grant_choices(),
-        [GrantChoice::Allow, GrantChoice::Deny]
-    );
-    assert_eq!(
-        answered_at(
-            &mut door,
-            operation(4),
-            &on(OperationClass::Read),
-            &read,
-            GrantChoice::Allow,
-            &facts
-        ),
-        Ok(AdmittedBy::Card)
+        door.door_decides(operation(4), &on(OperationClass::Read), &facts),
+        DoorDecision::Admitted(AdmittedBy::AlwaysAllow),
+        "a social profile's pages are read freely (BMI §6): its reads are not social"
     );
     let post = asked(door.door_decides(operation(5), &on(OperationClass::Write), &facts));
     assert!(post.asks_every_time() && post.resource().is_social());
@@ -1404,4 +1402,134 @@ fn a_call_asked_every_time_runs_only_on_its_card() {
         &facts,
     );
     assert_eq!(door.execute_admitted(operation(1), &post, &facts), Ok(()));
+}
+
+/// RED (the rework of ticket 25, P2-a) — **an open allowed on a marked profile lets its pane be
+/// read**: on a profile marked *Ask before acting*, and on one marked *Social sites*, `browser_open`
+/// is asked every time; its Allow then holds for the pane it opened — its reads and its pictures
+/// (both *read*) run without another card (BMI §6, "read freely") — and an act on it is asked
+/// again, every time.
+///
+/// MUTATION: return `None` from `allow_lifetime` for a request asked every time before the
+/// profile's arm.
+#[test]
+fn an_open_allowed_on_a_marked_profile_lets_its_pane_be_read() {
+    let profile = id(ResourceKind::Profile, "p1");
+    for marks in [
+        ProfileMarks {
+            ask_before_acting: true,
+            social: false,
+        },
+        ProfileMarks {
+            ask_before_acting: true,
+            social: true,
+        },
+    ] {
+        let mut facts = Facts::at_one(&[&profile]);
+        facts.marks.push((profile.clone(), marks));
+        let on = |pane, class| {
+            ask(
+                GrantRequest::new(caller(1), resource(&profile, 1), op_of(class)),
+                pane,
+            )
+        };
+        let mut door = GrantDoor::default();
+        let open = on(None, OperationClass::Operate);
+        let card = asked(door.door_decides(operation(1), &open, &facts));
+        assert!(card.asks_every_time(), "{marks:?}");
+        assert_eq!(
+            answered_at(
+                &mut door,
+                operation(1),
+                &open,
+                &card,
+                GrantChoice::Allow,
+                &facts
+            ),
+            Ok(AdmittedBy::Card)
+        );
+        let pane = browser_pane(0x5a);
+        door.opened_pane(operation(1), pane);
+        door.finish_admitted(operation(1));
+        for (at, what) in [(2, "browser_read"), (3, "browser_screenshot")] {
+            assert_eq!(
+                door.door_decides(operation(at), &on(Some(pane), OperationClass::Read), &facts),
+                DoorDecision::Admitted(AdmittedBy::ForThisPane),
+                "{what} on {marks:?}"
+            );
+            door.finish_admitted(operation(at));
+        }
+        assert!(
+            matches!(
+                door.door_decides(
+                    operation(4),
+                    &on(Some(pane), OperationClass::Operate),
+                    &facts
+                ),
+                DoorDecision::Ask(_)
+            ),
+            "an act is asked every time on {marks:?}"
+        );
+    }
+}
+
+/// RED (the rework of ticket 25, P2-b) — **a revoke ends everything on the panes it closes, and
+/// nothing on a pane handed to the person**: the pane its grant opened closes, and with it a read
+/// running on it under the pane's own Allow and a proposal's card asked on it — neither under the
+/// revoked key — and the pane's Allow; a pane its agent's run handed to the person
+/// (`pane_closed`) is no longer the grant's to close.
+///
+/// MUTATION: drop `closing(call.pane)` from `revoke_access`'s walk of the admitted calls.
+#[test]
+fn a_revoke_ends_what_runs_on_the_panes_it_closes_and_spares_one_handed_over() {
+    let profile = id(ResourceKind::Profile, "p1");
+    let facts = Facts::at_one(&[&profile]);
+    let on = |pane, class| {
+        ask(
+            GrantRequest::new(caller(1), resource(&profile, 1), op_of(class)),
+            pane,
+        )
+    };
+    let open_key = on(None, OperationClass::Operate)
+        .request
+        .grant_key_of()
+        .expect("a key");
+    let mut door = GrantDoor::default();
+    let (pane, handed) = (browser_pane(0x5b), browser_pane(0x5c));
+    for (at, opened) in [(1, pane), (2, handed)] {
+        let _ = allow_through_card(
+            &mut door,
+            operation(at),
+            &on(None, OperationClass::Operate),
+            &facts,
+        );
+        door.opened_pane(operation(at), opened);
+        door.finish_admitted(operation(at));
+    }
+    // A read running on the pane under its Allow; a proposal's card asked on it.
+    assert_eq!(
+        door.door_decides(operation(3), &on(Some(pane), OperationClass::Read), &facts),
+        DoorDecision::Admitted(AdmittedBy::ForThisPane)
+    );
+    door.execute_admitted(
+        operation(3),
+        &on(Some(pane), OperationClass::Read).request,
+        &facts,
+    )
+    .expect("runs");
+    let proposal = on(Some(pane), OperationClass::Write);
+    let _ = asked(door.door_decides(operation(4), &proposal, &facts));
+    // The other pane is handed to the person.
+    door.pane_closed(handed);
+    let revoked = door.revoke_access(&open_key);
+    assert_eq!(revoked.panes, [pane], "the handed-over pane is not closed");
+    assert_eq!(revoked.running, [operation(3)]);
+    assert_eq!(revoked.asked, [operation(4)]);
+    assert!(
+        matches!(
+            door.door_decides(operation(5), &on(Some(pane), OperationClass::Read), &facts),
+            DoorDecision::Ask(_)
+        ),
+        "the pane's Allow went with it"
+    );
 }

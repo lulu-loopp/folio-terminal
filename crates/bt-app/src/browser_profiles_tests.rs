@@ -280,6 +280,7 @@ fn names_are_trimmed_unique_and_ids_never_reused() {
         profiles: Vec::new(),
         minted: u64::MAX,
         retired_stores: Vec::new(),
+        social_sites: bt_persist::social_sites_seed(),
     };
     assert_eq!(
         add_profile(full, "late", 5, None),
@@ -1197,4 +1198,38 @@ fn every_choice_of_a_store_on_its_way_waits_for_the_file_and_only_the_latest_mov
     assert!(moved.allocated.is_empty(), "a refused write moves no page");
     assert_eq!(refused.profiles[0].store, None);
     assert!(!rows.allocation_is_out("p1"));
+}
+
+/// **A named profile stands at the one generation it is composed under**, and at none once gone
+/// (T-05-BROWSER-TOOLS, the rework's nit): what the door composes a call under and what its facts
+/// answer are the same [`PROFILE_GENERATION`], so a grant given for a profile holds while it
+/// stands.
+#[test]
+fn a_named_profile_stands_at_the_generation_its_calls_are_composed_under() {
+    let mut browser = bt_persist::BrowserV1 {
+        profiles: vec![bt_persist::BrowserProfileV1 {
+            id: "p3".to_owned(),
+            name: "school Canvas".to_owned(),
+            made: 1_764_800_000,
+            used: 0,
+            ask_before_acting: false,
+            social: false,
+            state: bt_persist::BrowserProfileStateV1::Ready,
+            store: None,
+        }],
+        ..bt_persist::BrowserV1::default()
+    };
+    let composed = named_profile_of(&browser, "p3").expect("it stands");
+    assert_eq!(composed.generation, PROFILE_GENERATION);
+    assert_eq!(
+        profile_generation_now(&browser, "p3"),
+        Some(composed.generation)
+    );
+    assert_eq!(profile_generation_now(&browser, "p4"), None);
+    browser.profiles[0].state = bt_persist::BrowserProfileStateV1::Removing;
+    assert_eq!(
+        profile_generation_now(&browser, "p3"),
+        None,
+        "going is gone"
+    );
 }

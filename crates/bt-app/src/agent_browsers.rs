@@ -62,7 +62,7 @@ pub(crate) struct AgentBrowsers {
 
 impl AgentBrowsers {
     /// An open admitted: `pane` is its, and its answer waits for the browser.
-    fn wait(&mut self, operation: OperationId, pane: BrowserPaneId) {
+    pub(crate) fn wait(&mut self, operation: OperationId, pane: BrowserPaneId) {
         self.waiting.push((operation, pane));
     }
 
@@ -267,7 +267,7 @@ fn callers_pane_in<B: Backend>(
 }
 
 /// **The window and leaf of browser pane `pane`**, a seat that is not closing.
-fn browser_seat_in<B: Backend>(
+pub(crate) fn browser_seat_in<B: Backend>(
     windows: &crate::Windows<WindowId, crate::WindowRuntime<B>>,
     pane: BrowserPaneId,
 ) -> Option<(WindowId, LeafId)> {
@@ -293,10 +293,13 @@ pub(crate) enum PreparedOpen {
     Failed(String),
 }
 
-/// **`browser_open`'s refusals, before any pane exists** (ticket 20), read off the windows and
-/// the profiles' folders as they stand, changing nothing: outside the platforms with agent
-/// browser panes, with no caller's tab, at the cap, under a policy that would defeat it, on a
-/// runtime older than the floor. What it admits is opened by [`FolioApp::open_prepared_agent_browser`].
+/// **`browser_open`'s refusals, before any pane exists** (ticket 20; a named profile,
+/// T-05-BROWSER-TOOLS), read off the windows, the profiles' folders and the person's profiles as
+/// they stand, changing nothing: outside the platforms with agent browser panes, with no caller's
+/// tab; a Blank also at the cap, under a policy that would defeat it, on a runtime older than the
+/// floor; a named profile — `profile`, once the grant door admitted it, which never carries an
+/// endpoint (Q34) — where the platform keeps no profiles. What it admits is opened by
+/// [`FolioApp::open_prepared_agent_browser`].
 ///
 /// # Errors
 ///
@@ -305,7 +308,9 @@ pub(crate) fn prepare_agent_browser<B: Backend>(
     windows: &crate::Windows<WindowId, crate::WindowRuntime<B>>,
     platform: bt_platform::HostPlatform,
     folders: &browser_profiles::ProfileFolders,
+    browser: &bt_persist::BrowserV1,
     caller: &ToolCaller,
+    profile: Option<&bt_workbench::tool_face::browser_tools::NamedProfile>,
 ) -> Result<PreparedOpen, BrowserRefused> {
     if !crate::first_run::Capability::AgentBrowserPanes.on(platform) {
         return Err(BrowserRefused {
@@ -320,15 +325,30 @@ pub(crate) fn prepare_agent_browser<B: Backend>(
             detail: NO_CALLERS_TAB.to_owned(),
         });
     };
+    let keeping = folders.profile_keeping();
+    let named_id = profile.map(|profile| profile.resource.id().to_owned());
     let request = match folders
         .web_folder()
         .ok_or_else(|| "this machine names no folder a web engine could be given".to_owned())
-        .and_then(|folder| browser_profiles::agent_blank_request(folder, &opener))
-    {
+        .and_then(|folder| match &named_id {
+            None => browser_profiles::agent_blank_request(folder, keeping, &opener),
+            Some(id) => browser_profiles::named_store_of(browser, id).and_then(|store| {
+                browser_profiles::agent_named_request(id, folder, keeping, store, &opener)
+            }),
+        }) {
         Ok(request) => request,
         Err(detail) => return Ok(PreparedOpen::Failed(detail)),
     };
-    if let Err(refused) = bt_platform::agent_blank_admitted(&request) {
+    if named_id.is_some() {
+        // A named profile is no Blank: it counts toward no cap and asks no endpoint, so the
+        // Blank's admission is not its; the platform must keep profiles at all.
+        if !browser_profiles::profiles_open_here() {
+            return Err(BrowserRefused {
+                refusal: CallRefusal::NotOnThisPlatform,
+                detail: NOT_ON_THIS_PLATFORM.to_owned(),
+            });
+        }
+    } else if let Err(refused) = bt_platform::agent_blank_admitted(&request) {
         let refusal = match refused {
             bt_platform::AgentBlankRefusal::NotOnThisPlatform => CallRefusal::NotOnThisPlatform,
             bt_platform::AgentBlankRefusal::Cap(_) => CallRefusal::BlankCap,
@@ -407,7 +427,7 @@ pub(crate) fn may_close_agent_browser<B: Backend>(
 
 impl<B: Backend> FolioApp<B> {
     /// The window and leaf of browser pane `pane` ([`browser_seat_in`]).
-    fn browser_seat(&self, pane: BrowserPaneId) -> Option<(WindowId, LeafId)> {
+    pub(crate) fn browser_seat(&self, pane: BrowserPaneId) -> Option<(WindowId, LeafId)> {
         browser_seat_in(&self.windows, pane)
     }
 
@@ -424,6 +444,7 @@ impl<B: Backend> FolioApp<B> {
         &mut self,
         caller: &ToolCaller,
         operation: OperationId,
+        profile: Option<&bt_workbench::tool_face::browser_tools::NamedProfile>,
     ) -> Result<(), BrowserRefused> {
         let Some(app) = self.app.as_ref() else {
             return Err(BrowserRefused {
@@ -431,8 +452,14 @@ impl<B: Backend> FolioApp<B> {
                 detail: NO_CALLERS_TAB.to_owned(),
             });
         };
-        let prepared =
-            prepare_agent_browser(&self.windows, self.platform, &app.profile_folders, caller)?;
+        let prepared = prepare_agent_browser(
+            &self.windows,
+            self.platform,
+            &app.profile_folders,
+            &app.settings_store.loaded().browser,
+            caller,
+            profile,
+        )?;
         self.open_prepared_agent_browser(operation, prepared);
         Ok(())
     }

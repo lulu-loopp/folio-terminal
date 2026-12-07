@@ -114,9 +114,13 @@ fn a_duplicate_without_case_is_not_exported_and_routes_stand() {
             "browser_open",
             "browser_list",
             "browser_close",
+            "browser_navigate",
+            "browser_read",
+            "browser_screenshot",
+            "browser_act",
+            "browser_propose",
             "srv__Search"
         ],
-        "every routed name, the three browser verbs included though tools/list leaves them out \
-         until ticket 25"
+        "every routed name, Folio's verbs first"
     );
 }

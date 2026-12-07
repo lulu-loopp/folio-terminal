@@ -3425,6 +3425,11 @@ pub struct SettingsStore {
     /// cancelled leaves the window standing, and the next storage pass puts it in
     /// force through its doors and says it ([`Self::begin_merge`]).
     merged_at_quit: Option<crate::settings_merge::Account>,
+    /// **Whether the file's records are unknown**: `settings.json` was there and would not read
+    /// at open, or a re-read since found it so, and no read since has read it (0.5.0
+    /// T-05-AGENTS-PAGE, Codex's second pass P2-5). What is in force then is defaults or what was
+    /// in force before, not the file: a record absent from it is not shown to be gone.
+    unreadable: bool,
 }
 
 impl SettingsStore {
@@ -3475,6 +3480,7 @@ impl SettingsStore {
             held: None,
             merging: false,
             merged_at_quit: None,
+            unreadable: matches!(report, ReadReport::FellBackToDefaults { .. }),
         }
     }
 
@@ -3555,6 +3561,7 @@ impl SettingsStore {
             held: None,
             merging: false,
             merged_at_quit: None,
+            unreadable: false,
         }
     }
 
@@ -3800,7 +3807,18 @@ impl SettingsStore {
     /// **What the re-reads heard came to** (`AppEvent::DocumentsAnswered`): whether a
     /// re-read found a file that would not parse.
     pub(crate) fn take_news(&mut self) -> ReadNews {
-        self.document.take_news()
+        let news = self.document.take_news();
+        if let Some(unreadable) = news.unreadable {
+            self.unreadable = unreadable;
+        }
+        news
+    }
+
+    /// **Whether the file's records are unknown** — it would not read at open or at its last
+    /// re-read — so a record missing from what is in force is not known to be gone (0.5.0
+    /// T-05-AGENTS-PAGE, Codex's second pass P2-5).
+    pub(crate) fn records_unread(&self) -> bool {
+        self.unreadable
     }
 
     /// This store alone, drained and heard — a test's way to hear it without the application.

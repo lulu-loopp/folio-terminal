@@ -408,11 +408,11 @@ pub enum Capability {
     /// (`browser_profiles::profiles_open_here`). Another Unix has no build. **No first-run row**:
     /// nothing is written outside Folio's own folder.
     BrowserProfiles,
-    /// **An agent's own Blank browser, with its debugging endpoint** (0.5.0 ticket 20): Windows
-    /// only — WebView2 is the engine with an endpoint; WebKit has none, so a Mac opens no browser
-    /// pane for an agent (the coordinator's ruling 7, Q34), whatever its people's profiles do.
-    /// Apart from [`Self::BrowserProfiles`] since a Mac keeps those too (ticket 14, on the merge
-    /// with ticket 20). **No first-run row.**
+    /// **An agent's own browser panes** (0.5.0 ticket 20; T-05-BROWSER-TOOLS): on Windows a Blank
+    /// with its debugging endpoint, or a named profile through the grant door with none; on a Mac
+    /// both with none — WebKit has no endpoint (Q34) — driven by Folio's own browser tools (the
+    /// coordinator's ruling of 2026-12-05 on ticket 25, which turned it on there), from macOS 14,
+    /// where the engine keeps the stores (asked at run time). **No first-run row.**
     AgentBrowserPanes,
 }
 
@@ -436,7 +436,9 @@ impl Capability {
             // **A Mac keeps a profile in a WebKit store of its own** (0.5.0
             // T-05-BROWSER-PROFILES-MACOS) — from macOS 14, which the engine is asked at run time
             // (`browser_profiles::profiles_open_here`), not here.
-            Self::AgentBrowserPanes => matches!(platform, HostPlatform::Windows),
+            Self::AgentBrowserPanes => {
+                matches!(platform, HostPlatform::Windows | HostPlatform::MacOs)
+            }
             Self::BrowserProfiles => {
                 matches!(platform, HostPlatform::Windows | HostPlatform::MacOs)
             }

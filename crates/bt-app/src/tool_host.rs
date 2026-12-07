@@ -24,6 +24,7 @@ use std::rc::Rc;
 
 use bt_workbench::grant::{AskId, ConfigRoot, Generation, GrantRequest, ResourceId, ResourceKind};
 use bt_workbench::session::{BrowserPaneId, SessionId};
+use bt_workbench::tool_face::browser_tools::{BrowserPageCall, NamedProfile, PaneProfileFacts};
 use bt_workbench::tool_face::grant_door::{
     DoorFacts, DoorRevoked, GrantAnswer, ProfileMarks, TIER_GENERATION,
 };
@@ -59,11 +60,6 @@ pub(crate) fn seat_pane<B: Backend>(
     }
 }
 
-/// **A named profile's generation**: a profile's id (`p<number>`) is never handed out twice, so
-/// what stands behind it changes only by its deletion — a profile that is there stands at this one
-/// generation, and a deleted one is gone.
-pub(crate) const PROFILE_GENERATION: Generation = Generation::new(0);
-
 /// **What the host keeps between a call and its answer**, on the application beside the face: the
 /// grant cards it raised (by the call they are for), the answers the grant desk handed back, and
 /// the hosted calls it could not dispatch.
@@ -82,6 +78,25 @@ pub(crate) struct HostRoads {
     pub(crate) pane_answers: Vec<(OperationId, bt_workbench::tool_face::PaneOpened)>,
     /// The focuses carried out, for the face to answer: whether each pane holds the focus now.
     pub(crate) focus_answers: Vec<(OperationId, bt_workbench::tool_face::PaneFocused)>,
+    /// What the browser's page tools asked, carried out the same way
+    /// (`FolioApp::carry_page_orders`, 0.5.0 T-05-BROWSER-TOOLS): the checks of the moment of
+    /// acting read the pane's seat and its reads, and asking the page changes them.
+    pub(crate) page_orders: Vec<PageOrder>,
+}
+
+/// **A page tool's call, taken by the host and carried out after the face's call**
+/// (`FolioApp::carry_page_orders`, 0.5.0 T-05-BROWSER-TOOLS).
+#[derive(Debug)]
+pub(crate) enum PageOrder {
+    /// Ask `call` of `caller`'s browser pane `pane`; a refusal there is the call's answer.
+    Ask {
+        caller: ToolCaller,
+        operation: OperationId,
+        pane: BrowserPaneId,
+        call: bt_workbench::tool_face::browser_tools::BrowserPageCall,
+    },
+    /// The page call `operation` was cancelled before it was answered.
+    Withdraw(OperationId),
 }
 
 /// **A pane verb's effect, admitted by the host and carried out after the face's call**
@@ -337,13 +352,11 @@ impl<B: Backend> DoorFacts for ProductHost<'_, B> {
     fn generation_now(&self, resource: &ResourceId) -> Option<Generation> {
         match resource.kind() {
             ResourceKind::Tier => Some(TIER_GENERATION),
-            ResourceKind::Profile => self
-                .settings
-                .browser
-                .profiles
-                .iter()
-                .any(|record| record.id == resource.id())
-                .then_some(PROFILE_GENERATION),
+            // A profile that stands, ready and not going (0.5.0 T-05-BROWSER-TOOLS).
+            ResourceKind::Profile => crate::browser_profiles::profile_generation_now(
+                &self.settings.browser,
+                resource.id(),
+            ),
             ResourceKind::Mail => self
                 .settings
                 .connectors
@@ -377,9 +390,10 @@ impl<B: Backend> DoorFacts for ProductHost<'_, B> {
         self.grant_store.grant_matches(request)
     }
 
+    /// **The master switch** *Signed-in profiles are always allowed*, as `settings.json` holds it —
+    /// its row is Settings ▸ Agents' (0.5.0 T-05-AGENTS-PAGE), read at every decision.
     fn signed_in_profiles_always_allowed(&self) -> bool {
-        // The switch's default; its row is Settings ▸ Agents' (ticket 26).
-        false
+        self.settings.signed_in_profiles_always_allowed
     }
 }
 
@@ -616,17 +630,69 @@ impl<B: Backend> ToolHost for ProductHost<'_, B> {
         &mut self,
         caller: &ToolCaller,
         operation: OperationId,
+        profile: Option<&NamedProfile>,
     ) -> Result<(), BrowserRefused> {
         let prepared = crate::agent_browsers::prepare_agent_browser(
             self.windows,
             self.platform,
             self.folders,
+            &self.settings.browser,
             caller,
+            profile,
         )?;
         self.roads
             .browser_orders
             .push(BrowserOrder::Open(operation, prepared));
         Ok(())
+    }
+
+    fn named_profile(&self, name: &str) -> Option<NamedProfile> {
+        crate::browser_profiles::named_profile_called(&self.settings.browser, name)
+    }
+
+    fn browser_pane_profile(
+        &self,
+        caller: &ToolCaller,
+        pane: BrowserPaneId,
+    ) -> Result<PaneProfileFacts, CallRefusal> {
+        crate::agent_page_tools::browser_profile_in(
+            self.windows,
+            &self.settings.browser,
+            caller,
+            pane,
+        )
+    }
+
+    fn browser_page(
+        &mut self,
+        caller: &ToolCaller,
+        operation: OperationId,
+        pane: BrowserPaneId,
+        call: BrowserPageCall,
+    ) -> Result<(), BrowserRefused> {
+        // The pane is the caller's own now, or nothing is taken; the rest of the moment's checks
+        // read the pane's seat and its reads as the call is carried out, on this turn.
+        crate::agent_page_tools::browser_profile_in(
+            self.windows,
+            &self.settings.browser,
+            caller,
+            pane,
+        )
+        .map_err(|refusal| BrowserRefused {
+            refusal,
+            detail: String::new(),
+        })?;
+        self.roads.page_orders.push(PageOrder::Ask {
+            caller: *caller,
+            operation,
+            pane,
+            call,
+        });
+        Ok(())
+    }
+
+    fn withdraw_browser_page(&mut self, operation: OperationId) {
+        self.roads.page_orders.push(PageOrder::Withdraw(operation));
     }
 
     fn withdraw_browser_open(&mut self, operation: OperationId) {

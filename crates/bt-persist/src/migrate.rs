@@ -84,6 +84,8 @@ pub const SETTINGS_MIGRATIONS: &[(u32, MigrationStep)] = &[
     (43, migrate_settings_v43_to_v44),
     (44, migrate_settings_v44_to_v45),
     (45, migrate_settings_v45_to_v46),
+    (46, migrate_settings_v46_to_v47),
+    (47, migrate_settings_v47_to_v48),
 ];
 
 fn migrate_settings_v1_to_v2(mut value: Value) -> Value {
@@ -1009,6 +1011,37 @@ fn migrate_settings_v44_to_v45(mut value: Value) -> Value {
 fn migrate_settings_v45_to_v46(mut value: Value) -> Value {
     if let Some(object) = value.as_object_mut() {
         object.insert("schema_version".to_owned(), Value::from(46));
+    }
+    value
+}
+
+/// v47 adds the grant door's master switch `signed_in_profiles_always_allowed` (0.5.0
+/// T-05-AGENTS-PAGE), written off: no earlier build had the switch, and off is its shipped answer.
+fn migrate_settings_v46_to_v47(mut value: Value) -> Value {
+    if let Some(object) = value.as_object_mut() {
+        object.insert(
+            "signed_in_profiles_always_allowed".to_owned(),
+            Value::from(false),
+        );
+        object.insert("schema_version".to_owned(), Value::from(47));
+    }
+    value
+}
+
+/// v48 adds `browser.social_sites`, the sites the person has listed as social (0.5.0
+/// T-05-BROWSER-TOOLS; the browser note §6), landing on the seed: no earlier build had a list,
+/// and one that landed empty would let an agent act on every social site. A document with no
+/// `browser` (a hand-written one) gains nothing: reading it gives the defaults, the seed among
+/// them.
+fn migrate_settings_v47_to_v48(mut value: Value) -> Value {
+    if let Some(object) = value.as_object_mut() {
+        object.insert("schema_version".to_owned(), Value::from(48));
+        if let Some(browser) = object.get_mut("browser").and_then(Value::as_object_mut) {
+            browser.insert(
+                "social_sites".to_owned(),
+                Value::from(crate::settings::social_sites_seed()),
+            );
+        }
     }
     value
 }
@@ -3689,6 +3722,40 @@ mod tests {
         assert!(absent.browser.profiles.is_empty());
     }
 
+    /// RED (0.5.0 T-05-AGENTS-PAGE) — **the v46 -> v47 step writes the master switch off and the
+    /// version, and leaves every sibling as it found it**; the carried document reads with the
+    /// switch off.
+    ///
+    /// MUTATION: write the switch `true` — a v46 reader had no switch, so nothing was allowed by it.
+    #[test]
+    fn migrate_settings_v46_to_v47_writes_the_master_switch_off() {
+        let before = json!({
+            "schema_version": 46,
+            "theme_mode": "Dark",
+            "browser": { "profiles": [], "minted": 0 },
+            "connectors": { "mail": [], "calendar": [], "minted": 0 }
+        });
+        let migrated = migrate_value(before.clone(), 46, 47, SETTINGS_MIGRATIONS).unwrap();
+        assert_eq!(migrated["schema_version"], json!(47));
+        assert_eq!(migrated["signed_in_profiles_always_allowed"], json!(false));
+        for (key, value) in before.as_object().expect("an object") {
+            if key != "schema_version" {
+                assert_eq!(&migrated[key], value, "`{key}` was rewritten by the step");
+            }
+        }
+        let mut whole = serde_json::to_value(crate::SettingsV1::default())
+            .expect("a settings document serialises");
+        whole["schema_version"] = json!(46);
+        whole
+            .as_object_mut()
+            .expect("an object")
+            .remove("signed_in_profiles_always_allowed");
+        let carried = migrate_value(whole, 46, 47, SETTINGS_MIGRATIONS).unwrap();
+        let read: crate::SettingsV1 =
+            serde_json::from_value(carried).expect("the migrated document reads");
+        assert!(!read.signed_in_profiles_always_allowed);
+    }
+
     /// RED (0.5.0 T-05-BROWSER-PROFILES-MACOS) — **the v45 -> v46 step writes the version and
     /// nothing else**: every record a v45 document holds keeps every key it had and gains no
     /// `store` (no v45 build opened a named profile on macOS), every sibling is left as found, and
@@ -3738,6 +3805,58 @@ mod tests {
             serde_json::from_value(carried).expect("the migrated document reads");
         assert_eq!(read.browser.profiles.len(), 1);
         assert_eq!(read.browser.profiles[0].store, None);
+    }
+
+    /// RED (0.5.0 T-05-BROWSER-TOOLS) — **the v47 -> v48 step writes the social sites' seed into
+    /// `browser` and leaves every other key as it found it** — 26's master switch among them; a v48
+    /// document without the key reads as the seed.
+    ///
+    /// MUTATION: write the list empty — every social site is open to an agent's acts.
+    #[test]
+    fn migrate_settings_v47_to_v48_lands_on_the_social_sites_seed() {
+        let profile = json!({
+            "id": "p2",
+            "name": "school Canvas",
+            "made": 1_764_800_000_u64,
+            "used": 0,
+            "ask_before_acting": false,
+            "social": false,
+            "state": "Ready"
+        });
+        let before = json!({
+            "schema_version": 47,
+            "theme_mode": "Dark",
+            "signed_in_profiles_always_allowed": true,
+            "browser": { "profiles": [profile.clone()], "minted": 2 }
+        });
+        let migrated = migrate_value(before.clone(), 47, 48, SETTINGS_MIGRATIONS).unwrap();
+        assert_eq!(migrated["schema_version"], json!(48));
+        assert_eq!(
+            migrated["signed_in_profiles_always_allowed"],
+            json!(true),
+            "26's switch, as the person left it"
+        );
+        assert_eq!(
+            migrated["browser"],
+            json!({
+                "profiles": [profile],
+                "minted": 2,
+                "social_sites": crate::settings::SOCIAL_SITES_SEED
+            })
+        );
+        assert_eq!(migrated["theme_mode"], before["theme_mode"]);
+        let mut whole = serde_json::to_value(crate::SettingsV1::default())
+            .expect("a settings document serialises");
+        whole["browser"]
+            .as_object_mut()
+            .expect("an object")
+            .remove("social_sites");
+        let absent: crate::SettingsV1 =
+            serde_json::from_value(whole).expect("this key has a default");
+        assert_eq!(
+            absent.browser.social_sites,
+            crate::settings::social_sites_seed()
+        );
     }
 
     /// RED (0.5.0 T-05-ICS-READER) — **the v43 -> v44 step writes `connectors.calendar` empty

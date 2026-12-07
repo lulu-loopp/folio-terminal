@@ -28,7 +28,9 @@
 //! putting them in force ([`take_receipts`]). The connectors' accounts (`connectors`, 0.5.0
 //! T-05-CONNECTOR-ACCOUNTS) are put in force the same way: the Connectors page reads them from the
 //! store, and no door holds a copy. So are the browser profiles' records (`browser`, 0.5.0
-//! T-05-BROWSER-PROFILES): the ⌄ menu and the Browser profiles block read them from the store.
+//! T-05-BROWSER-PROFILES): the ⌄ menu and the Browser profiles block read them from the store. So
+//! is the grant door's master switch (`signed_in_profiles_always_allowed`, 0.5.0
+//! T-05-AGENTS-PAGE): its row and the door read it from the store.
 //!
 //! **The doors are derived from the merged document** ((b)8): the merge comes
 //! first, and then [`doors`] turns the difference between what is in force and
@@ -206,6 +208,7 @@ pub(crate) fn merge(
         first_hide_toast,
         connectors,
         browser,
+        signed_in_profiles_always_allowed,
         launch_opens,
         option_sends_alt,
         multiline_paste_ask,
@@ -356,6 +359,11 @@ pub(crate) fn merge(
         ),
         connectors: m.field("connectors", |s| &mut s.connectors, connectors),
         browser: m.field("browser", |s| &mut s.browser, browser),
+        signed_in_profiles_always_allowed: m.field(
+            "signed_in_profiles_always_allowed",
+            |s| &mut s.signed_in_profiles_always_allowed,
+            signed_in_profiles_always_allowed,
+        ),
         launch_opens: m.field("launch_opens", |s| &mut s.launch_opens, launch_opens),
         option_sends_alt: m.field(
             "option_sends_alt",
@@ -653,6 +661,9 @@ pub(crate) fn take_receipts(settings: &mut SettingsV1, merged: &SettingsV1) {
     // The browser profiles' records: the menu and the block read them from the store (0.5.0
     // T-05-BROWSER-PROFILES).
     settings.browser = merged.browser.clone();
+    // The grant door's master switch: its row and the door read it from the store (0.5.0
+    // T-05-AGENTS-PAGE).
+    settings.signed_in_profiles_always_allowed = merged.signed_in_profiles_always_allowed;
 }
 
 #[cfg(test)]

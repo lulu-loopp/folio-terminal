@@ -217,6 +217,10 @@ pub struct PageDemand {
 pub enum Product {
     Card,
     Frame,
+    /// **A browser tool's proposal's picture** (0.5.0 T-05-BROWSER-TOOLS): decoded and fitted to
+    /// the grant card's record, for the call whose operation number is the job's ticket — not this
+    /// store's; the window hands it to the browser tools.
+    Proposal,
 }
 
 /// One page's last frame, at the size a card draws it.
@@ -785,7 +789,10 @@ impl PageShrinker {
             bt_platform::ThreadPriority::Normal,
             move |_ctx| {
                 for job in inbox {
-                    let rgba = shrink(&job.png, job.target);
+                    let rgba = match job.product {
+                        Product::Proposal => shrink_proposal(&job.png, job.target),
+                        Product::Card | Product::Frame => shrink(&job.png, job.target),
+                    };
                     if finished
                         .send(ShrunkPicture {
                             leaf: job.leaf,
@@ -828,8 +835,37 @@ impl PageShrinker {
 /// invent pixels.
 #[must_use]
 pub fn shrink(png: &[u8], target: Option<CardCell>) -> Option<(Vec<u8>, u32, u32)> {
+    shrink_within(png, target, usable_target)
+}
+
+/// **The largest box a proposal's picture is drawn in**, in physical pixels (0.5.0
+/// T-05-BROWSER-TOOLS): the record panel's width at most, and a height that keeps the picture
+/// under the strip in a pane of ordinary size.
+pub const PROPOSAL_PICTURE_BOX: (u32, u32) = (720, 450);
+
+/// **A proposal's picture, decoded for its grant card** (0.5.0 T-05-BROWSER-TOOLS; the rework of
+/// Codex's review, P1-3): [`shrink`] under a budget of its own — a box no larger than
+/// [`PROPOSAL_PICTURE_BOX`] — rather than a card thumbnail's, whose 263 × 320 area refuses an
+/// ordinary viewport's fitted size. The decode's own ceilings are [`shrink`]'s.
+#[must_use]
+pub fn shrink_proposal(png: &[u8], target: Option<CardCell>) -> Option<(Vec<u8>, u32, u32)> {
+    shrink_within(png, Some(target?), |cell| {
+        let (width, height) = cell.size;
+        width >= 1
+            && height >= 1
+            && width <= PROPOSAL_PICTURE_BOX.0
+            && height <= PROPOSAL_PICTURE_BOX.1
+    })
+}
+
+/// [`shrink`], with the question of which boxes may be asked for given.
+fn shrink_within(
+    png: &[u8],
+    target: Option<CardCell>,
+    usable: impl Fn(CardCell) -> bool,
+) -> Option<(Vec<u8>, u32, u32)> {
     if let Some(target) = target
-        && !usable_target(target)
+        && !usable(target)
     {
         return None;
     }

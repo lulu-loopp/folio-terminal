@@ -717,7 +717,40 @@ impl ToolHost for RevokeHost {
         &mut self,
         _: &bt_workbench::tool_face::ToolCaller,
         _: OperationId,
+        _: Option<&bt_workbench::tool_face::browser_tools::NamedProfile>,
     ) -> Result<(), bt_workbench::tool_face::BrowserRefused> {
+        unreachable!("no browser verb is called here")
+    }
+
+    fn named_profile(
+        &self,
+        _: &str,
+    ) -> Option<bt_workbench::tool_face::browser_tools::NamedProfile> {
+        unreachable!("no browser verb is called here")
+    }
+
+    fn browser_pane_profile(
+        &self,
+        _: &bt_workbench::tool_face::ToolCaller,
+        _: bt_workbench::session::BrowserPaneId,
+    ) -> Result<
+        bt_workbench::tool_face::browser_tools::PaneProfileFacts,
+        bt_workbench::tool_face::CallRefusal,
+    > {
+        unreachable!("no browser verb is called here")
+    }
+
+    fn browser_page(
+        &mut self,
+        _: &bt_workbench::tool_face::ToolCaller,
+        _: OperationId,
+        _: bt_workbench::session::BrowserPaneId,
+        _: bt_workbench::tool_face::browser_tools::BrowserPageCall,
+    ) -> Result<(), bt_workbench::tool_face::BrowserRefused> {
+        unreachable!("no browser verb is called here")
+    }
+
+    fn withdraw_browser_page(&mut self, _: OperationId) {
         unreachable!("no browser verb is called here")
     }
 
@@ -1059,5 +1092,353 @@ fn a_press_after_the_withdrawal_records_nothing() {
     assert!(!store.grant_matches(&request), "and records no row");
     assert!(scene.host.answered.borrow().is_empty(), "nor answers again");
     let _ = store.document().settle();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ── Settings ▸ Agents ▸ Authorized (0.5.0 T-05-AGENTS-PAGE) ─────────────────────────────────────
+
+/// The page's names for a test: no records, so a mail account reads *Removed*.
+fn page_names(settings: &bt_persist::SettingsV1) -> crate::runtime::agents_rows::ResourceNames<'_> {
+    crate::runtime::agents_rows::ResourceNames {
+        settings,
+        settings_unread: false,
+        servers: None,
+    }
+}
+
+/// RED (plant P2) — **Revoke from the Agents page ends the call in flight**: an agent's hosted read
+/// runs under an *Always allow*; the page lists the row with *Revoke*; the press the page derives
+/// for that line, handed the tool face, ends the call `outcome_unknown:revoked` and cancels its
+/// dispatch; the line reads *Revoking…* with no verb until the file holds the revoke, then the
+/// table is empty and says *None.*; the run's next read is asked afresh.
+///
+/// MUTATION (plant P2): the page's revoke takes the row out without telling the face — the call
+/// is never ended.
+#[test]
+fn a_revoke_from_the_agents_page_ends_the_call_in_flight() {
+    use crate::runtime::agents_rows::{AgentLineAction, grant_lines, revoke_from_the_page};
+    use bt_workbench::tool_face::CallProgress;
+
+    let (dir, path) = scratch("folio-grant-records-page-revoke");
+    let mut scene = DeskScene::new();
+    let operation = scene.call();
+    let mut store = GrantStore::at(path);
+    assert!(scene.press(
+        operation,
+        crate::grant_card::GrantVerb::AlwaysAllow,
+        &mut store
+    ));
+    let answered = scene.deliver(operation);
+    assert!(matches!(answered.answered, CallProgress::Waiting(waiting) if waiting == operation));
+    assert_eq!(scene.host.dispatched, [operation]);
+    // The face kept the row once the call stood again; the host hands it to the table, as
+    // `ProductHost::keep_always` does (ticket 24).
+    for record in std::mem::take(&mut scene.host.kept) {
+        assert!(store.record_always(&record, 1));
+    }
+    let _ = store.document().settle();
+
+    let settings = bt_persist::SettingsV1::default();
+    let lines = grant_lines(&store, &page_names(&settings), false);
+    assert_eq!(lines.len(), 1, "one row, one line");
+    assert_eq!(
+        lines[0].0.verb,
+        Some(crate::settings::LineVerb::Revoke),
+        "{:?} {:?}",
+        lines[0].0,
+        store.listed()
+    );
+    assert!(
+        lines[0].0.name.starts_with("Claude Code \u{b7} "),
+        "{}",
+        lines[0].0.name
+    );
+    let Some(AgentLineAction::Revoke(key)) = lines[0].1.clone() else {
+        panic!("the line's press is a revoke: {:?}", lines[0].1);
+    };
+    // The page's press takes the row out and owes the key to the face; the turn after it hands
+    // the face what is owed through `RevokeAtFace` (`FolioApp::serve_tools_turn`).
+    assert!(revoke_from_the_page(&mut store, &key));
+    assert_eq!(
+        store.withdrawn_grants(),
+        std::slice::from_ref(&key),
+        "owed to the face"
+    );
+    let mut reach = RevokeAtFace {
+        face: &mut scene.face,
+        host: &mut scene.host,
+        ended: Vec::new(),
+    };
+    store.hand_withdrawn_grants(&mut reach);
+    let ended = std::mem::take(&mut reach.ended);
+    assert_eq!(ended.len(), 1, "the call in flight is ended");
+    assert_eq!(ended[0].0, operation);
+    let line = ended[0].1.first_line().expect("a line").to_owned();
+    assert!(
+        line.contains("\"outcome\":\"outcome_unknown\",\"reason\":\"revoked\""),
+        "{line}"
+    );
+    assert_eq!(scene.host.cancelled, [operation]);
+
+    let revoking = grant_lines(&store, &page_names(&settings), false);
+    assert_eq!(revoking.len(), 1, "listed until the file holds the revoke");
+    assert_eq!(revoking[0].0.verb, None, "and no second revoke");
+    assert!(
+        revoking[0]
+            .0
+            .detail
+            .starts_with(crate::i18n::Text::GrantNoteRevoking.text()),
+        "{}",
+        revoking[0].0.detail
+    );
+    let _ = store.document().settle();
+    let none = grant_lines(&store, &page_names(&settings), false);
+    assert_eq!(none.len(), 1);
+    assert_eq!(none[0].0.name, crate::i18n::Text::AgentsListNone.text());
+    assert_eq!(none[0].1, None);
+    let _ = scene.call();
+    assert_eq!(scene.host.asked.len(), 2, "the next read is asked afresh");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// RED — **the Authorized table reads its owner each time**: a row not yet in the file reads
+/// *Saving…* and is still revocable; a named profile's row says it is still allowed while the
+/// master switch is on, and only then; a refused file lists nothing (the row says why).
+///
+/// MUTATION: list every row as saved — *Saving…* is never said.
+#[test]
+fn the_authorized_lines_say_what_the_file_holds() {
+    use crate::runtime::agents_rows::grant_lines;
+    use bt_workbench::grant::{ConfigRoot, OperationClass, ProgramName};
+
+    let (dir, path) = scratch("folio-grant-records-page-lines");
+    let mut store = GrantStore::at(path.clone());
+    let profile = AlwaysRecord {
+        key: GrantKey {
+            program: ProgramName::recognised(crate::attention_map::CODEX).expect("a program"),
+            root: ConfigRoot::resolved("C:/Users/someone/.codex").expect("a root"),
+            resource: ResourceId::new(ResourceKind::Profile, "p1").expect("an id"),
+            class: OperationClass::Operate,
+        },
+        generation: Generation::new(1),
+    };
+    assert!(store.record_always(&profile, 1));
+    let mut settings = bt_persist::SettingsV1::default();
+    settings
+        .browser
+        .profiles
+        .push(bt_persist::BrowserProfileV1 {
+            id: "p1".to_owned(),
+            name: "school Canvas".to_owned(),
+            made: 1,
+            used: 0,
+            ask_before_acting: false,
+            social: false,
+            state: bt_persist::BrowserProfileStateV1::Ready,
+            store: None,
+        });
+    let saving = grant_lines(&store, &page_names(&settings), false);
+    assert_eq!(saving[0].0.name, "Codex \u{b7} school Canvas");
+    assert!(
+        saving[0]
+            .0
+            .detail
+            .starts_with(crate::i18n::Text::GrantNoteSaving.text()),
+        "{}",
+        saving[0].0.detail
+    );
+    assert!(saving[0].1.is_some(), "a row in force is revocable");
+    let _ = store.document().settle();
+    let saved = grant_lines(&store, &page_names(&settings), false);
+    assert_eq!(
+        saved[0].0.detail,
+        format!(
+            "{} \u{b7} C:/Users/someone/.codex",
+            crate::i18n::Text::GrantClassUse.text()
+        )
+    );
+    let switched = grant_lines(&store, &page_names(&settings), true);
+    assert!(
+        switched[0]
+            .0
+            .detail
+            .starts_with(crate::i18n::Text::GrantStillAllowed.text()),
+        "{}",
+        switched[0].0.detail
+    );
+
+    std::fs::write(&path, b"{ not json").expect("a damaged file");
+    let refused = GrantStore::at(path);
+    assert!(!refused.keeps_grants());
+    assert!(grant_lines(&refused, &page_names(&settings), false).is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A grant of named profile `profile` for Codex at `class`.
+fn profile_grant(profile: &str, class: bt_workbench::grant::OperationClass) -> AlwaysRecord {
+    use bt_workbench::grant::{ConfigRoot, ProgramName};
+    AlwaysRecord {
+        key: GrantKey {
+            program: ProgramName::recognised(crate::attention_map::CODEX).expect("a program"),
+            root: ConfigRoot::resolved("C:/Users/someone/.codex").expect("a root"),
+            resource: ResourceId::new(ResourceKind::Profile, profile).expect("an id"),
+            class,
+        },
+        generation: Generation::new(1),
+    }
+}
+
+/// RED (plant P8, Codex's review P1-2) — **a revoke pressed before its row's add has landed is
+/// listed as being revoked until both writes settle, never as gone**: the add is on its way and
+/// the revoke pressed at once — the row is in neither the table nor the file the store last knew,
+/// and the page says *Revoking…*; once the add lands the revoke is the write in flight, still
+/// *Revoking…*; once that lands the table says *None.*. A store opened over the file between the
+/// two writes — a process that ended there — lists the grant the file holds, saved, with its
+/// Revoke (the page had never called it gone); once the removal lands a start lists nothing.
+///
+/// MUTATION (P8): list only the table and the file's last revision — the row disappears while the
+/// add that restores it is still on its way.
+#[test]
+fn a_revoke_before_its_add_landed_is_listed_until_both_settle() {
+    use crate::runtime::agents_rows::grant_lines;
+    use bt_workbench::grant::OperationClass;
+
+    let (dir, path) = scratch("folio-grant-records-revoke-before-receipt");
+    let settings = bt_persist::SettingsV1::default();
+    let mut store = GrantStore::at(path.clone());
+    let grant = profile_grant("p1", OperationClass::Read);
+    assert!(store.record_always(&grant, 1));
+    let mut ended = Ended::default();
+    assert!(
+        store.revoke_grant(&grant.key, &mut ended),
+        "Revoke on a Saving row"
+    );
+    let revoking = |store: &GrantStore| {
+        let lines = grant_lines(store, &page_names(&settings), false);
+        assert_eq!(
+            lines.len(),
+            1,
+            "{:?}",
+            lines.iter().map(|l| &l.0.detail).collect::<Vec<_>>()
+        );
+        assert!(
+            lines[0]
+                .0
+                .detail
+                .starts_with(crate::i18n::Text::GrantNoteRevoking.text()),
+            "{}",
+            lines[0].0.detail
+        );
+        assert_eq!(lines[0].1, None, "no second revoke");
+    };
+    revoking(&store);
+    // The add lands, and the revoke's write is held on this side: the process that ends here
+    // leaves the grant on disk.
+    store.document().withhold_writes(true);
+    let _ = store.document().settle();
+    revoking(&store);
+    let between = GrantStore::at(path.clone());
+    let restarted = grant_lines(&between, &page_names(&settings), false);
+    assert_eq!(restarted.len(), 1);
+    assert_eq!(
+        between.listed()[0],
+        ListedGrant {
+            key: grant.key.clone(),
+            state: ListedState::Saved,
+        },
+        "a start between the writes lists the grant the file holds, saved"
+    );
+    assert_eq!(
+        restarted[0].1,
+        Some(crate::runtime::agents_rows::AgentLineAction::Revoke(
+            grant.key.clone()
+        )),
+        "and offers its Revoke"
+    );
+    // The revoke's write goes and lands: the table and a later start hold nothing.
+    store.document().withhold_writes(false);
+    store.document().send_owed();
+    let _ = store.document().settle();
+    let none = grant_lines(&store, &page_names(&settings), false);
+    assert_eq!(none.len(), 1);
+    assert_eq!(none[0].0.name, crate::i18n::Text::AgentsListNone.text());
+    assert!(GrantStore::at(path.clone()).listed().is_empty());
+    store.answers_heard();
+    assert_eq!(
+        grant_lines(&store, &page_names(&settings), false)[0].1,
+        None
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// RED (Codex's review P2-6, P2-7) — **"still allowed" only where the master switch admits the
+/// row, and the line's notes before its folder**: a read of a plain profile is still allowed; a use
+/// of a profile marked *Ask before acting*, any grant on a social one and one on a removed profile
+/// are not; the notes come first, so a long folder is what a narrow line cuts.
+#[test]
+fn still_allowed_is_said_where_the_switch_admits_and_before_the_folder() {
+    use crate::runtime::agents_rows::grant_lines;
+    use bt_workbench::grant::OperationClass;
+
+    let (dir, path) = scratch("folio-grant-records-still-allowed");
+    let mut store = GrantStore::at(path);
+    for grant in [
+        profile_grant("plain", OperationClass::Read),
+        profile_grant("asks", OperationClass::Operate),
+        profile_grant("asks", OperationClass::Read),
+        profile_grant("social", OperationClass::Read),
+        profile_grant("gone", OperationClass::Read),
+    ] {
+        assert!(store.record_always(&grant, 1));
+    }
+    // The first write, then the one that carries the rest.
+    let _ = store.document().settle();
+    let _ = store.document().settle();
+    let mut settings = bt_persist::SettingsV1::default();
+    for (id, ask, social) in [
+        ("plain", false, false),
+        ("asks", true, false),
+        ("social", false, true),
+    ] {
+        settings
+            .browser
+            .profiles
+            .push(bt_persist::BrowserProfileV1 {
+                id: id.to_owned(),
+                name: id.to_owned(),
+                made: 1,
+                used: 0,
+                ask_before_acting: ask,
+                social,
+                state: bt_persist::BrowserProfileStateV1::Ready,
+                store: None,
+            });
+    }
+    let lines = grant_lines(&store, &page_names(&settings), true);
+    let still = crate::i18n::Text::GrantStillAllowed.text();
+    let said = |name: &str, class: &str| {
+        lines
+            .iter()
+            .find(|(line, _)| line.name.ends_with(name) && line.detail.contains(class))
+            .map(|(line, _)| line.detail.clone())
+            .expect("the row is listed")
+    };
+    let read = crate::i18n::Text::GrantClassRead.text();
+    let used = crate::i18n::Text::GrantClassUse.text();
+    assert!(said("plain", read).starts_with(still));
+    assert!(
+        said("asks", read).starts_with(still),
+        "a read of an asking profile"
+    );
+    assert!(
+        !said("asks", used).contains(still),
+        "Ask before acting asks a use"
+    );
+    assert!(!said("social", read).contains(still));
+    assert!(!said(crate::i18n::Text::GrantResourceRemoved.text(), read).contains(still));
+    assert!(
+        said("plain", read).ends_with("C:/Users/someone/.codex"),
+        "the folder comes last"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }

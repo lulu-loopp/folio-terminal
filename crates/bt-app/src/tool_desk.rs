@@ -48,7 +48,7 @@ use bt_workbench::tool_face::{
 use bt_workbench::grant::GrantKey;
 
 use crate::grant_records::{EndsAccess, RevokeAtFace};
-use crate::tool_host::{BrowserOrder, ProductHost};
+use crate::tool_host::{BrowserOrder, PageOrder, ProductHost};
 use crate::tool_wire::{LinkId, ToolEndpoint, ToolInbound, listing_body, reply_body};
 use crate::window_seam::Backend;
 use crate::{FolioApp, SessionRegistry};
@@ -306,7 +306,47 @@ impl<B: Backend> FolioApp<B> {
         let answered = body(&mut app.tool_desk, &app.session_registry, &mut host);
         self.carry_browser_orders();
         self.carry_pane_orders();
+        self.carry_page_orders();
         Some(answered)
+    }
+
+    /// **What the page tools asked during the face's call, carried out** (0.5.0
+    /// T-05-BROWSER-TOOLS) — in the order the face asked them: each call's checks of the moment,
+    /// then its page asked; a refusal there is its answer, handed to the face on the next turn. A
+    /// withdrawal of a call still waiting here takes it back unasked.
+    fn carry_page_orders(&mut self) {
+        let Some(app) = self.app.as_mut() else {
+            return;
+        };
+        let mut orders = std::mem::take(&mut app.host_roads.page_orders);
+        let withdrawn: Vec<OperationId> = orders
+            .iter()
+            .filter_map(|order| match order {
+                PageOrder::Withdraw(operation) => Some(*operation),
+                PageOrder::Ask { .. } => None,
+            })
+            .collect();
+        orders.retain(|order| {
+            !matches!(order, PageOrder::Ask { operation, .. } if withdrawn.contains(operation))
+        });
+        for order in orders {
+            match order {
+                PageOrder::Ask {
+                    caller,
+                    operation,
+                    pane,
+                    call,
+                } => {
+                    if let Err(refused) =
+                        self.ask_agent_browser_page(&caller, operation, pane, call)
+                        && let Some(app) = self.app.as_mut()
+                    {
+                        app.page_tools.refuse(operation, refused);
+                    }
+                }
+                PageOrder::Withdraw(operation) => self.withdraw_agent_browser_page(operation),
+            }
+        }
     }
 
     /// **What the browser verbs admitted during the face's call, carried out** — opens, withdrawn
@@ -562,26 +602,33 @@ impl<B: Backend> FolioApp<B> {
     /// them is handed to the face now, the host answering each caller's root from `roots` — a call
     /// admitted, a grant answer applied. A ticket whose call was withdrawn meanwhile holds nothing.
     fn roots_resolved(&mut self, ticket: u64, roots: Vec<(String, Option<ConfigRoot>)>) {
-        self.with_tool_face(|desk, registry, host| {
-            let Some(held) = desk.held.remove(&ticket) else {
-                return;
-            };
-            host.roots_now = roots.into_iter().collect();
-            match held {
-                Held::Arrival {
-                    arrival,
-                    link,
-                    request,
-                } => {
-                    let progress = desk.face.admit(registry, host, arrival);
-                    desk.admitted(link, request, progress);
-                }
-                Held::Answer { operation, answer } => {
-                    apply_grant_answer(desk, registry, host, operation, answer);
-                }
-            }
-            host.roots_now.clear();
-        });
+        let answered = self
+            .with_tool_face(|desk, registry, host| {
+                let held = desk.held.remove(&ticket)?;
+                host.roots_now = roots.into_iter().collect();
+                let answered = match held {
+                    Held::Arrival {
+                        arrival,
+                        link,
+                        request,
+                    } => {
+                        let progress = desk.face.admit(registry, host, arrival);
+                        desk.admitted(link, request, progress);
+                        None
+                    }
+                    Held::Answer { operation, answer } => {
+                        apply_grant_answer(desk, registry, host, operation, answer);
+                        Some(operation)
+                    }
+                };
+                host.roots_now.clear();
+                answered
+            })
+            .flatten();
+        // A proposal's card answered: its picture has been seen for the last time.
+        if let (Some(operation), Some(app)) = (answered, self.app.as_mut()) {
+            app.page_tools.forget_picture(operation);
+        }
     }
 
     /// **The answers that came since the last turn, carried to the calls waiting for them**: grant
@@ -592,6 +639,11 @@ impl<B: Backend> FolioApp<B> {
         // Each agent's browser answered — after its withdrawal has taken back what it withdrew
         // (ticket 20), so a withdrawn open is answered by nobody.
         let mut opened = Vec::new();
+        // And each page tool's answer, and every agent's browser pane gone since (0.5.0
+        // T-05-BROWSER-TOOLS): the grant door lets go of what held for a pane before a page answer
+        // is weighed.
+        let mut paged = Vec::new();
+        let mut closed = Vec::new();
         // A `Ready` queued since the last turn whose pane closed, lost its connection or changed
         // hands meanwhile is answered so first (Codex's part-2 review, P2-10); letting such a pane
         // go is the turn's settle's.
@@ -601,7 +653,10 @@ impl<B: Backend> FolioApp<B> {
         if let Some(app) = self.app.as_mut() {
             app.take_withdrawn_grants(&mut withdrawn);
             opened = app.agent_browsers.take_answers();
+            paged = app.page_tools.take_answers();
+            closed = app.page_tools.take_closed_panes();
         }
+        let mut cards_answered = Vec::new();
         self.with_tool_face(|desk, registry, host| {
             for (operation, answer) in opened {
                 if let Some(reply) = desk.face.browser_opened(operation, answer) {
@@ -618,9 +673,21 @@ impl<B: Backend> FolioApp<B> {
                     desk.answered_later(operation, reply);
                 }
             }
+            for pane in closed {
+                desk.face.browser_pane_closed(pane);
+            }
+            for (operation, answer) in paged {
+                if let Some(progress) = desk
+                    .face
+                    .browser_answered(registry, host, operation, answer)
+                {
+                    desk.progress(operation, progress);
+                }
+            }
             let answers = std::mem::take(&mut *host.roads.grant_answers.borrow_mut());
             for (operation, answer) in answers {
                 host.roads.grant_asks.remove(&operation);
+                cards_answered.push(operation);
                 // The root hop before an answer is applied: its caller's root, and the roots of
                 // the calls it may admit with it, resolved again.
                 let spelled = host.roots_to_resolve(desk.face.grant_waiters());
@@ -659,6 +726,12 @@ impl<B: Backend> FolioApp<B> {
                 }
             }
         });
+        // A proposal's card answered: its picture has been seen for the last time.
+        if let Some(app) = self.app.as_mut() {
+            for operation in cards_answered {
+                app.page_tools.forget_picture(operation);
+            }
+        }
     }
 }
 

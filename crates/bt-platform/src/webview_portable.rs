@@ -219,6 +219,15 @@ impl WebHost {
         Err(no_engine("the web preview"))
     }
 
+    /// Whether a navigation is this host's from the call itself: there are none here.
+    pub const NUMBERS_AT_THE_CALL: bool = true;
+
+    /// How many navigations [`Self::navigate`] has asked. None, here.
+    #[must_use]
+    pub fn issued_navigations(&self) -> u64 {
+        0
+    }
+
     /// Read the page again. Unreachable.
     pub fn reload(&self) -> Result<(), String> {
         Err(no_engine("the web preview"))
@@ -293,6 +302,24 @@ impl WebHost {
     /// A picture of the page, for the focus card. Unreachable.
     pub fn capture_preview(&self) -> Result<(), String> {
         Err(no_engine("the web preview"))
+    }
+
+    /// A picture of the page, for a browser tool. Unreachable.
+    pub fn take_page_picture(&self, ask: u64, format: crate::PictureFormat) -> Result<(), String> {
+        let _ = (ask, format);
+        Err(no_engine("the browser tools"))
+    }
+
+    /// The page tools' script. Unreachable.
+    pub fn run_page_tool(&self, ask: u64, request: &str) -> Result<(), String> {
+        let _ = (ask, request);
+        Err(no_engine("the browser tools"))
+    }
+
+    /// Where the page is. Never anywhere: no engine.
+    #[must_use]
+    pub fn current_address(&self) -> Option<String> {
+        None
     }
 
     /// The page's icon. Unreachable.

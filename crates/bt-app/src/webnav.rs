@@ -1444,6 +1444,19 @@ pub fn site_key(url: &str) -> Option<String> {
     })
 }
 
+/// **The host an address names**, lowercased, with any user part before an `@` and any port
+/// dropped (0.5.0 T-05-BROWSER-TOOLS: the site a browser tool's act is checked against). `None`
+/// for anything this module cannot read as an address with a host.
+pub fn host_of(url: &str) -> Option<String> {
+    let (_, rest) = split_scheme(url.trim())?;
+    let authority = authority(rest);
+    let authority = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host);
+    let (host, _) = split_host_port(authority);
+    (!host.is_empty()).then_some(host)
+}
+
 /// **The third door, held without a browser** (R1-10).
 ///
 /// The rule is a function of two strings, so the whole of it can be shot at

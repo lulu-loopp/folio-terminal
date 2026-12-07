@@ -24,7 +24,9 @@ use bt_persist::{GrantsV1, KeybindingsV1, PinsV1, ProfilesV1, SettingsV1};
 
 /// **One answer the storage drain took**, with the asker that holds it.
 pub(crate) enum StorageAnswer {
-    Settings(StoreAnswer<SettingsV1>),
+    /// Boxed: a settings document is the largest answer by far (v47 added the social sites'
+    /// list), and the other answers move by value through the same queue.
+    Settings(Box<StoreAnswer<SettingsV1>>),
     Keybindings(StoreAnswer<KeybindingsV1>),
     Profiles(StoreAnswer<ProfilesV1>),
     Pins(StoreAnswer<PinsV1>),
@@ -63,7 +65,9 @@ impl<B: Backend> App<B> {
         let mut held: Vec<((), Vec<(InAdmissionOrder, StorageAnswer)>)> = vec![
             (
                 (),
-                tagged(self.settings_store.answered(&mark), StorageAnswer::Settings),
+                tagged(self.settings_store.answered(&mark), |answer| {
+                    StorageAnswer::Settings(Box::new(answer))
+                }),
             ),
             (
                 (),
@@ -108,7 +112,7 @@ impl<B: Backend> App<B> {
         #[cfg(test)]
         HEARD.with(|heard| heard.borrow_mut().push(answer.asker()));
         match answer {
-            StorageAnswer::Settings(answer) => self.settings_store.hear(answer),
+            StorageAnswer::Settings(answer) => self.settings_store.hear(*answer),
             StorageAnswer::Keybindings(answer) => self.keybindings_store.hear(answer),
             StorageAnswer::Profiles(answer) => self.profiles_store.hear(answer),
             StorageAnswer::Pins(answer) => self.pins_store.hear(answer),

@@ -545,7 +545,7 @@ impl<B: Backend> Runtime<'_, B> {
             .collect();
         let mut layouts = std::collections::BTreeMap::new();
         let mut layers = Vec::new();
-        for (host, floats) in wearers {
+        'hosts: for (host, floats) in wearers {
             // The words first, because a pill's are not always a `Notice`: a
             // confirmation has no verbs and a refusal's sentence comes off the
             // buffer (see [`Self::preview_pill_say`]).
@@ -593,147 +593,212 @@ impl<B: Backend> Runtime<'_, B> {
                 }
                 NoticeHost::Seat(_) | NoticeHost::Float(_) => None,
             };
-            let saying = match (&floating, standing, &grant, &question) {
-                (Some((words, verbs)), _, _, _) => notice::NoticeSay::pill(words, verbs),
-                (None, Some(state), _, _) => notice::NoticeSay::band(state),
-                (None, None, Some(strip), _) => notice::NoticeSay::grant(
-                    &strip.sentence,
-                    &strip.verbs,
-                    !strip.record.is_empty(),
-                    !strip.put_away,
-                ),
-                (None, None, None, Some(strip)) => notice::NoticeSay::question(
-                    &strip.sentence,
-                    &strip.verbs,
-                    &strip.choices,
-                    Some(match &field_line {
-                        Some((line, caret)) => notice::NoticeField {
-                            text: line,
-                            caret: *caret,
-                        },
-                        None => notice::NoticeField {
-                            text: "",
-                            caret: None,
-                        },
-                    }),
-                    !strip.put_away,
-                ),
-                // **The offer of Folio's MCP entry** (0.5.0 T-05-REGISTRATION): its two answers, no
-                // record and no `×`.
-                (None, None, None, None) => match &offer {
-                    Some(strip) => {
-                        notice::NoticeSay::grant(&strip.sentence, &strip.verbs, false, false)
-                    }
-                    None => continue,
-                },
+            // **A proposal's card offers *Allow* only while its picture is drawn** (0.5.0
+            // T-05-BROWSER-TOOLS; the rework of Codex's review, P1-3): laid out once, and once more
+            // without its *Allow* when its picture found no room under an open record — so what
+            // the person allows is what they could see.
+            let allows = |verb: &notice::NoticeVerb| {
+                matches!(
+                    verb,
+                    notice::NoticeVerb::Grant(
+                        crate::grant_card::GrantVerb::Allow
+                            | crate::grant_card::GrantVerb::AlwaysAllow
+                    )
+                )
             };
-            let verbs = saying.verbs;
-            // Measured against the font that will draw them, which is what keeps
-            // a Chinese verb from being given an English word's box. **Before
-            // the rectangle and not after it since the owner's ruling of
-            // 2026-09-12**: a pill is as wide as what it says, so what it says
-            // has to be measured before there is anywhere to say it.
-            let widths: Vec<f32> = verbs
-                .iter()
-                .map(|verb| {
-                    if verb.is_mark() {
-                        // A mark, not a word: the close tool's own box.
-                        notice::tool_verb_width(scale)
-                    } else if *verb == notice::NoticeVerb::QuestionField {
-                        // A place to type, as wide as a short line whatever it holds.
-                        notice::question_field_width(scale)
-                    } else {
-                        self.window.renderer.measure_chrome_text(
-                            &mut self.app.gpu,
-                            saying.word(*verb),
-                            font,
-                        )
-                    }
+            let without_allow: Vec<notice::NoticeVerb> = grant
+                .as_ref()
+                .map(|strip| {
+                    strip
+                        .verbs
+                        .iter()
+                        .copied()
+                        .filter(|verb| !allows(verb))
+                        .collect()
                 })
-                .collect();
-            // Each host's own rectangle: a terminal's is the complement of the
-            // subtraction that made room for it, and a preview's is cut out of
-            // the body it floats over, takes nothing from it, and is no wider
-            // than the sentence and the words inside it.
-            let strip = if floats {
-                let sentence =
-                    self.window
-                        .renderer
-                        .measure_chrome_text(&mut self.app.gpu, saying.text, font);
-                let content = notice::pill_content_width(sentence, &widths, scale);
-                self.preview_surface_body_rect(self.notice_surface(host), scale)
-                    .and_then(|body| seats::news_pill_box(body, scale, content))
-            } else {
-                match host {
-                    NoticeHost::Seat(seat) => {
-                        seats::pane_notice_strip(&self.seats, &self.seat_layout, seat, scale)
-                    }
-                    // A float is never a terminal, so a window never wears the
-                    // band: the one notice a torn-off preview can carry is its
-                    // own document's, and that is a pill.
-                    NoticeHost::Float(_) => None,
-                }
-            };
-            let Some(strip) = strip else {
-                continue;
-            };
-            let mut bar = notice::lay_out(strip, saying, &widths, scale);
-            // **The record its `⌄` opened**, under the strip and over the pane's body — only while
-            // the `⌄` itself is still on the row, so a pane too narrow to offer it shows none. The
-            // whole of the record, wrapped to the panel and paged (the fix round of 2026-12-04),
-            // and in its foot every answer the row had no room for.
-            if let (NoticeHost::Seat(seat), Some(strip)) = (host, &grant)
-                && bar
-                    .verbs
-                    .iter()
-                    .any(|(verb, _)| *verb == notice::NoticeVerb::GrantRecord)
-                && let Some(body) =
-                    seats::pane_below_notice(&self.seats, &self.seat_layout, seat, scale)
-                && self
-                    .window
-                    .grant_record_open
-                    .as_ref()
-                    .is_some_and(|view| view.id == strip.id)
-            {
-                let spill: Vec<(notice::NoticeVerb, f32)> = bar
-                    .dropped
+                .unwrap_or_default();
+            let mut withheld = false;
+            let (saying, bar, picture_layers) = loop {
+                let saying = match (&floating, standing, &grant, &question) {
+                    (Some((words, verbs)), _, _, _) => notice::NoticeSay::pill(words, verbs),
+                    (None, Some(state), _, _) => notice::NoticeSay::band(state),
+                    (None, None, Some(strip), _) => notice::NoticeSay::grant(
+                        &strip.sentence,
+                        if withheld {
+                            &without_allow
+                        } else {
+                            &strip.verbs
+                        },
+                        !strip.record.is_empty(),
+                        !strip.put_away,
+                    ),
+                    (None, None, None, Some(strip)) => notice::NoticeSay::question(
+                        &strip.sentence,
+                        &strip.verbs,
+                        &strip.choices,
+                        Some(match &field_line {
+                            Some((line, caret)) => notice::NoticeField {
+                                text: line,
+                                caret: *caret,
+                            },
+                            None => notice::NoticeField {
+                                text: "",
+                                caret: None,
+                            },
+                        }),
+                        !strip.put_away,
+                    ),
+                    // **The offer of Folio's MCP entry** (0.5.0 T-05-REGISTRATION): its two answers, no
+                    // record and no `×`.
+                    (None, None, None, None) => match &offer {
+                        Some(strip) => {
+                            notice::NoticeSay::grant(&strip.sentence, &strip.verbs, false, false)
+                        }
+                        None => continue 'hosts,
+                    },
+                };
+                let verbs = saying.verbs;
+                // Measured against the font that will draw them, which is what keeps
+                // a Chinese verb from being given an English word's box. **Before
+                // the rectangle and not after it since the owner's ruling of
+                // 2026-09-12**: a pill is as wide as what it says, so what it says
+                // has to be measured before there is anywhere to say it.
+                let widths: Vec<f32> = verbs
                     .iter()
                     .map(|verb| {
-                        let width = if verb.is_mark() {
+                        if verb.is_mark() {
+                            // A mark, not a word: the close tool's own box.
                             notice::tool_verb_width(scale)
+                        } else if *verb == notice::NoticeVerb::QuestionField {
+                            // A place to type, as wide as a short line whatever it holds.
+                            notice::question_field_width(scale)
                         } else {
                             self.window.renderer.measure_chrome_text(
                                 &mut self.app.gpu,
-                                verb.text(),
+                                saying.word(*verb),
                                 font,
                             )
-                        };
-                        (*verb, width)
+                        }
                     })
                     .collect();
-                let width = notice::record_text_width(&bar, scale);
-                let at = (width.to_bits(), font.to_bits());
-                let (gpu, renderer) = (&mut self.app.gpu, &mut self.window.renderer);
-                if let Some(view) = self.window.grant_record_open.as_mut() {
-                    if view.wrapped.as_ref().is_none_or(|wrapped| wrapped.at != at) {
-                        let lines =
-                            notice::wrap_record(&strip.record, width, font, &mut |text, size| {
-                                renderer.measure_chrome_text(gpu, text, size)
-                            });
-                        view.wrapped = Some(crate::grant_card::WrappedRecord { at, lines });
+                // Each host's own rectangle: a terminal's is the complement of the
+                // subtraction that made room for it, and a preview's is cut out of
+                // the body it floats over, takes nothing from it, and is no wider
+                // than the sentence and the words inside it.
+                let strip = if floats {
+                    let sentence = self.window.renderer.measure_chrome_text(
+                        &mut self.app.gpu,
+                        saying.text,
+                        font,
+                    );
+                    let content = notice::pill_content_width(sentence, &widths, scale);
+                    self.preview_surface_body_rect(self.notice_surface(host), scale)
+                        .and_then(|body| seats::news_pill_box(body, scale, content))
+                } else {
+                    match host {
+                        NoticeHost::Seat(seat) => {
+                            seats::pane_notice_strip(&self.seats, &self.seat_layout, seat, scale)
+                        }
+                        // A float is never a terminal, so a window never wears the
+                        // band: the one notice a torn-off preview can carry is its
+                        // own document's, and that is a pill.
+                        NoticeHost::Float(_) => None,
                     }
-                    let wrapped = view
-                        .wrapped
+                };
+                let Some(strip) = strip else {
+                    continue 'hosts;
+                };
+                let mut bar = notice::lay_out(strip, saying, &widths, scale);
+                let mut picture_layers: Vec<marks::OverlayLayer> = Vec::new();
+                // **The record its `⌄` opened**, under the strip and over the pane's body — only while
+                // the `⌄` itself is still on the row, so a pane too narrow to offer it shows none. The
+                // whole of the record, wrapped to the panel and paged (the fix round of 2026-12-04),
+                // and in its foot every answer the row had no room for.
+                if let (NoticeHost::Seat(seat), Some(strip)) = (host, &grant)
+                    && bar
+                        .verbs
+                        .iter()
+                        .any(|(verb, _)| *verb == notice::NoticeVerb::GrantRecord)
+                    && let Some(body) =
+                        seats::pane_below_notice(&self.seats, &self.seat_layout, seat, scale)
+                    && self
+                        .window
+                        .grant_record_open
                         .as_ref()
-                        .map_or(&[][..], |wrapped| wrapped.lines.as_slice());
-                    let record =
-                        notice::lay_out_record(&bar, body, wrapped, view.page, &spill, scale);
-                    if let Some(record) = &record {
-                        view.page = record.page;
+                        .is_some_and(|view| view.id == strip.id)
+                {
+                    let spill: Vec<(notice::NoticeVerb, f32)> = bar
+                        .dropped
+                        .iter()
+                        .map(|verb| {
+                            let width = if verb.is_mark() {
+                                notice::tool_verb_width(scale)
+                            } else {
+                                self.window.renderer.measure_chrome_text(
+                                    &mut self.app.gpu,
+                                    verb.text(),
+                                    font,
+                                )
+                            };
+                            (*verb, width)
+                        })
+                        .collect();
+                    let width = notice::record_text_width(&bar, scale);
+                    let at = (width.to_bits(), font.to_bits());
+                    let (gpu, renderer) = (&mut self.app.gpu, &mut self.window.renderer);
+                    if let Some(view) = self.window.grant_record_open.as_mut() {
+                        if view.wrapped.as_ref().is_none_or(|wrapped| wrapped.at != at) {
+                            let lines = notice::wrap_record(
+                                &strip.record,
+                                width,
+                                font,
+                                &mut |text, size| renderer.measure_chrome_text(gpu, text, size),
+                            );
+                            view.wrapped = Some(crate::grant_card::WrappedRecord { at, lines });
+                        }
+                        let wrapped = view
+                            .wrapped
+                            .as_ref()
+                            .map_or(&[][..], |wrapped| wrapped.lines.as_slice());
+                        let record =
+                            notice::lay_out_record(&bar, body, wrapped, view.page, &spill, scale);
+                        if let Some(record) = &record {
+                            view.page = record.page;
+                        }
+                        // **A proposal's picture, under its record** (0.5.0 T-05-BROWSER-TOOLS, the
+                        // coordinator's ruling 3): the picture of the very proposal the record is for
+                        // — its call and its digest — fitted under the panel within the pane's body,
+                        // the element outlined.
+                        if let (Some(record), Some(shown)) = (&record, &strip.picture)
+                            && let Some(picture) = self
+                                .app
+                                .page_tools
+                                .proposal_picture_of(&shown.operation, &shown.digest)
+                            && let Some(decoded) = &picture.decoded
+                        {
+                            picture_layers = proposal_picture_layers(
+                                record.frame,
+                                body,
+                                decoded,
+                                picture.element,
+                                &palette,
+                                scale,
+                            );
+                        }
+                        bar.record = record;
                     }
-                    bar.record = record;
                 }
-            }
+                if !withheld
+                    && picture_layers.is_empty()
+                    && let Some(strip) = &grant
+                    && strip.picture.is_some()
+                    && strip.verbs.iter().any(allows)
+                {
+                    withheld = true;
+                    continue;
+                }
+                break (saying, bar, picture_layers);
+            };
             // **And the sentence, cut to the row it was left** (§7.43). The
             // words keep their whole boxes and the prose is what gives way, so
             // what is drawn is the longest prefix of it that fits with a `…` —
@@ -754,6 +819,7 @@ impl<B: Backend> Runtime<'_, B> {
                     .filter(|(hovered, _)| *hovered == host)
                     .map(|(_, element)| element);
                 layers.push(notice::build(&bar, &say, hover, &palette, scale));
+                layers.extend(picture_layers);
             }
             layouts.insert(host, NoticeStrip { bar, say });
         }
@@ -2322,3 +2388,109 @@ mod tests;
 #[cfg(test)]
 #[path = "grant_strip_tests.rs"]
 mod grant_strip_tests;
+
+/// **A proposal's picture and its element's outline, under the record panel `under`** (0.5.0
+/// T-05-BROWSER-TOOLS): the decoded picture fitted — never enlarged — into the width of the panel
+/// and the height of `body` left below it, on the panel's own ground, and above it a ring in the
+/// accent around `element` (fractions of the picture). Nothing when no room is left, or when the
+/// element's box is not wholly inside the picture with an area of its own.
+fn proposal_picture_layers(
+    under: [f32; 4],
+    body: [f32; 4],
+    picture: &crate::web_thumb::Picture,
+    element: [f64; 4],
+    palette: &bt_render::ChromePalette,
+    scale: f32,
+) -> Vec<marks::OverlayLayer> {
+    let gap = (4.0 * scale).round();
+    let room = [under[0], under[3] + gap, under[2], body[3]];
+    if room[2] <= room[0] || room[3] <= room[1] {
+        return Vec::new();
+    }
+    let Some((width, height)) = bt_render::preview_image_extent(
+        (room[2] - room[0]).round().max(0.0) as u32,
+        (room[3] - room[1]).round().max(0.0) as u32,
+        picture.width_px,
+        picture.height_px,
+    ) else {
+        return Vec::new();
+    };
+    let rect = [
+        room[0],
+        room[1],
+        room[0] + width as f32,
+        room[1] + height as f32,
+    ];
+    let border = scale.round().max(1.0);
+    let ground = marks::OverlayLayer {
+        quads: vec![bt_render::OverlayQuad {
+            rect: [
+                rect[0] - border,
+                rect[1] - border,
+                rect[2] + border,
+                rect[3] + border,
+            ],
+            color: palette.menu_border,
+            alpha: 1.0,
+        }],
+        images: vec![bt_render::ChromeIcon {
+            key: picture.key.clone(),
+            rect,
+            rgba: std::sync::Arc::clone(&picture.rgba),
+            width_px: picture.width_px,
+            height_px: picture.height_px,
+            opacity: 1.0,
+            clip: Some(room),
+            above_text: false,
+        }],
+        ..marks::OverlayLayer::default()
+    };
+    let at = |fraction: f64, from: f32, span: f32| from + (fraction as f32) * span;
+    let (span_x, span_y) = (rect[2] - rect[0], rect[3] - rect[1]);
+    let left = at(element[0], rect[0], span_x);
+    let top = at(element[1], rect[1], span_y);
+    let right = at(element[0] + element[2], rect[0], span_x);
+    let bottom = at(element[1] + element[3], rect[1], span_y);
+    // **No visible element, no picture** (Codex's second review, P1-4): an element whose box is
+    // not inside the picture with an area of its own has no outline to show, and a card without
+    // one offers no Allow.
+    if !(left >= rect[0] && top >= rect[1] && right <= rect[2] && bottom <= rect[3])
+        || right - left < 1.0
+        || bottom - top < 1.0
+    {
+        return Vec::new();
+    }
+    // **The ring is drawn inside the element's box** (Codex's third review, P1-4): four strips
+    // along its inner edges, so a box that fills the picture still shows its outline; one with no
+    // strip left after the picture's clip draws nothing at all — and offers no Allow.
+    let ring = (2.0 * border)
+        .min((right - left) / 2.0)
+        .min((bottom - top) / 2.0);
+    let quads: Vec<bt_render::OverlayQuad> = [
+        [left, top, right, top + ring],
+        [left, bottom - ring, right, bottom],
+        [left, top, left + ring, bottom],
+        [right - ring, top, right, bottom],
+    ]
+    .into_iter()
+    .map(|side| bt_render::OverlayQuad {
+        rect: [
+            side[0].max(rect[0]),
+            side[1].max(rect[1]),
+            side[2].min(rect[2]),
+            side[3].min(rect[3]),
+        ],
+        color: palette.accent,
+        alpha: 1.0,
+    })
+    .filter(|quad| quad.rect[2] > quad.rect[0] && quad.rect[3] > quad.rect[1])
+    .collect();
+    if quads.len() < 4 {
+        return Vec::new();
+    }
+    let outline = marks::OverlayLayer {
+        quads,
+        ..marks::OverlayLayer::default()
+    };
+    vec![ground, outline]
+}

@@ -986,3 +986,138 @@ fn a_pane_moved_out_of_a_closing_window_keeps_its_question() {
         .finish();
     assert_eq!(*heard.borrow(), vec![("asked", "no longer asked")]);
 }
+
+/// RED (plant P8; the rework of ticket 25 after Codex's review, P1-3 and P1-4) — **a proposal's
+/// card offers *Allow* only while its own picture is drawn**: its record opens as the strip rises;
+/// with no picture decoded for it — or only another call's of the same digest — the strip and the
+/// record's foot offer no *Allow*; with its own picture drawn under the record, they do; the
+/// record put back, the picture is not drawn and *Allow* goes again.
+///
+/// MUTATION: drop the second lay-out without *Allow* from `notice_layers`.
+#[test]
+fn a_proposals_allow_is_offered_only_while_its_own_picture_is_drawn() {
+    let (mut folio, seat, asker) = window_with_an_agent("grant-strip-proposal");
+    let ops = crate::agent_browsers::tests::operations(2);
+    let (mine, another) = (ops[0], ops[1]);
+    let heard = Heard::default();
+    let proposal = GrantRequest::new(
+        asker.clone(),
+        mailbox(),
+        Operation::Write(
+            ExecutionRecord::new(&mine.to_string(), "browser_propose", "https://example.org/")
+                .with_effect("action", "click")
+                .with_revision("picture", "ab12"),
+        ),
+    )
+    .asked_every_time();
+    let _ = folio.app.grant_desk.ask_grant(proposal, road(&heard));
+    let offers_allow = |folio: &HeadlessFolio| {
+        let strip = strip_on(folio, seat).expect("the pane wears the proposal's strip");
+        let allow = NoticeVerb::Grant(GrantVerb::Allow);
+        strip.bar.verbs.iter().any(|(verb, _)| *verb == allow)
+            || strip
+                .bar
+                .record
+                .as_ref()
+                .is_some_and(|record| record.verbs.iter().any(|(verb, _)| *verb == allow))
+    };
+    settle_strips_and_draw(&mut folio);
+    assert!(
+        strip_on(&folio, seat).is_some_and(|strip| strip.bar.record.is_some()),
+        "the record opens as the strip rises"
+    );
+    assert!(!offers_allow(&folio), "no picture, no Allow");
+    let picture_at = |key: &str, element: [f64; 4]| crate::agent_page_tools::ProposalPicture {
+        png: Vec::new(),
+        digest: "ab12".to_owned(),
+        element,
+        decoded: Some(crate::web_thumb::Picture {
+            key: key.to_owned(),
+            rgba: vec![128; 200 * 120 * 4].into(),
+            width_px: 200,
+            height_px: 120,
+        }),
+    };
+    let picture = |key: &str| picture_at(key, [0.25, 0.25, 0.1, 0.1]);
+    folio
+        .app
+        .page_tools
+        .keep_a_proposal_picture(another, picture("another"));
+    // What the shrinker's answer does in the window's turn: the overlay is laid out again.
+    let _ = folio.runtime().refresh_overlay();
+    settle_strips_and_draw(&mut folio);
+    assert!(
+        !offers_allow(&folio),
+        "another call's picture of the same pixels is not this card's"
+    );
+    // Its own picture, its element outside it: no outline to show, no Allow (Codex's second
+    // review, P1-4).
+    folio
+        .app
+        .page_tools
+        .keep_a_proposal_picture(mine, picture_at("mine-outside", [1.2, 0.25, 0.1, 0.1]));
+    let _ = folio.runtime().refresh_overlay();
+    settle_strips_and_draw(&mut folio);
+    assert!(
+        !offers_allow(&folio),
+        "an element outside its picture has no outline, and its card no Allow"
+    );
+    folio.app.page_tools.forget_picture(mine);
+    folio
+        .app
+        .page_tools
+        .keep_a_proposal_picture(mine, picture("mine"));
+    let _ = folio.runtime().refresh_overlay();
+    settle_strips_and_draw(&mut folio);
+    assert!(
+        offers_allow(&folio),
+        "its own picture drawn, its Allow offered"
+    );
+    let chevron = middle_of(&folio, seat, NoticeElement::Verb(NoticeVerb::GrantRecord));
+    click_once_at(&mut folio, chevron);
+    settle_strips_and_draw(&mut folio);
+    assert!(
+        strip_on(&folio, seat).is_some_and(|strip| strip.bar.record.is_none()),
+        "the record put back"
+    );
+    assert!(!offers_allow(&folio), "the picture not drawn, no Allow");
+    assert!(heard.borrow().is_empty());
+}
+
+/// RED (plant P15; Codex's third review, P1-4) — **the outline is drawn inside the element's box**:
+/// an element that fills its picture still shows all four sides of its ring, inside the picture;
+/// one with no part inside the picture draws nothing, so its card offers no Allow.
+///
+/// MUTATION: draw the ring's strips outside the box again.
+#[test]
+fn a_picture_filling_element_shows_its_ring_inside_and_an_absent_one_none() {
+    let picture = crate::web_thumb::Picture {
+        key: "ring".to_owned(),
+        rgba: vec![0; 100 * 50 * 4].into(),
+        width_px: 100,
+        height_px: 50,
+    };
+    let palette = bt_render::chrome_palette();
+    let under = [0.0, 0.0, 400.0, 20.0];
+    let body = [0.0, 0.0, 400.0, 300.0];
+    let layers =
+        super::proposal_picture_layers(under, body, &picture, [0.0, 0.0, 1.0, 1.0], &palette, 1.0);
+    let [_, outline] = layers.as_slice() else {
+        panic!("a picture and its outline: {layers:?}");
+    };
+    assert_eq!(outline.quads.len(), 4, "all four sides");
+    let drawn = layers[0].images[0].rect;
+    for quad in &outline.quads {
+        assert!(
+            quad.rect[0] >= drawn[0]
+                && quad.rect[1] >= drawn[1]
+                && quad.rect[2] <= drawn[2]
+                && quad.rect[3] <= drawn[3],
+            "{quad:?} inside {drawn:?}"
+        );
+    }
+    assert!(
+        super::proposal_picture_layers(under, body, &picture, [1.5, 0.2, 0.1, 0.1], &palette, 1.0)
+            .is_empty()
+    );
+}

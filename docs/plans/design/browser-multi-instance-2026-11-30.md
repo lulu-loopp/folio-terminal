@@ -700,6 +700,28 @@ web environments; 20, the agent's Blank endpoint; 25, Folio's browser tools.
   exactly this: "Downloads in this pane are cancelled; a file that lands
   first is deleted. A download you redirect yourself through this endpoint is
   yours."
+- **Endpoint-free panes, as the engine does it** (2026-12-06, ticket 25's guest
+  runs on the clean Windows 11 guest, runtime 158; Codex's review of the
+  ticket). With no client attached, the handler governs alone and cancels, and
+  three facts qualify "no file" and "every trigger raises the event":
+  - **A cancelled download can leave the engine's intermediate for a moment.**
+    Chromium writes a `<guid>.tmp` into the account's Downloads folder before
+    the cancel reaches it; it was there at the moment of the check in some
+    runs and gone by the next listing in every run. No file ever lands under a
+    download's own name. What the contract promises for an endpoint-free pane
+    is that nothing is kept: the probe asserts the intermediate is gone once
+    the profile's browser has exited, not that the folder is never touched.
+    (§3's stronger statement — that a download lands only inside the Blank's
+    own folder — is the endpoint Blank's, whose download folder is set.)
+  - **A second download from the same page without a person's gesture is
+    denied silently.** It meets Chromium's multiple-downloads permission, which
+    the pane's permission handler denies: no file, and no `DownloadStarting`
+    to count.
+  - **A blob saved through an `<a download>` made by the page's own click
+    handler, clicked by the tools' script event, raised no `DownloadStarting`
+    and wrote no file** — the handler's click carries no person's activation.
+    This is an observation, kept out of the automated pass: an event that
+    never comes cannot end a test's wait.
 
 **Focus.** The pane does not take the keyboard focus from the person, whatever
 the page or the protocol asks. A focus change inside the page stays inside the
@@ -815,6 +837,39 @@ On Windows the tools after `browser_close` are implemented over WebView2's own
 calls, not over the debugging port, so they work in an environment without an
 endpoint — which every named profile's is in 0.5.0 (Q34).
 
+*(2026-12-06, ticket 25's rework of Codex's review: the element and the page an
+act is on.)* A read's elements are kept by the page tools' script **as the
+nodes themselves**, in Folio's own world for the document it read — never in
+the page, whose scripts do not share that world — under the read's token, with
+what an act on each depends on: where a link goes, the form that owns it and
+that form's own four settings, and each frame's document and address. An act,
+and a proposal's Allow, acts only on **that node**, and only if, in the task
+that acts, it is still connected and in its document, visible as the browser
+says (`checkVisibility`), its tag, role and name unchanged, going where it went
+and owned by the form that owned it, every frame up to the top still holding
+the document it held at the address it had, and the top document still at the
+read's address; otherwise nothing is done (what this promises, and what it
+does not, is §6's *What the card guarantees in 0.5.0*). So a row removed under a read never lets its identical twin
+stand in for it, a reload of the same address — another document, another
+world — acts on nothing read before it, and a page moved within its document
+to another address refuses. A proposal's element is kept the same way under a
+token of its own, found again where the picture shows it before its card is
+raised, and its card offers *Allow* only while its own picture — kept under
+its own call, never found by its pixels — is drawn under its record.
+
+*(2026-12-05, ticket 25, the coordinator's ruling 2 on its §1: the classes.)*
+On a named profile `browser_read` and `browser_screenshot` are *read*,
+`browser_navigate` and `browser_act` are *operate* — an Allow holds for the
+pane it opened or acted on (the MCP note §5's table, "read, operate (read,
+click, type)", and the grant door's lifetime as ticket 22 built it) — and
+`browser_propose` is a *write* with its execution record, asked every time.
+The ticket's brief said *write* for navigate and act too; as a write, every
+click on an unmarked named profile would be a card of its own, against this
+table's "none, except on a profile marked *Ask before acting*". On a Blank
+nothing is asked but `browser_propose`, which is asked every time there too.
+The tools reach only the caller's own browser panes (those it opened); a
+person's own pane is reached by none.
+
 ## 6. Profiles and their door
 
 The door is C5's (the MCP note, §5). For the browser:
@@ -863,6 +918,27 @@ The door is C5's (the MCP note, §5). For the browser:
   said where it cannot be: in an agent's own windows on a Blank browser (§3)
   and inside a hosted server's own code (the MCP note §5), Folio cannot tell a
   post from a scroll.
+  *(2026-12-06, ticket 25's rework of Codex's review: "read freely" as built.)*
+  An open on a profile marked *Ask before acting* or *Social sites* is asked
+  every time, and its Allow holds for the pane it opened for *read* —
+  `browser_read` and `browser_screenshot` run without another card — while
+  each act is asked again. A social mark makes every call on the profile but a
+  read social. When an agent's run hands a named pane to the person (ruling 5)
+  the grant door lets go of it as of a closed pane, so no later revoke closes
+  the person's pane; a revoke that does close a pane ends every call on it —
+  a read, a proposal waiting on its card or still being prepared — whatever
+  key it waits under.
+  *(2026-12-05, ticket 25, the coordinator's ruling 1: the list as built.)*
+  The sites the person has listed as social are `settings.json`'s
+  `browser.social_sites`, a list of host names matched by the page's host or
+  any subdomain of it (lowercase ASCII, no public-suffix list), shipped with a
+  seed (xiaohongshu.com, douyin.com, weibo.com, zhihu.com, bilibili.com, x.com,
+  twitter.com, facebook.com, instagram.com, threads.net, tiktok.com,
+  youtube.com, reddit.com, linkedin.com, mastodon.social) that goes to the
+  owner for approval; 0.5.0 has no editor for it but the file (ticket 26 or
+  0.5.1). The page's site is the address the host holds for the pane at the
+  moment of acting, never what a page script says; and the script that acts
+  checks, in the same task, that the page is still at that address.
 - **Frozen on the card.** A `browser_propose` card is rendered from the
   proposal's execution record (the MCP note §5, revision (l)): the profile, the
   pane and its page's address and frame, the element, the action and its text,
@@ -870,6 +946,101 @@ The door is C5's (the MCP note, §5). For the browser:
   answer comes (another address or frame, the element gone or changed), the
   action is refused and the agent proposes again. The picture shows the page;
   it cannot prove what the site does with the action afterwards.
+- **What the card guarantees in 0.5.0** (2026-12-06, the coordinator's ruling
+  on Codex's fourth review of ticket 25 — the contract narrowed, under the
+  owner's rule *不防人*: Folio builds no security boundary against a hostile
+  page). `browser_act` and an allowed `browser_propose` act on **the kept
+  element and its document**, and on nothing else: the node the read (or the
+  proposal) kept, still connected, in the document its frame held at the
+  read, visible as the browser says, with its tag, role, name, link and form
+  owner unchanged. A page that reacts differently to the click — a handler
+  that changes where its form sends, an overlay drawn after the picture, a
+  slot or a motion that moves what is shown — is the page's doing, and outside
+  the promise. Within it:
+  - **One submission per act.** A click on a submit control is that control's
+    own `click()`: the browser's one submission with it as the submitter, and
+    no second from Folio. `submit: true` is for a field: after the field's own
+    events, Folio looks its form up again, compares that form's own four
+    settings (where it sends, how, its encoding, its target — each read through
+    the browser's own getters, field by field) with the read's, and sends it
+    with `requestSubmit()` and no submitter. `submit: true` is for a field
+    only — an input that is no button of any kind, a text area, a select —
+    that a form owns; anything else with `submit: true` (a submit control, a
+    `type=button` or reset button, an element that is no field) is refused
+    `not_supported` before any card is prepared and before any click
+    (Codex's fifth review, P1-b).
+  - **The picture's outline.** A proposal is located by the element's box,
+    clipped by each frame it is in and mapped out through each frame's plain
+    scale; one hit test at the box's centre must find the element (or what it
+    holds) — something else there is refused `obscured`. An element placed
+    through a slot, or in a frame whose element or any ancestor of it is placed
+    by anything but a positive axis-aligned scale (a rotation, a skew, a
+    negative or 3-D scale, the `rotate` property or a motion path), is refused
+    `not_supported`; a frame the browser says is not visible (an `opacity: 0`
+    one, say), or an element wholly outside the viewport, `not_visible`. The
+    individual `scale`, `rotate` and `translate` properties are read with the
+    matrix, each split into its top-level components (a `calc()` is one): a
+    `scale` with a depth other than 1, any `rotate`, a `translate` in depth are
+    refused `not_supported` (Codex's fifth and sixth reviews). The
+    card's ring is drawn inset, inside the box. **The same check runs in the
+    task that acts** — a direct `browser_act` (its element brought to the
+    centre of the view first, at once and not smoothly, so the check sees it
+    where it landed) and a proposal's Allow (where its card showed it,
+    unmoved) —
+    so an act whose centre hits something else is refused `obscured`, and
+    nothing is clicked (P1-a). Each of the three words reaches the agent as
+    itself: `obscured`, `not_supported`, `not_visible` (P2-c). **What a slot
+    check cannot see:** a light-DOM element projected through a *closed*
+    shadow root has no `assignedSlot` the page's scripts can read, so Folio
+    cannot tell it is slotted; such content is treated as ordinary light DOM
+    (its box and its centre hit test still apply).
+  - **One agent navigation per pane at a time.** A `browser_navigate` asked
+    while the pane's agent navigation — or `browser_open`'s first load — is on
+    its way is refused `busy`. Each is answered by its own navigation's end,
+    never by another's (but for the Windows attribution window below), and
+    nothing is matched by address. On Windows,
+    WebView2 raises a navigation's start after `Navigate` returns (measured on
+    runtime 158, every time), so the agent's navigation is the first
+    main-frame start after the call (a start inside the call would be taken
+    too; a frame's start never is). A navigation the page itself starts in
+    the instant between the host's call and the engine's start is taken for
+    the agent's, and since the engine reports the host's own call as
+    user-initiated, so is a person's click in that instant; Folio accepts
+    this because `busy` guarantees one agent navigation in flight and the
+    host's `Navigate` cancels any page navigation then pending (the
+    coordinator's ruling of 2026-12-06, option (a)). On
+    macOS it is the handle of the load the host issued (or parked until the
+    third door stands). The pane closing, or its controller changing, also
+    answers it — `uncorrelated` when the engine never began it; a navigation
+    the page starts never does, but for one taken in the Windows attribution
+    window above. Every other end is terminal too (Codex's fifth and sixth
+    reviews): a host navigation whose address differs from the page's only in
+    its fragment, for which WebView2 raises no start, is answered when the
+    engine says in so many words that the address changed with no new
+    document — the page is there, the same document; a new document's ask is
+    never answered by the old page moving its own fragment, and no word (no
+    arguments, a getter that failed) settles nothing. An engine failure — the
+    `Navigate` call's own, a rewrite's substitute the engine refused or that
+    had no view to be asked on, a WebKit load with no handle, rules that would
+    not compile while a load waited — answers it failed, with the engine's
+    words, and fails a first open the same way. A person's navigation of the
+    pane that the door admits, while the agent's is on its way, answers it
+    `interrupted` (a refused one replaces nothing: the agent's goes on), and a
+    number still waiting is said displaced, never overwritten. The engine's
+    navigation ids are its controller's: a controller the host has moved past
+    touches none of the host's numbers, even with an id the next one reuses,
+    and a new controller starts with none.
+  - **Names.** An element's name is computed once per answer, under a budget
+    of its own (the nodes its text walk visits, the characters it keeps), and
+    the same name is the outline's, the fingerprint's and the one shown; a
+    name, a list of label ids or a text cut short sets `truncated`. The name's
+    walk is charged for every node it crosses (comments included); an
+    element's labels are found within a bound — the label around it, and,
+    when it has an id, those whose `for` names it, at most sixteen and more
+    said cut — and never through the browser's live `labels` list, whose
+    length alone can walk the whole document for a control with none; a text
+    node cut before its whitespace is collapsed says so (Codex's fifth and
+    sixth reviews).
 - **The grant's lifetime and revoke** follow the MCP note §5: Allow on a named
   profile holds for the pane it opens (open: the owner's packet Q9), and a
   revoke stops new calls, cancels those not yet sent and closes the panes the
@@ -1099,6 +1270,12 @@ numbers are used everywhere now, and the old ones are given in brackets.
   Ticket 25 (no endpoint): with no client, the three triggers raise
   `DownloadStarting` and are cancelled, with no file in the account's
   Downloads folder and no bubble; a person's browser pane the same.
+  *(2026-12-06, ticket 25's rework: as run.)* The attachment and the
+  `<a download>`, each on a page of its own, raise `DownloadStarting` and are
+  cancelled; nothing new is in the account's Downloads folder once the
+  profile's browser has exited (an intermediate `<guid>.tmp` may stand there
+  before); the foreground does not move. The blob trigger is recorded, not
+  asserted (§3, *Endpoint-free panes*).
 - macOS: the profile's UUID round trip; removal with a view open refused with
   its reason; a removed UUID forgotten; the sweep removing an orphaned
   identifier; `localStorage` isolation between two profiles, in the app.
@@ -1118,6 +1295,20 @@ numbers are used everywhere now, and the old ones are given in brackets.
   acting* refuses `browser_act`, and `browser_propose` raises the card each
   time; `browser_act` on a listed social site refused on any named profile;
   a proposal whose page changed before the answer refused.
+  *(2026-12-06, ticket 25's narrowed contract, §6.)* On both engines: a
+  submit control's click and a field's `submit: true` each raise one `submit`
+  event; a submit control with `submit: true` refused `not_supported`, as an
+  act and as a proposal; something drawn over an element's centre `obscured`;
+  an element through a slot and one in a rotated frame `not_supported`; one in
+  an `opacity: 0` frame `not_visible`; an element in a bordered, half-scaled
+  frame located where the top viewport shows it; every test load completed
+  as the host's own numbered navigation. In the app: a second
+  `browser_navigate` while one is on its way — or while the open's first load
+  is — refused `busy`; a navigation the engine never began answered
+  `uncorrelated` when its controller goes, and a waiting open answered, not
+  re-armed. On Windows: the first main-frame start after the call takes the
+  number, user-initiated or not, a frame's start does not, and a number no
+  start took is let go of at the close.
 - Focus: no tool and no page message moves the window's focus.
 - An evidence run, on a machine with Playwright installed in its own folder:
   two agents in two tabs, each with a script against its own pane, run at once.

@@ -1591,3 +1591,187 @@ mod tool_root_hop_tests;
 
 #[path = "tool_pane_open_tests.rs"]
 mod tool_pane_open_tests;
+
+/// The test's engine on the agent's own Blank, seated beside its pane in the tab in front.
+fn an_agents_browser_with_a_test_engine(
+    bench: &mut Bench,
+    address: &str,
+) -> (
+    crate::LeafId,
+    std::rc::Rc<std::cell::RefCell<crate::webhost::ScriptedPage>>,
+) {
+    use crate::agent_browsers::tests::{browser_pane, callers_seat, seated};
+    let opener = bt_workbench::session::BrowserOpener {
+        session: bench.session,
+        incarnation: bench.child,
+        run: Some(bench.run),
+    };
+    let page = std::rc::Rc::new(std::cell::RefCell::new(crate::webhost::ScriptedPage {
+        address: Some(address.to_owned()),
+        ..crate::webhost::ScriptedPage::default()
+    }));
+    let mut runtime = bench.folio.runtime();
+    let beside = callers_seat(&runtime, 0);
+    let leaf = seated(&mut runtime, 0, beside, browser_pane(1), opener);
+    let seat = runtime.window.web.get_mut(&leaf).expect("the seat");
+    seat.script_the_page(std::rc::Rc::clone(&page));
+    // The pane is at its page: the open that made it was answered.
+    seat.its_open_answered();
+    (leaf, page)
+}
+
+/// RED — **a page call end to end through the product's tool host** (0.5.0 T-05-BROWSER-TOOLS on
+/// ticket 24's host): the face admits `browser_read`, the host finds the pane is the caller's own
+/// and queues the call, the turn carries it out — the page is asked — and its answer, by the
+/// window's own road, reaches the face on the next tools turn and the wire with it. **A refusal
+/// that needs the pane comes the same way, after the face's call**: a second `browser_navigate`
+/// while the first is on its way is queued, refused `busy` when it is carried out, and answered by
+/// the tools turn that ends the endpoint's serve — the first still waiting on its own end.
+///
+/// MUTATION: drop `carry_page_orders` from `with_tool_face`, or the page answers' loop from
+/// `serve_tools_turn`.
+#[test]
+fn a_page_call_runs_through_the_products_host_and_its_refusal_comes_in_the_same_serve() {
+    let mut bench = Bench::start("page-call", LogKind::Own);
+    let (leaf, page) =
+        an_agents_browser_with_a_test_engine(&mut bench, "https://news.example.org/");
+    let pane = crate::agent_browsers::tests::browser_pane(1).to_string();
+    let mut mcp = bench.mcp();
+    mcp.initialize(&mut bench);
+
+    mcp.call(1, "browser_read", &json!({"pane": pane}));
+    bench.serve_until(|app| {
+        !page.borrow().asked.is_empty() || !app.page_tools.pending_refusals().is_empty()
+    });
+    assert_eq!(
+        bench.app().page_tools.pending_refusals(),
+        Vec::<&str>::new(),
+        "the read was carried out, not refused"
+    );
+    let (ask, request) = page
+        .borrow()
+        .asked
+        .last()
+        .cloned()
+        .expect("the page was asked");
+    assert!(
+        request
+            .as_deref()
+            .is_some_and(|request| request.contains(r#""kind":"read""#)),
+        "{request:?}"
+    );
+    bench.folio.runtime().agent_page_heard(
+        leaf,
+        &crate::webhost::WebOutcome::PageTool {
+            ask,
+            answer: Ok(r#"{"kind":"read","read":"t1","elements":[{"element":"e2","role":"button","name":"Post","value":null,"frame":"0","fingerprint":"0|button|button|Post"}],"text":"A page","truncated":false,"url":"https://news.example.org/","title":"News"}"#.to_owned()),
+        },
+    );
+    bench.folio.folio.serve_tools_turn();
+    let read = bench.next();
+    assert_eq!(read["id"], 1);
+    let source = envelope(&read);
+    assert!(source.to_string().contains("A page"), "{source}");
+    assert!(source.to_string().contains("Post"), "{source}");
+
+    // The first navigation goes out and waits on its own end.
+    mcp.call(
+        2,
+        "browser_navigate",
+        &json!({"pane": pane, "url": "https://example.org/a"}),
+    );
+    bench.serve_until(|app| {
+        app.page_tools.navigations_waiting() == 1 || !app.page_tools.pending_refusals().is_empty()
+    });
+    assert_eq!(
+        bench.app().page_tools.pending_refusals(),
+        Vec::<&str>::new(),
+        "the first navigation went out"
+    );
+    // A second, while the first is on its way: taken by the host — the pane is the caller's own
+    // — refused `busy` when it is carried out after the face's call, nothing asked of the seat,
+    // and answered by the tools turn that ends the endpoint's serve.
+    mcp.call(
+        3,
+        "browser_navigate",
+        &json!({"pane": pane, "url": "https://example.org/b"}),
+    );
+    let refused = bench.next();
+    assert_eq!(
+        bench.app().page_tools.navigations_waiting(),
+        1,
+        "the first is still on its way, and nothing more was asked of the seat"
+    );
+    assert!(
+        bench.app().page_tools.pending_refusals().is_empty(),
+        "handed over once"
+    );
+    assert_eq!(refused["id"], 3, "the first is still on its way: {refused}");
+    assert!(refused.to_string().contains("busy"), "{refused}");
+    mcp.close();
+    bench.serve_until(|app| app.tool_desk.connections.is_empty());
+    let _ = bench.finish();
+}
+
+// ── Settings ▸ Agents over the tool face (0.5.0 T-05-AGENTS-PAGE) ────────────────────────────────
+
+/// RED (plant P12) — **the grant door reads the master switch from `settings.json`**: off by
+/// default, on once the row stores it, on every decision.
+///
+/// MUTATION (P12): answer the switch's default — the door never sees it on.
+#[test]
+fn the_grant_door_reads_the_master_switch_from_settings() {
+    use bt_workbench::tool_face::grant_door::DoorFacts;
+
+    let mut bench = Bench::start("master-switch", LogKind::Own);
+    let read = |bench: &mut Bench| {
+        bench
+            .folio
+            .folio
+            .with_tool_face(|_, _, host| host.signed_in_profiles_always_allowed())
+            .expect("the application")
+    };
+    assert!(!read(&mut bench), "off by default");
+    let mut settings = bench.app().settings_store.loaded().clone();
+    settings.signed_in_profiles_always_allowed = true;
+    bench.app().settings_store.store(settings);
+    assert!(read(&mut bench), "the door reads what the row stored");
+    let _ = bench.finish();
+}
+
+/// RED — **a Revoke pressed on the Agents page reaches the tool face on the turn after it**: the
+/// row leaves the table and its key waits for the face; the tools' turn hands it over, and nothing
+/// stays owed.
+#[test]
+fn a_revoke_from_the_page_is_handed_to_the_face_on_the_next_turn() {
+    use bt_workbench::grant::{
+        AlwaysRecord, ConfigRoot, Generation, GrantKey, OperationClass, ProgramName, ResourceId,
+        ResourceKind,
+    };
+
+    let mut bench = Bench::start("page-revoke", LogKind::Own);
+    let key = GrantKey {
+        program: ProgramName::recognised(crate::attention_map::CODEX).expect("a program"),
+        root: ConfigRoot::resolved("C:/Users/someone/.codex").expect("a root"),
+        resource: ResourceId::new(ResourceKind::Profile, "p1").expect("an id"),
+        class: OperationClass::Read,
+    };
+    assert!(bench.app().grant_store.record_always(
+        &AlwaysRecord {
+            key: key.clone(),
+            generation: Generation::new(1),
+        },
+        1,
+    ));
+    assert!(crate::runtime::agents_rows::revoke_from_the_page(
+        &mut bench.app().grant_store,
+        &key
+    ));
+    assert_eq!(bench.app().grant_store.withdrawn_grants(), [key]);
+    bench.folio.folio.serve_tools_turn();
+    assert!(
+        bench.app().grant_store.withdrawn_grants().is_empty(),
+        "the face was handed the revoke"
+    );
+    let _ = bench.finish();
+}

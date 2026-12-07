@@ -177,7 +177,8 @@ fn mint_agent_blank_id() -> String {
 }
 
 /// **The one request that carries a debugging endpoint** (0.5.0 ticket 20; Q34): a fresh Blank
-/// under the Blank root beside `web_folder`, for a pane an agent opened through the tools. It
+/// under the Blank root beside `web_folder`, for a pane an agent opened through the tools — on
+/// Windows; where profiles are stores (a Mac) the Blank is a store with none. It
 /// takes the opener the tool credential named — the witness that only the agent's open can ask —
 /// and nothing a person chooses reaches it: [`environment_request`] asks every person's Blank
 /// without one, and Folio's own and a named profile have none to ask.
@@ -187,11 +188,118 @@ fn mint_agent_blank_id() -> String {
 /// A web folder with no folder above it.
 pub(crate) fn agent_blank_request(
     web_folder: &Path,
+    keeping: ProfileKeeping,
     _opener: &bt_workbench::session::BrowserOpener,
 ) -> Result<EnvironmentRequest, String> {
     let root = crate::webhost::blank_profiles_root_beside(web_folder)
         .ok_or_else(|| String::from("the web folder has no folder above it"))?;
-    EnvironmentRequest::blank(&root, &mint_agent_blank_id(), true)
+    match keeping {
+        ProfileKeeping::Folders => EnvironmentRequest::blank(&root, &mint_agent_blank_id(), true),
+        // **A Mac's agent Blank is a store of its own, with no endpoint** (0.5.0
+        // T-05-BROWSER-TOOLS; Q34: WebKit has none): it is driven by Folio's own browser tools.
+        ProfileKeeping::Stores { mint } => {
+            let store = mint().ok_or_else(|| String::from("no store was minted for a Blank"))?;
+            EnvironmentRequest::blank_store(
+                &root,
+                &mint_agent_blank_id(),
+                store,
+                web_folder.to_path_buf(),
+            )
+        }
+    }
+}
+
+/// **The request an agent's pane on the named profile `id` asks for** (0.5.0
+/// T-05-BROWSER-TOOLS): the person's own request for that profile ([`environment_request`]),
+/// which has no endpoint and can ask none — a named profile is driven only through Folio's own
+/// browser tools (Q34). It takes the opener for [`agent_blank_request`]'s reason: only the
+/// agent's open, after the grant door, asks.
+///
+/// # Errors
+///
+/// As [`environment_request`]'s.
+pub(crate) fn agent_named_request(
+    id: &str,
+    web_folder: &Path,
+    keeping: ProfileKeeping,
+    store: Option<&str>,
+    _opener: &bt_workbench::session::BrowserOpener,
+) -> Result<EnvironmentRequest, String> {
+    environment_request(
+        &PaneProfile::Named(id.to_owned()),
+        web_folder,
+        keeping,
+        store,
+    )
+}
+
+/// **The generation a named profile stands at, to the grant door** (0.5.0 T-05-BROWSER-TOOLS):
+/// generation 0, and never another. A profile's id is never handed out twice, and nothing behind
+/// a profile is ever replaced by another — deleting it takes the id away, which the door reads as
+/// a profile gone — so a grant given for it holds as long as the profile does. The door's facts
+/// answer it for a profile that stands ([`profile_generation_now`]).
+pub(crate) const PROFILE_GENERATION: bt_workbench::grant::Generation =
+    bt_workbench::grant::Generation::new(0);
+
+/// **The generation named profile `id` stands at now**, as the grant door's facts answer it
+/// (`DoorFacts::generation_now` for a profile): [`PROFILE_GENERATION`] while it stands, `None`
+/// once it is gone or going — the same answer [`named_profile_of`] composes a call under.
+pub(crate) fn profile_generation_now(
+    browser: &BrowserV1,
+    id: &str,
+) -> Option<bt_workbench::grant::Generation> {
+    named_profile_of(browser, id).map(|profile| profile.generation)
+}
+
+/// **A ready named profile as the grant door asks for it** (0.5.0 T-05-BROWSER-TOOLS): its typed
+/// id (`profile:p<n>`), its generation, and the label the card names it by.
+fn for_the_door(
+    record: &BrowserProfileV1,
+) -> Option<bt_workbench::tool_face::browser_tools::NamedProfile> {
+    Some(bt_workbench::tool_face::browser_tools::NamedProfile {
+        resource: bt_workbench::grant::ResourceId::new(
+            bt_workbench::grant::ResourceKind::Profile,
+            &record.id,
+        )?,
+        generation: PROFILE_GENERATION,
+        // EN; zh pending for the Chinese pass (the card's statement around it is translated).
+        label: format!("browser profile \"{}\"", record.name),
+    })
+}
+
+/// **The person's ready named profile called `name`** (letter case aside, as names are unique),
+/// for an agent's `browser_open` — `None` for no such profile, or one not ready.
+pub(crate) fn named_profile_called(
+    browser: &BrowserV1,
+    name: &str,
+) -> Option<bt_workbench::tool_face::browser_tools::NamedProfile> {
+    browser
+        .profiles
+        .iter()
+        .find(|record| {
+            record.state == BrowserProfileStateV1::Ready
+                && record.name.to_lowercase() == name.to_lowercase()
+        })
+        .and_then(for_the_door)
+}
+
+/// **The named profile `id` as the grant door asks for it** — `None` once it is gone or going.
+pub(crate) fn named_profile_of(
+    browser: &BrowserV1,
+    id: &str,
+) -> Option<bt_workbench::tool_face::browser_tools::NamedProfile> {
+    browser
+        .profiles
+        .iter()
+        .find(|record| record.state == BrowserProfileStateV1::Ready && record.id == id)
+        .and_then(for_the_door)
+}
+
+/// **Whether the page at `address` is on a site the person listed as social** (0.5.0
+/// T-05-BROWSER-TOOLS; BMI §6): its host, or a subdomain of a listed site. An address with no
+/// host is on none.
+pub(crate) fn on_a_social_site(browser: &BrowserV1, address: &str) -> bool {
+    crate::webnav::host_of(address).is_some_and(|host| browser.is_social_host(&host))
 }
 
 /// **The environment a pane on `profile` asks for**, beside Folio's own web folder

@@ -2194,6 +2194,73 @@ pub(crate) enum WebOutcome {
     /// is still a true fact about the server it was asked of, so it is kept
     /// rather than dropped.
     Favicon { site: String, png: Option<Vec<u8>> },
+    /// **The first navigation an agent's pane was opened with finished** (0.5.0
+    /// T-05-BROWSER-TOOLS; Codex's second review, P2-d): whether its page arrived — what an
+    /// endpoint-free `browser_open` waiting on this seat is answered, and nothing else is.
+    Opened { arrived: bool },
+    /// **The first navigation an agent's pane was opened with failed in the engine** (Codex's
+    /// fifth review, P1-d): the open is answered failed, with the engine's words.
+    OpenFailed { detail: String },
+    /// **A browser tool's script answered** (0.5.0 T-05-BROWSER-TOOLS), for its ask.
+    PageTool {
+        ask: u64,
+        answer: Result<String, String>,
+    },
+    /// **A browser tool's picture came back** (0.5.0 T-05-BROWSER-TOOLS), for its ask.
+    PagePicture { ask: u64, bytes: Option<Vec<u8>> },
+    /// **The agent's navigation `ask` ended** (0.5.0 T-05-BROWSER-TOOLS): what its own
+    /// navigation came to — never another's that ended around it.
+    AgentNavigation { ask: u64, end: AgentNavigationEnd },
+}
+
+/// **What an agent's navigation came to** (0.5.0 T-05-BROWSER-TOOLS).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum AgentNavigationEnd {
+    /// It completed: where the page is, and whether a page arrived.
+    Loaded { uri: String, arrived: bool },
+    /// A door refused it — the seat's own before the engine was asked, or the engine's gate at
+    /// its start or at a redirect.
+    Refused,
+    /// Another navigation of the pane was issued before it could be.
+    Superseded,
+    /// The engine never tied it to a start of its own before its controller went: its caller asks
+    /// again.
+    Uncorrelated,
+    /// Another navigation of the pane — the person's, from the address bar — was asked while it was
+    /// on its way (Codex's fifth review, P2-a).
+    Interrupted,
+    /// The engine failed it — its call, its load or its rules — with the engine's words (Codex's
+    /// fifth review, P1-d).
+    Failed { error: String },
+}
+
+/// **The agent's navigation of this pane, from its ask to its end** (0.5.0 T-05-BROWSER-TOOLS):
+/// the ask it answers, the address it was asked to, the number the host gave it once issued
+/// (`bt_platform::WebHost::issued_navigations`), and whether a hop of a navigation was refused
+/// while it was on its way — the word its failure is said in, on a platform whose gate names no
+/// number at a redirect.
+#[derive(Clone, Debug)]
+struct AgentNavigation {
+    ask: u64,
+    target: String,
+    issued: Option<u64>,
+    refused_hop: bool,
+    /// Whether the engine has tied it to a navigation of its own: at the call on a host that
+    /// numbers there (WebKit's handle), at its first start on one that does not (WebView2).
+    correlated: bool,
+}
+
+/// **A test's engine for the browser tools** (0.5.0 T-05-BROWSER-TOOLS): the address the page is
+/// at, and each ask made of it — a script's request, or `None` for a picture — in order.
+#[cfg(test)]
+#[derive(Debug, Default)]
+pub(crate) struct ScriptedPage {
+    pub(crate) address: Option<String>,
+    pub(crate) asked: Vec<(u64, Option<String>)>,
+    /// The addresses the seat asked its engine to go to, in order: the `n`-th is navigation `n`.
+    pub(crate) navigated: Vec<String>,
+    /// What the engine's `Navigate` call fails with, when it does.
+    pub(crate) fails_navigation: Option<String>,
 }
 
 /// Why the driver is waiting for a browser process to go.
@@ -2323,6 +2390,24 @@ pub(crate) struct WebSeat {
     /// never saved in the session's layout nor put in the tab's switcher (the coordinator's
     /// ruling 9 on ticket 20).
     opened_by_an_agent: bool,
+    /// **Which document the page is on, counted** (0.5.0 T-05-BROWSER-TOOLS): raised each time a
+    /// navigation completes and each time the page leaves its controller, so a browser tool's read
+    /// names the document it read and an act on it is refused once another is there.
+    document_stamp: u64,
+    /// **Which controller the page is on, counted** (0.5.0 T-05-BROWSER-TOOLS, the rework): raised
+    /// each time the page leaves its controller, whose asks are then answered by nobody — so a
+    /// browser tool still waiting on one is answered by the tools' own turn.
+    controller_stamp: u64,
+    /// **The agent's navigation on its way** (0.5.0 T-05-BROWSER-TOOLS, the rework).
+    agent_navigation: Option<AgentNavigation>,
+    /// **The navigation an agent's pane is opened with, until it ends** (0.5.0
+    /// T-05-BROWSER-TOOLS, rework 2): `Some(None)` until the seat issues its first navigation,
+    /// then the number the host gave it; `None` once it ended, or for a pane no agent opened.
+    opening: Option<Option<u64>>,
+    /// **A test's engine for the browser tools** (0.5.0 T-05-BROWSER-TOOLS): the address it says
+    /// and the asks it was made, answered by the test through [`Self::digest`]'s own road.
+    #[cfg(test)]
+    scripted: Option<Rc<RefCell<ScriptedPage>>>,
     /// **Whether the pane's own navigations are judged as an agent's browser's** — shared with
     /// its navigation gate ([`pane_navigation_verdict`]): set while [`Self::opener`] stands, and
     /// cleared with it ([`Self::lose_its_opener`]), so a pane handed to the person — by a move to
@@ -2736,8 +2821,14 @@ impl WebSeat {
             environment,
             pane,
             opened_by_an_agent: opener.is_some(),
+            opening: opener.is_some().then_some(None),
             agents_browsing,
             opener,
+            document_stamp: 0,
+            controller_stamp: 0,
+            agent_navigation: None,
+            #[cfg(test)]
+            scripted: None,
             machine: WebMachine::new(),
             host,
             mint,
@@ -3072,7 +3163,7 @@ impl WebSeat {
             return outcomes;
         }
         self.host.close();
-        self.the_page_left_its_controller();
+        self.the_page_left_its_controller(&mut outcomes);
         // **A move takes the opener away** (ticket 20, the coordinator's ruling 6): the profile
         // moved to is the person's choice and carries no endpoint, and the old Blank's whole
         // browser ends with the controller closed above, its endpoint with it.
@@ -3114,7 +3205,11 @@ impl WebSeat {
     /// asks its browser for one — the rule [`Self::endpoint_for`] reads, apart from whether the
     /// browser has published it.
     fn tells_its_endpoint_to(&self, caller: &BrowserOpener) -> bool {
-        self.opener.as_ref() == Some(caller) && self.environment.endpoint()
+        // **Never a named profile's** (Q34; 0.5.0 T-05-BROWSER-TOOLS): its request asks no
+        // endpoint, and this reader would not tell one if a browser of it had one.
+        self.opener.as_ref() == Some(caller)
+            && self.environment.endpoint()
+            && self.environment.profile().is_blank()
     }
 
     /// **Its opener's run ended: the pane stays, its endpoint goes** (ticket 20, the coordinator's
@@ -3138,11 +3233,312 @@ impl WebSeat {
         self.agents_browsing.set(false);
     }
 
+    /// **The controller went** — a move to another profile, a crash's rebuild, a rebuild for a new
+    /// runtime, a teardown (0.5.0 T-05-BROWSER-TOOLS; Codex's second review, P2-c): what it was
+    /// asked it will not answer, so the controller is counted again — the tools' turn answers
+    /// every call still waiting on the old one — and the agent's navigation, given to the old one,
+    /// is let go of: one the engine never tied to a start of its own is answered `uncorrelated`
+    /// here, any other by the tools' turn; an open still waiting for its first load is answered:
+    /// it did not arrive (the narrowed contract — the controller change answers it).
+    fn the_controller_went(&mut self, outcomes: &mut Vec<WebOutcome>) {
+        self.controller_stamp += 1;
+        if self
+            .agent_navigation
+            .as_ref()
+            .is_some_and(|navigation| !navigation.correlated)
+        {
+            self.agent_navigation_ends(AgentNavigationEnd::Uncorrelated, outcomes);
+        }
+        self.agent_navigation = None;
+        if self.opening.take().is_some() {
+            outcomes.push(WebOutcome::Opened { arrived: false });
+        }
+    }
+
+    /// **The document the page is on, counted** (0.5.0 T-05-BROWSER-TOOLS).
+    pub(crate) const fn document_stamp(&self) -> u64 {
+        self.document_stamp
+    }
+
+    /// **Whether an agent navigation of this pane is still on its way** — the agent's own (its call
+    /// withdrawn or not: the engine is still going there), or the one the pane was opened with.
+    /// While one is, another agent navigation is refused `busy` (the narrowed contract).
+    pub(crate) const fn agent_navigation_pending(&self) -> bool {
+        self.opening.is_some() || self.agent_navigation.is_some()
+    }
+
+    /// **The controller the page is on, counted** (0.5.0 T-05-BROWSER-TOOLS).
+    pub(crate) const fn controller_stamp(&self) -> u64 {
+        self.controller_stamp
+    }
+
+    /// **Whether a test's engine stands in for the browser** (0.5.0 T-05-BROWSER-TOOLS): it is
+    /// asked what the browser would be, and the browser nothing. Never, outside a test.
+    const fn engine_is_scripted(&self) -> bool {
+        #[cfg(test)]
+        {
+            self.scripted.is_some()
+        }
+        #[cfg(not(test))]
+        {
+            false
+        }
+    }
+
+    /// **How many navigations this seat's engine has been asked** — the number of the last one,
+    /// which its events carry as `issued`.
+    fn navigations_asked(&self) -> u64 {
+        #[cfg(test)]
+        if let Some(page) = &self.scripted {
+            return page.borrow().navigated.len() as u64;
+        }
+        self.host.issued_navigations()
+    }
+
+    /// **Whether the navigation the seat is issuing to `url` is the agent's** (0.5.0
+    /// T-05-BROWSER-TOOLS): `Some(true)` when the agent's, asked and not issued yet, is to this
+    /// address; `Some(false)` when it waits and another address is issued first — which replaces
+    /// it, the seat's own blank page aside; `None` when none waits. Beside it, how many
+    /// navigations the engine had been asked before this one.
+    fn agents_navigation_is(
+        &mut self,
+        url: &str,
+        outcomes: &mut Vec<WebOutcome>,
+    ) -> (Option<bool>, u64) {
+        let agents = self
+            .agent_navigation
+            .as_ref()
+            .filter(|navigation| navigation.issued.is_none())
+            .map(|navigation| navigation.target == url);
+        if agents == Some(false) && !url.eq_ignore_ascii_case(BLANK_PAGE) {
+            self.agent_navigation_ends(AgentNavigationEnd::Superseded, outcomes);
+        }
+        (agents, self.navigations_asked())
+    }
+
+    /// **Another navigation, admitted, goes out while one is on its way** (Codex's fifth review,
+    /// P2-a; its sixth: only once the door admitted it — a refused address replaces nothing, and
+    /// the first goes on): the agent's is answered — the person navigated — never left for the
+    /// other's start or end to answer; the open's first load, likewise, did not arrive.
+    fn a_replacement_is_issued(&mut self, url: &str, outcomes: &mut Vec<WebOutcome>) {
+        if url.eq_ignore_ascii_case(BLANK_PAGE) {
+            return;
+        }
+        if self
+            .agent_navigation
+            .as_ref()
+            .is_some_and(|navigation| navigation.issued.is_some())
+        {
+            self.agent_navigation_ends(AgentNavigationEnd::Interrupted, outcomes);
+        }
+        if matches!(self.opening, Some(Some(_))) {
+            self.opening = None;
+            outcomes.push(WebOutcome::Opened { arrived: false });
+        }
+    }
+
+    /// **The seat's own door refused the agent's navigation** before the engine was asked.
+    fn agents_navigation_refused(
+        &mut self,
+        (agents, _): (Option<bool>, u64),
+        outcomes: &mut Vec<WebOutcome>,
+    ) {
+        if agents == Some(true) {
+            self.agent_navigation_ends(AgentNavigationEnd::Refused, outcomes);
+        }
+    }
+
+    /// **The navigation to `target` was asked of the engine**: when it was the agent's, it takes
+    /// the number the host gave it, which its events will carry (`asked` was the count before).
+    fn agents_navigation_issued(&mut self, (agents, asked): (Option<bool>, u64), target: &str) {
+        #[cfg(test)]
+        if let Some(page) = &self.scripted {
+            page.borrow_mut().navigated.push(target.to_owned());
+        }
+        #[cfg(not(test))]
+        let _ = target;
+        let now = self.navigations_asked();
+        if now <= asked {
+            return;
+        }
+        if agents == Some(true)
+            && let Some(navigation) = self.agent_navigation.as_mut()
+        {
+            navigation.issued = Some(now);
+        }
+        // The open's own navigation is the first the seat issues once it is open.
+        if let Some(opening @ None) = self.opening.as_mut() {
+            *opening = Some(now);
+        }
+    }
+
+    /// **One of the host's navigations failed in the engine** (Codex's fifth review, P1-d): the
+    /// agent's, by its number, is answered failed; the open's first load fails the open.
+    fn host_navigation_failed(&mut self, issued: u64, error: &str, outcomes: &mut Vec<WebOutcome>) {
+        if self
+            .agent_navigation
+            .as_ref()
+            .is_some_and(|navigation| navigation.issued == Some(issued))
+        {
+            self.agent_navigation_ends(
+                AgentNavigationEnd::Failed {
+                    error: error.to_owned(),
+                },
+                outcomes,
+            );
+        }
+        if self.opening == Some(Some(issued)) {
+            self.opening = None;
+            outcomes.push(WebOutcome::OpenFailed {
+                detail: error.to_owned(),
+            });
+        }
+    }
+
+    /// **What a test's engine says to a `Navigate` call**: its failure, when it has one.
+    fn scripted_navigation(&self) -> Result<(), String> {
+        #[cfg(test)]
+        if let Some(page) = &self.scripted
+            && let Some(error) = page.borrow().fails_navigation.clone()
+        {
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    /// **The agent's navigation ended**: said once, for its ask.
+    fn agent_navigation_ends(&mut self, end: AgentNavigationEnd, outcomes: &mut Vec<WebOutcome>) {
+        if let Some(navigation) = self.agent_navigation.take() {
+            outcomes.push(WebOutcome::AgentNavigation {
+                ask: navigation.ask,
+                end,
+            });
+        }
+    }
+
+    /// **Where the page is now, as the engine holds it** — read at the moment it is asked, for the
+    /// browser tools' check at the moment of acting (0.5.0 T-05-BROWSER-TOOLS). `None` with no
+    /// engine.
+    pub(crate) fn current_address(&self) -> Option<String> {
+        #[cfg(test)]
+        if let Some(page) = &self.scripted {
+            return page.borrow().address.clone();
+        }
+        self.host.current_address()
+    }
+
+    /// **Whether the page is on the glass** — the one state a picture can be taken in (a hidden
+    /// WebView2 never answers one).
+    pub(crate) fn on_the_glass(&self) -> bool {
+        matches!(self.presence, Some(WebPresence::Shown(_))) && !self.is_closing()
+    }
+
+    /// **Run a browser tool's script on the page** (0.5.0 T-05-BROWSER-TOOLS): its answer comes
+    /// back as [`WebOutcome::PageTool`] under `ask`.
+    pub(crate) fn ask_page_tool(&self, ask: u64, request: &str) -> Result<(), String> {
+        #[cfg(test)]
+        if let Some(page) = &self.scripted {
+            page.borrow_mut()
+                .asked
+                .push((ask, Some(request.to_owned())));
+            return Ok(());
+        }
+        self.host.run_page_tool(ask, request)
+    }
+
+    /// **Take a picture of the page for a browser tool**: it comes back as
+    /// [`WebOutcome::PagePicture`] under `ask`.
+    pub(crate) fn ask_page_picture(
+        &self,
+        ask: u64,
+        format: bt_platform::PictureFormat,
+    ) -> Result<(), String> {
+        #[cfg(test)]
+        if let Some(page) = &self.scripted {
+            page.borrow_mut().asked.push((ask, None));
+            return Ok(());
+        }
+        self.host.take_page_picture(ask, format)
+    }
+
+    /// **This seat given a test's engine for the browser tools** — `page`, which says its address
+    /// and keeps the asks.
+    #[cfg(test)]
+    pub(crate) fn script_the_page(&mut self, page: Rc<RefCell<ScriptedPage>>) {
+        self.scripted = Some(page);
+    }
+
+    /// **This seat's open answered**, as its first load's completion answers it: a test's pane
+    /// already at its page.
+    #[cfg(test)]
+    pub(crate) fn its_open_answered(&mut self) {
+        self.opening = None;
+    }
+
+    /// **This seat's page moved to another controller**, as a move to another profile moves it.
+    #[cfg(test)]
+    pub(crate) fn leave_its_controller(&mut self) -> Vec<WebOutcome> {
+        let mut outcomes = Vec::new();
+        self.the_page_left_its_controller(&mut outcomes);
+        outcomes
+    }
+
+    /// **The agent's navigation ends as `end`**, as the engine's events end it.
+    #[cfg(test)]
+    pub(crate) fn end_its_agents_navigation(&mut self, end: AgentNavigationEnd) -> Vec<WebOutcome> {
+        let mut outcomes = Vec::new();
+        self.agent_navigation_ends(end, &mut outcomes);
+        outcomes
+    }
+
+    /// **This seat put out of sight**, as a pane in a tab behind is.
+    #[cfg(test)]
+    pub(crate) fn put_out_of_sight(&mut self) {
+        self.presence = Some(WebPresence::Hidden);
+    }
+
+    /// **The test's own word that the page moved to another document** — a navigation's
+    /// completion, as a live seat digests it.
+    #[cfg(test)]
+    pub(crate) fn heard(&mut self, event: &WebEvent) -> Vec<WebOutcome> {
+        let mut outcomes = Vec::new();
+        let _ = self.digest(event, &mut outcomes);
+        outcomes
+    }
+
+    /// **Load `target` for the agent that opened this pane** (0.5.0 T-05-BROWSER-TOOLS) — an
+    /// address `webnav::address_bar` already took, through the machine as every navigation goes,
+    /// and so through this seat's navigation gate when the engine starts it. Its end is said for
+    /// `ask` ([`WebOutcome::AgentNavigation`]) once **its own** navigation ends: the one the host
+    /// numbered when it asked the engine for it, matched by that number in the engine's events.
+    /// Only with none on its way ([`Self::agent_navigation_pending`]).
+    pub(crate) fn navigate_for_its_agent(
+        &mut self,
+        target: &str,
+        ask: u64,
+        compositor: &impl CompositorDoor,
+    ) -> Vec<WebOutcome> {
+        let mut outcomes = Vec::new();
+        // One at a time (the narrowed contract): the caller refused a second `busy` before here.
+        self.agent_navigation = Some(AgentNavigation {
+            ask,
+            target: target.to_owned(),
+            issued: None,
+            refused_hop: false,
+            correlated: bt_platform::WebHost::NUMBERS_AT_THE_CALL,
+        });
+        let effect = self.machine.request(target);
+        self.apply(effect, compositor, &mut outcomes);
+        outcomes
+    }
+
     /// **Everything the seat kept of what its controller said, let go of** — a move to another
     /// profile's ([`Self::move_to_profile`]): what the controller was told and what it said
     /// ([`Self::the_controller_has_been_told_nothing`]), and the page's facts but its address,
     /// which the new controller opens again.
-    fn the_page_left_its_controller(&mut self) {
+    fn the_page_left_its_controller(&mut self, outcomes: &mut Vec<WebOutcome>) {
+        self.document_stamp += 1;
+        self.the_controller_went(outcomes);
         self.the_controller_has_been_told_nothing();
         self.page = PageFacts {
             url: std::mem::take(&mut self.page.url),
@@ -3374,17 +3770,46 @@ impl WebSeat {
             }
             // The state machine has no opinion about a navigation that has not
             // finished; what the window owes is the refusal, said out loud.
-            WebEvent::NavigationStarting { uri, cancelled } => {
+            WebEvent::NavigationStarting {
+                uri,
+                cancelled,
+                issued,
+            } => {
+                // **The engine tied the agent's navigation to a start of its own** (WebView2).
+                if issued.is_some()
+                    && let Some(navigation) = self.agent_navigation.as_mut()
+                    && navigation.issued == *issued
+                {
+                    navigation.correlated = true;
+                }
                 if *cancelled {
                     // **The engine's door and the host's own end in the same
                     // place** (§7.43): whichever of the two turned an address
                     // away, the seat says so on one card. A cancel with no
                     // verdict behind it is not a refusal — a search or a
-                    // download cancels here too — so it travels out and draws
+                    // download cancels here too, and so does a rewrite whose
+                    // substitute goes on — so it travels out and draws
                     // nothing.
                     let refused = self.refusal.borrow_mut().take();
                     match refused {
-                        Some((url, why)) => self.was_refused(url, why, outcomes),
+                        Some((url, why)) => {
+                            // **The agent's navigation refused at the engine's gate** (0.5.0
+                            // T-05-BROWSER-TOOLS): its own start, by its number, or a hop of one
+                            // on its way that names none.
+                            let agents = self
+                                .agent_navigation
+                                .as_ref()
+                                .and_then(|navigation| navigation.issued);
+                            if agents.is_some() && agents == *issued {
+                                self.agent_navigation_ends(AgentNavigationEnd::Refused, outcomes);
+                            } else if issued.is_none()
+                                && let Some(navigation) = self.agent_navigation.as_mut()
+                                && navigation.issued.is_some()
+                            {
+                                navigation.refused_hop = true;
+                            }
+                            self.was_refused(url, why, outcomes);
+                        }
                         None => outcomes.push(WebOutcome::Refused(uri.clone())),
                     }
                 } else {
@@ -3402,6 +3827,7 @@ impl WebSeat {
                 uri,
                 success,
                 status,
+                issued,
                 http_status,
             } => {
                 crate::web_trace::line(|| {
@@ -3415,6 +3841,31 @@ impl WebSeat {
                 // **A server that answered put its page here** (T-WEB-404-SAYS-UNKNOWN): the
                 // seat, the card and the machine all read it as the page it is.
                 let arrived = page_arrived(*success, *http_status);
+                // **Another document** for the browser tools (0.5.0 T-05-BROWSER-TOOLS): what a
+                // read named was the page before it.
+                self.document_stamp += 1;
+                // **The open's own first navigation**, by its number (rework 2, P2-d).
+                if issued.is_some() && self.opening == Some(*issued) {
+                    self.opening = None;
+                    outcomes.push(WebOutcome::Opened { arrived });
+                }
+                // **The agent's own navigation, and only its own** (the rework of ticket 25):
+                // another that completed around it — one it replaced, cancelled late — is not its
+                // answer.
+                if let Some(navigation) = self.agent_navigation.as_ref()
+                    && navigation.issued.is_some()
+                    && navigation.issued == *issued
+                {
+                    let end = if !arrived && navigation.refused_hop {
+                        AgentNavigationEnd::Refused
+                    } else {
+                        AgentNavigationEnd::Loaded {
+                            uri: uri.clone(),
+                            arrived,
+                        }
+                    };
+                    self.agent_navigation_ends(end, outcomes);
+                }
                 self.page.loading = false;
                 self.page.loading_since = None;
                 // **The seat's own blank page has landed** (ticket 60, SW-5): what "parked" means
@@ -3654,6 +4105,63 @@ impl WebSeat {
             // to, at what size, and which card draws them are `web_thumb`'s, and
             // a failed capture travels as a `None` so that the store can let go
             // of the slot it was holding for it.
+            // **One of the host's navigations will never be begun** (the narrowed contract):
+            // displaced while it waited for the third door (WebKit). The agent's is answered so; the
+            // open's first load ends the open, which did not arrive.
+            // **A host navigation that moved the page within its document** (WebView2, a fragment;
+            // Codex's fifth review, P1-c): the page is there — the same document.
+            WebEvent::NavigationWithinDocument { uri, issued } => {
+                if self.opening == Some(Some(*issued)) {
+                    self.opening = None;
+                    outcomes.push(WebOutcome::Opened { arrived: true });
+                }
+                if self
+                    .agent_navigation
+                    .as_ref()
+                    .is_some_and(|navigation| navigation.issued == Some(*issued))
+                {
+                    self.agent_navigation_ends(
+                        AgentNavigationEnd::Loaded {
+                            uri: uri.clone(),
+                            arrived: true,
+                        },
+                        outcomes,
+                    );
+                }
+                WebEffect::Ignore
+            }
+            WebEvent::NavigationFailed { issued, error } => {
+                self.host_navigation_failed(*issued, error, outcomes);
+                WebEffect::Ignore
+            }
+            WebEvent::NavigationSuperseded { issued } => {
+                if self
+                    .agent_navigation
+                    .as_ref()
+                    .is_some_and(|navigation| navigation.issued == Some(*issued))
+                {
+                    self.agent_navigation_ends(AgentNavigationEnd::Superseded, outcomes);
+                }
+                if self.opening == Some(Some(*issued)) {
+                    self.opening = None;
+                    outcomes.push(WebOutcome::Opened { arrived: false });
+                }
+                WebEffect::Ignore
+            }
+            WebEvent::PageTool { ask, answer } => {
+                outcomes.push(WebOutcome::PageTool {
+                    ask: *ask,
+                    answer: answer.clone(),
+                });
+                WebEffect::Ignore
+            }
+            WebEvent::PagePicture { ask, bytes } => {
+                outcomes.push(WebOutcome::PagePicture {
+                    ask: *ask,
+                    bytes: bytes.clone(),
+                });
+                WebEffect::Ignore
+            }
             WebEvent::Captured { png } => {
                 self.capturing = false;
                 outcomes.push(WebOutcome::Captured {
@@ -3905,11 +4413,15 @@ impl WebSeat {
                 } else {
                     Mint::Nothing
                 };
+                // The agent's navigation, if this is it (0.5.0 T-05-BROWSER-TOOLS).
+                let agents = self.agents_navigation_is(url, outcomes);
                 // **The third door** (`webnav` 6), asked of every navigation and
                 // no longer of the minted ones alone (§7.43).
                 let Some(target) = self.issue(url, &minted, outcomes)? else {
+                    self.agents_navigation_refused(agents, outcomes);
                     return Ok(None);
                 };
+                self.a_replacement_is_issued(url, outcomes);
                 crate::web_trace::line(|| {
                     format!(
                         "navigate {} url={target} mint={}",
@@ -3926,13 +4438,26 @@ impl WebSeat {
                 // two orderly; on Windows it is one line that does nothing.
                 self.host.set_request_rules(&content_rules(&minted))?;
                 *self.mint.borrow_mut() = minted;
-                hang_watch::during(
-                    hang_watch::Station::WebNavigate,
-                    || -> Result<(), String> {
-                        self.host.navigate(&target)?;
-                        Ok(())
-                    },
-                )?;
+                let navigated = if self.engine_is_scripted() {
+                    self.scripted_navigation()
+                } else {
+                    hang_watch::during(
+                        hang_watch::Station::WebNavigate,
+                        || -> Result<(), String> {
+                            self.host.navigate(&target)?;
+                            Ok(())
+                        },
+                    )
+                };
+                // Numbered either way: the host gave the call its number before making it.
+                self.agents_navigation_issued(agents, &target);
+                if let Err(error) = navigated {
+                    // **The call itself failed** (Codex's fifth review, P1-d): what waited on it
+                    // is answered failed here, not left to a fault that answers nobody.
+                    let issued = self.navigations_asked();
+                    self.host_navigation_failed(issued, &error, outcomes);
+                    return Err(error);
+                }
                 Ok(None)
             }
             WebEffect::Reload => {
@@ -3949,6 +4474,7 @@ impl WebSeat {
                 // its process tree ended.
                 self.host.close();
                 self.the_controller_has_been_told_nothing();
+                self.the_controller_went(outcomes);
                 // Its environment, once for every pane on it (ticket 6): a sibling that
                 // reports the same crash finds it already invalidated.
                 self.host.invalidate_environment();
@@ -3957,7 +4483,7 @@ impl WebSeat {
                 Ok(None)
             }
             WebEffect::AwaitBrowserExitBeforeRebuild => {
-                self.ask_the_browser_to_go_before_a_rebuild();
+                self.ask_the_browser_to_go_before_a_rebuild(outcomes);
                 Ok(None)
             }
             WebEffect::RebuildForNewVersion => {
@@ -3974,6 +4500,7 @@ impl WebSeat {
             WebEffect::AwaitBrowserExitBeforeCleanup => {
                 self.host.close();
                 self.the_controller_has_been_told_nothing();
+                self.the_controller_went(outcomes);
                 self.waiting = Some((
                     BrowserWait::Teardown,
                     Instant::now() + BROWSER_EXIT_DEADLINE,
@@ -4093,12 +4620,13 @@ impl WebSeat {
     /// [`BROWSER_EXIT_DEADLINE`] every time Evergreen speaks, and the deadline
     /// is the only backstop on the graceful path, where the obituary does not
     /// come at all.
-    fn ask_the_browser_to_go_before_a_rebuild(&mut self) {
+    fn ask_the_browser_to_go_before_a_rebuild(&mut self, outcomes: &mut Vec<WebOutcome>) {
         if matches!(self.waiting, Some((BrowserWait::Rebuild, _))) {
             return;
         }
         self.host.close();
         self.the_controller_has_been_told_nothing();
+        self.the_controller_went(outcomes);
         self.waiting = Some((BrowserWait::Rebuild, Instant::now() + BROWSER_EXIT_DEADLINE));
     }
 
@@ -4840,12 +5368,12 @@ impl WebSeat {
         seat.pane = pane;
         seat.opener = Some(opener);
         seat.opened_by_an_agent = true;
+        seat.opening = Some(None);
         seat.agents_browsing.set(true);
         seat
     }
 
     /// Whether this seat's environment asks its browser for a debugging endpoint.
-    #[cfg(test)]
     pub(crate) fn asks_an_endpoint(&self) -> bool {
         self.environment.endpoint()
     }
@@ -4867,6 +5395,7 @@ impl WebSeat {
                 success: true,
                 status: 0,
                 http_status: Some(200),
+                issued: None,
             },
             &mut outcomes,
         );
@@ -5903,6 +6432,12 @@ mod rehost_address_tests {
                 .expect("a test's pane id"),
             opener: None,
             opened_by_an_agent: false,
+            document_stamp: 0,
+            controller_stamp: 0,
+            agent_navigation: None,
+            opening: None,
+            #[cfg(test)]
+            scripted: None,
             agents_browsing: Rc::new(std::cell::Cell::new(false)),
             machine: WebMachine::new(),
             host: bt_platform::WebHost::new(
@@ -6687,6 +7222,7 @@ mod rasterization_tests {
             &bt_platform::WebEvent::NavigationStarting {
                 uri: uri.to_owned(),
                 cancelled: false,
+                issued: None,
             },
             &mut outcomes,
         );
@@ -8265,7 +8801,7 @@ mod rebuild_for_a_new_version_tests {
             WebEffect::AwaitBrowserExitBeforeRebuild,
             "the browser under this page is alive, so it is asked to go first"
         );
-        web.ask_the_browser_to_go_before_a_rebuild();
+        web.ask_the_browser_to_go_before_a_rebuild(&mut Vec::new());
         assert!(
             matches!(web.waiting, Some((BrowserWait::Rebuild, _))),
             "and the seat is waiting for it to, on a clock, saw {:?}",
@@ -8301,9 +8837,9 @@ mod rebuild_for_a_new_version_tests {
     #[test]
     fn a_second_notice_while_the_browser_is_still_going_changes_nothing() {
         let mut web = ready_seat();
-        web.ask_the_browser_to_go_before_a_rebuild();
+        web.ask_the_browser_to_go_before_a_rebuild(&mut Vec::new());
         let armed = web.waiting.expect("the first notice armed the wait");
-        web.ask_the_browser_to_go_before_a_rebuild();
+        web.ask_the_browser_to_go_before_a_rebuild(&mut Vec::new());
         assert_eq!(
             web.waiting,
             Some(armed),
@@ -8558,6 +9094,7 @@ mod rebuild_for_a_new_version_tests {
                 &bt_platform::WebEvent::NavigationStarting {
                     uri: address.to_owned(),
                     cancelled: false,
+                    issued: None,
                 },
                 &mut outcomes,
             );
@@ -8567,6 +9104,7 @@ mod rebuild_for_a_new_version_tests {
                     success: false,
                     status: 0,
                     http_status: Some(http_status),
+                    issued: None,
                 },
                 &mut outcomes,
             );
@@ -8588,6 +9126,7 @@ mod rebuild_for_a_new_version_tests {
                 success: false,
                 status: 0,
                 http_status: None,
+                issued: None,
             },
             &mut outcomes,
         );
@@ -8626,6 +9165,7 @@ mod rebuild_for_a_new_version_tests {
                 &bt_platform::WebEvent::NavigationStarting {
                     uri: String::from("https://example.com/"),
                     cancelled: false,
+                    issued: None,
                 },
                 &mut outcomes,
             );
@@ -8720,6 +9260,7 @@ mod profile_move_tests {
             WebEvent::NavigationStarting {
                 uri: MOVED_ADDRESS.to_owned(),
                 cancelled: false,
+                issued: None,
             },
             WebEvent::SourceChanged {
                 uri: MOVED_ADDRESS.to_owned(),
@@ -8729,6 +9270,7 @@ mod profile_move_tests {
                 success: true,
                 status: 0,
                 http_status: Some(200),
+                issued: None,
             },
             WebEvent::DocumentTitleChanged {
                 title: "A page".to_owned(),
@@ -8740,6 +9282,7 @@ mod profile_move_tests {
             WebEvent::NavigationStarting {
                 uri: "https://example.com/b".to_owned(),
                 cancelled: false,
+                issued: None,
             },
         ] {
             let _ = web.digest(&event, &mut outcomes);
@@ -8817,7 +9360,7 @@ mod profile_move_tests {
         let old = web.machine.generation();
         // The move as `move_to_profile` makes it, its start asked and not yet answered.
         web.host.close();
-        web.the_page_left_its_controller();
+        web.the_page_left_its_controller(&mut Vec::new());
         web.environment = named_profile_request("p2");
         assert!(web.machine.move_to_another_profile());
         let asked = Instant::now();
@@ -8941,7 +9484,7 @@ mod profile_move_tests {
             web.digest(&WebEvent::NewBrowserVersionAvailable, &mut outcomes),
             WebEffect::AwaitBrowserExitBeforeRebuild
         );
-        web.ask_the_browser_to_go_before_a_rebuild();
+        web.ask_the_browser_to_go_before_a_rebuild(&mut Vec::new());
         let effect = web.digest(&WebEvent::BrowserProcessExited { kind: 0 }, &mut outcomes);
         assert_eq!(effect, WebEffect::RebuildForNewVersion);
         web.apply(
@@ -9029,7 +9572,7 @@ mod profile_move_tests {
             web.digest(&WebEvent::NewBrowserVersionAvailable, &mut outcomes),
             WebEffect::AwaitBrowserExitBeforeRebuild
         );
-        web.ask_the_browser_to_go_before_a_rebuild();
+        web.ask_the_browser_to_go_before_a_rebuild(&mut Vec::new());
         let fresh =
             EnvironmentRequest::blank(&root, &crate::browser_profiles::mint_blank_id(), false)
                 .expect("a person's Blank");
@@ -9207,7 +9750,9 @@ mod refusal_card_tests {
         let start = source
             .find(concat!("WebEffect::", "Navigate(url)=>{"))
             .expect("the arm that issues a navigation");
-        let arm = &source[start..start + 700];
+        // The arm's opening: the door, the trace line, the rules, then the call — which grew by
+        // a test engine's answer and its failure's road in ticket 25's rework 5.
+        let arm = &source[start..start + 1000];
         assert!(
             arm.contains(concat!("self.", "issue(url,&minted,outcomes)?")),
             "the arm issues a navigation without asking the host's own door:\n{arm}"
@@ -9238,6 +9783,7 @@ mod asked_address_tests {
             &WebEvent::NavigationStarting {
                 uri: uri.to_owned(),
                 cancelled: false,
+                issued: None,
             },
             &mut outcomes,
         );
@@ -9253,6 +9799,7 @@ mod asked_address_tests {
                 success: true,
                 status: 0,
                 http_status: Some(200),
+                issued: None,
             },
             &mut outcomes,
         );
@@ -9267,6 +9814,7 @@ mod asked_address_tests {
                 status,
                 // A load that reached nothing: the one a card is for.
                 http_status: None,
+                issued: None,
             },
             &mut outcomes,
         );
@@ -9386,5 +9934,380 @@ mod owner_door_tests {
             "the seat's one outcome is the fault, naming the door: {outcomes:?}"
         );
         assert!(seat.fault.is_some(), "and the card is up");
+    }
+}
+
+/// **An agent's navigation is answered by its own end, and by nothing else** (0.5.0
+/// T-05-BROWSER-TOOLS; the rework of Codex's review, P2-d): the host numbers each navigation it
+/// asks its engine for, the engine's events carry that number, and the seat says an agent's
+/// navigation ended only on the event that carries its own — a navigation it replaced, completing
+/// late, cancelled, answers nobody.
+#[cfg(test)]
+mod agent_navigation_tests {
+    use super::rebuild_for_a_new_version_tests::ready_seat;
+    use super::*;
+    use bt_platform::WebEvent;
+
+    /// A ready seat with a test's engine, which counts the navigations asked of it.
+    fn a_seat() -> (WebSeat, Rc<RefCell<ScriptedPage>>) {
+        let mut web = ready_seat();
+        let page = Rc::new(RefCell::new(ScriptedPage::default()));
+        web.script_the_page(Rc::clone(&page));
+        (web, page)
+    }
+
+    fn navigate(web: &mut WebSeat, target: &str, ask: u64) -> Vec<WebOutcome> {
+        web.navigate_for_its_agent(
+            target,
+            ask,
+            &crate::headless::HeadlessCompositor::recording_alone(),
+        )
+    }
+
+    fn completed(issued: Option<u64>, success: bool) -> WebEvent {
+        WebEvent::NavigationCompleted {
+            uri: "https://example.org/b".to_owned(),
+            success,
+            status: if success { 0 } else { 13 },
+            issued,
+            http_status: success.then_some(200),
+        }
+    }
+
+    /// What the seat said of agents' navigations.
+    fn ends(outcomes: &[WebOutcome]) -> Vec<(u64, AgentNavigationEnd)> {
+        outcomes
+            .iter()
+            .filter_map(|outcome| match outcome {
+                WebOutcome::AgentNavigation { ask, end } => Some((*ask, end.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// RED — **only its own navigation answers the agent's**: a completion the host numbered
+    /// otherwise — an earlier one of the host's, cancelled late — or one it did not number at all
+    /// (the page's own) says nothing of it; its own completion answers it, once.
+    ///
+    /// MUTATION: drop `navigation.issued == *issued` from the completion's arm in `digest`.
+    #[test]
+    fn only_its_own_completion_answers_the_agents_navigation() {
+        let (mut web, page) = a_seat();
+        let first = navigate(&mut web, "https://example.org/b", 1);
+        assert!(ends(&first).is_empty(), "{first:?}");
+        assert_eq!(page.borrow().navigated, ["https://example.org/b"]);
+        assert!(web.agent_navigation_pending());
+        assert!(
+            ends(&web.heard(&completed(Some(7), false))).is_empty(),
+            "another of the host's answers nobody"
+        );
+        assert!(
+            ends(&web.heard(&completed(None, true))).is_empty(),
+            "nor does a navigation the host did not ask"
+        );
+        assert_eq!(
+            ends(&web.heard(&completed(Some(1), true))),
+            [(
+                1,
+                AgentNavigationEnd::Loaded {
+                    uri: "https://example.org/b".to_owned(),
+                    arrived: true
+                }
+            )]
+        );
+        assert!(!web.agent_navigation_pending());
+        assert!(
+            ends(&web.heard(&completed(Some(1), true))).is_empty(),
+            "said once"
+        );
+    }
+
+    /// **Refused at the engine's gate**: its own start refused, by its number — or a hop of it that
+    /// names none, which is the word its failure is said in.
+    #[test]
+    fn a_refusal_at_the_gate_answers_the_navigation_it_refused() {
+        let (mut web, _page) = a_seat();
+        let _ = navigate(&mut web, "https://example.org/a", 1);
+        *web.refusal.borrow_mut() =
+            Some(("https://example.org/a".to_owned(), Refusal::ExternalScheme));
+        assert_eq!(
+            ends(&web.heard(&WebEvent::NavigationStarting {
+                uri: "https://example.org/a".to_owned(),
+                cancelled: true,
+                issued: Some(1),
+            })),
+            [(1, AgentNavigationEnd::Refused)]
+        );
+        let _ = navigate(&mut web, "https://example.org/b", 2);
+        *web.refusal.borrow_mut() = Some(("mailto:x".to_owned(), Refusal::ExternalScheme));
+        assert!(
+            ends(&web.heard(&WebEvent::NavigationStarting {
+                uri: "mailto:x".to_owned(),
+                cancelled: true,
+                issued: None,
+            }))
+            .is_empty()
+        );
+        assert_eq!(
+            ends(&web.heard(&completed(Some(2), false))),
+            [(2, AgentNavigationEnd::Refused)]
+        );
+        // A cancel with no refusal behind it — a download, a rewrite — is not one.
+        let _ = navigate(&mut web, "https://example.org/c", 3);
+        assert!(
+            ends(&web.heard(&WebEvent::NavigationStarting {
+                uri: "https://example.org/c".to_owned(),
+                cancelled: true,
+                issued: Some(3),
+            }))
+            .is_empty()
+        );
+    }
+
+    /// **An endpoint-free open is answered by its own first navigation** (Codex's second review,
+    /// P2-d): a completion of another navigation, or of none the host numbered, answers no open;
+    /// its own does, once.
+    #[test]
+    fn an_open_is_answered_by_its_own_first_navigation() {
+        let (mut web, _page) = a_seat();
+        web.opening = Some(None);
+        let opened = |outcomes: &[WebOutcome]| {
+            outcomes
+                .iter()
+                .filter_map(|outcome| match outcome {
+                    WebOutcome::Opened { arrived } => Some(*arrived),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let _ = navigate(&mut web, "https://example.org/b", 1);
+        assert_eq!(web.opening, Some(Some(1)));
+        assert!(opened(&web.heard(&completed(None, true))).is_empty());
+        assert!(opened(&web.heard(&completed(Some(7), true))).is_empty());
+        assert_eq!(opened(&web.heard(&completed(Some(1), false))), [false]);
+        assert!(
+            opened(&web.heard(&completed(Some(1), true))).is_empty(),
+            "once"
+        );
+    }
+
+    /// RED — **a host navigation that moved the page within its document answers the agent's**
+    /// (Codex's fifth review, P1-c): WebView2 raised no start for it, and the page is there — the
+    /// same document; the open waiting on one is answered arrived.
+    ///
+    /// MUTATION: drop the agent's arm from `NavigationWithinDocument` in `digest`.
+    #[test]
+    fn a_move_within_the_document_answers_the_agents_navigation() {
+        let (mut web, _page) = a_seat();
+        let _ = navigate(&mut web, "https://example.org/b#part", 1);
+        assert_eq!(
+            ends(&web.heard(&WebEvent::NavigationWithinDocument {
+                uri: "https://example.org/b#part".to_owned(),
+                issued: 1,
+            })),
+            [(
+                1,
+                AgentNavigationEnd::Loaded {
+                    uri: "https://example.org/b#part".to_owned(),
+                    arrived: true,
+                }
+            )]
+        );
+        assert!(!web.agent_navigation_pending());
+        web.opening = Some(Some(2));
+        let said = web.heard(&WebEvent::NavigationWithinDocument {
+            uri: "https://example.org/b#other".to_owned(),
+            issued: 2,
+        });
+        assert!(
+            said.iter()
+                .any(|outcome| matches!(outcome, WebOutcome::Opened { arrived: true }))
+        );
+        assert_eq!(web.opening, None);
+    }
+
+    /// RED — **an engine failure answers what waited on it, with the engine's words** (Codex's
+    /// fifth review, P1-d): the `Navigate` call's own failure answers the agent's at once — not a
+    /// fault that answers nobody — and a failure the engine says later (a rewrite's substitute, a
+    /// load with no handle, rules that would not compile) answers it, or fails the open.
+    ///
+    /// MUTATION: drop `host_navigation_failed` from the Navigate step's error road.
+    #[test]
+    fn an_engine_failure_answers_the_agents_navigation_and_the_open() {
+        let (mut web, page) = a_seat();
+        page.borrow_mut().fails_navigation = Some("E_FAIL: the call".to_owned());
+        let said = navigate(&mut web, "https://example.org/b", 1);
+        assert_eq!(
+            ends(&said),
+            [(
+                1,
+                AgentNavigationEnd::Failed {
+                    error: "E_FAIL: the call".to_owned()
+                }
+            )]
+        );
+        assert!(!web.agent_navigation_pending());
+        page.borrow_mut().fails_navigation = None;
+        let _ = navigate(&mut web, "https://example.org/c", 2);
+        assert_eq!(
+            ends(&web.heard(&WebEvent::NavigationFailed {
+                issued: 2,
+                error: "the substitute".to_owned(),
+            })),
+            [(
+                2,
+                AgentNavigationEnd::Failed {
+                    error: "the substitute".to_owned()
+                }
+            )]
+        );
+        web.opening = Some(Some(3));
+        let failed = web.heard(&WebEvent::NavigationFailed {
+            issued: 3,
+            error: "the rules".to_owned(),
+        });
+        assert!(
+            failed.iter().any(
+                |outcome| matches!(outcome, WebOutcome::OpenFailed { detail } if detail == "the rules")
+            ),
+            "{failed:?}"
+        );
+        assert_eq!(web.opening, None);
+    }
+
+    /// RED — **a person's navigation while the agent's is on its way answers it `interrupted`**
+    /// (Codex's fifth review, P2-a): never left for the person's start or end to answer.
+    ///
+    /// MUTATION: drop the `Interrupted` end from `agents_navigation_is`.
+    #[test]
+    fn a_persons_navigation_interrupts_the_agents() {
+        let (mut web, page) = a_seat();
+        let _ = navigate(&mut web, "https://example.org/b", 1);
+        let said = web.go(
+            "https://example.org/person",
+            Mint::Nothing,
+            &crate::headless::HeadlessCompositor::recording_alone(),
+        );
+        assert_eq!(ends(&said), [(1, AgentNavigationEnd::Interrupted)]);
+        assert_eq!(
+            page.borrow().navigated,
+            ["https://example.org/b", "https://example.org/person"]
+        );
+        assert!(
+            ends(&web.heard(&completed(Some(2), true))).is_empty(),
+            "the person's own end answers nobody's"
+        );
+    }
+
+    /// RED — **a replacement the door refuses interrupts nothing** (Codex's sixth review, P2):
+    /// the engine goes on with the agent's navigation, so the agent's ask — and an open's first
+    /// load — still waits for its own end.
+    ///
+    /// MUTATION: call `a_replacement_is_issued` before `issue` in the Navigate step.
+    #[test]
+    fn a_refused_replacement_leaves_the_agents_navigation_waiting() {
+        let (mut web, page) = a_seat();
+        let _ = navigate(&mut web, "https://example.org/b", 1);
+        web.opening = Some(Some(1));
+        let said = web.go(
+            "file:///C:/Windows/win.ini",
+            Mint::Nothing,
+            &crate::headless::HeadlessCompositor::recording_alone(),
+        );
+        assert!(ends(&said).is_empty(), "{said:?}");
+        assert!(
+            !said
+                .iter()
+                .any(|outcome| matches!(outcome, WebOutcome::Opened { .. })),
+            "{said:?}"
+        );
+        assert_eq!(page.borrow().navigated, ["https://example.org/b"]);
+        assert!(web.agent_navigation_pending());
+        assert_eq!(web.opening, Some(Some(1)));
+        assert_eq!(
+            ends(&web.heard(&completed(Some(1), true))),
+            [(
+                1,
+                AgentNavigationEnd::Loaded {
+                    uri: "https://example.org/b".to_owned(),
+                    arrived: true,
+                }
+            )]
+        );
+    }
+
+    /// RED — **a navigation the engine never began is answered `uncorrelated` when its controller
+    /// goes** (the narrowed contract, as WebView2 does it): one it tied to a start of its own is
+    /// left to the tools' turn; the open's first load counts as an agent navigation on its way.
+    ///
+    /// MUTATION: drop the `uncorrelated` end from `the_controller_went`.
+    #[test]
+    fn a_navigation_never_begun_is_answered_uncorrelated_when_its_controller_goes() {
+        let (mut web, _page) = a_seat();
+        let _ = navigate(&mut web, "https://example.org/a", 1);
+        // As WebView2 has it: the number waits for the engine's first start after the call.
+        web.agent_navigation
+            .as_mut()
+            .expect("on its way")
+            .correlated = false;
+        assert_eq!(
+            ends(&web.leave_its_controller()),
+            [(1, AgentNavigationEnd::Uncorrelated)]
+        );
+        let _ = navigate(&mut web, "https://example.org/b", 2);
+        web.agent_navigation
+            .as_mut()
+            .expect("on its way")
+            .correlated = false;
+        let started = web.heard(&WebEvent::NavigationStarting {
+            uri: "https://example.org/b".to_owned(),
+            cancelled: false,
+            issued: Some(2),
+        });
+        assert!(ends(&started).is_empty());
+        assert!(
+            ends(&web.leave_its_controller()).is_empty(),
+            "begun: the tools' turn answers it"
+        );
+        assert!(!web.agent_navigation_pending());
+        web.opening = Some(None);
+        assert!(
+            web.agent_navigation_pending(),
+            "the open's first load is on its way: busy"
+        );
+    }
+
+    /// RED — **a rebuild — a crash's, a new runtime's — counts the controller and forgets the
+    /// agent's navigation** (Codex's second review, P2-c), as a move to another profile does; an
+    /// open still waiting is answered: it did not arrive (the narrowed contract).
+    ///
+    /// MUTATION: drop `the_controller_went` from `ask_the_browser_to_go_before_a_rebuild`.
+    #[test]
+    fn a_rebuild_counts_the_controller_and_forgets_what_the_old_one_was_asked() {
+        let (mut web, _page) = a_seat();
+        web.opening = Some(None);
+        let _ = navigate(&mut web, "https://example.org/a", 1);
+        let before = web.controller_stamp();
+        let mut said = Vec::new();
+        web.ask_the_browser_to_go_before_a_rebuild(&mut said);
+        assert_eq!(web.controller_stamp(), before + 1);
+        assert!(web.agent_navigation.is_none());
+        assert_eq!(web.opening, None, "the open is answered");
+        assert!(
+            said.iter()
+                .any(|outcome| matches!(outcome, WebOutcome::Opened { arrived: false }))
+        );
+    }
+
+    /// **The page left its controller**: what the old one was asked it will not answer, so the
+    /// seat forgets it — the tools' turn answers the agent — and counts the controller.
+    #[test]
+    fn a_page_that_left_its_controller_forgets_the_agents_navigation() {
+        let (mut web, _page) = a_seat();
+        let _ = navigate(&mut web, "https://example.org/a", 1);
+        let before = web.controller_stamp();
+        web.the_page_left_its_controller(&mut Vec::new());
+        assert_eq!(web.controller_stamp(), before + 1);
+        assert!(ends(&web.heard(&completed(Some(1), true))).is_empty());
     }
 }

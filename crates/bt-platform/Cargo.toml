@@ -204,6 +204,15 @@ name = "macos_browser_stores"
 path = "tests/macos_browser_stores.rs"
 harness = false
 
+# **Folio's own browser tools on real WebKit** (0.5.0 T-05-BROWSER-TOOLS): two named profiles'
+# pages driven through the page tools' script in Folio's content world and pictured — in a
+# throwaway bundle of its own, for `macos_browser_stores`' reasons. Off a Mac, or outside a
+# bundle, `cargo test -p bt-platform` prints one line and exits.
+[[test]]
+name = "macos_browser_tools"
+path = "tests/macos_browser_tools.rs"
+harness = false
+
 # **The one target that owns the process's main thread for a reason that is not
 # AppKit's** (M4-5, `docs/DESIGN.md` §13.35 ⑤). Nothing in it touches AppKit and
 # it opens no window; what it needs the main thread for is that `AVPlayer`
@@ -670,6 +679,12 @@ objc2-web-kit = { version = "0.3", default-features = false, features = [
     # with — which says whether there was a match and never how many.
     "WKFindConfiguration",
     "WKFindResult",
+    # 0.5.0 T-05-BROWSER-TOOLS: Folio's own browser tools on macOS — the script run
+    # in a content world of Folio's own (`callAsyncJavaScript:…inContentWorld:`) and
+    # the page's snapshot (`takeSnapshotWithConfiguration:`). **Not a package**: two
+    # more classes of `objc2-web-kit`, already here.
+    "WKContentWorld",
+    "WKSnapshotConfiguration",
     # `CGRect` and `CGFloat` — the frame a page's view is made at and the zoom it
     # is set to. Without this the initialiser and both zoom accessors are not
     # generated at all, which is an unresolved method rather than a silent
@@ -745,6 +760,10 @@ objc2-app-kit = { version = "0.3", default-features = false, features = [
     # classes, the second of which is only the first one's superclass.
     "NSBitmapImageRep",
     "NSImageRep",
+    # 0.5.0 T-05-BROWSER-TOOLS: the snapshot WebKit answers a browser tool with is
+    # an `NSImage`, encoded to JPEG through `NSBitmapImageRep` above. **Not a
+    # package**: one more class of `objc2-app-kit`.
+    "NSImage",
     # `NSResponder`, because a window is one and `makeFirstResponder:` takes
     # one; `NSView`, because that is what a `NativeWindow` holds.
     "NSResponder",

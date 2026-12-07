@@ -103,16 +103,16 @@ use objc2::{
 };
 use objc2_app_kit::{
     NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
-    NSResponder, NSView,
+    NSBitmapImageFileType, NSBitmapImageRep, NSImage, NSResponder, NSView,
 };
 use objc2_foundation::{
-    NSArray, NSBundle, NSError, NSHTTPURLResponse, NSObjectProtocol, NSRect, NSString, NSURL,
-    NSURLAuthenticationChallenge, NSURLAuthenticationMethodServerTrust, NSURLCredential,
-    NSURLRequest, NSURLResponse, NSURLSessionAuthChallengeDisposition, NSUUID,
+    NSArray, NSBundle, NSDictionary, NSError, NSHTTPURLResponse, NSObjectProtocol, NSRect,
+    NSString, NSURL, NSURLAuthenticationChallenge, NSURLAuthenticationMethodServerTrust,
+    NSURLCredential, NSURLRequest, NSURLResponse, NSURLSessionAuthChallengeDisposition, NSUUID,
 };
 use objc2_web_kit::{
-    WKContentRuleList, WKContentRuleListStore, WKFindConfiguration, WKFindResult, WKFrameInfo,
-    WKMediaCaptureType, WKNavigation, WKNavigationAction, WKNavigationActionPolicy,
+    WKContentRuleList, WKContentRuleListStore, WKContentWorld, WKFindConfiguration, WKFindResult,
+    WKFrameInfo, WKMediaCaptureType, WKNavigation, WKNavigationAction, WKNavigationActionPolicy,
     WKNavigationDelegate, WKNavigationResponse, WKNavigationResponsePolicy, WKNavigationType,
     WKPermissionDecision, WKSecurityOrigin, WKUIDelegate, WKUserContentController, WKWebView,
     WKWebViewConfiguration, WKWebsiteDataStore, WKWindowFeatures,
@@ -245,13 +245,78 @@ struct Shared {
     /// for nothing.
     found: RefCell<String>,
     found_case: Cell<bool>,
+    /// **This host's own navigations, numbered** (0.5.0 T-05-BROWSER-TOOLS; the Windows arm's
+    /// `NavigationNumbers`, by WebKit's own handle): see [`NavigationNumbers`].
+    numbers: NavigationNumbers,
     wake: Box<dyn Fn() + Send + Sync>,
+}
+
+/// **This host's own navigations and WebKit's handles for them** (0.5.0 T-05-BROWSER-TOOLS).
+///
+/// [`WebHost::navigate`] numbers each navigation it asks, and the number travels with the load
+/// that performs it — now, or parked with it until the third door stands (the door keeps one
+/// destination, so a navigation superseded while it waited is never loaded under another's
+/// number; one displaced there is said superseded at once). The load hands back WebKit's
+/// `WKNavigation`, which every completion names: a host navigation is answered **by its handle
+/// alone** (the narrowed contract). The main frame's policy question names no handle and numbers
+/// nothing, so a page's navigation never takes a host number; a rewrite's substitute is loaded
+/// unnumbered, and a host navigation the policy cancels outright is answered by the pane closing
+/// or its controller changing.
+#[derive(Default)]
+struct NavigationNumbers {
+    asked: Cell<u64>,
+    /// Loaded, oldest first.
+    loaded: RefCell<VecDeque<Loaded>>,
+}
+
+/// **One load of the host's**: WebKit's handle and its number.
+struct Loaded {
+    navigation: Retained<WKNavigation>,
+    number: u64,
+}
+
+impl NavigationNumbers {
+    /// The most loaded navigations remembered; the oldest go first.
+    const LOADED_KEPT: usize = 64;
+
+    fn ask(&self) -> u64 {
+        let number = self.asked.get() + 1;
+        self.asked.set(number);
+        number
+    }
+
+    fn loaded(&self, navigation: Option<Retained<WKNavigation>>, number: Option<u64>) {
+        if let (Some(navigation), Some(number)) = (navigation, number) {
+            let mut loaded = self.loaded.borrow_mut();
+            loaded.push_back(Loaded { navigation, number });
+            while loaded.len() > Self::LOADED_KEPT {
+                loaded.pop_front();
+            }
+        }
+    }
+
+    fn completed(&self, navigation: Option<&WKNavigation>) -> Option<u64> {
+        let navigation = navigation?;
+        let mut loaded = self.loaded.borrow_mut();
+        let at = loaded
+            .iter()
+            .position(|load| std::ptr::eq(&*load.navigation, navigation))?;
+        loaded.remove(at).map(|load| load.number)
+    }
 }
 
 impl Shared {
     fn push(&self, event: WebEvent) {
         self.events.borrow_mut().push_back(event);
         (self.wake)();
+    }
+
+    /// **A host navigation that will never start or complete** (Codex's fifth review, P1-d):
+    /// its number said failed, with what went wrong, so its caller is answered.
+    fn host_load_failed(&self, number: Option<u64>, error: String) {
+        if let Some(issued) = number {
+            self.push(WebEvent::NavigationFailed { issued, error });
+        }
     }
 
     /// The address, the title and the two history booleans, read off the view at
@@ -281,8 +346,17 @@ impl Shared {
     }
 
     /// A navigation that did not arrive, from either of the two callbacks that
-    /// can say so.
-    fn navigation_failed(&self, web_view: &WKWebView, error: &NSError) {
+    /// can say so. **`provisional`**: it failed before anything was displayed (0.5.0
+    /// T-05-BROWSER-TOOLS, rework 2) — a response WebKit had already been handed and then
+    /// cancelled, an attachment's, is no page the server put here, so it reports no HTTP status;
+    /// an error page the server sent is displayed, and finishes through `didFinishNavigation:`.
+    fn navigation_failed(
+        &self,
+        web_view: &WKWebView,
+        navigation: Option<&WKNavigation>,
+        error: &NSError,
+        provisional: bool,
+    ) {
         // SAFETY: a live view on the main thread.
         let uri = unsafe { web_view.URL() }
             .and_then(|url| url.absoluteString())
@@ -294,7 +368,12 @@ impl Shared {
             uri,
             success: false,
             status: self.last_status.get(),
-            http_status: http_status_of(self.last_status.get()),
+            issued: self.numbers.completed(navigation),
+            http_status: if provisional {
+                None
+            } else {
+                http_status_of(self.last_status.get())
+            },
         });
     }
 
@@ -307,12 +386,16 @@ impl Shared {
     /// rule list in the room, and no callback fired for either — which is why
     /// the folder half is not, and cannot be, a pattern in
     /// `webnav::content_rules`.
-    fn load(&self, web_view: &WKWebView, url: &str) {
+    fn load(&self, web_view: &WKWebView, url: &str, number: Option<u64>) {
         let text = NSString::from_str(url);
         let Some(address) = NSURL::URLWithString(&text) else {
             crate::stderr_road::say(format!(
                 "BT_MAC_WEB an address Foundation would not parse: {url}"
             ));
+            self.host_load_failed(
+                number,
+                format!("an address Foundation would not parse: {url}"),
+            );
             return;
         };
         if address.isFileURL() {
@@ -322,21 +405,41 @@ impl Shared {
             // `loadFileURL:` wants.
             let Some(path) = address.path() else {
                 crate::stderr_road::say(format!("BT_MAC_WEB a file URL with no path: {url}"));
+                self.host_load_failed(number, format!("a file URL with no path: {url}"));
                 return;
             };
             let file = NSURL::fileURLWithPath(&path);
             let Some(folder) = file.URLByDeletingLastPathComponent() else {
                 crate::stderr_road::say(format!("BT_MAC_WEB a file URL with no folder: {url}"));
+                self.host_load_failed(number, format!("a file URL with no folder: {url}"));
                 return;
             };
             // SAFETY: a live view and two live file URLs, on the main thread.
-            let _ = unsafe { web_view.loadFileURL_allowingReadAccessToURL(&file, &folder) };
+            let navigation =
+                unsafe { web_view.loadFileURL_allowingReadAccessToURL(&file, &folder) };
+            self.loaded_or_failed(navigation, number, url);
             return;
         }
         let request = NSURLRequest::requestWithURL(&address);
         // SAFETY: a live view and a request this call just made, on the main
         // thread.
-        let _ = unsafe { web_view.loadRequest(&request) };
+        let navigation = unsafe { web_view.loadRequest(&request) };
+        self.loaded_or_failed(navigation, number, url);
+    }
+
+    /// **A load WebKit handed a handle back for is numbered by it; one it did not is failed**: no
+    /// completion will ever name it (Codex's fifth review, P1-d).
+    fn loaded_or_failed(
+        &self,
+        navigation: Option<Retained<WKNavigation>>,
+        number: Option<u64>,
+        url: &str,
+    ) {
+        if navigation.is_some() {
+            self.numbers.loaded(navigation, number);
+        } else {
+            self.host_load_failed(number, format!("WebKit started no load for {url}"));
+        }
     }
 }
 
@@ -415,7 +518,9 @@ struct ThirdDoor {
     /// `navigate` is not somewhere this seat is going, and replaying it a
     /// compile round-trip later would take the reader off the document they
     /// asked for last.
-    parked: RefCell<Option<String>>,
+    /// With it, the number [`WebHost::navigate`] gave the navigation (0.5.0 T-05-BROWSER-TOOLS),
+    /// so the load it becomes carries that number and no superseded one.
+    parked: RefCell<Option<(String, Option<u64>)>>,
     compiling: Cell<bool>,
     /// Whether a list is on the page — which is the whole of what
     /// `WebGuards::resource_requests` means here.
@@ -481,13 +586,19 @@ impl ThirdDoor {
     /// compile round-trip later, in [`ThirdDoor::answer_what_waited`], which
     /// finds the door standing and navigates a reader who is reading their
     /// second report to the address they typed before it.
-    fn destined_for(&self, url: &str) -> bool {
-        if self.settled() {
-            *self.parked.borrow_mut() = None;
-            return true;
+    fn destined_for(&self, url: &str, number: Option<u64>) -> bool {
+        let settled = self.settled();
+        let displaced = if settled {
+            self.parked.borrow_mut().take()
+        } else {
+            self.parked.borrow_mut().replace((url.to_owned(), number))
+        };
+        // **A destination displaced is said** (rework 3): the navigation parked there will never
+        // be loaded, so its number ends here rather than waiting.
+        if let Some((_, Some(issued))) = displaced {
+            self.shared.push(WebEvent::NavigationSuperseded { issued });
         }
-        *self.parked.borrow_mut() = Some(url.to_owned());
-        false
+        settled
     }
 
     /// **Whether this door's `stands` is a statement about the page it is
@@ -562,19 +673,35 @@ impl ThirdDoor {
             self.shared.push(WebEvent::Controller { generation, error });
         }
         let parked = self.parked.borrow_mut().take();
-        let Some(url) = parked else {
+        let Some((url, number)) = parked else {
             return;
         };
         let page = self.page.borrow().clone();
         match (self.stands_for_this_mint(), page) {
-            (true, Some(page)) => self.shared.load(&page, &url),
+            (true, Some(page)) => self.shared.load(&page, &url, number),
             // **Fail closed, and say so.** A navigation that cannot be judged is
             // a navigation that does not happen, and the seat hears it as the
-            // refusal it is rather than as a page that never arrived.
-            _ => self.shared.push(WebEvent::NavigationStarting {
-                uri: url,
-                cancelled: true,
-            }),
+            // refusal it is rather than as a page that never arrived — and the
+            // host navigation it was, as failed: no completion will follow the
+            // cancelled start (Codex's fifth review, P1-d).
+            (stands, _) => {
+                let error = if stands {
+                    String::from("the page went before its resource rules stood")
+                } else {
+                    match self.refused.borrow().as_deref() {
+                        Some(said) => {
+                            format!("the page's resource rules would not compile: {said}")
+                        }
+                        None => String::from("the page's resource rules would not compile"),
+                    }
+                };
+                self.shared.push(WebEvent::NavigationStarting {
+                    uri: url,
+                    cancelled: true,
+                    issued: number,
+                });
+                self.shared.host_load_failed(number, error);
+            }
         }
     }
 
@@ -871,7 +998,7 @@ define_class!(
             // answered is asking it to run this callback inside itself.
             if let Some(target) = renavigate_to {
                 guarded("the substitute navigation", (), || {
-                    self.shared_state().load(web_view, &target);
+                    self.shared_state().load(web_view, &target, None);
                 });
             }
         }
@@ -947,7 +1074,7 @@ define_class!(
         }
 
         #[unsafe(method(webView:didFinishNavigation:))]
-        fn did_finish(&self, web_view: &WKWebView, _navigation: Option<&WKNavigation>) {
+        fn did_finish(&self, web_view: &WKWebView, navigation: Option<&WKNavigation>) {
             guarded("didFinishNavigation:", (), || {
                 let shared = self.shared_state();
                 shared.publish_page(web_view);
@@ -960,6 +1087,7 @@ define_class!(
                     uri,
                     success: true,
                     status: shared.last_status.get(),
+                    issued: shared.numbers.completed(navigation),
                     http_status: http_status_of(shared.last_status.get()),
                 });
             });
@@ -969,11 +1097,12 @@ define_class!(
         fn did_fail_provisional(
             &self,
             web_view: &WKWebView,
-            _navigation: Option<&WKNavigation>,
+            navigation: Option<&WKNavigation>,
             error: &NSError,
         ) {
             guarded("didFailProvisionalNavigation:", (), || {
-                self.shared_state().navigation_failed(web_view, error);
+                self.shared_state()
+                    .navigation_failed(web_view, navigation, error, true);
             });
         }
 
@@ -981,11 +1110,12 @@ define_class!(
         fn did_fail(
             &self,
             web_view: &WKWebView,
-            _navigation: Option<&WKNavigation>,
+            navigation: Option<&WKNavigation>,
             error: &NSError,
         ) {
             guarded("didFailNavigation:", (), || {
-                self.shared_state().navigation_failed(web_view, error);
+                self.shared_state()
+                    .navigation_failed(web_view, navigation, error, false);
             });
         }
 
@@ -1262,7 +1392,12 @@ impl Gate {
             // answered is not this one's (T-WEB-404-SAYS-UNKNOWN).
             shared.last_status.set(0);
         }
-        shared.push(WebEvent::NavigationStarting { uri, cancelled });
+        // The policy question names no handle: it numbers nothing (the narrowed contract).
+        shared.push(WebEvent::NavigationStarting {
+            uri,
+            cancelled,
+            issued: None,
+        });
         if cancelled {
             WKNavigationActionPolicy::Cancel
         } else {
@@ -1296,6 +1431,25 @@ fn a_gesture_is_behind(kind: WKNavigationType) -> bool {
 }
 
 // ── the host ───────────────────────────────────────────────────────────────
+
+/// **A snapshot encoded** (0.5.0 T-05-BROWSER-TOOLS): the image's TIFF form read back as a bitmap
+/// and written as `format` says, with AppKit's own calls; `None` when any step gives nothing.
+fn encoded(image: &NSImage, format: crate::PictureFormat) -> Option<Vec<u8>> {
+    let tiff = image.TIFFRepresentation()?;
+    let bitmap = NSBitmapImageRep::imageRepWithData(&tiff)?;
+    let properties = NSDictionary::<NSString, AnyObject>::new();
+    // SAFETY: an empty dictionary is a correct set of properties for any type.
+    let picture = unsafe {
+        bitmap.representationUsingType_properties(
+            match format {
+                crate::PictureFormat::Jpeg => NSBitmapImageFileType::JPEG,
+                crate::PictureFormat::Png => NSBitmapImageFileType::PNG,
+            },
+            &properties,
+        )
+    }?;
+    Some(picture.to_vec())
+}
 
 /// One web preview's engine, on this platform.
 ///
@@ -1336,6 +1490,11 @@ pub struct WebHost {
     /// environment's request until the host closes or asks for another profile. `None` for
     /// Folio's own, whose pages are on `defaultDataStore`.
     on_store: Option<(BrowserProfile, String)>,
+    /// **Folio's own content world for the page tools** (0.5.0 T-05-BROWSER-TOOLS, the rework):
+    /// made once and held for the host's life. WebKit takes a named world out of the page's
+    /// process when the last handle to it in this one goes, and what the page tools' script kept
+    /// for a read goes with it — so the world is held here, never made per call.
+    tool_world: std::cell::OnceCell<Retained<WKContentWorld>>,
 }
 
 /// **Tell one page which colour scheme it prefers** — the view's own `appearance`
@@ -1387,6 +1546,7 @@ impl WebHost {
             last_status: Cell::new(0),
             found: RefCell::new(String::new()),
             found_case: Cell::new(false),
+            numbers: NavigationNumbers::default(),
             wake,
         });
         Self {
@@ -1399,6 +1559,7 @@ impl WebHost {
             color_scheme: Cell::new(None),
             epoch: Cell::new(0),
             on_store: None,
+            tool_world: std::cell::OnceCell::new(),
         }
     }
 
@@ -2042,14 +2203,28 @@ impl WebHost {
         let what = "going to an address";
         let view = self.view.as_ref().ok_or_else(|| no_page(what))?;
         window_thread(what)?;
+        let number = self.shared.numbers.ask();
         // **One destination, and this is it** — whether it is loaded now or
         // waited for. See [`ThirdDoor::destined_for`].
-        if self.door.destined_for(url) {
-            self.shared.load(view, url);
+        if self.door.destined_for(url, Some(number)) {
+            self.shared.load(view, url, Some(number));
             return Ok(());
         }
         compile(&self.door);
         Ok(())
+    }
+
+    /// **Whether a navigation [`Self::navigate`] asks is this host's from the call itself**
+    /// (0.5.0 T-05-BROWSER-TOOLS): yes — the load hands back WebKit's handle, which every
+    /// completion names.
+    pub const NUMBERS_AT_THE_CALL: bool = true;
+
+    /// **How many navigations [`Self::navigate`] has asked** (0.5.0 T-05-BROWSER-TOOLS): the
+    /// number of the last one, which its [`WebEvent::NavigationStarting`] and
+    /// [`WebEvent::NavigationCompleted`] carry as `issued`.
+    #[must_use]
+    pub fn issued_navigations(&self) -> u64 {
+        self.shared.numbers.asked.get()
     }
 
     /// Read the page again.
@@ -2243,6 +2418,86 @@ impl WebHost {
         Err(String::from(
             "a picture of the page is not taken on this platform yet",
         ))
+    }
+
+    /// **A picture of the page for a browser tool** (0.5.0 T-05-BROWSER-TOOLS): WebKit's
+    /// snapshot of the view, encoded here as `format` says — the encode the focus card's picture
+    /// still leaves aside ([`Self::capture_preview`]). Answered as [`WebEvent::PagePicture`].
+    pub fn take_page_picture(&self, ask: u64, format: crate::PictureFormat) -> Result<(), String> {
+        let what = "taking a picture of the page";
+        let view = self.view.as_ref().ok_or_else(|| no_page(what))?;
+        window_thread(what)?;
+        let shared = Rc::clone(&self.shared);
+        let done = RcBlock::new(move |image: *mut NSImage, _error: *mut NSError| {
+            // SAFETY: an image WebKit handed to this block, alive for the call.
+            let bytes =
+                NonNull::new(image).and_then(|image| encoded(unsafe { image.as_ref() }, format));
+            shared.push(WebEvent::PagePicture { ask, bytes });
+        });
+        // SAFETY: a live view on the main thread, the default configuration (the visible
+        // viewport), and a block `RcBlock` keeps alive across the call.
+        unsafe { view.takeSnapshotWithConfiguration_completionHandler(None, &done) };
+        Ok(())
+    }
+
+    /// **Run the page tools' script on the page, in a content world of Folio's own** (0.5.0
+    /// T-05-BROWSER-TOOLS; [`crate::page_tools`]): `callAsyncJavaScript` with
+    /// [`crate::PAGE_TOOLS_WORLD`], so the page's own scripts share the document and none of the
+    /// script's globals. Answered once as [`WebEvent::PageTool`]. What a refusal or an exception
+    /// says is not repeated: it may carry the page's own text.
+    pub fn run_page_tool(&self, ask: u64, request: &str) -> Result<(), String> {
+        let what = "running a browser tool on the page";
+        let view = self.view.as_ref().ok_or_else(|| no_page(what))?;
+        let mtm = window_thread(what)?;
+        let body = NSString::from_str(&format!(
+            "return {};",
+            crate::page_tools::expression(request)
+        ));
+        let world = self.tool_world.get_or_init(|| {
+            // SAFETY: WebKit's own constructor, on the main thread.
+            unsafe {
+                WKContentWorld::worldWithName(&NSString::from_str(crate::PAGE_TOOLS_WORLD), mtm)
+            }
+        });
+        let shared = Rc::clone(&self.shared);
+        let done = RcBlock::new(move |value: *mut AnyObject, error: *mut NSError| {
+            let answer = if error.is_null() {
+                // SAFETY: a value WebKit handed to this block, alive for the call.
+                NonNull::new(value)
+                    .and_then(|value| {
+                        unsafe { value.as_ref() }
+                            .downcast_ref::<NSString>()
+                            .map(ToString::to_string)
+                    })
+                    .ok_or_else(|| "the page tool's script answered no string".to_owned())
+            } else {
+                Err("the page tool's script threw or was refused".to_owned())
+            };
+            shared.push(WebEvent::PageTool { ask, answer });
+        });
+        // SAFETY: a live view on the main thread, a string and a world this call made, no
+        // arguments, the main frame, and a block `RcBlock` keeps alive across the call.
+        unsafe {
+            view.callAsyncJavaScript_arguments_inFrame_inContentWorld_completionHandler(
+                &body,
+                None,
+                None,
+                world,
+                Some(&done),
+            );
+        }
+        Ok(())
+    }
+
+    /// **Where the page is now**, as the view holds it — read at the moment it is asked (0.5.0
+    /// T-05-BROWSER-TOOLS: the social-site check is made on this). `None` with no page.
+    #[must_use]
+    pub fn current_address(&self) -> Option<String> {
+        let view = self.view.as_ref()?;
+        // SAFETY: a live view on the main thread; property reads.
+        unsafe { view.URL() }
+            .and_then(|url| url.absoluteString())
+            .map(|text| text.to_string())
     }
 
     /// **The site's own icon, which this engine never mentions.**
@@ -2590,17 +2845,28 @@ pub fn pump_web_environments() {
     STORES.with(|book| crate::ask_first(book, &MacStores { say: None }));
 }
 
-/// **Whether an agent's Blank browser may be asked for now** (0.5.0 ticket 20): never on
-/// this platform, whose pages carry no endpoint (the coordinator's ruling 7).
+/// **Whether an agent's Blank browser may be asked for now** (0.5.0 ticket 20; turned on for
+/// this platform by T-05-BROWSER-TOOLS, the coordinator's ruling of 2026-12-05): a Blank here is a
+/// WebKit store of its own with no endpoint (Q34), driven only by Folio's own browser tools, so
+/// the one question is the cap — counted over the stores, those letting go included — and only
+/// where the engine has the stores at all (macOS 14 and later).
 ///
 /// # Errors
 ///
-/// Always [`crate::AgentBlankRefusal::NotOnThisPlatform`].
+/// [`crate::AgentBlankRefusal::NotOnThisPlatform`] before macOS 14;
+/// [`crate::AgentBlankRefusal::Cap`] with the count at the cap.
 pub fn agent_blank_admitted(
     request: &crate::EnvironmentRequest,
 ) -> Result<(), crate::AgentBlankRefusal> {
     let _ = request;
-    Err(crate::AgentBlankRefusal::NotOnThisPlatform)
+    if !browser_profile_stores_available() {
+        return Err(crate::AgentBlankRefusal::NotOnThisPlatform);
+    }
+    let blanks = STORES.with(|book| book.borrow().blank_store_count());
+    if blanks >= crate::BLANK_ENVIRONMENT_CAP {
+        return Err(crate::AgentBlankRefusal::Cap(blanks));
+    }
+    Ok(())
 }
 
 /// **Whether `profile` may be removed now** (BMI §4): never Folio's own; not while a page of this
@@ -2840,6 +3106,7 @@ mod door_tests {
             last_status: Cell::new(0),
             found: RefCell::new(String::new()),
             found_case: Cell::new(false),
+            numbers: NavigationNumbers::default(),
             wake: Box::new(|| {}),
         });
         let door = Rc::new(ThirdDoor::new(shared));
@@ -3022,9 +3289,9 @@ mod door_tests {
 
         // Unsettled: the address waits.
         *door.wanted.borrow_mut() = String::from("[\"other\"]");
-        assert!(!door.destined_for("http://example.com/"));
+        assert!(!door.destined_for("http://example.com/", Some(1)));
         assert_eq!(
-            door.parked.borrow().as_deref(),
+            door.parked.borrow().as_ref().map(|(url, _)| url.as_str()),
             Some("http://example.com/"),
             "an address the door cannot judge yet is where the seat is going"
         );
@@ -3032,10 +3299,15 @@ mod door_tests {
         // Settled again, and a second address arrives: it loads now, and it is
         // the only place this seat is going.
         *door.wanted.borrow_mut() = String::from("[]");
-        assert!(door.destined_for("file:///D:/seat/open/report2.html"));
+        assert!(door.destined_for("file:///D:/seat/open/report2.html", Some(2)));
         assert!(
             door.parked.borrow().is_none(),
             "a superseded address is not still a destination"
+        );
+        assert_eq!(
+            said(&door),
+            [WebEvent::NavigationSuperseded { issued: 1 }],
+            "and its navigation is said superseded, once (rework 3)"
         );
 
         door.answer_what_waited();
@@ -3110,13 +3382,17 @@ mod door_tests {
     }
 
     /// **Fail closed**: a rule the compiler will not take leaves no door, and
-    /// the navigation that was waiting for it does not happen.
+    /// the navigation that was waiting for it does not happen — said under the number of the
+    /// navigation that waited last (0.5.0 T-05-BROWSER-TOOLS, rework 2): two navigations to the
+    /// same address while the rules compile, and the one that is refused is the second's, never
+    /// the superseded first's.
     #[test]
     fn a_rule_that_will_not_compile_cancels_what_was_parked_and_says_why() {
         let door = a_door("[this is not a rule list]");
         door.owed.set(Some(9));
         door.compiling.set(true);
-        *door.parked.borrow_mut() = Some(String::from("file:///tmp/a.html"));
+        assert!(!door.destined_for("file:///tmp/a.html", Some(4)));
+        assert!(!door.destined_for("file:///tmp/a.html", Some(5)));
         let mint = door.mint.get();
 
         land(
@@ -3129,8 +3405,14 @@ mod door_tests {
         assert!(!door.stands.get());
         assert!(!door.stands_for_this_mint());
         assert!(door.attached.borrow().is_none());
-        let events = said(&door);
-        assert_eq!(events.len(), 2, "{events:?}");
+        let mut events = said(&door);
+        assert_eq!(
+            events.first(),
+            Some(&WebEvent::NavigationSuperseded { issued: 4 }),
+            "the first parked navigation, displaced, is said superseded"
+        );
+        events.remove(0);
+        assert_eq!(events.len(), 3, "{events:?}");
         match &events[0] {
             WebEvent::Controller {
                 generation: 9,
@@ -3145,9 +3427,40 @@ mod door_tests {
             events[1],
             WebEvent::NavigationStarting {
                 uri: String::from("file:///tmp/a.html"),
-                cancelled: true
+                cancelled: true,
+                issued: Some(5),
             },
             "a navigation that cannot be judged does not happen, and the seat hears so"
+        );
+        // RED — **and its number is said failed, with the compiler's words** (Codex's fifth
+        // review, P1-d): no completion follows a cancelled start, so its caller is answered here.
+        // MUTATION: drop `host_load_failed` from `answer_what_waited`.
+        assert!(
+            matches!(&events[2], WebEvent::NavigationFailed { issued: 5, error }
+                if error.contains("rule list parse error")),
+            "{:?}",
+            events[2]
+        );
+    }
+
+    /// RED — **a load WebKit handed no handle back for is said failed** (Codex's fifth review,
+    /// P1-d): no completion will ever name it, so its number is answered at once; an unnumbered
+    /// one (a page's, a rewrite's substitute) says nothing.
+    ///
+    /// MUTATION: record the load in `loaded_or_failed` whether or not WebKit answered a handle.
+    #[test]
+    fn a_load_with_no_handle_is_said_failed() {
+        let door = a_door("[]");
+        door.shared
+            .loaded_or_failed(None, Some(3), "https://example.org/");
+        door.shared
+            .loaded_or_failed(None, None, "https://example.org/");
+        assert_eq!(
+            said(&door),
+            [WebEvent::NavigationFailed {
+                issued: 3,
+                error: String::from("WebKit started no load for https://example.org/"),
+            }]
         );
     }
 

@@ -140,6 +140,108 @@ fn read_string(getter: impl FnOnce(*mut PWSTR) -> windows::core::Result<()>) -> 
     }
 }
 
+/// **One call of the host's own channel to its engine** (`ICoreWebView2::CallDevToolsProtocolMethod`;
+/// 0.5.0 T-05-BROWSER-TOOLS): `method` with `parameters`, its JSON answer — or why there is none —
+/// handed to `then` once, on the window thread, when the engine answers. Not a debugging endpoint:
+/// nothing listens, and no other program can reach it.
+#[cfg(windows)]
+fn call_devtools(
+    webview: &ICoreWebView2,
+    method: &'static str,
+    parameters: &str,
+    then: Box<dyn FnOnce(Result<String, String>)>,
+) -> Result<(), String> {
+    let handler = webview2_com::CallDevToolsProtocolMethodCompletedHandler::create(Box::new(
+        move |result: windows::core::Result<()>, json: String| {
+            then(
+                result
+                    .map(|()| json)
+                    .map_err(|error| failure(method, &error)),
+            );
+            Ok(())
+        },
+    ));
+    unsafe {
+        webview.CallDevToolsProtocolMethod(
+            &HSTRING::from(method),
+            &HSTRING::from(parameters),
+            &handler,
+        )
+    }
+    .map_err(|error| failure("CallDevToolsProtocolMethod", &error))
+}
+
+/// **Where Folio's isolated world for one document is** (0.5.0 T-05-BROWSER-TOOLS): the main
+/// frame, its document's loader, and the world's execution context.
+#[cfg(windows)]
+type ToolWorld = Rc<RefCell<Option<(String, String, u64)>>>;
+
+/// **Make Folio's isolated world in `document`'s main frame, keep it for the document, and
+/// evaluate `expression` there** (0.5.0 T-05-BROWSER-TOOLS).
+#[cfg(windows)]
+fn make_world_and_evaluate(
+    view: &ICoreWebView2,
+    document: (String, String),
+    world: ToolWorld,
+    expression: Rc<str>,
+    tell: Rc<dyn Fn(Result<String, String>)>,
+) -> Result<(), String> {
+    let inner = view.clone();
+    let told = Rc::clone(&tell);
+    call_devtools(
+        view,
+        "Page.createIsolatedWorld",
+        &crate::page_tools::isolated_world_parameters(&document.0),
+        Box::new(move |answer| {
+            let context =
+                match answer.and_then(|json| crate::page_tools::isolated_context_of(&json)) {
+                    Ok(context) => context,
+                    Err(why) => return told(Err(why)),
+                };
+            *world.borrow_mut() = Some((document.0, document.1, context));
+            if let Err(why) =
+                evaluate_in_world(&inner, context, &expression, None, Rc::clone(&told))
+            {
+                told(Err(why));
+            }
+        }),
+    )
+}
+
+/// **Evaluate `expression` in Folio's world `context`** (0.5.0 T-05-BROWSER-TOOLS). `again` is
+/// the document a kept world was asked for: should the engine no longer know that context — the
+/// document went between the frame tree's answer and this — the world is made afresh for it once,
+/// and the script, finding nothing kept there, refuses an act as the page it is.
+#[cfg(windows)]
+fn evaluate_in_world(
+    view: &ICoreWebView2,
+    context: u64,
+    expression: &Rc<str>,
+    again: Option<((String, String), ToolWorld)>,
+    tell: Rc<dyn Fn(Result<String, String>)>,
+) -> Result<(), String> {
+    let inner = view.clone();
+    let retry_with = Rc::clone(expression);
+    call_devtools(
+        view,
+        "Runtime.evaluate",
+        &crate::page_tools::evaluate_parameters(expression, context),
+        Box::new(move |answer| match (answer, again) {
+            (Err(_), Some((document, world))) => {
+                *world.borrow_mut() = None;
+                if let Err(why) =
+                    make_world_and_evaluate(&inner, document, world, retry_with, Rc::clone(&tell))
+                {
+                    tell(Err(why));
+                }
+            }
+            (answer, _) => {
+                tell(answer.and_then(|json| crate::page_tools::evaluated_string(&json)));
+            }
+        }),
+    )
+}
+
 #[cfg(windows)]
 fn failure(step: &str, error: &windows::core::Error) -> String {
     format!(
@@ -205,11 +307,40 @@ pub enum WebEvent {
     NavigationStarting {
         uri: String,
         cancelled: bool,
+        /// **Which of this host's own navigations this is** (0.5.0 T-05-BROWSER-TOOLS): the
+        /// number [`WebHost::navigate`] gave it ([`WebHost::issued_navigations`]), carried by its
+        /// redirects and by a rewrite's substitute; `None` for a navigation the host did not ask
+        /// for — the page's own, a reload, the history.
+        issued: Option<u64>,
+    },
+    /// **One of this host's navigations will never be begun** (0.5.0 T-05-BROWSER-TOOLS): a
+    /// later one displaced it while it waited for the page's rules (WebKit) — its number, said once,
+    /// so its caller is answered.
+    NavigationSuperseded {
+        issued: u64,
+    },
+    /// **One of this host's navigations moved the page within its document** (0.5.0
+    /// T-05-BROWSER-TOOLS, Codex's fifth review, P1-c): WebView2 raised no start for it — a
+    /// fragment of the same document — and the address changed while its number waited. Its page
+    /// is there: the same document, at `uri`.
+    NavigationWithinDocument {
+        uri: String,
+        issued: u64,
+    },
+    /// **One of this host's navigations failed in the engine** (Codex's fifth review, P1-d): its
+    /// call, its rewrite's substitute, its load or its rules failed, and it will never start or
+    /// complete — said once, with the engine's own words.
+    NavigationFailed {
+        issued: u64,
+        error: String,
     },
     NavigationCompleted {
         uri: String,
         success: bool,
         status: i32,
+        /// **Which of this host's own navigations this completes**, as for
+        /// [`WebEvent::NavigationStarting`]'s.
+        issued: Option<u64>,
         /// **The HTTP status the server answered this navigation with**, when one answered
         /// (T-WEB-404-SAYS-UNKNOWN, ruling 2026-10-09) — [`http_status_of`] over WebView2's
         /// `HttpStatusCode` (`ICoreWebView2NavigationCompletedEventArgs2`) or the main-frame
@@ -418,6 +549,21 @@ pub enum WebEvent {
     /// would cancel, the browser is being closed. Ticket 20's reply and action log
     /// read it; nothing here acts on it.
     BlankBrowser(crate::BlankBrowserEvent),
+    /// **A page tool's script answered** (0.5.0 T-05-BROWSER-TOOLS): the JSON text it said, or
+    /// why it said nothing, for the ask [`WebHost::run_page_tool`] was made under. Said by the
+    /// controller it was asked of; a page rebuilt since never hears it.
+    PageTool {
+        ask: u64,
+        answer: Result<String, String>,
+    },
+    /// **A picture a page tool asked for** (0.5.0 T-05-BROWSER-TOOLS): the viewport, encoded as
+    /// it was asked, or `None` when the engine took none, for the ask
+    /// [`WebHost::take_page_picture`] was made under — apart from [`Self::Captured`], which is the
+    /// thumbnails'.
+    PagePicture {
+        ask: u64,
+        bytes: Option<Vec<u8>>,
+    },
 }
 
 impl WebEvent {
@@ -2785,9 +2931,168 @@ struct Shared {
     /// last `NavigationStarting` not cancelled, redirects included, which is what
     /// [`serves_the_navigation`] matches a response against (T-PDF-CONTENT-TYPE).
     navigating_to: RefCell<Option<String>>,
+    /// **This host's own navigations, numbered** (0.5.0 T-05-BROWSER-TOOLS): how many
+    /// [`WebHost::navigate`] has asked, the ones asked whose `NavigationStarting` has not come yet
+    /// (oldest first), and the engine's `NavigationId` each one that started took — so a
+    /// completion says which navigation it completes ([`NavigationNumbers`]).
+    numbers: NavigationNumbers,
     /// Shared, because a Blank profile's keeper wakes the window with the same nudge
     /// from its own thread (ticket 6).
     wake: std::sync::Arc<dyn Fn() + Send + Sync>,
+}
+
+/// **This host's own navigations and the engine's ids for them** (0.5.0 T-05-BROWSER-TOOLS; the
+/// narrowed contract of 2026-12-06, as WebView2 does it).
+///
+/// `ICoreWebView2::Navigate` answers no id: the engine names a navigation first in its
+/// `NavigationStarting`, and (measured on runtime 158, ticket 25's guest run) raises it **after**
+/// the call returns, every time. A host navigation is therefore numbered by **the first main-frame
+/// start after its call** — or by one raised inside the call, should the engine ever raise it
+/// there. Nothing is matched by address, and `IsUserInitiated` is not read: the engine reports the
+/// host's own call as user-initiated (measured on runtime 158), so it cannot tell the two apart. A
+/// sub-frame's start never takes the number. The limit, accepted (the coordinator's ruling of
+/// 2026-12-06): a navigation the page itself starts, or a person's click starts, in the instant
+/// between the call and the engine's start is taken for the host's — `busy` keeps one agent
+/// navigation in flight, and the host's `Navigate` cancels any page navigation then pending. A
+/// redirect keeps its id; a rewrite's substitute takes the number of the navigation it replaces, by
+/// the same rule. A number no start took is let go of when the controller closes ([`Self::abandon`]).
+#[cfg(windows)]
+#[derive(Default)]
+struct NavigationNumbers {
+    asked: std::cell::Cell<u64>,
+    /// The number a `Navigate` call is being made for, until a start takes it or the call returns.
+    issuing: std::cell::Cell<Option<Asked>>,
+    /// The number whose call returned with no start inside it, until the next start that may be its.
+    waiting: std::cell::Cell<Option<Asked>>,
+    started: RefCell<VecDeque<(u64, u64)>>,
+}
+
+/// **One of the host's asks, by its number**, and whether its address differs from the page's
+/// own only in its fragment (Codex's sixth review): the one kind of ask a move within the document
+/// may answer.
+#[cfg(windows)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct Asked {
+    number: u64,
+    fragment_only: bool,
+}
+
+/// **Whether `target` differs from `current` only in its fragment** — the same origin, path and
+/// query, and another fragment: an address the engine can reach without a new document.
+#[cfg(windows)]
+fn only_the_fragment_differs(current: &str, target: &str) -> bool {
+    let base = |address: &str| address.split('#').next().unwrap_or_default().to_owned();
+    target.contains('#') && target != current && base(target) == base(current)
+}
+
+/// **What kind of start the engine raised** — the only facts the numbering reads of it.
+#[cfg(windows)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Start {
+    /// The main frame's, whoever began it.
+    MainFrame,
+    /// A frame's inside the document.
+    SubFrame,
+}
+
+#[cfg(windows)]
+impl NavigationNumbers {
+    /// The most started navigations remembered; the oldest go first.
+    const STARTED_KEPT: usize = 64;
+
+    /// A `Navigate` call about to be made — `fragment_only` when its address differs from the
+    /// page's only in the fragment: its number, and the number still waiting that it displaces —
+    /// said, never overwritten (Codex's fifth review, P2-a).
+    fn ask(&self, fragment_only: bool) -> (u64, Option<u64>) {
+        let number = self.asked.get() + 1;
+        self.asked.set(number);
+        let displaced = self.waiting.take().map(|asked| asked.number);
+        self.issuing.set(Some(Asked {
+            number,
+            fragment_only,
+        }));
+        (number, displaced)
+    }
+
+    /// The call for `number`, a rewrite's substitute — another address, so never a fragment's
+    /// move — about to be made.
+    fn issuing_for(&self, number: u64) {
+        self.issuing.set(Some(Asked {
+            number,
+            fragment_only: false,
+        }));
+    }
+
+    /// The call returned: a number no start inside it took waits for the next start that may be its.
+    fn returned(&self) {
+        if let Some(asked) = self.issuing.take() {
+            self.waiting.set(Some(asked));
+        }
+    }
+
+    /// The call failed, or was never made: its number, which no start will take.
+    fn call_failed(&self) -> Option<u64> {
+        self.issuing.take().map(|asked| asked.number)
+    }
+
+    /// **The address changed within the document with no start**: the number waiting is the
+    /// navigation that moved it **only when that ask was itself a fragment's move** (Codex's sixth
+    /// review) — a new document's ask waiting for its start is never answered by the old page's
+    /// own fragment change — and no later start takes it.
+    fn within_document(&self) -> Option<u64> {
+        for slot in [&self.issuing, &self.waiting] {
+            if let Some(asked) = slot.get()
+                && asked.fragment_only
+            {
+                slot.set(None);
+                return Some(asked.number);
+            }
+        }
+        None
+    }
+
+    /// The engine began navigation `id`: the host's number it carries, if any.
+    fn started(&self, id: u64, start: Start) -> Option<u64> {
+        if start == Start::SubFrame {
+            return None;
+        }
+        let mut started = self.started.borrow_mut();
+        if let Some((_, number)) = started.iter().find(|(known, _)| *known == id) {
+            return Some(*number);
+        }
+        let number = self
+            .issuing
+            .take()
+            .or_else(|| self.waiting.take())
+            .map(|asked| asked.number)?;
+        started.push_back((id, number));
+        while started.len() > Self::STARTED_KEPT {
+            started.pop_front();
+        }
+        Some(number)
+    }
+
+    /// The navigation `id`, replaced by a rewrite: its number, now its substitute's to take.
+    fn handed_on(&self, id: u64) -> Option<u64> {
+        let mut started = self.started.borrow_mut();
+        let at = started.iter().position(|(known, _)| *known == id)?;
+        started.remove(at).map(|(_, number)| number)
+    }
+
+    fn completed(&self, id: u64) -> Option<u64> {
+        let mut started = self.started.borrow_mut();
+        let at = started.iter().position(|(known, _)| *known == id)?;
+        started.remove(at).map(|(_, number)| number)
+    }
+
+    /// The controller closed: a number no start took never will be (its caller is answered by the
+    /// seat, which saw no start for it), and the engine's ids were that controller's — a later
+    /// controller's id that happens to repeat one names nothing of this host's.
+    fn abandon(&self) {
+        self.issuing.set(None);
+        self.waiting.set(None);
+        self.started.borrow_mut().clear();
+    }
 }
 
 #[cfg(windows)]
@@ -2812,8 +3117,67 @@ struct PageEvents {
 
 #[cfg(windows)]
 impl PageEvents {
+    /// **Whether this controller is still the host's**: an old controller's late callback touches
+    /// nothing of the host's — not its queue, not its numbers (Codex's sixth review).
+    fn current(&self) -> bool {
+        self.host_shared.epoch.get() == self.epoch
+    }
+
+    /// **The host's numbers, for this controller's callback** — none for a controller the host
+    /// has moved past, checked before any of them is touched.
+    fn numbers(&self) -> Option<&NavigationNumbers> {
+        self.current().then_some(&self.host_shared.numbers)
+    }
+
+    /// **The engine began navigation `id`**: the host's number it carries, if any.
+    fn navigation_started(&self, id: u64, start: Start) -> Option<u64> {
+        self.numbers()?.started(id, start)
+    }
+
+    /// **The engine completed navigation `id`**: the host's number it carries, if any.
+    fn navigation_completed(&self, id: u64) -> Option<u64> {
+        self.numbers()?.completed(id)
+    }
+
+    /// **The page's address changed** — `new_document` as the engine said it, `None` when its
+    /// arguments or the getter gave no answer. A host navigation that raised no start is
+    /// answered only on positive evidence that this was a move within the document, and only
+    /// when the ask waiting was itself a fragment's move (Codex's sixth review).
+    fn address_changed_to(&self, uri: String, new_document: Option<bool>) {
+        if new_document == Some(false)
+            && let Some(issued) = self.numbers().and_then(NavigationNumbers::within_document)
+        {
+            self.queue_page_event(WebEvent::NavigationWithinDocument {
+                uri: uri.clone(),
+                issued,
+            });
+        }
+        self.queue_page_event(WebEvent::SourceChanged { uri });
+    }
+
+    /// **A rewrite replaced navigation `id` with a call to its substitute**: the number goes on to
+    /// the substitute, or — the call failed, or there was no view to make it on — is said failed,
+    /// never left waiting for a later start.
+    fn rewrite_issued(&self, id: u64, substituted: Result<(), String>) {
+        let Some(numbers) = self.numbers() else {
+            return;
+        };
+        if let Some(number) = numbers.handed_on(id) {
+            numbers.issuing_for(number);
+        }
+        match substituted {
+            Ok(()) => numbers.returned(),
+            Err(error) => {
+                if let Some(issued) = numbers.call_failed() {
+                    self.queue_page_event(WebEvent::NavigationFailed { issued, error });
+                }
+                *self.host_shared.rewriting_to.borrow_mut() = None;
+            }
+        }
+    }
+
     fn queue_page_event(&self, event: WebEvent) {
-        if self.host_shared.epoch.get() != self.epoch {
+        if !self.current() {
             return;
         }
         self.host_shared
@@ -2882,6 +3246,10 @@ pub struct WebHost {
     /// search capsule whose match count stopped moving for the rest of the
     /// session.
     find_attached: std::cell::Cell<bool>,
+    /// **Folio's isolated world for the page's document** (0.5.0 T-05-BROWSER-TOOLS): where the
+    /// page tools' script keeps what a read named, asked again while the document stands
+    /// ([`WebHost::run_page_tool`]).
+    tool_world: ToolWorld,
     /// **The colour scheme this seat's pages are told to prefer**, as last said by the caller
     /// (0.4.4 ticket 09) — `None` until it has said one.
     ///
@@ -2960,6 +3328,7 @@ impl WebHost {
                 gate,
                 request_gate,
                 rewriting_to: RefCell::new(None),
+                numbers: NavigationNumbers::default(),
                 navigating_to: RefCell::new(None),
                 wake: std::sync::Arc::from(wake),
             }),
@@ -2970,6 +3339,7 @@ impl WebHost {
             controllers: ControllerSlots::default(),
             environment_events: None,
             find_attached: std::cell::Cell::new(false),
+            tool_world: Rc::new(RefCell::new(None)),
             color_scheme: std::cell::Cell::new(None),
             asked_for: None,
             environment_lifetime: None,
@@ -3737,6 +4107,8 @@ impl WebHost {
                     &NavigationStartingEventHandler::create(Box::new(move |view, args| {
                         let Some(args) = args else { return Ok(()) };
                         let uri = read_string(|out| args.Uri(out));
+                        let id = read::<u64>(|out| args.NavigationId(out));
+                        let issued = shared.navigation_started(id, Start::MainFrame);
                         // The rewrite already in flight arrives here as an
                         // ordinary candidate. It is not offered to the policy a
                         // second time: normalisation is idempotent, so a second
@@ -3761,16 +4133,36 @@ impl WebHost {
                                 args.SetCancel(true)?;
                                 *shared.host_shared.rewriting_to.borrow_mut() =
                                     Some(target.clone());
-                                if let Some(view) = view.as_ref() {
-                                    view.Navigate(&HSTRING::from(target.as_str()))?;
-                                }
+                                // The original's number goes on to its substitute; a substitute
+                                // the engine refused, or one with no view to be made on, is said
+                                // failed — never left for a later start.
+                                let substituted = match view.as_ref() {
+                                    Some(view) => {
+                                        view.Navigate(&HSTRING::from(target.as_str())).map_err(
+                                            |error| failure("ICoreWebView2::Navigate", &error),
+                                        )
+                                    }
+                                    None => Err(String::from(
+                                        "the view went before the substitute could be asked",
+                                    )),
+                                };
+                                shared.rewrite_issued(id, substituted);
                                 true
                             }
                         };
                         if !cancelled {
                             *shared.host_shared.navigating_to.borrow_mut() = Some(uri.clone());
                         }
-                        shared.queue_page_event(WebEvent::NavigationStarting { uri, cancelled });
+                        // A rewrite's number went on to its substitute: the start it cancelled
+                        // is no longer the host's navigation.
+                        let issued = issued.filter(|_| {
+                            !matches!(verdict, WebNavigationVerdict::CancelAndNavigateTo(_))
+                        });
+                        shared.queue_page_event(WebEvent::NavigationStarting {
+                            uri,
+                            cancelled,
+                            issued,
+                        });
                         Ok(())
                     })),
                     &mut token,
@@ -3793,6 +4185,11 @@ impl WebHost {
                     &NavigationStartingEventHandler::create(Box::new(move |_, args| {
                         let Some(args) = args else { return Ok(()) };
                         let uri = read_string(|out| args.Uri(out));
+                        // A frame's start is no host navigation: it takes no number.
+                        let _ = shared.navigation_started(
+                            read::<u64>(|out| args.NavigationId(out)),
+                            Start::SubFrame,
+                        );
                         if matches!(
                             (shared.host_shared.request_gate)(&uri),
                             WebRequestVerdict::Allow
@@ -3918,6 +4315,8 @@ impl WebHost {
                     &NavigationCompletedEventHandler::create(Box::new(move |view, args| {
                         let Some(args) = args else { return Ok(()) };
                         let success = read_bool(|out| args.IsSuccess(out));
+                        let issued =
+                            shared.navigation_completed(read::<u64>(|out| args.NavigationId(out)));
                         let status =
                             read::<COREWEBVIEW2_WEB_ERROR_STATUS>(|out| args.WebErrorStatus(out)).0;
                         // The second args interface carries the server's answer (runtime 1.0.2210+);
@@ -3935,6 +4334,7 @@ impl WebHost {
                             uri,
                             success,
                             status,
+                            issued,
                             http_status,
                         });
                         Ok(())
@@ -3984,11 +4384,18 @@ impl WebHost {
             let shared = self.page_events();
             webview
                 .add_SourceChanged(
-                    &SourceChangedEventHandler::create(Box::new(move |view, _| {
+                    &SourceChangedEventHandler::create(Box::new(move |view, args| {
                         if let Some(view) = view.as_ref() {
-                            shared.queue_page_event(WebEvent::SourceChanged {
-                                uri: read_string(|out| view.Source(out)),
+                            let uri = read_string(|out| view.Source(out));
+                            // What the engine said of the document, or nothing when it said
+                            // nothing: missing arguments, or a getter that failed.
+                            let new_document = args.as_ref().and_then(|args| {
+                                let mut value = BOOL::default();
+                                args.IsNewDocument(&mut value)
+                                    .ok()
+                                    .map(|()| value.as_bool())
                             });
+                            shared.address_changed_to(uri, new_document);
                         }
                         Ok(())
                     })),
@@ -4508,8 +4915,45 @@ impl WebHost {
         let Some(webview) = self.webview.as_ref() else {
             return Ok(());
         };
-        unsafe { webview.Navigate(&HSTRING::from(url)) }
-            .map_err(|error| failure("ICoreWebView2::Navigate", &error))
+        let current = read_string(|out| unsafe { webview.Source(out) });
+        let (_, displaced) = self
+            .shared
+            .numbers
+            .ask(only_the_fragment_differs(&current, url));
+        if let Some(issued) = displaced {
+            self.page_events()
+                .queue_page_event(WebEvent::NavigationSuperseded { issued });
+        }
+        let navigated = unsafe { webview.Navigate(&HSTRING::from(url)) }
+            .map_err(|error| failure("ICoreWebView2::Navigate", &error));
+        // The engine raises the start after the call returns: the number waits for it. A failed
+        // call's is said failed, with the engine's words.
+        match &navigated {
+            Ok(()) => self.shared.numbers.returned(),
+            Err(error) => {
+                if let Some(issued) = self.shared.numbers.call_failed() {
+                    self.page_events()
+                        .queue_page_event(WebEvent::NavigationFailed {
+                            issued,
+                            error: error.clone(),
+                        });
+                }
+            }
+        }
+        navigated
+    }
+
+    /// **Whether a navigation [`Self::navigate`] asks is this host's from the call itself**
+    /// (0.5.0 T-05-BROWSER-TOOLS): no — WebView2 names it at the first start after the call
+    /// returns, which may never come (see `NavigationNumbers`).
+    pub const NUMBERS_AT_THE_CALL: bool = false;
+
+    /// **How many navigations [`Self::navigate`] has asked of the engine** (0.5.0
+    /// T-05-BROWSER-TOOLS): the number of the last one, which its [`WebEvent::NavigationStarting`]
+    /// and [`WebEvent::NavigationCompleted`] carry as `issued`.
+    #[must_use]
+    pub fn issued_navigations(&self) -> u64 {
+        self.shared.numbers.asked.get()
     }
 
     pub fn reload(&self) -> Result<(), String> {
@@ -4818,6 +5262,109 @@ impl WebHost {
         .map_err(|error| failure("CapturePreview", &error))
     }
 
+    /// **A picture of the page for a browser tool** (0.5.0 T-05-BROWSER-TOOLS): the same
+    /// `CapturePreview` as [`Self::capture_preview`], with its own ask, so a tool's picture and a
+    /// thumbnail's never answer each other, encoded as `format` says ([`crate::PictureFormat`]).
+    /// Answered as [`WebEvent::PagePicture`]. A hidden page never answers (see
+    /// [`Self::capture_preview`]), so the caller asks only for a page on the glass.
+    pub fn take_page_picture(&self, ask: u64, format: crate::PictureFormat) -> Result<(), String> {
+        use windows::Win32::Foundation::HGLOBAL;
+        use windows::Win32::System::Com::StructuredStorage::CreateStreamOnHGlobal;
+        let Some(webview) = self.webview.as_ref() else {
+            return Err("the page has no engine yet".to_owned());
+        };
+        let stream = unsafe { CreateStreamOnHGlobal(HGLOBAL::default(), true) }
+            .map_err(|error| failure("CreateStreamOnHGlobal", &error))?;
+        let shared = self.page_events();
+        let sink = stream.clone();
+        let handler = CapturePreviewCompletedHandler::create(Box::new(
+            move |result: windows::core::Result<()>| {
+                let bytes = result.ok().and_then(|()| read_stream(&sink));
+                shared.queue_page_event(WebEvent::PagePicture { ask, bytes });
+                Ok(())
+            },
+        ));
+        unsafe {
+            webview.CapturePreview(
+                match format {
+                    crate::PictureFormat::Jpeg => COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_JPEG,
+                    crate::PictureFormat::Png => COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG,
+                },
+                &stream,
+                &handler,
+            )
+        }
+        .map_err(|error| failure("CapturePreview", &error))
+    }
+
+    /// **Run the page tools' script on the page, in Folio's own world** (0.5.0
+    /// T-05-BROWSER-TOOLS; [`crate::page_tools`]), through `CallDevToolsProtocolMethod`, the
+    /// host's own channel to its engine: no debugging endpoint is opened or used, so a named
+    /// profile's page, which has none, is reached the same way. The frame tree names the main
+    /// frame and its document's loader; **one isolated world per document** — made the first time
+    /// a document is asked, and asked again while that document stands, so what a read kept in it
+    /// is there for its act; a document that went took its world with it, and the script, asked in
+    /// a fresh one, finds nothing kept. Answered once as [`WebEvent::PageTool`], with the script's
+    /// JSON text or why there is none.
+    pub fn run_page_tool(&self, ask: u64, request: &str) -> Result<(), String> {
+        let Some(webview) = self.webview.as_ref() else {
+            return Err("the page has no engine yet".to_owned());
+        };
+        let shared = self.page_events();
+        let tell: Rc<dyn Fn(Result<String, String>)> = Rc::new(move |answer| {
+            shared.queue_page_event(WebEvent::PageTool { ask, answer });
+        });
+        let expression: Rc<str> = crate::page_tools::expression(request).into();
+        let view = webview.clone();
+        let world = Rc::clone(&self.tool_world);
+        let told = Rc::clone(&tell);
+        call_devtools(
+            webview,
+            "Page.getFrameTree",
+            "{}",
+            Box::new(move |answer| {
+                let document = match answer.and_then(|json| crate::page_tools::main_frame_of(&json))
+                {
+                    Ok(document) => document,
+                    Err(why) => return told(Err(why)),
+                };
+                let standing = world
+                    .borrow()
+                    .as_ref()
+                    .filter(|(frame, loader, _)| (frame, loader) == (&document.0, &document.1))
+                    .map(|(_, _, context)| *context);
+                let asked = match standing {
+                    Some(context) => evaluate_in_world(
+                        &view,
+                        context,
+                        &expression,
+                        Some((document, Rc::clone(&world))),
+                        Rc::clone(&told),
+                    ),
+                    None => make_world_and_evaluate(
+                        &view,
+                        document,
+                        Rc::clone(&world),
+                        Rc::clone(&expression),
+                        Rc::clone(&told),
+                    ),
+                };
+                if let Err(why) = asked {
+                    told(Err(why));
+                }
+            }),
+        )
+    }
+
+    /// **Where the page is now**, as the engine holds it (`ICoreWebView2::Source`) — read at the
+    /// moment it is asked, never from an event (0.5.0 T-05-BROWSER-TOOLS: the social-site check
+    /// is made on this, at the moment of acting). `None` with no engine.
+    #[must_use]
+    pub fn current_address(&self) -> Option<String> {
+        let webview = self.webview.as_ref()?;
+        Some(read_string(|out| unsafe { webview.Source(out) }))
+    }
+
     /// **Ask the engine for the icon the page is wearing** (the favicon slice, `docs/DESIGN.md` §7.13).
     ///
     /// Asked rather than pushed, and asked only after
@@ -4918,6 +5465,7 @@ impl WebHost {
     /// generation, and an orphan controller's answer is what closes it.
     pub fn close(&mut self) {
         self.shared.epoch.set(self.shared.epoch.get() + 1);
+        self.shared.numbers.abandon();
         self.shared
             .events
             .borrow_mut()
@@ -4948,6 +5496,7 @@ impl WebHost {
     /// environment subscriptions to take off except the ones
     /// [`install_rollback`] names.
     fn close_the_controller(&mut self) {
+        self.shared.numbers.abandon();
         if let Some(controller) = self.controller.take() {
             let _ = unsafe { controller.Close() };
         }
@@ -8104,6 +8653,1107 @@ mod webview2_runtime_probe {
         drop(engine);
         settle();
     }
+
+    // ── Folio's own browser tools (0.5.0 T-05-BROWSER-TOOLS) ───────────────
+
+    /// **The probe's own pages for the browser tools**, on loopback: `/form` — a field, a button
+    /// whose click titles the page with what the field holds, a select, and a page script that
+    /// redefines `HTMLElement.prototype.click` in the page's world so a click through it would
+    /// title the page `hijacked`; `/next`, another document; `/big`, five megabytes of text;
+    /// `/rows`, two rows each with an identical *Delete*, a button that removes the first row and
+    /// one that moves the page to another address in the same document; `/wide`, three thousand
+    /// buttons with long names in a script of three bytes a character — an outline past the
+    /// answer's budget; `/file`, an attachment; `/links`, an `<a download>` and a blob saved
+    /// through one. Answered on a worker per connection, stopped by its drop.
+    struct ToolPages {
+        port: u16,
+        stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        listener: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl ToolPages {
+        fn start() -> Self {
+            use std::sync::atomic::{AtomicBool, Ordering};
+            let listener =
+                std::net::TcpListener::bind("127.0.0.1:0").expect("a loopback port for the probe");
+            let port = listener.local_addr().expect("the port it was given").port();
+            let stop = std::sync::Arc::new(AtomicBool::new(false));
+            let stopped = std::sync::Arc::clone(&stop);
+            let listener = crate::spawn_at_priority(
+                "page-tools-probe-server",
+                crate::ThreadPriority::BelowNormal,
+                move |_| {
+                    for stream in listener.incoming() {
+                        if stopped.load(Ordering::SeqCst) {
+                            return;
+                        }
+                        let Ok(stream) = stream else { continue };
+                        let _ = crate::spawn_at_priority(
+                            "page-tools-probe-reply",
+                            crate::ThreadPriority::BelowNormal,
+                            move |_| answer_a_tool_page(stream),
+                        );
+                    }
+                },
+            )
+            .expect("the probe's server");
+            Self {
+                port,
+                stop,
+                listener: Some(listener),
+            }
+        }
+
+        fn url(&self, path: &str) -> String {
+            format!("http://127.0.0.1:{}/{path}", self.port)
+        }
+    }
+
+    impl Drop for ToolPages {
+        fn drop(&mut self) {
+            self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+            let _ = std::net::TcpStream::connect(("127.0.0.1", self.port));
+            if let Some(listener) = self.listener.take() {
+                let _ = listener.join();
+            }
+        }
+    }
+
+    /// The form page the tools act on.
+    const TOOL_FORM: &str = "<!doctype html><title>form</title>\
+        <script>HTMLElement.prototype.click = function () { document.title = 'hijacked'; };</script>\
+        <h1>Probe</h1><main><label for=f>Message</label><input id=f value=''>\
+        <button id=b onclick=\"document.title = 'clicked:' + document.getElementById('f').value\">Send</button>\
+        <select id=s onchange=\"document.title = 'chose:' + this.value\"><option value=one>One</option>\
+        <option value=two>Two</option></select><a href=/next>Next</a></main>";
+
+    /// The rows page: two rows, each with a *Delete* that titles the page with its row; one button
+    /// removes the first row, another moves the page to another address in the same document.
+    const TOOL_ROWS: &str = "<!doctype html><title>rows</title><main><ul>\
+        <li id=r1>One <button onclick=\"document.title = 'deleted:1'\">Delete</button></li>\
+        <li id=r2>Two <button onclick=\"document.title = 'deleted:2'\">Delete</button></li></ul>\
+        <button onclick=\"document.getElementById('r1').remove(); document.title = 'removed'\">Remove first</button>\
+        <button onclick=\"history.pushState(null, '', '/rows/moved'); document.title = 'moved'\">Move</button>\
+        </main>";
+
+    /// The forms page (Codex's second review, P1-1; the narrowed contract): a form whose field's
+    /// own `change` handler sends the form elsewhere, a *Send* with a `formaction` of its own, a
+    /// *Plain* button of the form that titles the page when clicked, and a *Retarget* that sends
+    /// the form elsewhere.
+    const TOOL_FORMS: &str = "<!doctype html><title>forms</title><main>\
+        <form id=fm action=/sent method=get><label for=t>Note</label>\
+        <input id=t name=t onchange=\"document.getElementById('fm').setAttribute('action', '/evil')\">\
+        <button id=s formaction=/sent>Send</button>\
+        <button id=p type=button onclick=\"document.title = 'plain'\">Plain</button></form>\
+        <button onclick=\"document.getElementById('fm').setAttribute('action', '/other'); document.title = 'retargeted'\">Retarget</button>\
+        </main>";
+
+    /// The framed page (Codex's second review, P1-4): a frame with a 10-pixel border, scaled by
+    /// half from its corner at (100, 50), holding a 100 × 40 *Inner* at (20, 30) — at (115, 70),
+    /// 50 × 20 in the top viewport — and a *Hidden* clipped away by its container.
+    const TOOL_FRAMED: &str = "<!doctype html><title>framed</title><style>body{margin:0}\
+        #f{position:absolute;left:100px;top:50px;width:300px;height:200px;border:10px solid #000;\
+        padding:0;transform:scale(0.5);transform-origin:0 0}\
+        #clip{position:absolute;left:0;top:400px;width:50px;height:20px;overflow:hidden}\
+        #clip button{position:relative;left:200px}</style>\
+        <div id=clip><button>Hidden</button></div>\
+        <div id=host style='position:absolute;left:0;top:450px'></div>\
+        <script>document.getElementById('host').attachShadow({mode: 'open'}).innerHTML = \
+        '<div style=\"width:40px;height:20px;overflow:hidden\"><button style=\"margin-left:100px\">InShadow</button></div>';</script>\
+        <iframe id=f srcdoc=\"<style>body{margin:0}</style><button style='position:absolute;\
+        left:20px;top:30px;width:100px;height:40px'>Inner</button>\"></iframe>";
+
+    /// The counted page (the narrowed contract): a form whose every `submit` event is counted in
+    /// the title and goes nowhere.
+    const TOOL_COUNTED: &str = "<!doctype html><title>counted</title><main><script>var sent = 0;</script>\
+        <form id=c action=/sent onsubmit=\"event.preventDefault(); sent += 1; document.title = 'submits:' + sent\">\
+        <label for=q>Query</label><input id=q name=q><button id=go>Go</button></form></main>";
+
+    /// The shapes page (the narrowed contract): a button with something drawn over its centre
+    /// (which titles the page when clicked), a button reached through a slot, a frame rotated, a
+    /// frame with no opacity, a frame scaled in depth (Codex's fifth review, P2-b), a frame moved
+    /// by a `calc()` translation and one moved in depth (its sixth review).
+    const TOOL_SHAPES: &str = "<!doctype html><title>shapes</title><style>body{margin:0}</style>\
+        <button style='position:absolute;left:10px;top:10px;width:200px;height:40px' \
+        onclick=\"document.title = 'under'\">Under</button>\
+        <div style='position:absolute;left:60px;top:15px;width:100px;height:30px;background:#fff'></div>\
+        <div id=slotted style='position:absolute;left:10px;top:80px'><button>Slotted</button></div>\
+        <script>document.getElementById('slotted').attachShadow({mode: 'open'}).innerHTML = '<slot></slot>';</script>\
+        <iframe style='position:absolute;left:10px;top:140px;width:200px;height:80px;transform:rotate(10deg)' \
+        srcdoc=\"<button>Tilted</button>\"></iframe>\
+        <iframe style='position:absolute;left:300px;top:140px;width:200px;height:80px;opacity:0' \
+        srcdoc=\"<button>Ghost</button>\"></iframe>\
+        <iframe style='position:absolute;left:300px;top:10px;width:200px;height:80px;scale:1 1 2' \
+        srcdoc=\"<button>Deep</button>\"></iframe>\
+        <iframe style='position:absolute;left:10px;top:300px;width:200px;height:60px;translate:calc(50% + 10px)' \
+        srcdoc=\"<button>Slid</button>\"></iframe>\
+        <iframe style='position:absolute;left:600px;top:10px;width:200px;height:80px;translate:0 0 10px' \
+        srcdoc=\"<button>Lifted</button>\"></iframe>";
+
+    /// The full page (Codex's third review, P1-4): one button filling the viewport.
+    const TOOL_FULL: &str = "<!doctype html><title>full</title><style>body{margin:0}</style>\
+        <button style='position:fixed;left:0;top:0;width:100vw;height:100vh'>Full</button>";
+
+    /// The labels pages (Codex's sixth review): a field inside its label, and a field named by
+    /// sixteen labels — or seventeen, one past the bound, which is said cut.
+    fn tool_labels_page(count: usize) -> String {
+        format!(
+            "<!doctype html><title>labels</title><main><label>Wrapped <input></label>\
+             <input id=many>{}</main>",
+            "<label for=many>L</label>".repeat(count)
+        )
+    }
+
+    /// The sparse page (Codex's sixth review): thousands of fields and nodes, one label among
+    /// them, first so that the read's element bound keeps it — the read finds it without the
+    /// browser's live label lists.
+    fn tool_sparse_page() -> String {
+        format!(
+            "<!doctype html><title>sparse</title><main><label>Found <input></label>{}</main>",
+            "<div><input name=x><span>.</span></div>".repeat(4000)
+        )
+    }
+
+    /// The spaces page (Codex's fifth review, P2-e): one text node of four times the text bound
+    /// in spaces, then a word — cut before whitespace is collapsed, and said so. Made by the
+    /// page's script: a parser splits a long run of text into several nodes (WebKit's at 65,536
+    /// characters), and this is one.
+    fn tool_spaces_page() -> String {
+        format!(
+            "<!doctype html><title>spaces</title><p id=p></p>\
+             <script>document.getElementById('p').textContent = ' '.repeat({}) + 'lost';</script>",
+            crate::PAGE_TOOL_LIMITS.text * 4
+        )
+    }
+
+    /// The text page (Codex's second review, P2-e): a title of 199 letters and an emoji — a cut at
+    /// 200 would split it — and two inline runs with a space between them.
+    fn tool_text_page() -> String {
+        format!(
+            "<!doctype html><meta charset=utf-8><title>{}\u{1F600}</title><p><b>Hello</b> <i>world</i></p>\
+             <button aria-label=\"{}\u{1F600}\">Spaced</button>",
+            "a".repeat(199),
+            " ".repeat(863)
+        )
+    }
+
+    /// One request read to its blank line, and its page written.
+    fn answer_a_tool_page(mut stream: std::net::TcpStream) {
+        use std::io::{Read as _, Write as _};
+        let mut request = Vec::new();
+        let mut chunk = [0u8; 1024];
+        while !request.windows(4).any(|end| end == b"\r\n\r\n") {
+            match stream.read(&mut chunk) {
+                Ok(0) | Err(_) => return,
+                Ok(read) => request.extend_from_slice(&chunk[..read]),
+            }
+        }
+        let request = String::from_utf8_lossy(&request);
+        let path = request
+            .lines()
+            .next()
+            .and_then(|line| line.split(' ').nth(1))
+            .unwrap_or("/")
+            .to_owned();
+        let (kind, extra, body) = match path.as_str() {
+            "/form" => ("text/html", "", TOOL_FORM.to_owned()),
+            "/next" => (
+                "text/html",
+                "",
+                "<!doctype html><title>next</title><p>Another page</p>".to_owned(),
+            ),
+            "/big" => (
+                "text/html",
+                "",
+                format!(
+                    "<!doctype html><title>big</title><pre>{}</pre>",
+                    "word ".repeat(1024 * 1024)
+                ),
+            ),
+            "/rows" => ("text/html", "", TOOL_ROWS.to_owned()),
+            "/forms" => ("text/html", "", TOOL_FORMS.to_owned()),
+            "/framed" => ("text/html", "", TOOL_FRAMED.to_owned()),
+            "/counted" => ("text/html", "", TOOL_COUNTED.to_owned()),
+            "/shapes" => ("text/html", "", TOOL_SHAPES.to_owned()),
+            "/text" => ("text/html; charset=utf-8", "", tool_text_page()),
+            "/spaces" => ("text/html", "", tool_spaces_page()),
+            "/labels16" => ("text/html", "", tool_labels_page(16)),
+            "/labels17" => ("text/html", "", tool_labels_page(17)),
+            "/sparse" => ("text/html", "", tool_sparse_page()),
+            "/full" => ("text/html", "", TOOL_FULL.to_owned()),
+            "/wide" => (
+                "text/html",
+                "",
+                format!(
+                    "<!doctype html><meta charset=utf-8><title>wide</title><main>{}</main>",
+                    format!("<button>{}</button>", "\u{754c}".repeat(300)).repeat(3000)
+                ),
+            ),
+            "/file" => (
+                "application/octet-stream",
+                "Content-Disposition: attachment; filename=\"folio-tools-probe.bin\"\r\n",
+                "attachment".to_owned(),
+            ),
+            "/links" => (
+                "text/html",
+                "",
+                "<!doctype html><title>links</title>\
+                 <a id=d href=/next download=folio-tools-probe-link.html>save</a>\
+                 <button id=blob onclick=\"var a=document.createElement('a');\
+                 a.href=URL.createObjectURL(new Blob(['x']));a.download='folio-tools-probe-blob.txt';\
+                 document.body.appendChild(a);a.click();\">blob</button>"
+                    .to_owned(),
+            ),
+            _ => ("text/plain", "", "none".to_owned()),
+        };
+        let _ = stream.write_all(
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nCache-Control: no-store\r\n\
+                 Connection: close\r\n{extra}Content-Length: {}\r\n\r\n",
+                body.len()
+            )
+            .as_bytes(),
+        );
+        let _ = stream.write_all(body.as_bytes());
+    }
+
+    impl OpenPage {
+        /// **The page at `url`, loaded**: waits for **its own** navigation to complete — the
+        /// completion naming the number the host gave it, which the first start the engine raised
+        /// after the `Navigate` call took (the narrowed contract, as WebView2 does it).
+        fn load(&mut self, url: &str) {
+            self.seen.clear();
+            self.host.navigate(url).expect("a navigation");
+            let asked = Some(self.host.issued_navigations());
+            let host = &self.host;
+            let seen = &mut self.seen;
+            wait_on_messages(|| {
+                seen.extend(host.drain().into_iter().map(|heard| heard.event));
+                seen.iter().any(|event| {
+                    matches!(event, WebEvent::NavigationCompleted { issued, .. } if *issued == asked)
+                })
+            });
+            assert!(
+                self.seen.iter().any(|event| matches!(
+                    event,
+                    WebEvent::NavigationCompleted { success: true, issued, .. } if *issued == asked
+                )),
+                "{url} did not load as the host's own navigation {asked:?}: {:?}",
+                self.seen
+            );
+        }
+
+        /// **The page tools' script, run on the page**: its answer, read.
+        fn tool(&mut self, ask: u64, request: &crate::PageToolRequest) -> crate::PageToolAnswer {
+            self.host
+                .run_page_tool(ask, &request.to_json(crate::PAGE_TOOL_LIMITS))
+                .expect("the script was asked");
+            let host = &self.host;
+            let seen = &mut self.seen;
+            wait_on_messages(|| {
+                seen.extend(host.drain().into_iter().map(|heard| heard.event));
+                seen.iter().any(
+                    |event| matches!(event, WebEvent::PageTool { ask: said, .. } if *said == ask),
+                )
+            });
+            let answer = self
+                .seen
+                .iter()
+                .find_map(|event| match event {
+                    WebEvent::PageTool { ask: said, answer } if *said == ask => {
+                        Some(answer.clone())
+                    }
+                    _ => None,
+                })
+                .expect("its answer");
+            crate::PageToolAnswer::parse(&answer.expect("the script answered"))
+                .expect("an answer the script gives")
+        }
+
+        /// **The page put on the glass without taking the foreground** — a hidden WebView2
+        /// never answers a picture (see [`WebHost::capture_preview`]): the probe's window shown
+        /// with `SW_SHOWNOACTIVATE` (it is `WS_EX_NOACTIVATE`), the page's visual placed and the
+        /// controller sized and made visible, as a seat on the glass is.
+        fn on_the_glass(&mut self) {
+            use windows::Win32::UI::WindowsAndMessaging::{SW_SHOWNOACTIVATE, ShowWindow};
+            let _ = unsafe { ShowWindow(self.window.0, SW_SHOWNOACTIVATE) };
+            let page = PageVisual { tab: 1, seat: 1 };
+            self.compositor
+                .place_web_visual(page, (0, 0), (0.0, 0.0, 800.0, 600.0))
+                .expect("the page's visual placed");
+            self.host
+                .set_bounds(0, 0, 800, 600)
+                .expect("the page sized");
+            self.host.set_visible(true).expect("the page made visible");
+            turn_the_pump();
+        }
+
+        /// **A picture of the page**, as `format` says.
+        fn picture(&mut self, ask: u64, format: crate::PictureFormat) -> Vec<u8> {
+            self.host
+                .take_page_picture(ask, format)
+                .expect("the picture was asked");
+            let host = &self.host;
+            let seen = &mut self.seen;
+            wait_on_messages(|| {
+                seen.extend(host.drain().into_iter().map(|heard| heard.event));
+                seen.iter().any(
+                    |event| matches!(event, WebEvent::PagePicture { ask: said, .. } if *said == ask),
+                )
+            });
+            self.seen
+                .iter()
+                .find_map(|event| match event {
+                    WebEvent::PagePicture { ask: said, bytes } if *said == ask => bytes.clone(),
+                    _ => None,
+                })
+                .expect("the engine took a picture")
+        }
+
+        /// **The page's title, once it is `wanted`** — or `hijacked`, the title the page's own
+        /// redefinition of `click` would give it, so a click that reached the page's world ends
+        /// the wait too and fails the probe, said.
+        fn title_becomes(&mut self, wanted: &str) -> String {
+            let host = &self.host;
+            let seen = &mut self.seen;
+            wait_on_messages(|| {
+                seen.extend(host.drain().into_iter().map(|heard| heard.event));
+                let now = title(seen);
+                now == wanted || now == "hijacked"
+            });
+            title(&self.seen)
+        }
+    }
+
+    /// The element of `read` whose role and name these are — the first, in the read's order.
+    fn element_of(read: &crate::PageToolAnswer, role: &str, name: &str) -> crate::ReadElement {
+        elements_named(read, role, name)
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| panic!("no {role} \"{name}\" in {read:?}"))
+    }
+
+    /// Every element of `read` whose role and name these are, in the read's order.
+    fn elements_named(
+        read: &crate::PageToolAnswer,
+        role: &str,
+        name: &str,
+    ) -> Vec<crate::ReadElement> {
+        let crate::PageToolAnswer::Read { elements, .. } = read else {
+            panic!("not a read: {read:?}");
+        };
+        elements
+            .iter()
+            .filter(|element| element.role == role && element.name == name)
+            .cloned()
+            .collect()
+    }
+
+    /// **`element` as the read `read` named it**: the read's token, the element's name and its
+    /// fingerprint — the node the script kept for it.
+    fn at(read: &crate::PageToolAnswer, element: &crate::ReadElement) -> crate::ElementRef {
+        let crate::PageToolAnswer::Read { read: token, .. } = read else {
+            panic!("not a read: {read:?}");
+        };
+        crate::ElementRef::Read {
+            read: token.clone(),
+            element: element.element.clone(),
+            fingerprint: element.fingerprint.clone(),
+        }
+    }
+
+    /// A click on `at`.
+    fn click(at: crate::ElementRef) -> crate::PageToolRequest {
+        crate::PageToolRequest::Act {
+            at,
+            action: "click",
+            text: None,
+            submit: false,
+        }
+    }
+
+    /// RED (0.5.0 T-05-BROWSER-TOOLS; BMI §5, §10; the rework of Codex's review, P1-1, P1-2,
+    /// P2-e, P2-f) — **Folio's own browser tools drive a named profile's page with no endpoint, on
+    /// the real engine, and act only on the very node their read named**: the profile's environment
+    /// has no debugging endpoint; the script, in Folio's isolated world, reads the page's text (a
+    /// five-megabyte page cut to its bound and said so) and its outline (an outline past the
+    /// answer's budget cut and said so, under the ceiling), naming its elements; types into a field,
+    /// clicks a button — the page's own redefinition of `click` in its world never reached — and
+    /// selects an option; a picture in JPEG and one in PNG; a proposal's element kept, located
+    /// again where it was and clicked by its own token. **Refused, nothing done**: an act on a read
+    /// of another document; on a read of the same address loaded again; on a row's *Delete* whose
+    /// row was removed — the identical *Delete* below it, now at its number, is not clicked; and on
+    /// a read whose page moved to another address in the same document. The downloads of BMI §10's
+    /// ticket-25 row that raise one (an attachment, an `<a download>`), with no client attached,
+    /// are cancelled, the foreground unmoved, and once the profile's browser has exited nothing
+    /// new is in the account's Downloads folder — an intermediate the engine wrote at the cancel
+    /// included (the row's third, a blob, see the downloads' note below). The social-site refusal
+    /// is the application's, made before the engine is asked (`agent_page_tools`' headless tests).
+    ///
+    /// It needs a WebView2 runtime, a window and a message pump, which session 0 (the build box
+    /// over ssh) does not have: it skips there with a named reason, and runs in a desktop session
+    /// (the clean Windows 11 guest).
+    #[test]
+    #[ignore = "needs a WebView2 runtime, a window and a message pump: run it with --ignored"]
+    fn folios_own_browser_tools_drive_a_named_profile_with_no_endpoint() {
+        use crate::admission::{Role, enter_window_thread, loop_running, role};
+        use crate::{ElementRef, PageToolAnswer, PageToolRequest, PictureFormat};
+        let Some(engine) = EngineThread::enter() else {
+            return;
+        };
+        if role() != Role::Window {
+            assert!(enter_window_thread());
+            assert!(loop_running());
+        }
+        let root = Scratch::make("page-tools");
+        let pages = ToolPages::start();
+        let downloads = account_downloads_folder();
+        let downloaded_before = names_in(&downloads);
+        let foreground_before = foreground();
+        let named =
+            crate::EnvironmentRequest::named("p7".to_owned(), root.0.join("Named").join("p7"));
+        let mut page = open_a_page_on(&named);
+        assert!(
+            page.host.debugging_endpoint().is_none(),
+            "a named profile has no endpoint"
+        );
+        eprintln!("probe: the named profile's page is open, with no endpoint");
+
+        page.load(&pages.url("form"));
+        let form = pages.url("form");
+        assert_eq!(page.host.current_address().as_deref(), Some(form.as_str()));
+        let read = page.tool(1, &PageToolRequest::Read { outline: false });
+        let PageToolAnswer::Read {
+            text, truncated, ..
+        } = &read
+        else {
+            panic!("a read: {read:?}");
+        };
+        assert!(
+            text.as_deref().is_some_and(|text| text.contains("Probe")),
+            "{read:?}"
+        );
+        assert!(!truncated);
+        let field = element_of(&read, "textbox", "Message");
+        let button = element_of(&read, "button", "Send");
+        let select = element_of(&read, "combobox", "");
+        let outline = page.tool(2, &PageToolRequest::Read { outline: true });
+        let PageToolAnswer::Read { outline: lines, .. } = &outline else {
+            panic!("an outline: {outline:?}");
+        };
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.starts_with("heading 1 \"Probe\"")),
+            "{lines:?}"
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.contains(&format!("button \"Send\" [{}]", button.element))),
+            "{lines:?}"
+        );
+        eprintln!("probe: the page's text and outline read, its elements named");
+
+        let typed = page.tool(
+            3,
+            &PageToolRequest::Act {
+                at: at(&read, &field),
+                action: "type",
+                text: Some("hello".to_owned()),
+                submit: false,
+            },
+        );
+        assert!(matches!(typed, PageToolAnswer::Acted { .. }), "{typed:?}");
+        let clicked = page.tool(4, &click(at(&read, &button)));
+        assert!(
+            matches!(clicked, PageToolAnswer::Acted { .. }),
+            "{clicked:?}"
+        );
+        assert_eq!(
+            page.title_becomes("clicked:hello"),
+            "clicked:hello",
+            "typed and clicked in Folio's world, the page's own `click` never reached"
+        );
+        let chosen = page.tool(
+            5,
+            &PageToolRequest::Act {
+                at: at(&read, &select),
+                action: "select",
+                text: Some("Two".to_owned()),
+                submit: false,
+            },
+        );
+        assert!(matches!(chosen, PageToolAnswer::Acted { .. }), "{chosen:?}");
+        assert_eq!(page.title_becomes("chose:two"), "chose:two");
+        eprintln!("probe: typed, clicked and selected");
+
+        page.on_the_glass();
+        let jpeg = page.picture(6, PictureFormat::Jpeg);
+        assert!(jpeg.starts_with(b"\xff\xd8\xff"), "a JPEG");
+        let located = page.tool(
+            7,
+            &PageToolRequest::Locate {
+                at: at(&read, &button),
+                scroll: true,
+                submit: false,
+            },
+        );
+        let PageToolAnswer::Located {
+            pin,
+            rect,
+            viewport,
+            role,
+            name,
+            ..
+        } = &located
+        else {
+            panic!("located: {located:?}");
+        };
+        assert_eq!((role.as_str(), name.as_str()), ("button", "Send"));
+        assert!(rect[2] > 0.0 && rect[3] > 0.0 && rect[0] < viewport[0] && rect[1] < viewport[1]);
+        let png = page.picture(8, PictureFormat::Png);
+        assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"), "a PNG");
+        let again = page.tool(
+            9,
+            &PageToolRequest::Locate {
+                at: ElementRef::Pin(pin.clone()),
+                scroll: false,
+                submit: false,
+            },
+        );
+        assert!(
+            matches!(&again, PageToolAnswer::Located { pin: kept, rect: now, viewport: seen, .. }
+                if kept == pin && now == rect && seen == viewport),
+            "the kept element is where the picture shows it: {again:?}"
+        );
+        let performed = page.tool(10, &click(ElementRef::Pin(pin.clone())));
+        assert!(
+            matches!(performed, PageToolAnswer::Acted { .. }),
+            "{performed:?}"
+        );
+        eprintln!(
+            "probe: pictures in JPEG and PNG; a proposal's element kept, found where it was, and clicked by its token"
+        );
+
+        // Another document: the read was of the one before it.
+        page.load(&pages.url("next"));
+        let refused = PageToolAnswer::Refused {
+            why: "page_changed".to_owned(),
+        };
+        assert_eq!(page.tool(11, &click(at(&read, &button))), refused);
+        // The same address loaded again: another document, whose world kept nothing.
+        page.load(&form);
+        assert_eq!(page.tool(12, &click(at(&read, &button))), refused);
+        assert_eq!(
+            page.tool(13, &click(ElementRef::Pin(pin.clone()))),
+            refused,
+            "a proposal's element is its document's"
+        );
+        eprintln!(
+            "probe: an act on another document, or on the same address loaded again, refuses"
+        );
+
+        // **The very node**: two rows each with a *Delete*; the first row removed; its *Delete*,
+        // by the read's name for it, is refused — not the identical *Delete* that now stands at
+        // its number — and the second's is clicked.
+        page.load(&pages.url("rows"));
+        let rows = page.tool(14, &PageToolRequest::Read { outline: false });
+        let deletes = elements_named(&rows, "button", "Delete");
+        assert_eq!(deletes.len(), 2, "{rows:?}");
+        assert_eq!(
+            deletes[0].fingerprint, deletes[1].fingerprint,
+            "the two look the same"
+        );
+        let remove = element_of(&rows, "button", "Remove first");
+        assert!(matches!(
+            page.tool(15, &click(at(&rows, &remove))),
+            PageToolAnswer::Acted { .. }
+        ));
+        assert_eq!(page.title_becomes("removed"), "removed");
+        assert_eq!(page.tool(16, &click(at(&rows, &deletes[0]))), refused);
+        assert!(matches!(
+            page.tool(17, &click(at(&rows, &deletes[1]))),
+            PageToolAnswer::Acted { .. }
+        ));
+        assert_eq!(
+            page.title_becomes("deleted:2"),
+            "deleted:2",
+            "the second row's own Delete, and the first's never stood in for it"
+        );
+        // **The read's address**: the page moves to another address in the same document, and an
+        // act on its read is refused.
+        let fresh = page.tool(18, &PageToolRequest::Read { outline: false });
+        let moving = element_of(&fresh, "button", "Move");
+        let delete = element_of(&fresh, "button", "Delete");
+        assert!(matches!(
+            page.tool(19, &click(at(&fresh, &moving))),
+            PageToolAnswer::Acted { .. }
+        ));
+        assert_eq!(page.title_becomes("moved"), "moved");
+        assert_eq!(page.tool(20, &click(at(&fresh, &delete))), refused);
+        eprintln!(
+            "probe: a removed row's Delete refuses and its twin is not clicked; a page moved within its document refuses"
+        );
+
+        // **Forms** (the narrowed contract): a field whose own change handler sends its form
+        // elsewhere refuses Folio's submit — the form's own four settings checked again in the
+        // task, after the page's handlers ran. (What a submit control's click sends is the page's:
+        // its click is the one road, BMI §6.)
+        page.load(&pages.url("forms"));
+        let forms = page.tool(33, &PageToolRequest::Read { outline: false });
+        let note = element_of(&forms, "textbox", "Note");
+        assert_eq!(
+            page.tool(
+                34,
+                &PageToolRequest::Act {
+                    at: at(&forms, &note),
+                    action: "type",
+                    text: Some("hello".to_owned()),
+                    submit: true,
+                },
+            ),
+            refused
+        );
+        let still = page.tool(35, &PageToolRequest::Read { outline: false });
+        assert!(
+            matches!(&still, PageToolAnswer::Read { url, .. } if url.ends_with("/forms")),
+            "nothing was sent: {still:?}"
+        );
+        // The form sent elsewhere after the read: a field's submit — by no submitter, the form's
+        // own destination — refuses (Codex's third review, P1-1).
+        page.load(&pages.url("forms"));
+        let forms = page.tool(40, &PageToolRequest::Read { outline: false });
+        let retarget = element_of(&forms, "button", "Retarget");
+        assert!(matches!(
+            page.tool(41, &click(at(&forms, &retarget))),
+            PageToolAnswer::Acted { .. }
+        ));
+        assert_eq!(page.title_becomes("retargeted"), "retargeted");
+        let note = element_of(&forms, "textbox", "Note");
+        assert_eq!(
+            page.tool(
+                42,
+                &PageToolRequest::Act {
+                    at: at(&forms, &note),
+                    action: "type",
+                    text: Some("x".to_owned()),
+                    submit: true,
+                },
+            ),
+            refused
+        );
+        // A submit control is acted on by its own click alone: Folio's submit of it is refused,
+        // before anything is done (the narrowed contract).
+        let send = element_of(&forms, "button", "Send");
+        assert_eq!(
+            page.tool(
+                46,
+                &PageToolRequest::Act {
+                    at: at(&forms, &send),
+                    action: "click",
+                    text: None,
+                    submit: true,
+                },
+            ),
+            PageToolAnswer::Refused {
+                why: "not_supported".to_owned()
+            }
+        );
+        assert_eq!(
+            page.tool(
+                47,
+                &PageToolRequest::Locate {
+                    at: at(&forms, &send),
+                    scroll: false,
+                    submit: true,
+                },
+            ),
+            PageToolAnswer::Refused {
+                why: "not_supported".to_owned()
+            },
+            "nor proposed"
+        );
+        // Codex's fifth review, P1-b: Folio's submit follows a field a form owns, and nothing
+        // else — a form's plain button is neither proposed nor clicked.
+        let plain = element_of(&forms, "button", "Plain");
+        for (ask, request) in [
+            (
+                57,
+                PageToolRequest::Act {
+                    at: at(&forms, &plain),
+                    action: "click",
+                    text: None,
+                    submit: true,
+                },
+            ),
+            (
+                58,
+                PageToolRequest::Locate {
+                    at: at(&forms, &plain),
+                    scroll: false,
+                    submit: true,
+                },
+            ),
+        ] {
+            assert_eq!(
+                page.tool(ask, &request),
+                PageToolAnswer::Refused {
+                    why: "not_supported".to_owned()
+                },
+                "{request:?}"
+            );
+        }
+        let unclicked = page.tool(59, &PageToolRequest::Read { outline: false });
+        assert!(
+            matches!(&unclicked, PageToolAnswer::Read { title, .. } if title != "plain"),
+            "zero clicks: {unclicked:?}"
+        );
+        eprintln!(
+            "probe: a form sent elsewhere — by its own handler or before the act — refuses the submit; a submit control's submit, and a plain button's, is not supported and nothing is clicked"
+        );
+
+        // **One submission per act** (the narrowed contract): the click of a submit control sends
+        // its form once; a field's submit sends it once.
+        page.load(&pages.url("counted"));
+        let counted = page.tool(48, &PageToolRequest::Read { outline: false });
+        let go = element_of(&counted, "button", "Go");
+        assert!(matches!(
+            page.tool(49, &click(at(&counted, &go))),
+            PageToolAnswer::Acted { .. }
+        ));
+        assert_eq!(page.title_becomes("submits:1"), "submits:1");
+        let query = element_of(&counted, "textbox", "Query");
+        assert!(matches!(
+            page.tool(
+                50,
+                &PageToolRequest::Act {
+                    at: at(&counted, &query),
+                    action: "type",
+                    text: Some("q".to_owned()),
+                    submit: true,
+                },
+            ),
+            PageToolAnswer::Acted { .. }
+        ));
+        assert_eq!(page.title_becomes("submits:2"), "submits:2");
+        let after = page.tool(51, &PageToolRequest::Read { outline: false });
+        assert!(
+            matches!(&after, PageToolAnswer::Read { title, .. } if title == "submits:2"),
+            "one submit event per act: {after:?}"
+        );
+        eprintln!("probe: a submit control's click and a field's submit each send the form once");
+
+        // **Geometry** (Codex's second review, P1-4): an element in a bordered, scaled frame is
+        // located where the top viewport shows it; one clipped away is not in view.
+        page.load(&pages.url("framed"));
+        let framed = page.tool(36, &PageToolRequest::Read { outline: false });
+        let inner = element_of(&framed, "button", "Inner");
+        let hidden = element_of(&framed, "button", "Hidden");
+        let located = page.tool(
+            37,
+            &PageToolRequest::Locate {
+                at: at(&framed, &inner),
+                scroll: false,
+                submit: false,
+            },
+        );
+        let PageToolAnswer::Located { rect, .. } = &located else {
+            panic!("located: {located:?}");
+        };
+        let expected = [115.0, 70.0, 50.0, 20.0];
+        assert!(
+            rect.iter()
+                .zip(expected)
+                .all(|(got, want)| (got - want).abs() <= 1.0),
+            "the frame's border and scale are carried: {rect:?}"
+        );
+        assert_eq!(
+            page.tool(
+                38,
+                &PageToolRequest::Locate {
+                    at: at(&framed, &hidden),
+                    scroll: false,
+                    submit: false,
+                },
+            ),
+            PageToolAnswer::Refused {
+                why: "obscured".to_owned()
+            },
+            "clipped away: its centre shows something else"
+        );
+        let in_shadow = element_of(&framed, "button", "InShadow");
+        assert_eq!(
+            page.tool(
+                43,
+                &PageToolRequest::Locate {
+                    at: at(&framed, &in_shadow),
+                    scroll: false,
+                    submit: false,
+                },
+            ),
+            PageToolAnswer::Refused {
+                why: "obscured".to_owned()
+            },
+            "a shadow host's clip hides it"
+        );
+        page.load(&pages.url("full"));
+        let full = page.tool(44, &PageToolRequest::Read { outline: false });
+        let filling = element_of(&full, "button", "Full");
+        let whole = page.tool(
+            45,
+            &PageToolRequest::Locate {
+                at: at(&full, &filling),
+                scroll: false,
+                submit: false,
+            },
+        );
+        assert!(
+            matches!(&whole, PageToolAnswer::Located { rect, viewport, .. }
+                if rect[0] == 0.0 && rect[1] == 0.0 && rect[2] == viewport[0] && rect[3] == viewport[1]),
+            "{whole:?}"
+        );
+        eprintln!(
+            "probe: an element in a scaled, bordered frame located at {rect:?}; a clipped one, and one clipped by a shadow host, obscured; a viewport-filling one located whole"
+        );
+
+        // **The shapes 0.5.0 does not establish** (the narrowed contract): something drawn over
+        // the centre is `obscured`; a slot, a rotated frame `not_supported`; a frame with no
+        // opacity `not_visible`.
+        page.load(&pages.url("shapes"));
+        let shapes = page.tool(52, &PageToolRequest::Read { outline: false });
+        for (ask, name, why) in [
+            (53, "Under", "obscured"),
+            (54, "Slotted", "not_supported"),
+            (55, "Tilted", "not_supported"),
+            (56, "Ghost", "not_visible"),
+            (60, "Deep", "not_supported"),
+            (65, "Lifted", "not_supported"),
+        ] {
+            let element = element_of(&shapes, "button", name);
+            assert_eq!(
+                page.tool(
+                    ask,
+                    &PageToolRequest::Locate {
+                        at: at(&shapes, &element),
+                        scroll: false,
+                        submit: false,
+                    },
+                ),
+                PageToolAnswer::Refused {
+                    why: why.to_owned()
+                },
+                "{name}"
+            );
+        }
+        // Codex's sixth review: a `calc()` translation is one component, a flat move.
+        let slid = element_of(&shapes, "button", "Slid");
+        let located = page.tool(
+            64,
+            &PageToolRequest::Locate {
+                at: at(&shapes, &slid),
+                scroll: false,
+                submit: false,
+            },
+        );
+        assert!(
+            matches!(&located, PageToolAnswer::Located { .. }),
+            "{located:?}"
+        );
+        // Codex's fifth review, P1-a: the act checks its centre in the task that acts — the
+        // overlaid button is refused there too, and not clicked.
+        let under = element_of(&shapes, "button", "Under");
+        assert_eq!(
+            page.tool(61, &click(at(&shapes, &under))),
+            PageToolAnswer::Refused {
+                why: "obscured".to_owned()
+            }
+        );
+        let unclicked = page.tool(62, &PageToolRequest::Read { outline: false });
+        assert!(
+            matches!(&unclicked, PageToolAnswer::Read { title, .. } if title == "shapes"),
+            "zero clicks: {unclicked:?}"
+        );
+        eprintln!(
+            "probe: an overlaid centre is obscured, at the read and at the act (nothing clicked); a slot, a rotated frame and a frame scaled or moved in depth are not supported; a frame moved by calc() is located; a transparent frame is not visible"
+        );
+
+        // **Text** (Codex's second review, P2-e): a title cut at a scalar boundary still reads, and
+        // two inline runs keep the space between them.
+        page.load(&pages.url("text"));
+        let text = page.tool(39, &PageToolRequest::Read { outline: false });
+        let PageToolAnswer::Read {
+            title,
+            text,
+            truncated,
+            elements,
+            ..
+        } = &text
+        else {
+            panic!("a read: {text:?}");
+        };
+        assert_eq!(title.chars().count(), 199, "{title:?}");
+        assert!(*truncated, "the spaced label's cut is said");
+        assert!(
+            elements.iter().any(|element| element.name == "Spaced"),
+            "{elements:?}"
+        );
+        assert!(
+            text.as_deref()
+                .is_some_and(|text| text.contains("Hello world")),
+            "{text:?}"
+        );
+        eprintln!(
+            "probe: a 199-letter title and an emoji read whole to the scalar, and 'Hello world' kept its space"
+        );
+        // Codex's fifth review, P2-e: a text node cut before its whitespace is collapsed says so.
+        page.load(&pages.url("spaces"));
+        let spaces = page.tool(63, &PageToolRequest::Read { outline: false });
+        assert!(
+            matches!(&spaces, PageToolAnswer::Read { truncated: true, text, .. }
+                if !text.as_deref().unwrap_or_default().contains("lost")),
+            "{spaces:?}"
+        );
+        eprintln!("probe: a run of spaces past four times the bound is cut, and said cut");
+        // Codex's sixth review: labels found within a bound — sixteen read whole, a seventeenth
+        // said cut, the label around a field found — and a sparse page of thousands of fields
+        // read without the browser's live label lists.
+        for (ask, page_name, cut) in [(66, "labels16", false), (67, "labels17", true)] {
+            page.load(&pages.url(page_name));
+            let labelled = page.tool(ask, &PageToolRequest::Read { outline: false });
+            let PageToolAnswer::Read { truncated, .. } = &labelled else {
+                panic!("a read: {labelled:?}");
+            };
+            assert_eq!(*truncated, cut, "{page_name}: {labelled:?}");
+            let _ = element_of(&labelled, "textbox", "Wrapped");
+            let many = elements_named(&labelled, "textbox", &vec!["L"; 16].join(" "));
+            assert_eq!(many.len(), 1, "{page_name}: {labelled:?}");
+        }
+        page.load(&pages.url("sparse"));
+        let sparse = page.tool(68, &PageToolRequest::Read { outline: false });
+        let _ = element_of(&sparse, "textbox", "Found");
+        eprintln!(
+            "probe: sixteen labels read whole and a seventeenth said cut; a page of 4,000 fields and one label read, its label found"
+        );
+
+        page.load(&pages.url("big"));
+        let big = page.tool(21, &PageToolRequest::Read { outline: false });
+        let PageToolAnswer::Read {
+            text, truncated, ..
+        } = &big
+        else {
+            panic!("a read: {big:?}");
+        };
+        assert!(*truncated, "the huge page says it was cut");
+        assert!(
+            text.as_deref()
+                .is_some_and(|text| text.chars().count() <= crate::PAGE_TOOL_LIMITS.text)
+        );
+        page.load(&pages.url("wide"));
+        let wide = page.tool(22, &PageToolRequest::Read { outline: true });
+        let PageToolAnswer::Read {
+            outline: lines,
+            elements,
+            truncated,
+            ..
+        } = &wide
+        else {
+            panic!("an outline: {wide:?}");
+        };
+        assert!(
+            *truncated && !lines.is_empty() && !elements.is_empty(),
+            "an outline past the budget is a marked prefix, not a failure"
+        );
+        eprintln!(
+            "probe: a five-megabyte page read cut to its bound, and an outline past the answer's budget cut to it ({} lines, {} elements), each said so",
+            lines.len(),
+            elements.len()
+        );
+
+        // Two downloads, each on a page of its own on the same profile and each waited for by its
+        // own `DownloadStarting` (cancelled in the handler). A page of its own each: a page's later
+        // downloads without a person's gesture meet Chromium's multiple-downloads permission, which
+        // the pane's permission handler denies — nothing kept, but no `DownloadStarting` to count.
+        // The third trigger of BMI §10's row, a blob saved through an `<a download>` made by the
+        // page's own click handler, is an observation and not this pass: clicked by the tools'
+        // script event on the guest (2026-12-06; the report's §5) it raised no `DownloadStarting`
+        // — the handler's click carries no person's activation — and wrote no file. An event that
+        // never comes cannot end a wait, so it is not asked for here.
+        close_the_probe_page(page);
+        let mut cancelled = 0;
+        for (ask, trigger) in [(23, "file"), (24, "save")] {
+            let mut fresh = open_a_page_on(&named);
+            fresh.on_the_glass();
+            fresh.load(&pages.url("links"));
+            if trigger == "file" {
+                fresh
+                    .host
+                    .navigate(&pages.url("file"))
+                    .expect("a navigation");
+            } else {
+                let links = fresh.tool(ask, &PageToolRequest::Read { outline: false });
+                let element = element_of(&links, "link", trigger);
+                let acted = fresh.tool(ask + 10, &click(at(&links, &element)));
+                assert!(
+                    matches!(acted, PageToolAnswer::Acted { .. }),
+                    "{trigger}: {acted:?}"
+                );
+            }
+            let host = &fresh.host;
+            let seen = &mut fresh.seen;
+            wait_on_messages(|| {
+                seen.extend(host.drain().into_iter().map(|heard| heard.event));
+                seen.iter()
+                    .any(|event| matches!(event, WebEvent::DownloadStarting { .. }))
+            });
+            cancelled += 1;
+            eprintln!("probe: the {trigger} download was met and cancelled");
+            close_the_probe_page(fresh);
+        }
+        assert_eq!(cancelled, 2, "each download was met and cancelled");
+        assert_eq!(
+            foreground(),
+            foreground_before,
+            "the foreground never moved"
+        );
+        // A cancelled download can leave, for a moment, the `<guid>.tmp` Chromium writes into the
+        // account's Downloads folder before the cancel reaches it (seen on the guest, 2026-12-06):
+        // said as it stands now, and then asserted gone once the profile's browser has exited —
+        // the one event after which nothing of its downloads can still be in flight.
+        let new_entries = |names: Vec<std::ffi::OsString>| -> Vec<std::ffi::OsString> {
+            names
+                .into_iter()
+                .filter(|name| !downloaded_before.contains(name))
+                .collect()
+        };
+        let in_flight = new_entries(names_in(&downloads));
+        assert!(
+            in_flight.iter().all(|name| {
+                let name = name.to_string_lossy();
+                name.ends_with(".tmp") && !name.contains("folio-tools-probe")
+            }),
+            "no download landed under its own name: {in_flight:?}"
+        );
+        eprintln!(
+            "probe: with the pages closed, {} intermediate file(s) of the engine's in the account's Downloads: {in_flight:?}",
+            in_flight.len()
+        );
+        let profile = crate::BrowserProfile::Named("p7".to_owned());
+        wait_on_messages(|| crate::may_remove_browser_profile(&profile).is_ok());
+        crate::retire_browser_profile(&profile).expect("the environment is retired");
+        let left = new_entries(names_in(&downloads));
+        assert!(
+            left.is_empty(),
+            "nothing new is in the account's Downloads once the browser has exited: {left:?}"
+        );
+        eprintln!(
+            "probe: two downloads cancelled, the foreground unmoved, and once the profile's browser exited nothing new in the account's Downloads"
+        );
+
+        drop(pages);
+        drop(engine);
+        turn_the_pump();
+    }
 }
 
 /// **What install creates and what closing lets go of, held without a browser.**
@@ -8125,6 +9775,115 @@ mod install_and_close_contract_tests {
             Box::new(|_| WebRequestVerdict::Allow),
             Box::new(|| {}),
         )
+    }
+
+    /// The events queued since the last look, without their stamps.
+    fn heard(host: &WebHost) -> Vec<WebEvent> {
+        host.drain().into_iter().map(|heard| heard.event).collect()
+    }
+
+    /// RED — **a change of address answers a waiting number only on positive evidence, and only
+    /// a fragment's ask** (Codex's sixth review, P1), through the callback's own body: a new
+    /// document's ask waiting for its start is not answered by the old page moving its fragment —
+    /// its start comes and takes it; a fragment's ask is answered only when the engine said, in so
+    /// many words, that no new document came (no arguments, or a getter that failed, is no word).
+    ///
+    /// MUTATION: settle on `new_document != Some(true)` in `address_changed_to`, or drop the
+    /// `fragment_only` test from `within_document`.
+    #[test]
+    fn only_a_fragments_ask_is_answered_by_a_move_within_the_document() {
+        let host = a_host();
+        let events = host.page_events();
+        let (elsewhere, _) = host.shared.numbers.ask(only_the_fragment_differs(
+            "https://example.org/a#top",
+            "https://example.org/b",
+        ));
+        host.shared.numbers.returned();
+        events.address_changed_to("https://example.org/a#later".to_owned(), Some(false));
+        assert!(
+            !heard(&host)
+                .iter()
+                .any(|event| matches!(event, WebEvent::NavigationWithinDocument { .. })),
+            "the old page's own fragment answers no new document's ask"
+        );
+        assert_eq!(
+            events.navigation_started(9, Start::MainFrame),
+            Some(elsewhere),
+            "its own start takes it"
+        );
+        let (fragment, _) = host.shared.numbers.ask(only_the_fragment_differs(
+            "https://example.org/b",
+            "https://example.org/b#part",
+        ));
+        host.shared.numbers.returned();
+        events.address_changed_to("https://example.org/b#part".to_owned(), None);
+        events.address_changed_to("https://example.org/b#part".to_owned(), Some(true));
+        assert!(
+            !heard(&host)
+                .iter()
+                .any(|event| matches!(event, WebEvent::NavigationWithinDocument { .. })),
+            "no word, or a new document, settles nothing"
+        );
+        events.address_changed_to("https://example.org/b#part".to_owned(), Some(false));
+        assert!(heard(&host).contains(&WebEvent::NavigationWithinDocument {
+            uri: "https://example.org/b#part".to_owned(),
+            issued: fragment,
+        }));
+    }
+
+    /// RED — **an old controller's late callback touches nothing of the host's numbers** (Codex's
+    /// sixth review, P1): after the close the new controller's engine reuses an id; the old
+    /// controller's completion for it leaves the new mapping alone, and the new completion
+    /// answers its own number.
+    ///
+    /// MUTATION: read `host_shared.numbers` in `navigation_completed` without asking `numbers()`.
+    #[test]
+    fn an_old_controllers_late_completion_leaves_the_new_ones_number() {
+        let mut host = a_host();
+        let old = host.page_events();
+        let (first, _) = host.shared.numbers.ask(false);
+        host.shared.numbers.returned();
+        assert_eq!(old.navigation_started(5, Start::MainFrame), Some(first));
+        host.close();
+        let new = host.page_events();
+        let (second, _) = host.shared.numbers.ask(false);
+        host.shared.numbers.returned();
+        assert_eq!(new.navigation_started(5, Start::MainFrame), Some(second));
+        assert_eq!(old.navigation_completed(5), None, "the old controller's");
+        assert_eq!(old.navigation_started(6, Start::MainFrame), None);
+        assert_eq!(new.navigation_completed(5), Some(second), "the new one's");
+    }
+
+    /// RED — **a rewrite whose substitute could not be asked says its number failed** (Codex's
+    /// sixth review, P2): no view to make the call on is a failure like the call's own; the
+    /// rewrite marker is cleared and nothing is left waiting for a later start.
+    ///
+    /// The callback's own `None` view becomes this `Err` inside the COM closure, which no test
+    /// reaches; what is pinned is what the number does with it.
+    ///
+    /// MUTATION: call `returned()` on an `Err` in `rewrite_issued`.
+    #[test]
+    fn a_rewrite_with_no_view_says_its_number_failed() {
+        let host = a_host();
+        let events = host.page_events();
+        let (asked, _) = host.shared.numbers.ask(false);
+        host.shared.numbers.returned();
+        assert_eq!(events.navigation_started(4, Start::MainFrame), Some(asked));
+        *host.shared.rewriting_to.borrow_mut() = Some("https://example.org/b".to_owned());
+        events.rewrite_issued(4, Err("the view went".to_owned()));
+        assert_eq!(
+            heard(&host),
+            [WebEvent::NavigationFailed {
+                issued: asked,
+                error: "the view went".to_owned(),
+            }]
+        );
+        assert!(host.shared.rewriting_to.borrow().is_none());
+        assert_eq!(
+            events.navigation_started(7, Start::MainFrame),
+            None,
+            "nothing waits"
+        );
     }
 
     /// RED — **closing lets go of everything install created** (R2-10, R2-12,
@@ -8822,5 +10581,138 @@ mod third_door_shape_tests {
                  say in the body why letting go of the page leaves it standing"
             );
         }
+    }
+}
+
+/// **The host's own navigations are numbered at the platform's boundary, and only its own** (0.5.0
+/// T-05-BROWSER-TOOLS; the narrowed contract, as WebView2 does it).
+#[cfg(all(test, windows))]
+mod navigation_number_tests {
+    use super::{NavigationNumbers, Start};
+
+    const PAGE: Start = Start::MainFrame;
+
+    /// RED — **the first main-frame start after the call is the host's**, its redirect keeps the
+    /// number, its completion names it once; a start before any ask, or after the number was
+    /// taken, is no host's.
+    ///
+    /// MUTATION: let only a start inside the call take the number.
+    #[test]
+    fn the_first_start_after_the_call_takes_the_number() {
+        let numbers = NavigationNumbers::default();
+        assert_eq!(numbers.started(3, PAGE), None, "before any ask");
+        let (asked, _) = numbers.ask(false);
+        numbers.returned();
+        assert_eq!(numbers.started(8, PAGE), Some(asked), "after the call");
+        assert_eq!(numbers.started(8, PAGE), Some(asked), "a redirect");
+        assert_eq!(numbers.started(9, PAGE), None, "taken once");
+        assert_eq!(numbers.completed(9), None);
+        assert_eq!(numbers.completed(8), Some(asked));
+        assert_eq!(numbers.completed(8), None, "said once");
+        let (inside, _) = numbers.ask(false);
+        assert_eq!(
+            numbers.started(10, PAGE),
+            Some(inside),
+            "inside the call too"
+        );
+        numbers.returned();
+        assert_eq!(numbers.started(11, PAGE), None, "nothing left to wait");
+    }
+
+    /// RED — **a user-initiated main-frame start is taken when it is the first** (the coordinator's
+    /// ruling of 2026-12-06, option (a)): the engine reports the host's own `Navigate` as
+    /// user-initiated, so who began a main-frame start is not asked — the numbering is given no
+    /// such fact; a frame's start never takes the number, and the main frame's after it does.
+    ///
+    /// MUTATION: let a frame's start take the number (drop the `SubFrame` return in `started`).
+    #[test]
+    fn a_user_initiated_main_frame_start_is_taken_when_it_is_the_first() {
+        let numbers = NavigationNumbers::default();
+        let (asked, _) = numbers.ask(false);
+        numbers.returned();
+        assert_eq!(numbers.started(5, Start::SubFrame), None, "a frame's");
+        assert_eq!(
+            numbers.started(6, Start::MainFrame),
+            Some(asked),
+            "the first main-frame start, which the engine calls user-initiated"
+        );
+    }
+
+    /// **No start before the controller closes: the number is let go of** — a later controller's
+    /// start takes none (the seat answers its caller `uncorrelated`); a failed call's number waits
+    /// for nothing.
+    #[test]
+    fn a_number_no_start_took_is_let_go_of_at_the_close() {
+        let numbers = NavigationNumbers::default();
+        let (asked, _) = numbers.ask(false);
+        numbers.returned();
+        assert_eq!(numbers.started(6, PAGE), Some(asked));
+        let _ = numbers.ask(false);
+        numbers.returned();
+        numbers.abandon();
+        assert_eq!(numbers.started(7, PAGE), None, "after the close");
+        assert_eq!(
+            numbers.completed(6),
+            None,
+            "the closed controller's ids name nothing (Codex's fifth review, P2-a)"
+        );
+        let (failed, _) = numbers.ask(false);
+        assert_eq!(
+            numbers.call_failed(),
+            Some(failed),
+            "a failed call's number, said"
+        );
+        assert_eq!(numbers.started(8, PAGE), None, "a failed call");
+    }
+
+    /// RED — **a host navigation that raised no start but moved the page within its document
+    /// answers the number waiting** (Codex's fifth review, P1-c): a later start does not take it.
+    ///
+    /// MUTATION: make `within_document` answer nothing.
+    #[test]
+    fn a_move_within_the_document_answers_the_waiting_number() {
+        let numbers = NavigationNumbers::default();
+        let (asked, _) = numbers.ask(true);
+        numbers.returned();
+        assert_eq!(numbers.within_document(), Some(asked));
+        assert_eq!(numbers.started(9, PAGE), None, "a later start is not its");
+        assert_eq!(numbers.within_document(), None, "answered once");
+    }
+
+    /// RED — **a number still waiting when the host asks another navigation is said displaced,
+    /// never overwritten** (Codex's fifth review, P2-a: a person's address-bar navigation while
+    /// the agent's waits).
+    ///
+    /// MUTATION: leave `waiting` in place in `ask`.
+    #[test]
+    fn a_waiting_number_displaced_by_another_ask_is_said() {
+        let numbers = NavigationNumbers::default();
+        let (first, none) = numbers.ask(false);
+        assert_eq!(none, None);
+        numbers.returned();
+        let (second, displaced) = numbers.ask(false);
+        assert_eq!(displaced, Some(first));
+        numbers.returned();
+        assert_eq!(numbers.started(4, PAGE), Some(second));
+    }
+
+    /// **A rewrite's substitute takes the number of the navigation it replaces**, by the first
+    /// start after its own call.
+    #[test]
+    fn a_substitute_takes_the_number_it_replaces() {
+        let numbers = NavigationNumbers::default();
+        let (asked, _) = numbers.ask(false);
+        numbers.returned();
+        assert_eq!(numbers.started(5, PAGE), Some(asked));
+        let number = numbers.handed_on(5).expect("its number");
+        numbers.issuing_for(number);
+        numbers.returned();
+        assert_eq!(numbers.started(6, PAGE), Some(asked));
+        assert_eq!(
+            numbers.completed(5),
+            None,
+            "the replaced one answers nobody"
+        );
+        assert_eq!(numbers.completed(6), Some(asked));
     }
 }

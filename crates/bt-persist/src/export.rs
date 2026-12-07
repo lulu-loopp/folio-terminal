@@ -79,26 +79,39 @@ pub struct ExportParts<'a> {
 struct ExportOut<'a> {
     folio_export: u32,
     exported_by: &'a str,
-    settings: &'a SettingsV1,
+    settings: Value,
     profiles: &'a ProfilesV1,
     keybindings: &'a KeybindingsV1,
     schemes: &'a BTreeMap<String, Value>,
 }
 
+/// **The keys of `settings.json` an export never carries**: consent given on this machine (0.5.0
+/// T-05-AGENTS-PAGE, the coordinator's ruling Q10 — *Signed-in profiles are always allowed*), which
+/// does not travel to another, as `grants.json` does not. An import reads the key's absence as its
+/// default, off, and puts nothing of it in force either way.
+const SETTINGS_KEYS_NOT_EXPORTED: [&str; 1] = ["signed_in_profiles_always_allowed"];
+
 /// The export as bytes, ready for [`crate::atomic_write`].
 pub fn serialize_export(parts: ExportParts<'_>) -> Result<Vec<u8>, WriteError> {
+    let serialize_error = |source| WriteError::Serialize {
+        what: "the settings export",
+        source,
+    };
+    let mut settings = serde_json::to_value(parts.settings).map_err(serialize_error)?;
+    if let Some(keys) = settings.as_object_mut() {
+        for key in SETTINGS_KEYS_NOT_EXPORTED {
+            keys.remove(key);
+        }
+    }
     let mut bytes = serde_json::to_vec_pretty(&ExportOut {
         folio_export: FOLIO_EXPORT_VERSION,
         exported_by: parts.exported_by,
-        settings: parts.settings,
+        settings,
         profiles: parts.profiles,
         keybindings: parts.keybindings,
         schemes: parts.schemes,
     })
-    .map_err(|source| WriteError::Serialize {
-        what: "the settings export",
-        source,
-    })?;
+    .map_err(serialize_error)?;
     // A text file ends in a newline, so the last line of one export diffs
     // against the last line of another like every other line does.
     bytes.push(b'\n');
@@ -328,6 +341,29 @@ mod tests {
         assert_eq!(read.keybindings, Some(Ok(state.2)));
         assert_eq!(read.schemes, Some(Ok(state.3)));
         assert_eq!(read.exported_by.as_deref(), Some("Folio test (0000000)"));
+    }
+
+    /// RED (0.5.0 T-05-AGENTS-PAGE, ruling Q10) — **the master switch is not in an export**: with
+    /// *Signed-in profiles are always allowed* on, the exported settings carry no such key, and the
+    /// export reads back with the switch off.
+    ///
+    /// MUTATION: serialize the settings whole — the key appears, `true`.
+    #[test]
+    fn an_export_carries_no_master_switch() {
+        let mut state = state();
+        state.0.signed_in_profiles_always_allowed = true;
+        let bytes = export_of(&state);
+        let wire: Value = serde_json::from_slice(&bytes).unwrap();
+        assert!(
+            wire["settings"]
+                .get("signed_in_profiles_always_allowed")
+                .is_none(),
+            "{}",
+            wire["settings"]
+        );
+        let read = parse_export(&bytes).expect("an export reads back");
+        let settings = read.settings.expect("settings").expect("they read");
+        assert!(!settings.signed_in_profiles_always_allowed);
     }
 
     /// RED (0.4.4 ticket 05) — **two exports of the same state are byte for byte

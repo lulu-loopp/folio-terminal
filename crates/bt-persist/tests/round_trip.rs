@@ -867,7 +867,7 @@ fn settings_defaults_render_formulas_at_the_current_schema_version() {
     let defaults = SettingsV1::default();
     assert_eq!(defaults.schema_version, SETTINGS_SCHEMA_VERSION);
     assert_eq!(
-        SETTINGS_SCHEMA_VERSION, 46,
+        SETTINGS_SCHEMA_VERSION, 48,
         "the display-formula switch was the v1→v2 bump, the inline one the v2→v3, \
          the default profile the v3→v4, the Git panel's master switch the v4→v5, \
          the direction-less split's direction the v5→v6, the interface \
@@ -967,7 +967,12 @@ fn settings_defaults_render_formulas_at_the_current_schema_version() {
          empty into every document the step walks, because no earlier build had one \
          — and the v45-to-v46, one optional key inside a record on its own day: a named \
          profile's WebKit store on macOS, written nowhere by the step, because no earlier build \
-         opened a named profile on macOS"
+         opened a named profile on macOS \
+         — and the v46-to-v47, one key on its own day: the grant door's master switch, \
+         written off into every document the step walks, because no earlier build had it \
+         — and the v47-to-v48, one key on its own day: the sites the person has listed as \
+         social, written as the seed into every document the step walks, because no earlier \
+         build had a list and an empty one would let an agent act on every social site"
     );
     // RED — **the repair ships on, because it is the screen every reader of a v35 document
     // already had.** MUTATION: ship `false` and a matrix an agent printed comes back as one row

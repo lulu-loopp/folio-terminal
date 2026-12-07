@@ -1147,9 +1147,9 @@ fn mcp_fate(outcome: crate::mcp_registration::EntryOutcome) -> Fate {
         EntryOutcome::Unchanged | EntryOutcome::LeftTheirs(_) => Fate::Absent,
         EntryOutcome::LeftOther(paths) => Fate::Left(paths),
         EntryOutcome::Refused(reason) => Fate::Refused(Why::Other(reason.to_owned())),
-        EntryOutcome::Installed | EntryOutcome::TakeOverRequired(_) => {
-            Fate::Refused(Why::Said(Text::CleanupUnexpected))
-        }
+        EntryOutcome::Installed
+        | EntryOutcome::InstalledUnrecorded
+        | EntryOutcome::TakeOverRequired(_) => Fate::Refused(Why::Said(Text::CleanupUnexpected)),
     }
 }
 fn agent_fate(outcome: Outcome) -> Fate {
