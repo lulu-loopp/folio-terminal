@@ -9629,12 +9629,10 @@ mod webview2_runtime_probe {
             assert_eq!(many.len(), 1, "{page_name}: {labelled:?}");
         }
         page.load(&pages.url("sparse"));
-        let started = std::time::Instant::now();
         let sparse = page.tool(68, &PageToolRequest::Read { outline: false });
-        let took = started.elapsed();
         let _ = element_of(&sparse, "textbox", "Found");
         eprintln!(
-            "probe: sixteen labels read whole and a seventeenth said cut; a page of 4,000 fields and one label read in {took:?}"
+            "probe: sixteen labels read whole and a seventeenth said cut; a page of 4,000 fields and one label read, its label found"
         );
 
         page.load(&pages.url("big"));
