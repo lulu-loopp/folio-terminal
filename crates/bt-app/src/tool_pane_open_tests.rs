@@ -298,6 +298,9 @@ fn pane_open_into_another_tab_opens_only_the_launch_its_card_showed() {
             .press_grant_verb(asked, GrantVerb::Allow, |_| true, &app.grant_store,)
     );
     bench.folio.folio.serve_tools_turn();
+    // A birth the open started anyway lands as the window's loop lands it, so a wrong open is
+    // answered (and read red here) rather than left waiting.
+    land_the_approved_births(&mut bench);
     bench.folio.folio.serve_tools_turn();
     let answered = bench.next();
     assert_eq!(answered["id"], 1);

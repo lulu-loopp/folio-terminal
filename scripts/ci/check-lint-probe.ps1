@@ -116,7 +116,17 @@ foreach ($line in $output) {
     $key = "$($span.file_name):$($span.line_start):$($span.column_start)"
     if ($seen.ContainsKey($key)) { continue }
     $seen[$key] = $true
-    $text = ($span.text | Select-Object -First 1).text
+    # The call that names its entry ends on that line: the span's own last line for a call
+    # on one line, or the closing `) // probe: <path>` of one laid out an argument a line,
+    # read from the source when the span stops before it.
+    $text = ($span.text | Select-Object -Last 1).text
+    if ($text -notmatch '// probe: (\S+)\s*$') {
+        $source = Get-Content -LiteralPath (Join-Path $repo $span.file_name)
+        for ($at = $span.line_end - 1; $at -lt $source.Count; $at++) {
+            if ($source[$at] -match '^\s*\)\s*// probe: \S+\s*$') { $text = $source[$at]; break }
+            if ($source[$at] -match '^\}') { break }
+        }
+    }
     if ($text -notmatch '// probe: (\S+)\s*$') {
         $failures += "a disallowed_methods diagnostic on a line that names no entry: $key '$text'"
         continue
