@@ -8805,10 +8805,11 @@ mod webview2_runtime_probe {
     }
 
     /// The sparse page (Codex's sixth review): thousands of fields and nodes, one label among
-    /// them — the read finds it without the browser's live label lists.
+    /// them, first so that the read's element bound keeps it — the read finds it without the
+    /// browser's live label lists.
     fn tool_sparse_page() -> String {
         format!(
-            "<!doctype html><title>sparse</title><main>{}<label>Found <input></label></main>",
+            "<!doctype html><title>sparse</title><main><label>Found <input></label>{}</main>",
             "<div><input name=x><span>.</span></div>".repeat(4000)
         )
     }
