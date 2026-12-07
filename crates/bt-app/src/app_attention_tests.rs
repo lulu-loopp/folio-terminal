@@ -181,6 +181,7 @@ fn a_window_of_two_asking_panes() -> (Vec<TabState>, attention::Places) {
             probe_input: None,
             typed: std::cell::RefCell::default(),
             waiting: BirthWait::Locale {
+                approved: false,
                 purpose: bt_workbench::session::ChildPurpose::Spawn,
             },
         });

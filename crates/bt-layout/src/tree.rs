@@ -262,9 +262,15 @@ impl LayoutNode {
     /// D2: output order is a function of the tree, never of an iteration order.
     #[must_use]
     pub fn seats_in_order(&self) -> Vec<&Seat> {
-        let mut out = Vec::new();
-        self.walk_in_order(&mut |seat| out.push(seat));
-        out
+        self.seat_walk().collect()
+    }
+
+    /// **The seats of this subtree in in-order, one at a time** — [`Self::seats_in_order`]'s
+    /// order, walked as it is asked for: a reader that stops after its first few seats walks no
+    /// further and holds no list of the rest (a stack as deep as the tree is all it keeps).
+    #[must_use]
+    pub fn seat_walk(&self) -> SeatWalk<'_> {
+        SeatWalk { stack: vec![self] }
     }
 
     pub(crate) fn walk_in_order<'a>(&'a self, f: &mut impl FnMut(&'a Seat)) {
@@ -349,5 +355,78 @@ impl LayoutNode {
             LayoutNode::Seat(_) => 1,
             LayoutNode::Split { a, b, .. } => a.seat_count() + b.seat_count(),
         }
+    }
+}
+
+/// **A subtree's seats in in-order, walked lazily** ([`LayoutNode::seat_walk`]): the nodes still
+/// to visit, the next on top.
+#[derive(Debug)]
+pub struct SeatWalk<'a> {
+    stack: Vec<&'a LayoutNode>,
+}
+
+impl<'a> Iterator for SeatWalk<'a> {
+    type Item = &'a Seat;
+
+    fn next(&mut self) -> Option<&'a Seat> {
+        while let Some(node) = self.stack.pop() {
+            match node {
+                LayoutNode::Seat(seat) => return Some(seat),
+                LayoutNode::Split { a, b, .. } => {
+                    self.stack.push(b);
+                    self.stack.push(a);
+                }
+            }
+        }
+        None
+    }
+}
+
+#[cfg(test)]
+mod seat_walk_tests {
+    use super::{LayoutNode, Ratio, Seat, SeatId, SeatKind, SplitId};
+    use crate::geom::Axis;
+
+    fn leaf(id: u64, kind: SeatKind) -> LayoutNode {
+        LayoutNode::seat(Seat::new(SeatId(id), kind))
+    }
+
+    /// RED (Codex's part-2 r3 review, P2-2) — **the walk is the tree's in-order, and stops where
+    /// its reader stops**: every seat of a nested tree in [`LayoutNode::seats_in_order`]'s order,
+    /// and a reader that takes two has been handed two, with the rest of the tree still unwalked
+    /// on the walk's stack rather than in a list.
+    #[test]
+    fn the_seat_walk_is_the_in_order_and_stops_with_its_reader() {
+        let tree = LayoutNode::split_at(
+            SplitId(1),
+            Axis::Row,
+            Ratio::HALF,
+            LayoutNode::split_at(
+                SplitId(2),
+                Axis::Col,
+                Ratio::HALF,
+                leaf(1, SeatKind::Terminal),
+                leaf(2, SeatKind::Preview),
+            ),
+            LayoutNode::split_at(
+                SplitId(3),
+                Axis::Col,
+                Ratio::HALF,
+                leaf(3, SeatKind::Preview),
+                leaf(4, SeatKind::Terminal),
+            ),
+        );
+        let walked: Vec<SeatId> = tree.seat_walk().map(|seat| seat.id).collect();
+        let listed: Vec<SeatId> = tree.seats_in_order().iter().map(|seat| seat.id).collect();
+        assert_eq!(walked, [SeatId(1), SeatId(2), SeatId(3), SeatId(4)]);
+        assert_eq!(walked, listed);
+        let mut walk = tree.seat_walk();
+        assert_eq!(walk.next().map(|seat| seat.id), Some(SeatId(1)));
+        assert_eq!(walk.next().map(|seat| seat.id), Some(SeatId(2)));
+        assert_eq!(
+            walk.stack.len(),
+            1,
+            "the right half is still one unwalked node"
+        );
     }
 }

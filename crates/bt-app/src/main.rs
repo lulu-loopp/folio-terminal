@@ -8400,6 +8400,9 @@ enum BirthWait {
     /// lands, which the reading's one budget bounds — its child reserved as `purpose`.
     Locale {
         purpose: bt_workbench::session::ChildPurpose,
+        /// Whether it is an agent's approved pane (`Construction::AsApproved`), born as approved
+        /// when it is made again.
+        approved: bool,
     },
     /// Its pseudoconsole and process, asked of `bt-pty-birth` with everything decided.
     Shell(ShellLanding),
@@ -31776,17 +31779,26 @@ fn birth_here(
     }
 }
 
+/// **Why a birth has no launch to show**: the program walk has not answered the rows it waits on
+/// (`Waiting` — asking again later can help), or it has, and no shell this birth could fall to
+/// starts (`NothingStarts` — waiting cannot help).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum BirthUndecided {
+    Waiting,
+    NothingStarts,
+}
+
 /// **How a shell from `seed` would be born now** (Codex's part-2 r2 review, P1-1): the profile
 /// [`birth_here`] starts — a fallback included — and the folder [`profiles::spawn_place`] puts it
 /// down in under that profile's own starting rule, decided from the answers [`create_leaf_session`]
-/// decides them from. `None` while the decision waits for the program walk's rows, and when no
-/// shell would start at all.
+/// decides them from. [`BirthUndecided`] while the decision waits for the program walk's rows, and
+/// when no shell would start at all.
 pub(crate) fn birth_as_decided(
     seed: &LeafSeed,
     stored_default: &str,
     programs: &profiles::ProfilePrograms,
     environment: &dyn bt_pty::ShellEnvironment,
-) -> Option<bt_workbench::tool_face::ResolvedLaunch> {
+) -> Result<bt_workbench::tool_face::ResolvedLaunch, BirthUndecided> {
     birth_as_decided_by(seed, stored_default, programs, &|profile, carried| {
         profiles::spawn_place(profiles::index_of_id(profile), carried, environment).place
     })
@@ -31812,15 +31824,16 @@ pub(crate) fn birth_as_decided_by(
     stored_default: &str,
     programs: &profiles::ProfilePrograms,
     place_of: &dyn Fn(&str, Option<profiles::SeedPlace>) -> profiles::SpawnPlace,
-) -> Option<bt_workbench::tool_face::ResolvedLaunch> {
-    let (seed, started) = birth_here(seed, stored_default, programs).ok()?;
+) -> Result<bt_workbench::tool_face::ResolvedLaunch, BirthUndecided> {
+    let (seed, started) =
+        birth_here(seed, stored_default, programs).map_err(|_| BirthUndecided::Waiting)?;
     let profile = match started {
         Started::AsAsked => seed.profile,
         Started::FellBack(to) => to,
-        Started::Nothing => return None,
+        Started::Nothing => return Err(BirthUndecided::NothingStarts),
     };
     let place = place_of(&profile, seed.cwd);
-    Some(launch_put_down(profile, &place))
+    Ok(launch_put_down(profile, &place))
 }
 
 /// **A launch of `profile` put down at `place`**, as a card shows it: the profile, the folder the
@@ -33200,6 +33213,7 @@ mod shell_birth_tests {
             typed: std::cell::RefCell::default(),
             waiting: BirthWait::Locale {
                 purpose: bt_workbench::session::ChildPurpose::Spawn,
+                approved: false,
             },
         });
         assert_eq!(
@@ -33265,6 +33279,7 @@ mod shell_birth_tests {
             typed: std::cell::RefCell::default(),
             waiting: BirthWait::Locale {
                 purpose: bt_workbench::session::ChildPurpose::Spawn,
+                approved: false,
             },
         });
         let frame = leaf
@@ -33387,6 +33402,10 @@ fn birth_place_of_the_started_shell(
 enum Construction {
     /// A new session: a tab's first shell, a split, a stand-in, a restored pane.
     New,
+    /// **A new session an agent's launch was approved for** (`pane_open` into another tab, on the
+    /// person's Allow; Codex's part-2 r3 review, P1): born in the folder and as the shell the card
+    /// showed, or not at all — its birth takes no stand-in ([`pty_door::ShellSpec::exact`]).
+    AsApproved,
     /// A pane made in birth, made again now that its rows or its locale landed: the same session,
     /// whose child is reserved now if this birth composes a spawn — for the purpose the birth was
     /// begun for, so a hand-back whose shell waited for its rows is reserved as a hand-back
@@ -33394,6 +33413,8 @@ enum Construction {
     Rebuild {
         session: SessionId,
         purpose: bt_workbench::session::ChildPurpose,
+        /// An approved pane's birth made again once its locale landed: still born as approved.
+        approved: bool,
     },
     /// A successor in a session that goes on: *Restart shell* (`Spawn`) or an ended agent's
     /// hand-back (`HandBack`).
@@ -33644,16 +33665,29 @@ fn create_leaf_session(
     );
     let spawn_place = place.directory.clone();
     let wake = LeafWake::bound_to(wake);
+    // **An approved birth is decided when it is asked for, or it is not started**: one that
+    // would wait for its program rows would be decided again when they land, and what that
+    // decides is not what the card showed. One that waits for the locale alone (a cold first
+    // pane on macOS) is decided already, and is made again as approved.
+    let exact = matches!(
+        construction,
+        Construction::AsApproved | Construction::Rebuild { approved: true, .. }
+    );
+    if exact && rows_wait {
+        anyhow::bail!("the approved launch is not decided now; nothing was started");
+    }
     let (identity, purpose) = match construction {
-        Construction::New => (
+        Construction::New | Construction::AsApproved => (
             readmitted_session(registry, seed.saved_session)?,
             bt_workbench::session::ChildPurpose::Spawn,
         ),
-        Construction::Rebuild { session, purpose }
+        Construction::Rebuild {
+            session, purpose, ..
+        }
         | Construction::Successor { session, purpose } => (session, purpose),
     };
     // A session this call created ends with it when nothing comes of the construction.
-    let created = matches!(construction, Construction::New);
+    let created = matches!(construction, Construction::New | Construction::AsApproved);
     let mut child = PaneChild::None;
     let mut resolved_program = None;
     let mut resolved_shell = profiles::ShellProgram::Native;
@@ -33792,6 +33826,7 @@ fn create_leaf_session(
                 size: pty_size(grid, PhysicalSize::new(body.width, body.height)),
                 working_directory: place.working_directory,
                 unless_gone: gone_spec,
+                exact,
                 recording: entry_doors::installed().recording.clone(),
             },
             wake.output(),
@@ -33875,7 +33910,10 @@ fn create_leaf_session(
                     probe_input: probe_input.map(<[u8]>::to_vec),
                     typed: std::cell::RefCell::default(),
                     waiting: if locale_waits {
-                        BirthWait::Locale { purpose }
+                        BirthWait::Locale {
+                            purpose,
+                            approved: exact,
+                        }
                     } else {
                         BirthWait::Programs {
                             _waits: programs_lane::pane_waits(),

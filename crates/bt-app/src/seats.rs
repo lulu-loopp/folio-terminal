@@ -1012,12 +1012,16 @@ impl Seats {
     /// of it — and tree order is the order they are drawn in, which is what makes
     /// a frame's list of bodies stable between frames.
     pub fn preview_seats(&self) -> Vec<SeatId> {
+        self.preview_seat_walk().collect()
+    }
+
+    /// [`Self::preview_seats`], walked as it is asked for — a reader that stops at a bound walks
+    /// the tree no further and lists none of it ([`bt_layout::LayoutNode::seat_walk`]).
+    pub fn preview_seat_walk(&self) -> impl Iterator<Item = SeatId> + '_ {
         self.tree
-            .seats_in_order()
-            .into_iter()
+            .seat_walk()
             .filter(|seat| seat.kind == SeatKind::Preview)
             .map(|seat| seat.id)
-            .collect()
     }
 
     /// Whether this seat is a locked preview — one that is not the reuse target.

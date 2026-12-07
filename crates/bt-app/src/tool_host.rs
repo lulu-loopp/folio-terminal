@@ -187,20 +187,23 @@ impl<B: Backend> ProductHost<'_, B> {
             .take(limit)
             .map(|(seat, pane)| self.facts_of(tab, *seat, pane))
             .collect();
-        for seat in tab.seats.preview_seats() {
-            if panes.len() >= limit {
-                break;
-            }
-            let Some(pane) = seat_pane(window, tab, seat) else {
-                continue;
-            };
-            panes.push(PaneFacts {
-                pane,
-                title: tab.pane_title(seat),
-                folder: None,
-                agent: false,
-            });
-        }
+        // **The previews only up to what is left of the allowance** (Codex's part-2 r3 review,
+        // P2-2): a tab whose terminals filled it walks no preview, and one that did not walks its
+        // tree only as far as the allowance takes it — no list of every seat is made first.
+        let room = limit.saturating_sub(panes.len());
+        panes.extend(
+            tab.seats
+                .preview_seat_walk()
+                .filter_map(|seat| {
+                    seat_pane(window, tab, seat).map(|pane| PaneFacts {
+                        pane,
+                        title: tab.pane_title(seat),
+                        folder: None,
+                        agent: false,
+                    })
+                })
+                .take(room),
+        );
         TabFacts {
             tab: TabRef(tab.id.0),
             title: tab.display_title(),

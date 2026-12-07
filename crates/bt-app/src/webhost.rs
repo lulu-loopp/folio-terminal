@@ -937,6 +937,13 @@ pub(crate) fn claim_for(claims: &[ClaimedChord], chord: WebChord) -> Option<&Cla
     claims.iter().find(|claim| claim.chord == chord)
 }
 
+#[cfg(test)]
+thread_local! {
+    /// [`WebSeat::answer_the_next_page_focus`]'s answer, taken once.
+    static PAGE_FOCUS_ANSWER: std::cell::Cell<Option<Result<(), String>>> =
+        const { std::cell::Cell::new(None) };
+}
+
 /// Whether this list claims that key with those modifiers.
 ///
 /// The window's own code path asks [`claim_for`], because it wants the verb and
@@ -5232,7 +5239,20 @@ impl WebSeat {
 
     /// Put the keyboard inside the page.
     pub(crate) fn focus_page(&self) -> Result<(), String> {
+        // A test's seat has no engine behind it: the handoff answers as the test said
+        // ([`Self::answer_the_next_page_focus`]), and as the engine would otherwise.
+        #[cfg(test)]
+        if let Some(answer) = PAGE_FOCUS_ANSWER.with(std::cell::Cell::take) {
+            return answer;
+        }
         self.host.focus_page()
+    }
+
+    /// **The next page handed the keyboard on this thread answers `answer`** — a test's stand-in
+    /// for an engine that takes it, or refuses it.
+    #[cfg(test)]
+    pub(crate) fn answer_the_next_page_focus(answer: Result<(), String>) {
+        PAGE_FOCUS_ANSWER.with(|next| next.set(Some(answer)));
     }
 
     /// **Whether this seat has been asked to go** (W2 slice 5).

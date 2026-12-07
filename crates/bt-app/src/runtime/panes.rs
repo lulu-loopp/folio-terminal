@@ -159,6 +159,37 @@ impl<B: Backend> Runtime<'_, B> {
         };
         let BirthLanded { refusal, replay } =
             land_shell_birth(leaf, &mut self.app.session_registry, diagnostics::note)?;
+        // **An agent's approved pane is answered when its shell lands** (Codex's part-2 r3
+        // review, P1): born, the open answers its pane; refused — its folder gone, its program
+        // would not start, and no stand-in taken — the pane is taken back and the open answers
+        // why. Nothing is said over a pane that is not left standing.
+        if let Some(waiting) = self.app.tool_desk.births.remove(&leaf.identity) {
+            let session = leaf.identity;
+            let opened = match &refusal {
+                None => bt_workbench::tool_face::PaneOpened::Ready {
+                    pane: bt_workbench::tool_face::PaneRef::Terminal(session),
+                    tab: waiting.tab,
+                },
+                Some(refusal) => {
+                    self.close_terminal_pane_in(tab_index, seat)?;
+                    bt_workbench::tool_face::PaneOpened::Failed {
+                        detail: format!(
+                            "The shell did not start as the card showed ({refusal:#}); nothing was opened."
+                        ),
+                    }
+                }
+            };
+            self.app
+                .host_roads
+                .pane_answers
+                .push((waiting.operation, opened));
+            if refusal.is_some() {
+                return Ok(());
+            }
+        }
+        let Some(leaf) = self.window.tabs[tab_index].sessions.get_mut(&seat) else {
+            return Ok(());
+        };
         let shown = (leaf.identity, leaf.child.incarnation());
         let source = landed_source(&leaf.session, refusal.is_some());
         if let (Some(shells), Some(source)) = (self.app.startup_shells.as_mut(), source) {
@@ -278,8 +309,9 @@ impl<B: Backend> Runtime<'_, B> {
         let probe_input = birth.birth_probe_input().clone();
         // **What the child is reserved as when the pane is made again**: what the birth was begun
         // for — a hand-back whose shell waited for its rows is a hand-back still (decided by A3c).
-        let purpose = match birth.birth_wait() {
-            BirthWait::Programs { purpose, .. } | BirthWait::Locale { purpose } => *purpose,
+        let (purpose, approved) = match birth.birth_wait() {
+            BirthWait::Programs { purpose, .. } => (*purpose, false),
+            BirthWait::Locale { purpose, approved } => (*purpose, *approved),
             BirthWait::Shell(_) => return Ok(()),
         };
         // **The same session, made again** (the note's §2.4): its child is reserved now, if this
@@ -327,7 +359,11 @@ impl<B: Backend> Runtime<'_, B> {
             view,
             body,
             LeafId { tab: tab_id, seat },
-            crate::Construction::Rebuild { session, purpose },
+            crate::Construction::Rebuild {
+                session,
+                purpose,
+                approved,
+            },
             &mut self.app.session_registry,
             &self.window.pty_wake,
             probe_input.as_deref(),
@@ -1603,6 +1639,39 @@ impl<B: Backend> Runtime<'_, B> {
     /// kills its shell outright; a preview pane's asks — and only when it is the
     /// *last* preview pane in the tab, because the pool outlives any one pane and
     /// only the last one's closing would strand it (P123).
+    /// **Terminal pane `seat` of tab `index` closed, in front or behind** — the person's close
+    /// ([`Self::close_pane`]) for the tab in front; behind, the same ending for its one leaf, its
+    /// seat taken out of the tree and the tab's focus moved off it, with nothing in front moved.
+    pub(in crate::runtime) fn close_terminal_pane_in(
+        &mut self,
+        index: usize,
+        seat: bt_layout::SeatId,
+    ) -> Result<()> {
+        if index == self.window.active_tab {
+            return self.close_pane(seat);
+        }
+        if closing_this_pane_closes_the_tab(self.window.tabs[index].seats.pane_count()) {
+            return self.close_tab(index);
+        }
+        let place = self.window.place();
+        let moving = self.cargo_in_flight();
+        end_leaves_of(
+            [(index, &mut self.window.tabs[index])],
+            &mut self.app.session_registry,
+            Some(seat),
+            moving.as_ref(),
+            |_| notify::desktop_reach(true, place),
+            &mut self.window.attention_next_place,
+            Instant::now(),
+            attention_trace::global(),
+        );
+        self.window.tabs[index].sessions.remove(&seat);
+        let metrics = self.seat_metrics();
+        self.window.tabs[index].seats.close_seat(&metrics, seat);
+        self.window.tabs[index].refocus_after_losing(seat);
+        Ok(())
+    }
+
     pub(in crate::runtime) fn close_pane(&mut self, seat: bt_layout::SeatId) -> Result<()> {
         let kind = self
             .seat_layout

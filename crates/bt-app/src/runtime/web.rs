@@ -17,6 +17,21 @@ use winit::dpi::PhysicalPosition;
 use winit::event::{ElementState, MouseButton};
 
 impl<B: Backend> Runtime<'_, B> {
+    /// **The page on `leaf` handed the keyboard** — the engine's native handoff
+    /// (`WebSeat::focus_page`) and the receipt this window keeps of it (`web_keyboard`), written
+    /// only when the engine took it. `None` when no page stands on `leaf`; `Err` with why when
+    /// the engine would not take the keyboard.
+    pub(crate) fn hand_the_page_the_keyboard(
+        &mut self,
+        leaf: LeafId,
+    ) -> Option<Result<(), String>> {
+        let handed = self.window.web.get(&leaf)?.focus_page();
+        if handed.is_ok() {
+            self.window.web_keyboard = Some(leaf);
+        }
+        Some(handed)
+    }
+
     /// **The web engine, asked for on an idle turn after startup** (0.4.5 ticket 54,
     /// D-64; `docs/ARCHITECTURE.md` §5.3 row 21).
     ///

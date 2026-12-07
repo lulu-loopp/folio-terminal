@@ -109,6 +109,17 @@ pub(crate) struct ToolDesk {
     /// Agents' pages whose file a worker is asking the disk for, by ticket: each open's answer
     /// waits for its page to land (`FolioApp::agents_page_resolved`).
     pub(crate) pages: HashMap<u64, PendingPage>,
+    /// **Agents' approved panes whose shell is being born**, by session (Codex's part-2 r3
+    /// review, P1): each open is answered when its shell lands (`Runtime::land_births`) — its
+    /// pane, or why it was refused — or when its pane goes first (`FolioApp::settle_agent_births`).
+    pub(crate) births: HashMap<bt_workbench::session::SessionId, PendingBirth>,
+}
+
+/// **An agent's approved pane open waiting for its shell**: the open, and the tab it stands in.
+#[derive(Debug)]
+pub(crate) struct PendingBirth {
+    pub(crate) operation: OperationId,
+    pub(crate) tab: bt_workbench::tool_face::TabRef,
 }
 
 /// **An agent's page open waiting for its file's final path**: the open, the seat it made and
@@ -137,15 +148,15 @@ impl ToolDesk {
         &mut self,
         page: PendingPage,
         place: crate::tool_wire::PagePlace,
-    ) -> bool {
+    ) -> std::io::Result<()> {
         let Some(endpoint) = &self.endpoint else {
-            return false;
+            return Err(std::io::Error::other("the tool endpoint is closed"));
         };
         self.last_ticket += 1;
         let ticket = self.last_ticket;
-        endpoint.resolve_page(ticket, page.path.clone(), place);
+        endpoint.resolve_page(ticket, page.path.clone(), place)?;
         self.pages.insert(ticket, page);
-        true
+        Ok(())
     }
 
     /// **Answer request `request` of `link` with `reply`.**
@@ -585,6 +596,8 @@ impl<B: Backend> FolioApp<B> {
         // hands meanwhile is answered so first (Codex's part-2 review, P2-10); letting such a pane
         // go is the turn's settle's.
         let _ = self.settle_agent_browser_answers();
+        // An approved pane that went before its shell landed is answered so (r3, P1).
+        self.settle_agent_births();
         if let Some(app) = self.app.as_mut() {
             app.take_withdrawn_grants(&mut withdrawn);
             opened = app.agent_browsers.take_answers();

@@ -1440,6 +1440,34 @@ fn shell_spawn_failure_should_fall_back(choice: ShellChoice) -> bool {
     }
 }
 
+/// **What a named shell's birth may start in place of what it was asked for** —
+/// [`PtySession::spawn_shell_in`]'s and [`PtySession::spawn_refreshed`]'s choice.
+#[derive(Clone, Copy)]
+pub enum StandIns<'a> {
+    /// The person's birth: a program that will not start falls back once to
+    /// [`LAST_RESORT_SHELL`], started with the arguments this answers, and a folder that is gone
+    /// to the process's own — each swap recorded for the window to say.
+    Allowed(&'a dyn Fn() -> Vec<OsString>),
+    /// **A launch approved as it stands** (an agent's pane, opened on the person's Allow): no
+    /// stand-in shell and no stand-in folder — a program that will not start, or a folder that is
+    /// gone, fails the spawn.
+    None,
+}
+
+impl<'a> StandIns<'a> {
+    /// The retry a failure of `program` may take, and whether its folder is the only one it may
+    /// start in. The retry is skipped when the program is the last-resort shell already.
+    fn for_program(self, program: &OsStr) -> (Option<&'a dyn Fn() -> Vec<OsString>>, bool) {
+        match self {
+            Self::Allowed(fallback_args) => (
+                (!program_is_the_last_resort_shell(program)).then_some(fallback_args),
+                false,
+            ),
+            Self::None => (None, true),
+        }
+    }
+}
+
 /// Whether `program` already names the shell the fallback would retry with.
 ///
 /// The named-program half of [`shell_spawn_failure_should_fall_back`]'s rule, and the same rule:
@@ -2396,7 +2424,7 @@ impl PtySession {
     pub fn spawn_shell_in(
         program: impl Into<OsString>,
         args: &[OsString],
-        fallback_args: &dyn Fn() -> Vec<OsString>,
+        stand_ins: StandIns<'_>,
         environment: &[(OsString, OsString)],
         size: PtySize,
         wake: OutputWake,
@@ -2407,7 +2435,7 @@ impl PtySession {
         Self::spawn_shell_in_with(
             program,
             args,
-            fallback_args,
+            stand_ins,
             environment,
             size,
             wake,
@@ -2425,7 +2453,7 @@ impl PtySession {
     pub(crate) fn spawn_shell_in_with(
         program: impl Into<OsString>,
         args: &[OsString],
-        fallback_args: &dyn Fn() -> Vec<OsString>,
+        stand_ins: StandIns<'_>,
         environment: &[(OsString, OsString)],
         size: PtySize,
         wake: OutputWake,
@@ -2435,7 +2463,7 @@ impl PtySession {
         spawn: impl FnMut(PtyCommand, PtySize, OutputWake) -> Result<Self, PtyError>,
     ) -> Result<Self, PtyError> {
         let program = program.into();
-        let fall_back = (!program_is_the_last_resort_shell(&program)).then_some(fallback_args);
+        let (fall_back, exact) = stand_ins.for_program(&program);
         Self::spawn_interactive_with(
             program,
             args,
@@ -2447,6 +2475,7 @@ impl PtySession {
             working_directory,
             recording,
             fall_back,
+            exact,
             pane_variables,
             spawn,
         )
@@ -2460,7 +2489,7 @@ impl PtySession {
     pub fn spawn_refreshed(
         program: impl Into<OsString>,
         args: &[OsString],
-        fallback_args: &dyn Fn() -> Vec<OsString>,
+        stand_ins: StandIns<'_>,
         folio_environment: &[(OsString, OsString)],
         profile_environment: &[(OsString, OsString)],
         refresh: EnvironmentRefresh,
@@ -2471,7 +2500,7 @@ impl PtySession {
         pane_variables: &[(OsString, Option<OsString>)],
     ) -> Result<Self, PtyError> {
         let program = program.into();
-        let fall_back = (!program_is_the_last_resort_shell(&program)).then_some(fallback_args);
+        let (fall_back, exact) = stand_ins.for_program(&program);
         Self::spawn_interactive(
             program,
             args,
@@ -2483,6 +2512,7 @@ impl PtySession {
             working_directory,
             recording,
             fall_back,
+            exact,
             pane_variables,
         )
     }
@@ -2517,6 +2547,7 @@ impl PtySession {
             recording,
             shell_spawn_failure_should_fall_back(resolved.choice)
                 .then_some(&last_resort_arguments as &dyn Fn() -> Vec<OsString>),
+            false,
             &[],
             spawn,
         )
@@ -2540,6 +2571,7 @@ impl PtySession {
         working_directory: Option<PathBuf>,
         recording: &PtyRecording,
         fall_back: Option<&dyn Fn() -> Vec<OsString>>,
+        exact: bool,
         pane_variables: &[(OsString, Option<OsString>)],
     ) -> Result<Self, PtyError> {
         Self::spawn_interactive_with(
@@ -2553,6 +2585,7 @@ impl PtySession {
             working_directory,
             recording,
             fall_back,
+            exact,
             pane_variables,
             Self::spawn,
         )
@@ -2574,6 +2607,9 @@ impl PtySession {
         recording: &PtyRecording,
         // The retry's complete argument list when a failure is recoverable, `None` when it is not.
         fall_back: Option<&dyn Fn() -> Vec<OsString>>,
+        // Whether the folder asked is the only one this birth may start in ([`StandIns::None`]):
+        // one that is gone fails the spawn instead of standing in the process's own.
+        exact: bool,
         // The reservation's variables ([`PaneVariables`]): the first attempt's and the immediate
         // retry's, which is the same child; never the retained birth fallback's, which is a new
         // child told its own at `BirthFallback::spawn_last_resort`.
@@ -2587,6 +2623,12 @@ impl PtySession {
         // else.
         let working_directory = match working_directory {
             Some(directory) if directory.is_dir() => directory,
+            Some(directory) if exact => {
+                return Err(PtyError::Io(std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    format!("the folder {} is gone", directory.display()),
+                )));
+            }
             _ => std::env::current_dir().map_err(PtyError::Io)?,
         };
         // **A batch file is a program the user can run and not a program
@@ -5918,6 +5960,7 @@ mod tests {
             None,
             &recording,
             Some(&|| fallback_args.to_vec()),
+            false,
             &[],
             |command, _, _| {
                 attempts.push(command);
@@ -5951,6 +5994,7 @@ mod tests {
             None,
             &PtyRecording::none(),
             None,
+            false,
             &[],
             |_, _, _| {
                 tries += 1;
@@ -5994,6 +6038,7 @@ mod tests {
                 None,
                 &PtyRecording::none(),
                 None,
+                false,
                 &[],
                 |command, _, _| {
                     spawned.push(command);

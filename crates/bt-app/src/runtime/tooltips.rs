@@ -594,15 +594,63 @@ impl<B: Backend> Runtime<'_, B> {
         Ok(())
     }
 
-    /// The anchor under the pointer right now and the face its tip wears, if any.
-    pub(in crate::runtime) fn tooltip_anchor_at(
+    /// The anchor under the pointer right now and the face its tip wears, if any. **A question's
+    /// clipped choice is asked of its strip as laid out now** (Codex's part-2 r3 review, P2-6):
+    /// the anchor list is built with the chrome, and a question replaced by another of the same
+    /// height repaints only the overlay — so the hit is checked against the current layout, and
+    /// a point no current choice covers tips nothing.
+    pub(crate) fn tooltip_anchor_at(
         &self,
         position: PhysicalPosition<f64>,
     ) -> Option<(tooltip::TooltipAnchorId, tooltip::TipFace)> {
-        self.window
-            .tooltip_anchors
-            .at(position.x as f32, position.y as f32)
-            .map(|anchor| (anchor.id, anchor.face))
+        let (x, y) = (position.x as f32, position.y as f32);
+        let anchor = self.window.tooltip_anchors.at(x, y)?;
+        if let tooltip::TooltipAnchorId::QuestionChoice(seat, _) = anchor.id {
+            return self
+                .question_choice_tips_now(seat)
+                .into_iter()
+                .find(|(_, rect, _)| x >= rect[0] && x < rect[2] && y >= rect[1] && y < rect[3])
+                .map(|(index, ..)| {
+                    (
+                        tooltip::TooltipAnchorId::QuestionChoice(seat, index),
+                        anchor.face,
+                    )
+                });
+        }
+        Some((anchor.id, anchor.face))
+    }
+
+    /// **What the tip of anchor `id` says this frame, over which box, in which face** — read out
+    /// of this frame's anchors, and a question's clipped choice out of its strip as laid out now
+    /// ([`Self::question_choice_tips_now`]; P2-6, r3). `None` when its subject has gone.
+    pub(crate) fn tooltip_of(
+        &self,
+        id: tooltip::TooltipAnchorId,
+    ) -> Option<(String, [f32; 4], tooltip::TipFace)> {
+        let anchor = self.window.tooltip_anchors.find(id)?;
+        match id {
+            tooltip::TooltipAnchorId::QuestionChoice(seat, index) => self
+                .question_choice_tips_now(seat)
+                .into_iter()
+                .find(|(choice, ..)| *choice == index)
+                .map(|(_, rect, text)| (text, rect, anchor.face)),
+            _ => Some((anchor.text.clone(), anchor.rect, anchor.face)),
+        }
+    }
+
+    /// **The clipped choices of the question on `seat` and their tips, from its strip as it is
+    /// laid out now** — the window's notice layout and the question on the seat this frame, never
+    /// the anchor list's copy: the one source both the hover and the tip's words are read from.
+    pub(crate) fn question_choice_tips_now(&self, seat: SeatId) -> Vec<(u8, [f32; 4], String)> {
+        match (
+            self.window
+                .notice_layouts
+                .get(&crate::NoticeHost::Seat(seat)),
+            self.window.question_strips.get(&seat),
+        ) {
+            (Some(strip), Some(question)) => strip.bar.question_choice_tips(&question.sentence),
+            _ => Vec::new(),
+        }
     }
 
     /// Show a settled tip, and keep paying the fade's frames until it lands.
@@ -649,15 +697,14 @@ impl<B: Backend> Runtime<'_, B> {
         let Some(opacity) = self.tooltip_opacity(now) else {
             return marks::Band::default();
         };
-        let Some(anchor) = self
+        let Some((text, host, face)) = self
             .window
             .tooltip
             .active()
-            .and_then(|id| self.window.tooltip_anchors.find(id))
+            .and_then(|id| self.tooltip_of(id))
         else {
             return marks::Band::default();
         };
-        let (text, host, face) = (anchor.text.clone(), anchor.rect, anchor.face);
         let scale = self.window.renderer.scale_factor() as f32;
         let font_px = face.font_logical_px() * scale;
         // Only the font knows how wide a line is, so the measuring happens here,

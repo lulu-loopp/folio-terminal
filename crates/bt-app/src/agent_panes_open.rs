@@ -99,6 +99,41 @@ impl<B: Backend> FolioApp<B> {
         }
     }
 
+    /// **Approved panes that went before their shell landed, answered** — the tab or the pane
+    /// closed while it was being born, so no landing will answer it.
+    pub(crate) fn settle_agent_births(&mut self) {
+        let Some(app) = self.app.as_ref() else {
+            return;
+        };
+        let gone: Vec<bt_workbench::session::SessionId> = app
+            .tool_desk
+            .births
+            .keys()
+            .copied()
+            .filter(|session| {
+                !self.windows.in_order().any(|(_, window)| {
+                    window
+                        .tabs
+                        .iter()
+                        .any(|tab| tab.sessions.values().any(|pane| pane.identity == *session))
+                })
+            })
+            .collect();
+        let Some(app) = self.app.as_mut() else {
+            return;
+        };
+        for session in gone {
+            if let Some(waiting) = app.tool_desk.births.remove(&session) {
+                app.host_roads.pane_answers.push((
+                    waiting.operation,
+                    PaneOpened::Failed {
+                        detail: "The pane closed before its shell started.".to_owned(),
+                    },
+                ));
+            }
+        }
+    }
+
     /// **The window, tab index and seat of `tab`'s pane to stand beside**: the caller's own when
     /// it stands in that tab, else the tab's focused pane.
     fn place_beside(
@@ -148,7 +183,9 @@ impl<B: Backend> FolioApp<B> {
             {
                 let Some(place) = self.app.as_ref().and_then(|app| app.tool_desk.page_place())
                 else {
-                    return Some(PaneOpened::Busy);
+                    return Some(PaneOpened::Busy {
+                        detail: "Folio is busy; the pane was not opened.".to_owned(),
+                    });
                 };
                 Some(place)
             }
@@ -179,12 +216,30 @@ impl<B: Backend> FolioApp<B> {
                     };
                     let asked = match (self.app.as_mut(), page_place) {
                         (Some(app), Some(place)) => app.tool_desk.ask_for_page(page, place),
-                        _ => false,
+                        _ => Err(std::io::Error::other("no place in the resolver lane")),
                     };
-                    if asked {
-                        None
-                    } else {
-                        failed("The page could not be opened.")
+                    match asked {
+                        Ok(()) => None,
+                        // **Nothing was asked, so nothing stays** (Codex's part-2 r3 review,
+                        // P2-3): the seat made for the page is taken back, and the open is
+                        // refused as the scheduling matter it is.
+                        Err(error) => {
+                            crate::diagnostics::stderr_line(format!(
+                                "BT_TOOLS pane_open the page's worker did not start: {error}"
+                            ));
+                            if let Some(mut runtime) = self.runtime(window)
+                                && let Err(error) = runtime.close_an_agent_browser(leaf)
+                            {
+                                crate::diagnostics::stderr_line(format!(
+                                    "BT_TOOLS pane_open the page's seat stayed: {error:#}"
+                                ));
+                            }
+                            Some(PaneOpened::Busy {
+                                detail: format!(
+                                    "Folio could not start the worker that reads the page ({error}); nothing was opened."
+                                ),
+                            })
+                        }
                     }
                 }
                 Ok(None) => failed("The tab has no room for another pane."),
@@ -200,18 +255,39 @@ impl<B: Backend> FolioApp<B> {
         // taken — or a birth not decidable now — opens nothing.
         if let Some(frozen) = launch.resolved.as_ref() {
             match runtime.agent_birth_as_decided(&seed) {
-                None => {
+                Err(crate::BirthUndecided::Waiting) => {
                     return failed(
                         "Folio is still reading this computer's programs; nothing was opened.",
                     );
                 }
-                Some(now) if now != *frozen => {
+                Err(crate::BirthUndecided::NothingStarts) => {
+                    return failed(
+                        "No shell this pane could start is on this computer; nothing was opened.",
+                    );
+                }
+                Ok(now) if now != *frozen => {
                     return failed("The tab changed while the card waited; nothing was opened.");
                 }
-                Some(_) => {}
+                Ok(_) => {}
             }
         }
-        match runtime.split_for_an_agents_shell(index, seat, seed) {
+        // **An open its card froze is born as the card showed or not at all** (Codex's part-2 r3
+        // review, P1): no stand-in folder or shell, and answered when its shell lands.
+        let approved = launch.resolved.is_some();
+        let construction = if approved {
+            crate::Construction::AsApproved
+        } else {
+            crate::Construction::New
+        };
+        match runtime.split_for_an_agents_shell(index, seat, seed, construction) {
+            Ok(Some(session)) if approved => {
+                if let Some(app) = self.app.as_mut() {
+                    app.tool_desk
+                        .births
+                        .insert(session, crate::tool_desk::PendingBirth { operation, tab });
+                }
+                None
+            }
             Ok(Some(session)) => Some(PaneOpened::Ready {
                 pane: PaneRef::Terminal(session),
                 tab,
@@ -355,7 +431,7 @@ pub(crate) fn card_launch(
     programs: &profiles::ProfilePrograms,
 ) -> ResolvedLaunch {
     let environment = &bt_pty::SystemShellEnvironment;
-    crate::birth_as_decided(seed, stored_default, programs, environment).unwrap_or_else(|| {
+    crate::birth_as_decided(seed, stored_default, programs, environment).unwrap_or_else(|_| {
         crate::ask_the_walk_for_a_birth(seed, stored_default, programs);
         let place = profiles::spawn_place(
             profiles::index_of_id(&seed.profile),

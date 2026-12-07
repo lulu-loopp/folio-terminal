@@ -169,6 +169,7 @@ fn life_in(name: Name) -> ShellLife {
         Name::Shellless => {}
         Name::Deciding => life.begin_birth(birth(BirthWait::Locale {
             purpose: bt_workbench::session::ChildPurpose::Spawn,
+            approved: false,
         })),
         Name::Bearing => life.begin_birth(birth(BirthWait::Shell(landing(answered())))),
         Name::Live => live(&mut life),
@@ -199,6 +200,7 @@ const TRANSITIONS: [(&str, Drive); 11] = [
     ("begin_birth", |life| {
         life.begin_birth(birth(BirthWait::Locale {
             purpose: bt_workbench::session::ChildPurpose::Spawn,
+            approved: false,
         }));
         false
     }),
@@ -371,6 +373,7 @@ fn every_life_transition_is_one_method_and_no_other() {
         .session
         .begin_shell_birth(birth(BirthWait::Locale {
             purpose: bt_workbench::session::ChildPurpose::Spawn,
+            approved: false,
         }));
     let mut folio = HeadlessFolio::with_tabs(
         "life-reaper",
@@ -444,6 +447,7 @@ fn an_exited_shell_keeps_its_pty_until_the_tab_ends() {
         .session
         .begin_shell_birth(birth(BirthWait::Locale {
             purpose: bt_workbench::session::ChildPurpose::Spawn,
+            approved: false,
         }));
     let mut folio = HeadlessFolio::with_tabs(
         "life-exited",
@@ -1840,9 +1844,8 @@ fn a_hand_back_holds_its_pane_while_reserved_and_a_refused_one_ends_it() {
         .as_deref()
         .and_then(|successor| successor.session.shell_life().birth())
         .map(|birth| match &birth.waiting {
-            crate::BirthWait::Programs { purpose, .. } | crate::BirthWait::Locale { purpose } => {
-                Some(*purpose)
-            }
+            crate::BirthWait::Programs { purpose, .. }
+            | crate::BirthWait::Locale { purpose, .. } => Some(*purpose),
             crate::BirthWait::Shell(_) => None,
         });
     assert_eq!(

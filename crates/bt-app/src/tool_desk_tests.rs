@@ -764,6 +764,115 @@ fn a_call_refused_busy_parks_nothing_and_its_kept_cancel_is_let_go() {
     let _ = bench.finish();
 }
 
+/// RED (Codex's part-2 r3 review, P2-3) — **a page whose worker cannot start opens nothing**:
+/// the lane has a place, the system refuses the worker's thread — the open is refused `busy`
+/// with why, the seat made for the page is taken back, no page waits, and the place is given
+/// back; no disk answer is invented and no pane answers `Ready`.
+///
+/// MUTATION: let the unstarted answer's drop park its timeout — a page lands unread and the open
+/// answers `Ready`.
+#[test]
+fn a_page_whose_worker_cannot_start_is_refused_busy_and_leaves_no_seat() {
+    let folder = bt_testpath::temp_path("bt-app-tool-desk-page-worker-refused");
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).expect("a scratch folder");
+    let page = folder.join("page.html");
+    std::fs::write(&page, "<p>a page</p>").expect("the page");
+    let mut bench = Bench::start_in("page-worker-refused", LogKind::Own, CallerTab::Alone);
+    let mut mcp = bench.mcp();
+    mcp.initialize(&mut bench);
+    let callers = callers_index(&mut bench);
+    let seats_before = bench.folio.runtime().window.tabs[callers]
+        .seats
+        .pane_count();
+    crate::tool_wire::ToolEndpoint::fail_the_next_page_worker();
+    mcp.call(
+        1,
+        "pane_open",
+        &json!({"kind": "preview", "path": page.to_str().expect("a Unicode path")}),
+    );
+    let answered = bench.next();
+    assert_eq!(answered["id"], 1);
+    let said = answered.to_string();
+    assert!(
+        said.contains("busy") && said.contains("could not start the worker"),
+        "{said}"
+    );
+    assert!(!said.contains("\"pane\""), "no pane answered: {said}");
+    assert_eq!(
+        bench.folio.runtime().window.tabs[callers]
+            .seats
+            .pane_count(),
+        seats_before,
+        "the page's seat was taken back"
+    );
+    assert!(bench.app().tool_desk.pages.is_empty(), "no page waits");
+    assert_eq!(
+        bench.endpoint.resolvers_running(),
+        0,
+        "the place was given back"
+    );
+    assert_eq!(bench.endpoint.inbox_len(), 0, "no disk answer was parked");
+    mcp.close();
+    bench.serve_until(|app| app.tool_desk.connections.is_empty());
+    let _ = bench.finish();
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+/// RED (Codex's part-2 r3 review, P2-7) — **wire cancels during a full inbox keep nothing**: with
+/// the window stalled and its inbox full, a call whose line's reservation is out is cancelled on
+/// the wire, then refused *busy* when the reservation lands — three rounds. The inbox stays at its
+/// bound and no cancel is kept for the window: each went with its call.
+///
+/// MUTATION: park the cancel in the inbox — the inbox grows past its bound by one per round.
+#[test]
+fn wire_cancels_during_a_full_inbox_keep_nothing() {
+    let mut bench = Bench::start("cancel-busy-wire", LogKind::Own);
+    let link = bench.raw_link();
+    let say = |frame: ToolFrame| {
+        let link = std::sync::Arc::clone(&link);
+        worker(move |ctx| link.send(ctx, &frame).expect("the frame is written"))
+            .join()
+            .expect("the writer returns");
+    };
+    for request in 0..crate::tool_wire::TOOL_INBOX_BOUND as u64 {
+        say(ToolFrame::new(
+            ToolFrameKind::List,
+            100 + request,
+            b"{}".to_vec(),
+        ));
+    }
+    while bench.endpoint.inbox_len() < crate::tool_wire::TOOL_INBOX_BOUND {
+        let _ = bench.events.recv().expect("a wake");
+    }
+    for round in 0..3 {
+        say(ToolFrame::new(
+            ToolFrameKind::Call,
+            7,
+            br#"{"name":"pane_list","arguments":{}}"#.to_vec(),
+        ));
+        say(ToolFrame::new(ToolFrameKind::Cancel, 7, Vec::new()));
+        let busy = loop {
+            if let Heard::Frame(frame) = bench.events.recv().expect("the test hears something") {
+                break frame.expect("the call is answered busy");
+            }
+        };
+        assert_eq!((busy.kind, busy.request), (ToolFrameKind::Answered, 7));
+        assert_eq!(
+            bench.endpoint.inbox_len(),
+            crate::tool_wire::TOOL_INBOX_BOUND,
+            "round {round}: nothing parked past the bound"
+        );
+        assert_eq!(
+            bench.endpoint.untaken_cancels(),
+            0,
+            "round {round}: the cancel went with its call"
+        );
+    }
+    link_closed(&mut bench, link);
+    let _ = bench.finish();
+}
+
 /// The raw link closed from the test's side — its last hold let go, so its handle closes — and
 /// the window's hearing of its end.
 fn link_closed(bench: &mut Bench, link: std::sync::Arc<ToolLink>) {

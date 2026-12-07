@@ -5511,10 +5511,13 @@ impl PreviewBuffer {
     /// **A refusal the page lane learned from the disk, landed as a read of this buffer as it
     /// stands** (Codex's part-2 r2 review, P1-2): through [`Self::land_read`]'s door, so a body
     /// with unsaved edits is never the refusal's to replace — it keeps its text, its dirty bit and
-    /// its history, and is told what the disk said.
+    /// its history, and is told what the disk said. **And so is a body only told**
+    /// (`is_only_told`; Codex's part-2 r3 review, P1): one undone back to clean whose
+    /// save did not land keeps the body sent in its redo history, which the refusal taking the
+    /// buffer would forget — no read was issued against it, so the base alone cannot say so.
     pub fn land_refusal(&mut self, refusal: PreviewRefusal) -> ReadLanded {
         let base = self.base();
-        self.land_read(HeadOutcome::Refused(refusal), base)
+        self.land_read_keeping(HeadOutcome::Refused(refusal), base, true)
     }
 
     /// **The state a read issued now would be answered against** — see
@@ -6597,6 +6600,18 @@ impl PreviewBuffer {
     /// answer to a question about a file's bytes, so there is no state for it to
     /// be out of date with.
     pub fn land_read(&mut self, outcome: HeadOutcome, base: PreviewBase) -> ReadLanded {
+        self.land_read_keeping(outcome, base, false)
+    }
+
+    /// [`Self::land_read`], with `only_told_keeps`: a body read landing on a body only told
+    /// (`is_only_told`) keeps it as it keeps a dirty one — an answer no read of this
+    /// buffer asked for ([`Self::land_refusal`]).
+    fn land_read_keeping(
+        &mut self,
+        outcome: HeadOutcome,
+        base: PreviewBase,
+        only_told_keeps: bool,
+    ) -> ReadLanded {
         // **The revision follows the body installed** (round 8, the coordinator's
         // ruling): a read older than news that arrived while it was out installs
         // its bytes as the body *and* as the revision, so an edit typed on that
@@ -6606,7 +6621,7 @@ impl PreviewBuffer {
         let landed = if std::mem::take(&mut self.confirming) {
             self.land_comparison(outcome, base)
         } else {
-            self.land_a_body_read(outcome, base)
+            self.land_a_body_read(outcome, base, only_told_keeps)
         };
         // **News that arrived while this read was out is asked now** (round 6):
         // the read may have been taken before it.
@@ -6618,12 +6633,17 @@ impl PreviewBuffer {
     }
 
     /// [`Self::land_read`] for a body read.
-    fn land_a_body_read(&mut self, outcome: HeadOutcome, base: PreviewBase) -> ReadLanded {
+    fn land_a_body_read(
+        &mut self,
+        outcome: HeadOutcome,
+        base: PreviewBase,
+        only_told_keeps: bool,
+    ) -> ReadLanded {
         // **A body with unsaved edits is never the disk's to replace**, and
         // neither is one the reader has moved past: the answer is compared with
         // what the file held when Folio last read or wrote it (S-6a), and only
         // what that comparison says is said.
-        if self.dirty || base != self.base() {
+        if self.dirty || base != self.base() || (only_told_keeps && self.is_only_told()) {
             self.head_asked = false;
             self.stale = false;
             // The file as this buffer last heard it: a notification about the
@@ -17616,6 +17636,58 @@ mod tests {
             assert!(buffer.redo_edit().is_some(), "{case}: the history stands");
             assert_eq!(buffer.content, sent, "{case}");
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// RED (Codex's part-2 r3 review, P1) — **a page's refusal landing on a body undone back to
+    /// clean keeps the body sent**: a save refused, the body undone to the file's, and then the
+    /// page lane's refusal for the same file landed on it — the buffer is told, not taken; the
+    /// body, its redo history and what it owes stand, and Redo brings back the text that was
+    /// sent.
+    ///
+    /// MUTATION: land the refusal through the plain body read (`only_told_keeps` false) — the
+    /// refusal is accepted and the history holding the body sent is forgotten.
+    #[test]
+    fn a_page_refusal_keeps_a_body_undone_back_to_clean_and_its_redo() {
+        let dir = scratch("refusal-undone");
+        let mut caret = crate::preview_edit::EditCaret::default();
+        let (lane, jobs) = crate::persist::StorageLane::scripted();
+        let mut saves = PreviewSaves::on(lane);
+        let mut buffer = opened(&dir, "page.html", "<p>原 O</p>\n");
+        type_into(&mut buffer, &mut caret, 6);
+        let sent = buffer.content.clone();
+        assert_eq!(
+            buffer.request_save(&mut saves, crate::test_support::PRESSED_ON),
+            SaveAsked::Sent
+        );
+        let job = crate::test_support::next_document(&jobs);
+        let _ = job.answer.send(DocumentAnswer {
+            generation: job.generation,
+            version: job.version,
+            asker: job.asker,
+            outcome: Outcome::Refused {
+                cause: Refusal::Disk("磁盘已满 full".to_owned()),
+            },
+            not_durable: None,
+            retired: Vec::new(),
+            left: None,
+        });
+        let mut answers = saves.take_answers();
+        let _ = buffer.hear_save_answer(answers.remove(0), &mut saves);
+        assert!(buffer.undo_edit().is_some());
+        assert!(!buffer.dirty, "undone back to clean");
+
+        assert!(
+            matches!(
+                buffer.land_refusal(PreviewRefusal::Fault(PreviewFault::Unreadable)),
+                ReadLanded::Kept { .. }
+            ),
+            "told, not taken"
+        );
+        assert_eq!(buffer.content.as_deref(), Some("<p>原 O</p>\n"));
+        assert!(buffer.owed_unlanded().is_some(), "still owed");
+        assert!(buffer.redo_edit().is_some(), "the history stands");
+        assert_eq!(buffer.content, sent, "Redo brings back the body sent");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
