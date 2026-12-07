@@ -8703,11 +8703,14 @@ mod webview2_runtime_probe {
         <button style='position:fixed;left:0;top:0;width:100vw;height:100vh'>Full</button>";
 
     /// The spaces page (Codex's fifth review, P2-e): one text node of four times the text bound
-    /// in spaces, then a word — cut before whitespace is collapsed, and said so.
+    /// in spaces, then a word — cut before whitespace is collapsed, and said so. Made by the
+    /// page's script: a parser splits a long run of text into several nodes (WebKit's at 65,536
+    /// characters), and this is one.
     fn tool_spaces_page() -> String {
         format!(
-            "<!doctype html><title>spaces</title><p>{}lost</p>",
-            " ".repeat(crate::PAGE_TOOL_LIMITS.text * 4)
+            "<!doctype html><title>spaces</title><p id=p></p>\
+             <script>document.getElementById('p').textContent = ' '.repeat({}) + 'lost';</script>",
+            crate::PAGE_TOOL_LIMITS.text * 4
         )
     }
 

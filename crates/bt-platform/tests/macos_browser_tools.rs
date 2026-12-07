@@ -254,9 +254,12 @@ mod mac {
                     } else if request.starts_with("GET /text") {
                         tool_text_page()
                     } else if request.starts_with("GET /spaces") {
+                        // One text node, made by the page's script: WebKit's parser splits a long
+                        // run of text at 65,536 characters.
                         format!(
-                            "<!doctype html><title>spaces</title><p>{}lost</p>",
-                            " ".repeat(bt_platform::PAGE_TOOL_LIMITS.text * 4)
+                            "<!doctype html><title>spaces</title><p id=p></p>\
+                             <script>document.getElementById('p').textContent = ' '.repeat({}) + 'lost';</script>",
+                            bt_platform::PAGE_TOOL_LIMITS.text * 4
                         )
                     } else if request.starts_with("GET /wide") {
                         format!(
