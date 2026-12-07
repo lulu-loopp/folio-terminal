@@ -3626,11 +3626,12 @@ text_entries! {
     MailOptionStartTls,
     // ── Browser profiles (0.5.0 T-05-BROWSER-PROFILES) ────────────────────────
     //
-    // The owner's packet Q6 drafted eight of these with their Chinese (the Chinese pass may refine
-    // it); the rest are the builder's English, pending the Chinese pass.
+    // The owner's packet Q6 drafted eight of these with their Chinese; Chinese pass 7 wrote the
+    // rest and left Blank, the profile's name, as it is.
     /// A web page's ⌄ menu: the row that opens the list of browser profiles beside it.
     BrowserOpenInProfile,
-    /// The list's item for a Blank profile, deleted when its pane closes.
+    /// The list's item for a Blank profile, deleted when its pane closes. The profile's name, the
+    /// same in both columns (Chinese pass 7).
     BrowserProfileBlank,
     /// The list's last item, and the Browser profiles row's door: the form that names a new one.
     BrowserProfileNew,
@@ -6145,7 +6146,7 @@ impl Text {
             Self::McpEntryFormRefused => pick(
                 lang,
                 "This config.toml lists its MCP servers in a form Folio does not edit.",
-                "此 config.toml 列出 MCP 服务器的写法 Folio 不编辑。",
+                "此 config.toml 中 MCP 服务器的写法，Folio 不会编辑。",
             ),
             Self::CleanupKindPerCopy => pick(lang, "per-copy", "按副本"),
             Self::CleanupKindPerAccount => pick(lang, "per-account", "按账户"),
@@ -7319,7 +7320,7 @@ impl Text {
             Self::DescMailAccounts => pick(
                 lang,
                 "The accounts Folio reads and sends mail with. Their app passwords are kept in the system's secret store.",
-                "收发邮件所用的账户。应用密码保存在系统的凭据存储中。",
+                "Folio 收发邮件所用的账户。应用密码保存在系统的凭据存储中。",
             ),
             Self::MailAddAccount => pick(lang, "Add account…", "添加账户…"),
             Self::MailRemove => pick(lang, "Remove", "移除"),
@@ -7419,14 +7420,14 @@ impl Text {
             Self::MailOptionTls => pick(lang, "TLS", "TLS"),
             Self::MailOptionStartTls => pick(lang, "STARTTLS", "STARTTLS"),
             Self::BrowserOpenInProfile => pick(lang, "Open in profile ▸", "用浏览器档案打开 ▸"),
-            Self::BrowserProfileBlank => pick(lang, "Blank", "空白"),
+            Self::BrowserProfileBlank => pick(lang, "Blank", "Blank"),
             Self::BrowserProfileNew => pick(lang, "New profile…", "新建档案…"),
             Self::BrowserProfileFolio => pick(lang, "Folio", "Folio"),
             Self::RowBrowserProfiles => pick(lang, "Browser profiles", "浏览器档案"),
             Self::DescBrowserProfiles => pick(
                 lang,
                 "Each keeps its own sign-ins. A page opens in one from its ⌄ menu.",
-                "Each keeps its own sign-ins. A page opens in one from its ⌄ menu.",
+                "每个档案各自保留登录状态。网页可通过其 ⌄ 菜单在档案中打开。",
             ),
             Self::BrowserProfileRename => pick(lang, "Rename…", "重命名…"),
             Self::BrowserProfileDelete => pick(lang, "Delete", "删除"),
@@ -7435,57 +7436,57 @@ impl Text {
             Self::BrowserProfileNotDeleted => pick(
                 lang,
                 "A page or browser of this profile is still open, so it stays.",
-                "A page or browser of this profile is still open, so it stays.",
+                "此档案还有页面或浏览器开着，因此保留。",
             ),
             Self::RowBrowserProfileName => pick(lang, "Name", "名称"),
             Self::DescBrowserProfileName => pick(
                 lang,
                 "Shown in a page's ⌄ menu.",
-                "Shown in a page's ⌄ menu.",
+                "显示在网页的 ⌄ 菜单中。",
             ),
             Self::BrowserProfileAddVerb => pick(lang, "Add", "添加"),
             Self::BrowserProfileRenameVerb => pick(lang, "Rename", "重命名"),
-            Self::BrowserProfileNameMissing => pick(lang, "Type a name.", "Type a name."),
+            Self::BrowserProfileNameMissing => pick(lang, "Type a name.", "名称不能为空。"),
             Self::BrowserProfileNameMalformed => pick(
                 lang,
                 "At most 64 characters, on one line.",
-                "At most 64 characters, on one line.",
+                "最多 64 个字符，不能换行。",
             ),
             Self::BrowserProfileNameTaken => pick(
                 lang,
                 "Another profile has this name.",
-                "Another profile has this name.",
+                "已有档案使用此名称。",
             ),
             Self::BrowserProfileNoNumber => pick(
                 lang,
                 "No more profiles can be added.",
-                "No more profiles can be added.",
+                "无法再添加档案。",
             ),
             Self::BrowserProfileAddNotWritten => pick(
                 lang,
                 "Settings could not be saved. No profile was added.",
-                "Settings could not be saved. No profile was added.",
+                "设置无法保存，档案未添加。",
             ),
             Self::BrowserProfileNotThisFolio => pick(
                 lang,
                 "Another Folio is running. Add and delete profiles there.",
-                "Another Folio is running. Add and delete profiles there.",
+                "另一个 Folio 正在运行。在那个 Folio 中添加和删除档案。",
             ),
-            Self::BrowserProfileDeleting => pick(lang, "Deleting…", "Deleting…"),
+            Self::BrowserProfileDeleting => pick(lang, "Deleting…", "正在删除…"),
             Self::BrowserProfileFolderLeft => pick(
                 lang,
                 "Its folder could not be deleted. Delete tries again.",
-                "Its folder could not be deleted. Delete tries again.",
+                "文件夹未能删除。再按「删除」会重试。",
             ),
             Self::BrowserProfileFolderNotFound => pick(
                 lang,
                 "Its folder could not be found. Delete tries again.",
-                "Its folder could not be found. Delete tries again.",
+                "找不到文件夹。再按「删除」会重试。",
             ),
             Self::BrowserProfileDeleteNotWritten => pick(
                 lang,
                 "Settings could not be saved, so it stays.",
-                "Settings could not be saved, so it stays.",
+                "设置无法保存，档案保留。",
             ),
             // The three answers' words are the owner's (C5, 2026-11-03: 允许 · 拒绝 · 始终允许);
             // the rest of the card's Chinese, the builder's, reviewed in Chinese pass 6.
@@ -7606,18 +7607,18 @@ impl Text {
                 "In {folder}, a project's own entry named folio is used instead.",
                 "在 {folder} 中，项目自己的 folio 条目优先使用。",
             ),
-            Self::RowAgentApproval => pick(lang, "Agent approval", "Agent 的确认"),
+            Self::RowAgentApproval => pick(lang, "Agent approval", "Agent 审批"),
             Self::DescAgentApproval => pick(
                 lang,
                 "Adding Folio asks nothing. The agent's approval setting decides when it asks.",
-                "添加 Folio 时 agent 不会询问。何时询问由 agent 自己的确认设置决定。",
+                "添加 Folio 时，agent 不会就此询问。何时询问，由 agent 自己的审批设置决定。",
             ),
-            Self::CodexApprovalMode => pick(lang, "Codex: {mode}", "Codex 确认方式：{mode}"),
+            Self::CodexApprovalMode => pick(lang, "Codex: {mode}", "Codex 审批模式：{mode}"),
             Self::RowAuthorized => pick(lang, "Authorized", "已授权"),
             Self::DescAuthorized => pick(
                 lang,
                 "Your Always allow answers, kept for each program and its folder. They do not stop a program running as you.",
-                "你的「始终允许」，按程序和其配置文件夹记录。它们挡不住以你的身份运行的程序。",
+                "你选过的「始终允许」，按程序及其配置文件夹记录。它们无法阻止以你的身份运行的程序。",
             ),
             Self::GrantRevoke => pick(lang, "Revoke", "撤销"),
             Self::GrantNoteSaving => pick(lang, "Saving…", "正在保存…"),
@@ -7625,13 +7626,13 @@ impl Text {
             Self::GrantStillAllowed => pick(
                 lang,
                 "Still allowed while signed-in profiles are always allowed.",
-                "总开关开启时仍然允许。",
+                "「已登录的档案一律允许」开启期间仍然允许。",
             ),
             Self::GrantClassRead => pick(lang, "Read", "读取"),
             Self::GrantClassUse => pick(lang, "Use", "使用"),
             Self::GrantClassWrite => pick(lang, "Write", "写入"),
             Self::GrantResourceOtherTabs => pick(lang, "Other tabs", "其他标签页"),
-            Self::GrantResourceRemoved => pick(lang, "Removed", "已删除"),
+            Self::GrantResourceRemoved => pick(lang, "Removed", "已移除"),
             Self::RowSignedInProfiles => pick(
                 lang,
                 "Signed-in profiles are always allowed",
@@ -7766,7 +7767,7 @@ impl Text {
     /// program is not called. Every entry not on this list must differ between
     /// the columns and must carry Chinese in the Chinese one.
     #[cfg(test)]
-    const UNTRANSLATED: [Self; 13] = [
+    const UNTRANSLATED: [Self; 14] = [
         // The class of program the page is about, and the word every one of them
         // calls itself — Claude Code, codex — in Chinese prose as much as in
         // English. A page named 「代理」 would be naming a proxy server (user
@@ -7801,6 +7802,9 @@ impl Text {
         // Folio's own browser profile in a page's ⌄ menu (0.5.0 T-05-BROWSER-PROFILES): the
         // product's name, which a dozen sentences of this table already leave as it is.
         Self::BrowserProfileFolio,
+        // A Blank profile's item beside it (Chinese pass 7): the profile kind's name, which the
+        // CHANGELOG and the agents' tools use as it is; prose calls its page 空白页.
+        Self::BrowserProfileBlank,
     ];
 
     /// **The entries whose Chinese column holds no word**: placeholders and
@@ -7971,36 +7975,7 @@ impl Text {
     /// The entries whose Chinese is owed, by column: the English stands in both until the
     /// Chinese pass writes it.
     #[cfg(test)]
-    const CHINESE_PENDING: &'static [(Self, HostPlatform)] = &[
-        // 0.5.0 T-05-BROWSER-PROFILES: the builder's English, not in the owner's packet.
-        (Self::DescBrowserProfiles, HostPlatform::Windows),
-        (Self::DescBrowserProfiles, HostPlatform::MacOs),
-        (Self::BrowserProfileNotDeleted, HostPlatform::Windows),
-        (Self::BrowserProfileNotDeleted, HostPlatform::MacOs),
-        (Self::DescBrowserProfileName, HostPlatform::Windows),
-        (Self::DescBrowserProfileName, HostPlatform::MacOs),
-        (Self::BrowserProfileNameMissing, HostPlatform::Windows),
-        (Self::BrowserProfileNameMissing, HostPlatform::MacOs),
-        (Self::BrowserProfileNameMalformed, HostPlatform::Windows),
-        (Self::BrowserProfileNameMalformed, HostPlatform::MacOs),
-        (Self::BrowserProfileNameTaken, HostPlatform::Windows),
-        (Self::BrowserProfileNameTaken, HostPlatform::MacOs),
-        (Self::BrowserProfileNoNumber, HostPlatform::Windows),
-        (Self::BrowserProfileNoNumber, HostPlatform::MacOs),
-        // The fix round of the same ticket (Codex review, 2026-12-04): the builder's English.
-        (Self::BrowserProfileAddNotWritten, HostPlatform::Windows),
-        (Self::BrowserProfileAddNotWritten, HostPlatform::MacOs),
-        (Self::BrowserProfileNotThisFolio, HostPlatform::Windows),
-        (Self::BrowserProfileNotThisFolio, HostPlatform::MacOs),
-        (Self::BrowserProfileDeleting, HostPlatform::Windows),
-        (Self::BrowserProfileDeleting, HostPlatform::MacOs),
-        (Self::BrowserProfileFolderLeft, HostPlatform::Windows),
-        (Self::BrowserProfileFolderLeft, HostPlatform::MacOs),
-        (Self::BrowserProfileFolderNotFound, HostPlatform::Windows),
-        (Self::BrowserProfileFolderNotFound, HostPlatform::MacOs),
-        (Self::BrowserProfileDeleteNotWritten, HostPlatform::Windows),
-        (Self::BrowserProfileDeleteNotWritten, HostPlatform::MacOs),
-    ];
+    const CHINESE_PENDING: &'static [(Self, HostPlatform)] = &[];
 }
 
 // ── the strings that carry a value ─────────────────────────────────────────
