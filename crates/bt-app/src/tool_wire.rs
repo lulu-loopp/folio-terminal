@@ -211,6 +211,10 @@ struct Outstanding {
     calls: std::collections::HashMap<u64, u64>,
     /// The outstanding requests a cancel was carried for.
     cancelled: std::collections::HashSet<u64>,
+    /// **The cancels the window has not taken yet** (Codex's part-2 r3 review, P2-7): one slot
+    /// per outstanding call, never a queue — a cancel of a call let go before the window took it
+    /// goes with the call ([`Self::let_go`]), so a stalled window holds at most one per call.
+    untaken: std::collections::HashSet<u64>,
     /// The instance the next call carried is.
     next_instance: u64,
 }
@@ -228,10 +232,25 @@ impl Outstanding {
         Some(instance)
     }
 
-    /// **A cancel of `request`**: the instance it cancels, once, while that call is outstanding.
-    fn cancel(&mut self, request: u64) -> Option<u64> {
-        let instance = *self.calls.get(&request)?;
-        self.cancelled.insert(request).then_some(instance)
+    /// **A cancel of `request`**, kept for the window while that call is outstanding: whether it
+    /// is new (the first cancel of that call), which is when the window is woken for it.
+    fn cancel(&mut self, request: u64) -> bool {
+        if !self.calls.contains_key(&request) || !self.cancelled.insert(request) {
+            return false;
+        }
+        self.untaken.insert(request);
+        true
+    }
+
+    /// **The cancels kept for the window**, each with the instance it cancels, taken.
+    fn take_cancels(&mut self) -> Vec<(u64, u64)> {
+        let mut taken: Vec<(u64, u64)> = self
+            .untaken
+            .drain()
+            .filter_map(|request| Some((request, *self.calls.get(&request)?)))
+            .collect();
+        taken.sort_unstable();
+        taken
     }
 
     /// **Call `request`, as `instance`, is outstanding no more** — nothing for any other instance.
@@ -239,6 +258,7 @@ impl Outstanding {
         if self.is(request, instance) {
             self.calls.remove(&request);
             self.cancelled.remove(&request);
+            self.untaken.remove(&request);
         }
     }
 
@@ -435,30 +455,46 @@ impl ToolEndpoint {
     /// **Ask the disk for the final path of `path`, the file of an agent's page** (`pane_open`
     /// of a page; Codex's part-2 review, P2-5) on a worker in the place `place` holds in the
     /// bounded lane the configuration roots share: `canonicalize` touches the file system and is
-    /// never asked on the window thread. Returns at once; the answer is parked
-    /// ([`ToolInbound::PageResolved`]) and the loop woken, exactly once — an error when the worker
-    /// cannot start, or it ends without answering.
-    pub(crate) fn resolve_page(&self, ticket: u64, path: PathBuf, place: PagePlace) {
+    /// never asked on the window thread. Returns at once; once the worker runs, its answer is
+    /// parked ([`ToolInbound::PageResolved`]) and the loop woken, exactly once — an error when it
+    /// ends without answering. **A worker that cannot start is the caller's to say** (Codex's
+    /// part-2 r3 review, P2-3): `Err` with why, nothing parked, the place given back — no disk
+    /// was asked, so no disk's answer is made up for it.
+    pub(crate) fn resolve_page(
+        &self,
+        ticket: u64,
+        path: PathBuf,
+        place: PagePlace,
+    ) -> std::io::Result<()> {
         let answer = PageAnswer {
             shared: Arc::clone(&self.shared),
             ticket,
             answered: false,
+            ran: false,
             _place: place.0,
         };
-        let started = bt_platform::spawn_at_priority(
+        #[cfg(test)]
+        if FAIL_NEXT_PAGE_WORKER.with(|fail| fail.replace(false)) {
+            drop(answer);
+            return Err(std::io::Error::other("the test refused this worker"));
+        }
+        bt_platform::spawn_at_priority(
             "folio-page-file",
             bt_platform::ThreadPriority::Normal,
             move |worker| {
                 let mut answer = answer;
+                answer.ran = true;
                 answer.park(resolve_page(worker, &path));
             },
-        );
-        if started.is_err() {
-            crate::diagnostics::stderr_line(
-                "BT_TOOLS an agent's page's worker did not start; its page is not opened"
-                    .to_owned(),
-            );
-        }
+        )
+        .map(drop)
+    }
+
+    /// **The next page worker asked for on this thread does not start** — a test's stand-in for a
+    /// system that refused the thread.
+    #[cfg(test)]
+    pub(crate) fn fail_the_next_page_worker() {
+        FAIL_NEXT_PAGE_WORKER.with(|fail| fail.set(true));
     }
 
     /// **A line that is no call's** — a download's (`ToolFace::download_line`) — reserved and
@@ -489,9 +525,35 @@ impl ToolEndpoint {
         accept(&self.shared, link);
     }
 
-    /// **Everything that has arrived** since the window last looked, oldest first.
+    /// **Everything that has arrived** since the window last looked, oldest first — and then the
+    /// cancels each connection keeps for its outstanding calls (`Outstanding::take_cancels`),
+    /// after the calls they may cancel.
     pub(crate) fn take(&self) -> Vec<ToolInbound> {
-        lock(&self.shared.inbox).drain(..).collect()
+        let mut taken: Vec<ToolInbound> = lock(&self.shared.inbox).drain(..).collect();
+        let links = lock(&self.shared.links);
+        let mut ids: Vec<&LinkId> = links.open.keys().collect();
+        ids.sort_unstable();
+        for id in ids {
+            let end = &links.open[id];
+            for (request, instance) in lock(&end.outstanding).take_cancels() {
+                taken.push(ToolInbound::Cancel {
+                    link: *id,
+                    request,
+                    instance,
+                });
+            }
+        }
+        taken
+    }
+
+    /// How many cancels the connections keep for the window, untaken.
+    #[cfg(test)]
+    pub(crate) fn untaken_cancels(&self) -> usize {
+        lock(&self.shared.links)
+            .open
+            .values()
+            .map(|end| lock(&end.outstanding).untaken.len())
+            .sum()
     }
 
     /// **Frame `frame` to connection `link`** — handed to its writer; never waits. `false` when the
@@ -692,17 +754,11 @@ fn read_link(
             // Carried once, and only for a request outstanding — one whose answer is not yet
             // given, its line's reservation still pending included; a cancel of anything else
             // has nothing to cancel and is let go.
+            // Kept in the call's own slot, not queued: the window takes it with the inbox
+            // (`ToolEndpoint::take`), and a call let go first takes it away.
             (true, ToolFrameKind::Cancel) => {
-                let carried = lock(outstanding).cancel(frame.request);
-                if let Some(instance) = carried {
-                    park(
-                        shared,
-                        ToolInbound::Cancel {
-                            link: id,
-                            request: frame.request,
-                            instance,
-                        },
-                    );
+                if lock(outstanding).cancel(frame.request) {
+                    (shared.wake)();
                 }
             }
             // A second hello, a frame before the hello, or one only a server says: not this
@@ -905,6 +961,8 @@ struct PageAnswer {
     shared: Arc<Shared>,
     ticket: u64,
     answered: bool,
+    /// Whether its worker ran: an answer whose worker never started is owed by nobody.
+    ran: bool,
     /// Its place in the resolver lane, given back when the answer goes — after it is parked.
     _place: LanePlace,
 }
@@ -931,9 +989,18 @@ impl PageAnswer {
 
 impl Drop for PageAnswer {
     fn drop(&mut self) {
-        // Unread, by the kind the preview's card already says (`PreviewFault::Unreadable`).
-        self.park(Err(std::io::Error::from(std::io::ErrorKind::TimedOut)));
+        // A worker that ran and ended unanswered: unread, by the kind the preview's card already
+        // says (`PreviewFault::Unreadable`). One that never started has said so to its caller.
+        if self.ran {
+            self.park(Err(std::io::Error::from(std::io::ErrorKind::TimedOut)));
+        }
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// [`ToolEndpoint::fail_the_next_page_worker`]'s switch.
+    static FAIL_NEXT_PAGE_WORKER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// **The final path of an agent's page's file, asked of the file system.**
@@ -1113,9 +1180,13 @@ mod outstanding_tests {
     fn a_cancel_of_a_call_let_go_never_reaches_the_call_that_reuses_its_id() {
         let mut outstanding = Outstanding::default();
         let first = outstanding.carry(7).expect("carried");
-        assert_eq!(outstanding.cancel(7), Some(first));
-        assert_eq!(outstanding.cancel(7), None, "a cancel is carried once");
+        assert!(outstanding.cancel(7));
+        assert!(!outstanding.cancel(7), "a cancel is carried once");
         outstanding.let_go(7, first);
+        assert!(
+            outstanding.take_cancels().is_empty(),
+            "the cancel went with its call"
+        );
         let second = outstanding.carry(7).expect("the id is free again");
         assert_ne!(first, second);
         assert!(!outstanding.is(7, first), "the old cancel finds nothing");
@@ -1126,5 +1197,25 @@ mod outstanding_tests {
             "the old instance lets go of nothing"
         );
         assert_eq!(outstanding.carry(7), None, "no second call under one id");
+    }
+
+    /// RED (Codex's part-2 r3 review, P2-7) — **a kept cancel is the call's one slot**: cancels of
+    /// calls let go before the window took them leave nothing behind, however many rounds; a
+    /// cancel the window takes names the instance it was carried for.
+    ///
+    /// MUTATION: keep the untaken cancel past `let_go` — the rounds pile up.
+    #[test]
+    fn cancels_of_calls_let_go_untaken_never_pile_up() {
+        let mut outstanding = Outstanding::default();
+        for _ in 0..100 {
+            let call = outstanding.carry(7).expect("carried");
+            assert!(outstanding.cancel(7));
+            outstanding.let_go(7, call);
+            assert!(outstanding.untaken.is_empty());
+        }
+        let call = outstanding.carry(7).expect("carried");
+        assert!(outstanding.cancel(7));
+        assert_eq!(outstanding.take_cancels(), [(7, call)]);
+        assert!(outstanding.take_cancels().is_empty(), "taken once");
     }
 }

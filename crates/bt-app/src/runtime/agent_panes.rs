@@ -380,7 +380,7 @@ impl<B: Backend> Runtime<'_, B> {
     pub(crate) fn agent_birth_as_decided(
         &self,
         seed: &crate::LeafSeed,
-    ) -> Option<bt_workbench::tool_face::ResolvedLaunch> {
+    ) -> Result<bt_workbench::tool_face::ResolvedLaunch, crate::BirthUndecided> {
         crate::birth_as_decided(
             seed,
             &self.app.settings_store.loaded().default_profile,
@@ -401,6 +401,7 @@ impl<B: Backend> Runtime<'_, B> {
         index: usize,
         beside: SeatId,
         seed: crate::LeafSeed,
+        construction: crate::Construction,
     ) -> Result<Option<bt_workbench::session::SessionId>> {
         let metrics = self.seat_metrics();
         let dir = self.split_axis_in(index, beside);
@@ -414,7 +415,7 @@ impl<B: Backend> Runtime<'_, B> {
         // **Every way the pane is not born takes its seat back** (Codex's part-2 review, P2-12):
         // no body to give it, or a geometry, view or session that failed before its session was
         // in the tab — a terminal seat with no session is never left behind.
-        let born = self.seat_an_agents_shell(index, arriving, in_front, seed);
+        let born = self.seat_an_agents_shell(index, arriving, in_front, seed, construction);
         if !matches!(born, Ok(Some(_))) {
             self.window.tabs[index].seats.close_seat(&metrics, arriving);
             if in_front {
@@ -471,6 +472,7 @@ impl<B: Backend> Runtime<'_, B> {
         arriving: SeatId,
         in_front: bool,
         seed: crate::LeafSeed,
+        construction: crate::Construction,
     ) -> Result<Option<bt_workbench::session::SessionId>> {
         let scale = self.window.renderer.scale_factor() as f32;
         let body = if in_front {
@@ -517,7 +519,7 @@ impl<B: Backend> Runtime<'_, B> {
                 tab: self.window.tabs[index].id,
                 seat: arriving,
             },
-            crate::Construction::New,
+            construction,
             &mut self.app.session_registry,
             wake,
             None,
@@ -553,6 +555,19 @@ impl<B: Backend> Runtime<'_, B> {
         }
         self.release_the_keyboard_to_the_tree()?;
         self.focus_seat(seat)?;
+        // **A hosted browser takes the keyboard only by the native handoff** (Codex's part-2 r3
+        // review, P2-1) — the one a press on its page makes: the layout's focus alone leaves the
+        // keystrokes with the window. A handoff the engine refuses is a focus not taken.
+        let leaf = self.leaf_here(seat);
+        if let Some(web) = self.window.web.get(&leaf) {
+            if let Err(error) = web.focus_page() {
+                crate::diagnostics::stderr_line(format!(
+                    "BT_TOOLS pane_focus the page did not take the keyboard: {error}"
+                ));
+                return Ok(false);
+            }
+            self.window.web_keyboard = Some(leaf);
+        }
         Ok(self.seats.focus() == seat && self.the_keys_go_to(seat))
     }
 

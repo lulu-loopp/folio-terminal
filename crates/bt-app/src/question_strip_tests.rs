@@ -423,3 +423,77 @@ fn a_press_after_its_asker_went_answers_gone() {
     bench.serve_until(|app| app.tool_desk.connections.is_empty());
     let _ = bench.finish();
 }
+
+/// RED (Codex's part-2 r3 review, P2-6) — **a clipped choice's tip is the question on the strip
+/// now**: a question whose choices are long enough to take the sentence's room is drawn and
+/// tipped; it is withdrawn and its agent asks another before the window's next turn for its
+/// strips, so the strip stays at the same height with the second question on it — a repaint of
+/// the overlay alone. Over the first choice, the tip says the second question, never the first.
+///
+/// MUTATION: read the tip out of the anchor list built with the chrome — it still says the first
+/// question.
+#[test]
+fn a_clipped_choice_tips_the_question_now_on_its_strip() {
+    let mut bench = Bench::start("question-tip-replaced", LogKind::Own);
+    let mut mcp = bench.mcp();
+    mcp.initialize(&mut bench);
+    let seat = callers_seat(&mut bench);
+    let long = |n: usize| -> Vec<String> {
+        (0..4)
+            .map(|i| format!("Choice {n}.{i} {}", "W".repeat(29)))
+            .collect()
+    };
+    asked(
+        &mut bench,
+        &mut mcp,
+        1,
+        &json!({"title": "The first question?", "lines": ["Pick one."], "choices": long(1)}),
+    );
+    let first = middle_of(
+        &mut bench,
+        seat,
+        NoticeElement::Verb(NoticeVerb::QuestionChoice(0)),
+    );
+    {
+        let runtime = bench.folio.runtime();
+        let (id, _) = runtime
+            .tooltip_anchor_at(first)
+            .expect("the first question's clipped choice is tipped");
+        let (text, ..) = runtime.tooltip_of(id).expect("its words");
+        assert!(text.contains("The first question?"), "{text}");
+    }
+    mcp.cancel(1);
+    bench.serve_until(|app| app.question_desk.waiting_operations().is_empty());
+    mcp.call(
+        2,
+        "card_ask",
+        &json!({"title": "The second question?", "lines": ["Pick one."], "choices": long(2)}),
+    );
+    bench.serve_until(|app| !app.question_desk.waiting_operations().is_empty());
+    // The window's turn for its strips alone: the strip stays, its question changes, and only
+    // the overlay is repainted.
+    bench
+        .folio
+        .runtime()
+        .settle_pane_notices()
+        .expect("the strips settle");
+    let now = middle_of(
+        &mut bench,
+        seat,
+        NoticeElement::Verb(NoticeVerb::QuestionChoice(0)),
+    );
+    {
+        let runtime = bench.folio.runtime();
+        let (id, _) = runtime
+            .tooltip_anchor_at(now)
+            .expect("the second question's clipped choice is tipped");
+        let (text, ..) = runtime.tooltip_of(id).expect("its words");
+        assert!(
+            text.contains("The second question?") && !text.contains("The first question?"),
+            "{text}"
+        );
+    }
+    mcp.close();
+    bench.serve_until(|app| app.tool_desk.connections.is_empty());
+    let _ = bench.finish();
+}

@@ -1019,6 +1019,48 @@ fn an_agents_focus_brings_a_browser_seat_in_a_tab_behind_forward() {
     );
 }
 
+/// RED (Codex's part-2 r3 review, P2-1) — **`pane_focus` on a browser hands its page the
+/// keyboard, or answers that it did not**: the caller's browser stands in the tab behind. A focus
+/// whose native handoff the engine takes answers `Focused` with the page holding the keyboard; one
+/// whose handoff is refused answers `Failed`, and the page is not said to hold it.
+///
+/// MUTATION: answer from the layout's focus alone, without the handoff — the page never holds
+/// the keyboard and a refused handoff still answers `Focused`.
+#[test]
+fn an_agents_focus_on_a_browser_hands_its_page_the_keyboard_or_says_it_did_not() {
+    use bt_workbench::tool_face::{PaneFocused, PaneRef};
+
+    let (folio, caller) = the_caller_behind("agent-browser-keyboard");
+    let mut application = HeadlessApplication::of(folio);
+    let leaf = {
+        let mut runtime = application.runtime();
+        let beside = callers_seat(&runtime, 1);
+        seated(&mut runtime, 1, beside, browser_pane(1), caller.opener())
+    };
+    crate::webhost::WebSeat::refuse_the_next_page_focus();
+    assert!(
+        matches!(
+            application
+                .folio
+                .focus_for_an_agent(PaneRef::Browser(browser_pane(1))),
+            PaneFocused::Failed { .. }
+        ),
+        "a refused handoff is a focus not taken"
+    );
+    assert_eq!(application.runtime().window.web_keyboard, None);
+    assert_eq!(
+        application
+            .folio
+            .focus_for_an_agent(PaneRef::Browser(browser_pane(1))),
+        PaneFocused::Focused(PaneRef::Browser(browser_pane(1)))
+    );
+    assert_eq!(
+        application.runtime().window.web_keyboard,
+        Some(leaf),
+        "the page holds the keyboard"
+    );
+}
+
 /// RED (Codex's part-2 review, P2-10) — **a `Ready` not yet taken does not outlive its pane**:
 /// both opens are answered `Ready` and queued; before the turn hands them to the face, the first
 /// pane's browser loses Folio's connection (its news answers the pane `Closed`) and the second is
@@ -1091,7 +1133,7 @@ fn a_failed_shell_birth_takes_its_seat_back() {
         let seed = crate::SplitSeed::Inherit.applied(crate::profiles::fallback_profile_id(), None);
         assert!(
             runtime
-                .split_for_an_agents_shell(index, beside, seed)
+                .split_for_an_agents_shell(index, beside, seed, crate::Construction::New)
                 .is_err(),
             "{tag}: the birth failed"
         );
@@ -1121,7 +1163,7 @@ fn a_born_shell_whose_presentation_fails_is_still_the_opens_answer() {
     runtime.fail_the_next_shell_presentation();
     let seed = crate::SplitSeed::Inherit.applied(crate::profiles::fallback_profile_id(), None);
     let born = runtime
-        .split_for_an_agents_shell(index, beside, seed)
+        .split_for_an_agents_shell(index, beside, seed, crate::Construction::New)
         .expect("a born pane is answered, its presentation failing or not")
         .expect("room for the pane");
     let tab = &runtime.window.tabs[index];

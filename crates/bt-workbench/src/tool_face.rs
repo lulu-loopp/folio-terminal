@@ -865,9 +865,13 @@ pub enum PaneOpened {
     Failed {
         detail: String,
     },
-    /// **No pane was made because the host's workers were all taken** — a scheduling refusal, said
-    /// `busy`: nothing was asked of the disk and nothing was made, so the call may be made again.
-    Busy,
+    /// **No pane was made because the host could not schedule the work** — its workers all
+    /// taken, or one that would not start — a scheduling refusal, said `busy` with the sentence
+    /// saying why: nothing was asked of the disk and nothing was made, so the call may be made
+    /// again.
+    Busy {
+        detail: String,
+    },
 }
 
 /// **How an admitted `pane_focus` ended**, told after the application moved the focus: the pane
@@ -2262,14 +2266,9 @@ impl ToolFace {
                 reserved.settle(ActionOutcome::ToolError);
                 detailed_status_reply(operation, "tool_error", "open_failed", &detail)
             }
-            PaneOpened::Busy => {
+            PaneOpened::Busy { detail } => {
                 reserved.settle(ActionOutcome::ToolError);
-                detailed_status_reply(
-                    operation,
-                    "tool_error",
-                    "busy",
-                    "Folio is busy; the pane was not opened.",
-                )
+                detailed_status_reply(operation, "tool_error", "busy", &detail)
             }
         })
     }

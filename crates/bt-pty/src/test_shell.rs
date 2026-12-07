@@ -1407,7 +1407,7 @@ impl TestShell {
                 PtySession::spawn_shell_in_with(
                     program,
                     arguments,
-                    fallback_arguments,
+                    crate::StandIns::Allowed(fallback_arguments),
                     environment,
                     size,
                     wake,
@@ -2508,6 +2508,7 @@ mod tests {
             None,
             &PtyRecording::none(),
             Some(&crate::last_resort_arguments),
+            false,
             &reserved(),
             |command, _, _| {
                 attempts.push(command);

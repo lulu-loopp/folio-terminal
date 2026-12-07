@@ -34,6 +34,20 @@ fn terminal_panes(bench: &mut Bench, index: usize) -> Vec<String> {
         .collect()
 }
 
+/// **The approved opens' shells landed** (Codex's part-2 r3 review, P1): each is born on its own
+/// worker and landed as the window's loop lands it (`Runtime::land_births`), which
+/// answers its open on the next turn.
+fn land_the_approved_births(bench: &mut Bench) {
+    while !bench.app().tool_desk.births.is_empty() {
+        bench
+            .folio
+            .runtime()
+            .land_births()
+            .expect("the births land");
+        std::thread::yield_now();
+    }
+}
+
 /// **The profile the focused pane of the bench's tab `index` runs.**
 fn shell_beside(bench: &mut Bench, index: usize) -> String {
     let runtime = bench.folio.runtime();
@@ -163,8 +177,10 @@ fn pane_open_into_another_tab_waits_on_its_operate_card_and_its_allow_opens_it_t
         app.grant_desk
             .press_grant_verb(asked, GrantVerb::Allow, |_| true, &app.grant_store,)
     );
-    // The answer's turn carries the open out; the next turn answers it, as the loop's turns do.
+    // The answer's turn carries the open out; its shell lands as the window's loop lands it,
+    // and the next turn answers it.
     bench.folio.folio.serve_tools_turn();
+    land_the_approved_births(&mut bench);
     bench.folio.folio.serve_tools_turn();
     let answered = bench.next();
     assert_eq!(answered["id"], 1);
@@ -246,7 +262,7 @@ fn pane_open_into_another_tab_opens_only_the_launch_its_card_showed() {
         let seat = runtime.window.tabs[other].focused_leaf;
         let seed = crate::SplitSeed::Inherit.applied(&another, None);
         runtime
-            .split_for_an_agents_shell(other, seat, seed)
+            .split_for_an_agents_shell(other, seat, seed, crate::Construction::New)
             .expect("the split")
             .expect("room for the person's pane")
     };
@@ -376,7 +392,7 @@ fn a_cross_tab_cards_launch_is_the_birth_its_profile_decides() {
     let moved = crate::birth_as_decided_by(&seed, &shell, &programs, &fixed("moved-to-c"));
     assert_ne!(
         moved.as_ref(),
-        Some(&card),
+        Ok(&card),
         "a fixed folder moved is another birth"
     );
 
@@ -423,4 +439,130 @@ fn a_cross_tab_cards_launch_is_the_birth_its_profile_decides() {
         fell_back.profile, fallback,
         "the card names the fallback that starts"
     );
+}
+
+/// The Allow of the one *operate* card waiting, pressed on the real grant desk, and the open it
+/// admits carried out on the next turn.
+fn allow_the_card(bench: &mut Bench) {
+    let asked = *bench
+        .app()
+        .host_roads
+        .grant_asks
+        .values()
+        .next()
+        .expect("the operate card");
+    let app = bench.app();
+    assert!(
+        app.grant_desk
+            .press_grant_verb(asked, GrantVerb::Allow, |_| true, &app.grant_store,)
+    );
+    bench.folio.folio.serve_tools_turn();
+}
+
+/// RED (Codex's part-2 r3 review, P1) — **an approved pane whose folder went before its birth
+/// opens nothing**: the call names a folder in the person's tab; the card shows it; the folder is
+/// removed before the Allow; the birth worker finds it gone and starts nothing — no stand-in
+/// folder — so the pane is taken back and the open answers why.
+///
+/// MUTATION: let the approved birth take its stand-in (`exact` false in `create_leaf_session`)
+/// — a shell starts in another folder and the open answers its pane.
+#[test]
+fn an_approved_pane_whose_folder_went_before_its_birth_opens_nothing() {
+    let folder = bt_testpath::temp_path("bt-app-pane-open-approved-gone");
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).expect("the folder named");
+    let mut bench = Bench::start_in("pane-open-approved-gone", LogKind::Own, CallerTab::Behind);
+    let mut mcp = bench.mcp();
+    mcp.initialize(&mut bench);
+    let callers = callers_index(&mut bench);
+    let other = 1 - callers;
+    let other_id = bench.folio.runtime().window.tabs[other].id;
+    let beside = shell_beside(&mut bench, other);
+    bench.app().profile_programs =
+        crate::profiles::ProfilePrograms::with_program(&beside, stub_program());
+    let panes_before = terminal_panes(&mut bench, other);
+    mcp.call(
+        1,
+        "pane_open",
+        &json!({
+            "kind": "shell",
+            "tab": other_id.0.to_string(),
+            "folder": folder.to_str().expect("a Unicode path"),
+        }),
+    );
+    bench.serve_until(|app| !app.host_roads.grant_asks.is_empty());
+    std::fs::remove_dir_all(&folder).expect("the folder goes");
+    allow_the_card(&mut bench);
+    land_the_approved_births(&mut bench);
+    bench.folio.folio.serve_tools_turn();
+    let answered = bench.next();
+    assert_eq!(answered["id"], 1);
+    let said = answered.to_string();
+    assert!(
+        said.contains("open_failed") && said.contains("did not start as the card showed"),
+        "{said}"
+    );
+    assert_eq!(
+        terminal_panes(&mut bench, other),
+        panes_before,
+        "nothing was born: the pane was taken back"
+    );
+    mcp.close();
+    bench.serve_until(|app| app.tool_desk.connections.is_empty());
+    let _ = bench.finish();
+}
+
+/// RED (Codex's part-2 r3 review, P1) — **an approved pane whose shell will not start opens
+/// nothing, and no last-resort shell**: the walk answered the tab's shell with a program that is
+/// not there; the Allow's birth fails to start it and takes no stand-in — the pane is taken back
+/// and the open answers why.
+///
+/// MUTATION: let the approved birth fall back (`StandIns::Allowed` in `bear`) — the last-resort
+/// shell starts and the open answers its pane.
+#[test]
+fn an_approved_pane_whose_shell_will_not_start_opens_nothing() {
+    let folder = bt_testpath::temp_path("bt-app-pane-open-approved-missing");
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).expect("a scratch folder");
+    let mut bench = Bench::start_in(
+        "pane-open-approved-missing",
+        LogKind::Own,
+        CallerTab::Behind,
+    );
+    let mut mcp = bench.mcp();
+    mcp.initialize(&mut bench);
+    let callers = callers_index(&mut bench);
+    let other = 1 - callers;
+    let other_id = bench.folio.runtime().window.tabs[other].id;
+    let beside = shell_beside(&mut bench, other);
+    bench.app().profile_programs = crate::profiles::ProfilePrograms::with_program(
+        &beside,
+        folder.join("no-such-shell.exe").into_os_string(),
+    );
+    let panes_before = terminal_panes(&mut bench, other);
+    mcp.call(
+        1,
+        "pane_open",
+        &json!({"kind": "shell", "tab": other_id.0.to_string()}),
+    );
+    bench.serve_until(|app| !app.host_roads.grant_asks.is_empty());
+    allow_the_card(&mut bench);
+    land_the_approved_births(&mut bench);
+    bench.folio.folio.serve_tools_turn();
+    let answered = bench.next();
+    assert_eq!(answered["id"], 1);
+    let said = answered.to_string();
+    assert!(
+        said.contains("open_failed") && said.contains("did not start as the card showed"),
+        "{said}"
+    );
+    assert_eq!(
+        terminal_panes(&mut bench, other),
+        panes_before,
+        "no shell, and no last-resort shell, was left standing"
+    );
+    mcp.close();
+    bench.serve_until(|app| app.tool_desk.connections.is_empty());
+    let _ = bench.finish();
+    let _ = std::fs::remove_dir_all(&folder);
 }

@@ -937,6 +937,12 @@ pub(crate) fn claim_for(claims: &[ClaimedChord], chord: WebChord) -> Option<&Cla
     claims.iter().find(|claim| claim.chord == chord)
 }
 
+#[cfg(test)]
+thread_local! {
+    /// [`WebSeat::refuse_the_next_page_focus`]'s switch.
+    static PAGE_FOCUS_REFUSED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// Whether this list claims that key with those modifiers.
 ///
 /// The window's own code path asks [`claim_for`], because it wants the verb and
@@ -5231,8 +5237,29 @@ impl WebSeat {
     }
 
     /// Put the keyboard inside the page.
+    #[cfg(not(test))]
     pub(crate) fn focus_page(&self) -> Result<(), String> {
         self.host.focus_page()
+    }
+
+    /// [`Self::focus_page`] in a test, whose seat has no engine to hand the keyboard to: taken,
+    /// or refused once when the test says so ([`Self::refuse_the_next_page_focus`]).
+    #[cfg(test)]
+    pub(crate) fn focus_page(&self) -> Result<(), String> {
+        if PAGE_FOCUS_REFUSED.with(|refused| refused.replace(false)) {
+            return Err(format!(
+                "the test refused the page of {:?} the keyboard",
+                self.pane
+            ));
+        }
+        Ok(())
+    }
+
+    /// **The next page handed the keyboard on this thread refuses it** — a test's stand-in for an
+    /// engine that would not take it.
+    #[cfg(test)]
+    pub(crate) fn refuse_the_next_page_focus() {
+        PAGE_FOCUS_REFUSED.with(|refused| refused.set(true));
     }
 
     /// **Whether this seat has been asked to go** (W2 slice 5).
