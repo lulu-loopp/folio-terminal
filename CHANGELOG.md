@@ -6,6 +6,10 @@ All notable changes to Folio are recorded here. The format follows
 
 ## Unreleased
 
+Nothing yet.
+
+## 0.5.0-preview — 2026-12-07
+
 ### Added
 
 - A web page can now open in a browser profile of its own. The ⌄ menu of a web pane has Open in profile ▸, which shows the profile the page is on and lists Folio, Blank, each named profile and New profile…. A named profile keeps its own sign-ins and cookies, apart from Folio's pages and from every other profile, and two pages on one named profile share them. A Blank starts signed out, and its folder is deleted when its pane closes. <!-- zh: 网页现在可以在单独的浏览器档案中打开。网页窗格的 ⌄ 菜单中有「用浏览器档案打开 ▸」，它显示页面当前所在的档案，并列出 Folio、Blank、各个命名档案和「新建档案…」。命名档案有自己的登录状态和 cookie，与 Folio 的页面和其他档案都分开；同一命名档案上的两个页面共用它们。Blank 打开时未登录任何网站，窗格关闭时它的文件夹会被删除。 -->
@@ -39,6 +43,21 @@ All notable changes to Folio are recorded here. The format follows
 ### Fixed
 
 - On Windows, closing one web or preview pane no longer stops the other pages on the same browser from hearing that their browser crashed or that a WebView2 update is ready, so they still recover as they should; before, the first pane to close took that news away from every other. <!-- zh: 在 Windows 上，关闭一个网页或预览窗格后，同一浏览器上的其他页面仍能得知浏览器已崩溃或 WebView2 更新已就绪，因此仍会照常恢复；以前，第一个关闭的窗格会让其他所有页面都收不到这些消息。 -->
+
+### Known issues
+
+- Folio 0.4.8 on Windows cannot update itself to this version: the certificate that signed it was revoked after its release, and it checks its own signature before an update, so its card says "The update is not verified." and nothing is changed. Download the zip from the release page and unpack it over your Folio folder; your settings stay. A copy installed with Scoop takes it with `scoop update folio`. <!-- zh: Windows 上的 Folio 0.4.8 无法自行更新到此版本：为它签名的证书在发布后被吊销，而它在更新前会校验自身的签名，因此卡片显示「更新未通过验证。」，Folio 没有做任何改动。请从发布页下载 zip，解压覆盖原来的 Folio 文件夹，设置会保留。用 Scoop 安装的副本，运行 `scoop update folio` 即可。 -->
+- This Windows version is not signed, which the `-unsigned` in its archive's name says: SmartScreen warns before the first start and names no publisher, and Settings > About > Version says the copy is not signed. The release statement published with it vouches that the files are the ones released. <!-- zh: 这个 Windows 版本没有签名，压缩包名称中的 `-unsigned` 即表示这一点：首次启动前 SmartScreen 会发出警告，发布者显示为「未知发布者」；设置 > 关于 >「版本」会注明这份 Folio 没有签名。随版本发布的发布声明担保这些文件就是发布的文件。 -->
+- Folio 0.4.7 and 0.4.6 on Windows cannot update themselves to this version either: they take only a signed archive, and their card says "Download stopped."; nothing is changed. Install it by hand. <!-- zh: Windows 上的 Folio 0.4.7 和 0.4.6 也无法自行更新到此版本：它们只接受已签名的压缩包，卡片显示「下载已停止。」，Folio 没有做任何改动。请手动安装。 -->
+- With Smart App Control on, Windows does not start this version. On Windows 11, Folio cannot be put on the first page of Explorer's menu with it, because Windows registers only a signed package; an entry an earlier version added keeps working. <!-- zh: 开启「智能应用控制」时，Windows 不会启动此版本。在 Windows 11 上，此版本无法把 Folio 加入资源管理器右键菜单的第一级，因为 Windows 只注册已签名的包；早先版本加入的菜单项照常可用。 -->
+- Updating from 0.4.6 still uses 0.4.6's updater: on macOS, do not open Folio while the update is finishing, or 0.4.6 may come back although 0.5.0 works. <!-- zh: 从 0.4.6 更新仍使用 0.4.6 的更新器：在 macOS 上，更新收尾时手动打开 Folio，更新器可能把正常运行的 0.5.0 换回 0.4.6。 -->
+- macOS: the first self-update makes macOS show its "…software was added that can run in the background" notice for Folio's login item; it is the updater's recovery entry and is removed once the update finishes. <!-- zh: macOS：首次自行更新时，macOS 会提示"已添加可在后台运行的软件"；该登录项是更新器的恢复入口，更新完成后自动移除。 -->
+- A copy installed with Homebrew before 0.4.8 takes this update with `brew upgrade`; from then on it updates itself from About. <!-- zh: 0.4.8 之前用 Homebrew 安装的副本，这次更新请用 `brew upgrade`；之后即可在关于页中自行更新。 -->
+- Windows, with PowerShell 7 installed from the Microsoft Store: if Folio is ended from outside or crashes at the moment it starts that PowerShell to learn about it, the PowerShell can stay behind, paused, until it is ended in Task Manager. macOS: after a force quit or a crash, a command Folio had started to learn about the machine finishes on its own instead of being stopped. <!-- zh: Windows，从微软商店安装了 PowerShell 7 时：如果 Folio 恰在启动该 PowerShell 以了解其信息时被外部结束或崩溃，该 PowerShell 可能暂停并一直留在后台，直到在任务管理器中结束它。macOS：Folio 被强制退出或崩溃后，它为了解本机环境而启动的命令会自行运行结束，而不是被停止。 -->
+- macOS: while Folio's window is closed and Folio keeps running, Folio still uses CPU: a check that starts with Folio keeps running every 10 ms, and the hidden window keeps redrawing. With one idle pane this came to about 11 % of one core when 0.4.10 was measured. A fix is planned for a later version. <!-- zh: macOS：窗口关闭而 Folio 继续运行时，Folio 仍会占用 CPU：随 Folio 启动的一项检查每 10 毫秒运行一次且不会停止，隐藏的窗口也一直在重绘。在 0.4.10 上测量时，只有一个空闲窗格，约占一个核心的 11%。计划在以后的版本中修复。 -->
+- An agent's browser action acts once on the element its last read named, while that element is still in its page, visible and unchanged; what the page then does with the action is the page's own, and outside what Folio promises. <!-- zh: agent 的浏览器操作只对它上一次读取列出的元素执行一次，前提是该元素仍在页面中、可见且没有变化；操作之后页面如何响应，由页面自己决定，不在 Folio 的保证之内。 -->
+- macOS: an agent's browser has no debugging address, so a tool such as Playwright cannot drive it; the agent works in it through Folio's browser tools. <!-- zh: macOS：agent 的浏览器没有调试地址，Playwright 等工具无法操控它；agent 通过 Folio 的浏览器工具在其中操作。 -->
+- Agents cannot reach the mail accounts and calendars added under Settings > Connectors yet; that comes in a later 0.5 release. <!-- zh: 在设置 > 连接器中添加的邮件账户和日历，agent 暂时还无法访问，之后的 0.5 版本会加入。 -->
 
 ## 0.4.11-preview — 2026-12-01
 

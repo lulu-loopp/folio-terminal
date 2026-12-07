@@ -218,4 +218,4 @@ check; **Check** on the Version row above it still asks.
 
 </details>
 
-Full changelog: [CHANGELOG.md](https://github.com/lulu-loopp/folio-terminal/blob/v0.5.0-preview/CHANGELOG.md#050-preview--<DATE>) · [v0.4.11-preview…v0.5.0-preview](https://github.com/lulu-loopp/folio-terminal/compare/v0.4.11-preview...v0.5.0-preview)
+Full changelog: [CHANGELOG.md](https://github.com/lulu-loopp/folio-terminal/blob/v0.5.0-preview/CHANGELOG.md#050-preview--2026-12-07) · [v0.4.11-preview…v0.5.0-preview](https://github.com/lulu-loopp/folio-terminal/compare/v0.4.11-preview...v0.5.0-preview)
