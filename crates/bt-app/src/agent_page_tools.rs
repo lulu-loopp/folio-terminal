@@ -247,6 +247,25 @@ impl PageTools {
         self.answers.push((operation, answer));
     }
 
+    /// **The refusals waiting to be handed to the face**, each by its word — a test's look at the
+    /// turn between the carry that refused a call and the tools turn that answers it.
+    #[cfg(test)]
+    pub(crate) fn pending_refusals(&self) -> Vec<&'static str> {
+        self.answers
+            .iter()
+            .filter_map(|(_, answer)| match answer {
+                BrowserAnswer::Refused(refused) => Some(refused.refusal.word()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// **How many agent navigations wait on their own end** — a test's look.
+    #[cfg(test)]
+    pub(crate) fn navigations_waiting(&self) -> usize {
+        self.navigations.len()
+    }
+
     /// **A page call the host took and then could not ask** (ticket 24's road: the checks of the
     /// moment run once the face has answered, on the same turn): refused, with nothing done, and
     /// answered to the face on its next turn like any other answer.
