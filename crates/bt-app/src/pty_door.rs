@@ -137,6 +137,11 @@ pub(crate) struct ShellSpec {
     /// directory it starts with instead when that folder is not a directory now (G-SWEEP-048,
     /// #29; `profiles::BirthPlace`).
     pub(crate) unless_gone: Option<GoneSpec>,
+    /// **Born as approved or not at all** (an agent's pane opened on the person's Allow; Codex's
+    /// part-2 r3 review, P1): the folder and the shell this birth was decided as are the only
+    /// ones it may start — a folder gone or a program that will not start refuses the birth,
+    /// with no stand-in of either ([`bt_pty::StandIns::None`]).
+    pub(crate) exact: bool,
     /// Which of the pane's streams are recorded: the answer the program's entry read for
     /// `BT_PTY_DUMP` and `BT_PTY_INPUT_DUMP` (`entry_doors`), the same for every pane of the run.
     pub(crate) recording: bt_pty::PtyRecording,
@@ -235,9 +240,21 @@ fn bear(
         size,
         working_directory,
         unless_gone,
+        exact,
         recording,
     } = spec;
     let gone = gone_place(unless_gone, &Path::is_dir);
+    // **An approved birth has no stand-in folder**: the folder it was approved in is gone, so it
+    // is refused, and nothing starts.
+    if exact && let Some(gone) = gone.as_ref() {
+        return Born {
+            session: Some(Err(PtyError::Io(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                format!("the folder {} is gone", gone.folder.display()),
+            )))),
+            folder_gone: false,
+        };
+    }
     let folder_gone = gone.is_some();
     let (arguments, working_directory) = match gone {
         Some(GoneSpec {
@@ -277,6 +294,11 @@ fn bear(
     let composed = planned.composed;
     let args = composed.arguments;
     let fallback_args = retry.retry_arguments(planned.last_resort);
+    let stand_ins = if exact {
+        bt_pty::StandIns::None
+    } else {
+        bt_pty::StandIns::Allowed(&*fallback_args)
+    };
     let inherited: Vec<(OsString, OsString)> = std::env::vars_os().collect();
     // **A carried environment this system cannot give a shell refuses the birth** (F-SWEEP-2-048
     // round 3): said in the diagnostics and on the window's "Shell not started" card, never cut.
@@ -327,7 +349,7 @@ fn bear(
                 Some(refresh) => PtySession::spawn_refreshed(
                     program,
                     &args,
-                    &fallback_args,
+                    stand_ins,
                     &folio_environment,
                     &profile_environment,
                     refresh,
@@ -342,7 +364,7 @@ fn bear(
                 None => PtySession::spawn_shell_in(
                     program,
                     &args,
-                    &fallback_args,
+                    stand_ins,
                     &launch_overrides
                         .into_iter()
                         .chain(folio_environment)

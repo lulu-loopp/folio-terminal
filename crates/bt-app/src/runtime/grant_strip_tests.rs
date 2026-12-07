@@ -816,7 +816,7 @@ fn named_road(
         let said = match reply {
             crate::grant_card::GrantReply::Allowed(_) => "allowed",
             crate::grant_card::GrantReply::Denied(_) => "denied",
-            crate::grant_card::GrantReply::AlwaysAllowed(_) => "always allowed",
+            crate::grant_card::GrantReply::AlwaysAllowed(..) => "always allowed",
             crate::grant_card::GrantReply::NoLongerAsked(_) => "no longer asked",
         };
         heard.borrow_mut().push((ask, said));

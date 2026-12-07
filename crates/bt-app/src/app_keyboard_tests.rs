@@ -718,6 +718,7 @@ fn an_origin_of(rung: ImeOwner) -> CompositionOrigin {
         ImeOwner::FilesTree => CompositionOrigin::FilesTree(None),
         ImeOwner::Preview => CompositionOrigin::Preview(None),
         ImeOwner::Search => CompositionOrigin::Search(None),
+        ImeOwner::QuestionField => CompositionOrigin::QuestionField(None),
         ImeOwner::Shell => CompositionOrigin::Shell(None),
     }
 }
@@ -776,6 +777,7 @@ fn only_a_shell_with_the_keyboard_gets_a_blinking_caret() {
         menu_or_dialog: false,
         palette: false,
         settings_field: false,
+        question_field: false,
     }));
 }
 
@@ -959,6 +961,7 @@ fn a_composition_goes_where_the_keyboard_is_and_only_the_shell_has_a_pty() {
             preview: true,
             palette: true,
             settings_field: true,
+            question_field: true,
         }),
         ImeOwner::Rename,
         "and the editor is the topmost of all of them"
@@ -1016,7 +1019,7 @@ fn a_composition_goes_where_the_keyboard_is_and_only_the_shell_has_a_pty() {
     // combination there is, so a rung added without a
     // matching arm in `keyboard_owner_is_a_shell` fails here rather than in
     // a screenshot of a query appearing at somebody's prompt.
-    for bits in 0..512u16 {
+    for bits in 0..1024u16 {
         let owner = KeyboardOwner {
             rename: bits & 1 != 0,
             menu_or_dialog: bits & 2 != 0,
@@ -1027,6 +1030,7 @@ fn a_composition_goes_where_the_keyboard_is_and_only_the_shell_has_a_pty() {
             search: bits & 64 != 0,
             palette: bits & 128 != 0,
             settings_field: bits & 256 != 0,
+            question_field: bits & 512 != 0,
         };
         assert_eq!(
             matches!(ime_owner(owner), ImeOwner::Shell),
@@ -1160,6 +1164,7 @@ fn every_rung_of_the_ime_ladder_says_where_its_caret_comes_from() {
             | ImeOwner::GitPrompt
             | ImeOwner::Preview
             | ImeOwner::Search
+            | ImeOwner::QuestionField
             | ImeOwner::Palette
             | ImeOwner::SettingsField => ImeCaretSource::Field,
         };
@@ -1179,7 +1184,7 @@ fn every_rung_of_the_ime_ladder_says_where_its_caret_comes_from() {
     // Nine bits, exactly as the sweep above: every rung the ladder can
     // reach has to be in the table this test walks, or the table is proving
     // something about a smaller ladder than the one that ships.
-    for bits in 0..512u16 {
+    for bits in 0..1024u16 {
         let owner = ime_owner(KeyboardOwner {
             rename: bits & 1 != 0,
             menu_or_dialog: bits & 2 != 0,
@@ -1190,6 +1195,7 @@ fn every_rung_of_the_ime_ladder_says_where_its_caret_comes_from() {
             search: bits & 64 != 0,
             palette: bits & 128 != 0,
             settings_field: bits & 256 != 0,
+            question_field: bits & 512 != 0,
         });
         assert!(
             ImeOwner::ALL.contains(&owner),

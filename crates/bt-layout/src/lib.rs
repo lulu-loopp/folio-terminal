@@ -81,7 +81,7 @@ pub use solve::{
     LayoutError, LayoutMode, Presentation, SeatLayout, SeatPlacement, SizePolicy, reserved_extent,
     solve,
 };
-pub use tree::{ExtentClass, LayoutNode, Ratio, Seat, SeatId, SeatKind, SplitId};
+pub use tree::{ExtentClass, LayoutNode, Ratio, Seat, SeatId, SeatKind, SeatWalk, SplitId};
 pub use window::{WorkAreaHint, window_min_inner_size};
 
 // The constants of §2.1 and §1.4. Every one of them is a *policy* position:

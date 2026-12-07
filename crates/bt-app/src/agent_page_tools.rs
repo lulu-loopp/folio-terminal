@@ -35,8 +35,8 @@ use bt_platform::{ElementRef, PAGE_TOOL_LIMITS, PageToolAnswer, PageToolRequest,
 use bt_workbench::grant::ResourceId;
 use bt_workbench::session::BrowserPaneId;
 use bt_workbench::tool_face::browser_tools::{
-    BrowserAnswer, BrowserPageCall, NamedProfile, PageAction, PageElement, PageRead,
-    PaneProfileFacts, ProposalRecord,
+    BrowserAnswer, BrowserPageCall, PageAction, PageElement, PageRead, PaneProfileFacts,
+    ProposalRecord,
 };
 use bt_workbench::tool_face::{BrowserRefused, CallRefusal, OperationId, ToolCaller};
 use winit::window::WindowId;
@@ -247,12 +247,15 @@ impl PageTools {
         self.answers.push((operation, answer));
     }
 
+    /// **A page call the host took and then could not ask** (ticket 24's road: the checks of the
+    /// moment run once the face has answered, on the same turn): refused, with nothing done, and
+    /// answered to the face on its next turn like any other answer.
+    pub(crate) fn refuse(&mut self, operation: OperationId, refused: BrowserRefused) {
+        self.answer(operation, BrowserAnswer::Refused(refused));
+    }
+
     /// **Every answer not yet taken**, oldest first: the window's turn hands each to the tool face
     /// (`ToolFace::browser_answered`).
-    #[allow(
-        dead_code,
-        reason = "T-05-BROWSER-TOOLS until 2027-01-31: drained by ticket 24's tool turn, wired by this ticket once 24's host is merged"
-    )]
     pub(crate) fn take_answers(&mut self) -> Vec<(OperationId, BrowserAnswer)> {
         std::mem::take(&mut self.answers)
     }
@@ -260,10 +263,6 @@ impl PageTools {
     /// **Every agent's browser pane that closed or was handed to the person since the last turn**,
     /// for the grant door to let go of what held for it and of what opened it
     /// (`ToolFace::browser_pane_closed`).
-    #[allow(
-        dead_code,
-        reason = "T-05-BROWSER-TOOLS until 2027-01-31: drained by ticket 24's tool turn, wired by this ticket once 24's host is merged"
-    )]
     pub(crate) fn take_closed_panes(&mut self) -> Vec<BrowserPaneId> {
         std::mem::take(&mut self.closed)
     }
@@ -392,10 +391,6 @@ impl PageTools {
     }
 
     /// **A proposal's call ended** (answered, performed, refused): its picture is let go of.
-    #[allow(
-        dead_code,
-        reason = "T-05-BROWSER-TOOLS until 2027-01-31: called by ticket 24's tool turn when a proposal's card is answered, wired by this ticket once 24's host is merged"
-    )]
     pub(crate) fn forget_picture(&mut self, operation: OperationId) {
         self.pictures.retain(|(held, _)| *held != operation);
     }
@@ -572,6 +567,63 @@ fn picture_digest(bytes: &[u8]) -> String {
     bt_winres::digest::hex(&bt_winres::digest::sha256(bytes))
 }
 
+/// **The window and leaf of `pane`**, when it is one of `caller`'s own (its opener is the caller
+/// now), read off the windows as they stand.
+fn callers_browser_in<B: Backend>(
+    windows: &crate::Windows<WindowId, crate::WindowRuntime<B>>,
+    caller: &ToolCaller,
+    pane: BrowserPaneId,
+) -> Result<(WindowId, LeafId), CallRefusal> {
+    let (window, leaf) =
+        crate::agent_browsers::browser_seat_in(windows, pane).ok_or(CallRefusal::NoSuchPane)?;
+    let opener = caller.opener();
+    let theirs = seat_in(windows, window, leaf).is_some_and(|web| web.opener() == Some(&opener));
+    if theirs {
+        Ok((window, leaf))
+    } else {
+        Err(CallRefusal::NotYours)
+    }
+}
+
+/// The seat on `leaf` of `window`.
+fn seat_in<B: Backend>(
+    windows: &crate::Windows<WindowId, crate::WindowRuntime<B>>,
+    window: WindowId,
+    leaf: LeafId,
+) -> Option<&webhost::WebSeat> {
+    windows
+        .in_order()
+        .find(|(id, _)| *id == window)
+        .and_then(|(_, window)| window.web.get(&leaf))
+}
+
+/// **What `caller`'s browser pane `pane` is on** (`ToolHost::browser_pane_profile`): a Blank, or
+/// a named profile of `browser` as the door asks for it.
+///
+/// # Errors
+///
+/// [`CallRefusal::NoSuchPane`], [`CallRefusal::NotYours`]; a named profile gone since is
+/// [`CallRefusal::NoSuchPane`] too, for no door can be asked for it.
+pub(crate) fn browser_profile_in<B: Backend>(
+    windows: &crate::Windows<WindowId, crate::WindowRuntime<B>>,
+    browser: &bt_persist::BrowserV1,
+    caller: &ToolCaller,
+    pane: BrowserPaneId,
+) -> Result<PaneProfileFacts, CallRefusal> {
+    let (window, leaf) = callers_browser_in(windows, caller, pane)?;
+    let web = seat_in(windows, window, leaf).ok_or(CallRefusal::NoSuchPane)?;
+    match web.pane_profile() {
+        browser_profiles::PaneProfile::Named(id) => {
+            browser_profiles::named_profile_of(browser, &id)
+                .map(PaneProfileFacts::Named)
+                .ok_or(CallRefusal::NoSuchPane)
+        }
+        browser_profiles::PaneProfile::Blank | browser_profiles::PaneProfile::Own => {
+            Ok(PaneProfileFacts::Blank)
+        }
+    }
+}
+
 impl<B: Backend> FolioApp<B> {
     /// **The window and leaf of `pane`, and its seat**, when it is one of `caller`'s own.
     fn callers_browser(
@@ -579,38 +631,12 @@ impl<B: Backend> FolioApp<B> {
         caller: &ToolCaller,
         pane: BrowserPaneId,
     ) -> Result<(WindowId, LeafId), CallRefusal> {
-        let (window, leaf) = self.browser_seat(pane).ok_or(CallRefusal::NoSuchPane)?;
-        let opener = caller.opener();
-        let theirs = self
-            .windows
-            .in_order()
-            .find(|(id, _)| *id == window)
-            .and_then(|(_, window)| window.web.get(&leaf))
-            .is_some_and(|web| web.opener() == Some(&opener));
-        if theirs {
-            Ok((window, leaf))
-        } else {
-            Err(CallRefusal::NotYours)
-        }
+        callers_browser_in(&self.windows, caller, pane)
     }
 
     /// The seat on `leaf` of `window`.
     fn seat_of(&self, window: WindowId, leaf: LeafId) -> Option<&webhost::WebSeat> {
-        self.windows
-            .in_order()
-            .find(|(id, _)| *id == window)
-            .and_then(|(_, window)| window.web.get(&leaf))
-    }
-
-    /// **The person's named profile called `name`**, as the grant door asks for it (`ToolHost::
-    /// named_profile`).
-    #[allow(
-        dead_code,
-        reason = "T-05-BROWSER-TOOLS until 2027-01-31: ticket 24's tool host's `named_profile`, wired by this ticket once 24's host is merged"
-    )]
-    pub(crate) fn agent_named_profile(&self, name: &str) -> Option<NamedProfile> {
-        let app = self.app.as_ref()?;
-        browser_profiles::named_profile_called(&app.settings_store.loaded().browser, name)
+        seat_in(&self.windows, window, leaf)
     }
 
     /// **What `caller`'s browser pane `pane` is on** (`ToolHost::browser_pane_profile`): a Blank,
@@ -620,41 +646,28 @@ impl<B: Backend> FolioApp<B> {
     ///
     /// [`CallRefusal::NoSuchPane`], [`CallRefusal::NotYours`]; a named profile gone since is
     /// [`CallRefusal::NoSuchPane`] too, for no door can be asked for it.
-    #[allow(
-        dead_code,
-        reason = "T-05-BROWSER-TOOLS until 2027-01-31: ticket 24's tool host's `browser_pane_profile`, wired by this ticket once 24's host is merged"
-    )]
     pub(crate) fn agent_browser_profile(
         &self,
         caller: &ToolCaller,
         pane: BrowserPaneId,
     ) -> Result<PaneProfileFacts, CallRefusal> {
-        let (window, leaf) = self.callers_browser(caller, pane)?;
-        let web = self.seat_of(window, leaf).ok_or(CallRefusal::NoSuchPane)?;
-        match web.pane_profile() {
-            browser_profiles::PaneProfile::Named(id) => {
-                let app = self.app.as_ref().ok_or(CallRefusal::NoSuchPane)?;
-                browser_profiles::named_profile_of(&app.settings_store.loaded().browser, &id)
-                    .map(PaneProfileFacts::Named)
-                    .ok_or(CallRefusal::NoSuchPane)
-            }
-            browser_profiles::PaneProfile::Blank | browser_profiles::PaneProfile::Own => {
-                Ok(PaneProfileFacts::Blank)
-            }
-        }
+        let app = self.app.as_ref().ok_or(CallRefusal::NoSuchPane)?;
+        browser_profile_in(
+            &self.windows,
+            &app.settings_store.loaded().browser,
+            caller,
+            pane,
+        )
     }
 
     /// **`browser_navigate`, `browser_read`, `browser_screenshot`, `browser_act`, and a proposal's
-    /// two steps** (`ToolHost::browser_page`): the checks of the moment, then the engine asked;
-    /// the answer is queued when it comes ([`PageTools::take_answers`]).
+    /// two steps** (`ToolHost::browser_page`, carried out once the face has answered —
+    /// `FolioApp::carry_page_orders`): the checks of the moment, then the engine asked; the answer
+    /// is queued when it comes ([`PageTools::take_answers`]).
     ///
     /// # Errors
     ///
     /// Why nothing was asked of the page.
-    #[allow(
-        dead_code,
-        reason = "T-05-BROWSER-TOOLS until 2027-01-31: ticket 24's tool host's `browser_page`, wired by this ticket once 24's host is merged"
-    )]
     pub(crate) fn ask_agent_browser_page(
         &mut self,
         caller: &ToolCaller,
@@ -873,10 +886,6 @@ impl<B: Backend> FolioApp<B> {
     }
 
     /// **A page call withdrawn before its answer** (`ToolHost::withdraw_browser_page`).
-    #[allow(
-        dead_code,
-        reason = "T-05-BROWSER-TOOLS until 2027-01-31: ticket 24's tool host's `withdraw_browser_page`, wired by this ticket once 24's host is merged"
-    )]
     pub(crate) fn withdraw_agent_browser_page(&mut self, operation: OperationId) {
         if let Some(app) = self.app.as_mut() {
             app.page_tools.withdraw(operation);

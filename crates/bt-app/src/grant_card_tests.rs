@@ -47,6 +47,16 @@ pub(crate) fn started(
     session: SessionId,
     incarnation: Incarnation,
 ) -> AgentEpoch {
+    started_at_home(registry, session, incarnation, None)
+}
+
+/// [`started`], the hook's start line naming `home` as the agent's configuration folder.
+pub(crate) fn started_at_home(
+    registry: &mut crate::SessionRegistry,
+    session: SessionId,
+    incarnation: Incarnation,
+    home: Option<String>,
+) -> AgentEpoch {
     let conversation = "c0a7e5a1-0000-4000-8000-00000000c0de".to_owned();
     let message = crate::attention_wire::Message {
         capability: String::new(),
@@ -65,7 +75,7 @@ pub(crate) fn started(
         says: LineSays::Started(NamedSession {
             id: conversation.clone(),
             cwd: "/work".to_owned(),
-            home: None,
+            home,
             launch: None,
         }),
         command: None,
@@ -122,7 +132,7 @@ pub(crate) fn road(heard: &Heard) -> impl FnOnce(GrantReply) + 'static {
         heard.borrow_mut().push(match reply {
             GrantReply::Allowed(_) => "allowed",
             GrantReply::Denied(_) => "denied",
-            GrantReply::AlwaysAllowed(_) => "always allowed",
+            GrantReply::AlwaysAllowed(..) => "always allowed",
             GrantReply::NoLongerAsked(_) => "no longer asked",
         });
     }
@@ -177,7 +187,7 @@ fn the_grant_card_has_no_default_answer() {
 fn escape_puts_the_grant_card_away_and_the_asker_hears_nothing() {
     let mut registry = crate::test_support::fixture_registry();
     let asker = running_agent(&mut registry);
-    let (dir, mut store) = scratch_store("folio-grant-card-escape");
+    let (dir, store) = scratch_store("folio-grant-card-escape");
     let heard = Heard::default();
     let mut desk = GrantDesk::default();
     let first = desk.ask_grant(read_by(&asker), road(&heard));
@@ -187,7 +197,7 @@ fn escape_puts_the_grant_card_away_and_the_asker_hears_nothing() {
     let mut card = Card::<GrantVerb>::default();
     let put_away = key(&mut card, &[], Key::Later).expect("Escape answers a verb");
     assert_eq!(put_away, GrantVerb::PutAway);
-    assert!(desk.press_grant_verb(first, put_away, live, &mut store, 1));
+    assert!(desk.press_grant_verb(first, put_away, live, &store));
     assert!(
         heard.borrow().is_empty(),
         "putting a card away tells its asker nothing"
@@ -198,10 +208,10 @@ fn escape_puts_the_grant_card_away_and_the_asker_hears_nothing() {
         Some(second),
         "the next card in arrival order is shown"
     );
-    assert!(desk.press_grant_verb(second, GrantVerb::Deny, live, &mut store, 1));
+    assert!(desk.press_grant_verb(second, GrantVerb::Deny, live, &store));
     assert_eq!(*heard.borrow(), vec!["denied"]);
     assert!(desk.asks.raise_folded());
-    assert!(desk.press_grant_verb(first, GrantVerb::Allow, live, &mut store, 1));
+    assert!(desk.press_grant_verb(first, GrantVerb::Allow, live, &store));
     assert_eq!(
         *heard.borrow(),
         vec!["denied", "allowed"],
@@ -217,14 +227,14 @@ fn escape_puts_the_grant_card_away_and_the_asker_hears_nothing() {
 fn a_grant_card_is_answered_once_across_windows() {
     let mut registry = crate::test_support::fixture_registry();
     let asker = running_agent(&mut registry);
-    let (dir, mut store) = scratch_store("folio-grant-card-once");
+    let (dir, store) = scratch_store("folio-grant-card-once");
     let heard = Heard::default();
     let mut desk = GrantDesk::default();
     let request = read_by(&asker);
     let id = desk.ask_grant(request.clone(), road(&heard));
     let live = |requester: &Requester| asker_is_live(&registry, requester);
-    assert!(desk.press_grant_verb(id, GrantVerb::Allow, live, &mut store, 1));
-    assert!(!desk.press_grant_verb(id, GrantVerb::AlwaysAllow, live, &mut store, 2));
+    assert!(desk.press_grant_verb(id, GrantVerb::Allow, live, &store));
+    assert!(!desk.press_grant_verb(id, GrantVerb::AlwaysAllow, live, &store));
     assert_eq!(*heard.borrow(), vec!["allowed"], "the asker heard once");
     assert!(
         desk.grant_strip_of(asker.session(), true).is_none(),
@@ -237,21 +247,38 @@ fn a_grant_card_is_answered_once_across_windows() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// **An *Always allow* hands its row to `grants.json`'s owner**, which stands for the same request
-/// again, and the asker hears it once.
+/// RED (plant P1-1) — **An *Always allow* hands its row on with the answer and keeps nothing
+/// itself**: the asker hears the press once, the row it proposes is the request's own key under
+/// its generation, and `grants.json` holds nothing yet — the face keeps it only once the call
+/// stands again at the door (`ToolHost::keep_always`).
 #[test]
-fn always_allow_records_the_grant_for_its_key() {
+fn always_allow_hands_its_row_on_with_the_answer_and_records_nothing_at_the_press() {
     let mut registry = crate::test_support::fixture_registry();
     let asker = running_agent(&mut registry);
-    let (dir, mut store) = scratch_store("folio-grant-card-always");
-    let heard = Heard::default();
+    let (dir, store) = scratch_store("folio-grant-card-always");
+    let proposed: Rc<RefCell<Vec<bt_workbench::grant::AlwaysRecord>>> = Rc::default();
     let mut desk = GrantDesk::default();
     let request = read_by(&asker);
-    let id = desk.ask_grant(request.clone(), road(&heard));
+    let heard = Rc::clone(&proposed);
+    let id = desk.ask_grant(request.clone(), move |reply| {
+        if let GrantReply::AlwaysAllowed(_, record) = reply {
+            heard.borrow_mut().push(record);
+        }
+    });
     let live = |requester: &Requester| asker_is_live(&registry, requester);
-    assert!(desk.press_grant_verb(id, GrantVerb::AlwaysAllow, live, &mut store, 7));
-    assert_eq!(*heard.borrow(), vec!["always allowed"]);
-    assert!(store.grant_matches(&request));
+    assert!(desk.press_grant_verb(id, GrantVerb::AlwaysAllow, live, &store));
+    let proposed = proposed.borrow();
+    assert_eq!(proposed.len(), 1, "heard once");
+    assert_eq!(
+        Some(&proposed[0].key),
+        request.grant_key_of().as_ref(),
+        "the row is the request's own key"
+    );
+    assert_eq!(proposed[0].generation, request.resource().generation());
+    assert!(
+        !store.grant_matches(&request),
+        "the press itself records nothing"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -263,7 +290,7 @@ fn always_allow_records_the_grant_for_its_key() {
 fn a_card_whose_asker_went_reads_no_longer_asked_and_records_nothing() {
     let mut registry = crate::test_support::fixture_registry();
     let asker = running_agent(&mut registry);
-    let (dir, mut store) = scratch_store("folio-grant-card-gone");
+    let (dir, store) = scratch_store("folio-grant-card-gone");
     let heard = Heard::default();
     let mut desk = GrantDesk::default();
     let request = read_by(&asker);
@@ -302,10 +329,10 @@ fn a_card_whose_asker_went_reads_no_longer_asked_and_records_nothing() {
         strip.sentence
     );
     let live = |requester: &Requester| asker_is_live(&registry, requester);
-    assert!(!desk.press_grant_verb(id, GrantVerb::AlwaysAllow, live, &mut store, 1));
+    assert!(!desk.press_grant_verb(id, GrantVerb::AlwaysAllow, live, &store));
     assert!(!store.grant_matches(&request), "nothing was recorded");
     assert_eq!(*heard.borrow(), vec!["no longer asked"], "heard once");
-    assert!(desk.press_grant_verb(id, GrantVerb::PutAway, live, &mut store, 1));
+    assert!(desk.press_grant_verb(id, GrantVerb::PutAway, live, &store));
     assert!(
         desk.grant_strip_of(asker.session(), true).is_none(),
         "put away, it is gone"

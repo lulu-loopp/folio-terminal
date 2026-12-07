@@ -19,7 +19,7 @@
 //! the client's open with its impersonation level and its one retry past a busy endpoint are
 //! [`crate::attention_pipe`]'s; the client's question of which process answered is
 //! [`crate::launch_pipe`]'s (`vetted_server`). The name is minted the attention endpoint's way — the
-//! logon session's tag, this process's id and 128 unpredictable bits — so nobody learns it except
+//! logon session's tag and 128 unpredictable bits — so nobody learns it except
 //! from `FOLIO_TOOL_PIPE`, which Folio puts only into a tool-enabled pane's environment, and a
 //! client that was not told it has nothing to guess with.
 //!
@@ -40,12 +40,14 @@
 //!
 //! # Who uses which half
 //!
-//! `folio mcp` uses the client half ([`ToolLink::connect`]). The server half ([`ToolPipe::start`])
-//! is opened by the running Folio — its use, the request door to the window thread and the tool
-//! face behind it, is ticket 24's (T-05-MCP-PANE-TOOLS), which brings the host those calls need.
-//! Until that caller exists the server half is built for tests alone — this crate's, and a
-//! dependent's through the `trust-harness` feature on its dev-dependency — so the shipped program
-//! holds no endpoint nothing opens.
+//! `folio mcp` uses the client half ([`ToolLink::connect`]). The server half is opened by the
+//! running Folio (`bt_app::tool_wire`, 0.5.0 T-05-MCP-PANE-TOOLS): the name minted on its window
+//! thread with no wait ([`ToolPipeName::mint`]), so every pane born from then on is told it, and
+//! the listener started on a worker ([`ToolPipe::start_named`]). For the moment between the two a
+//! client finds nothing listening, and `folio mcp` answers that one request "Folio is not running"
+//! and connects again at the next. The endpoint lives for the process's life, in a `static`, as
+//! the attention and launch endpoints do: its retire door (`ToolPipe::retire_within`) is for
+//! tests alone, and its drop only signals.
 //!
 //! # Whose thread waits
 //!
@@ -98,11 +100,14 @@ const READ_PIECE_BYTES: usize = 64 * 1024;
 /// The name's fixed front.
 const NAME_PREFIX: &str = r"\\.\pipe\folio-tool-";
 
-/// **The tool endpoint's name**: the logon session's tag, the process, and the run's nonce — the
-/// attention endpoint's three segments and their three reasons.
+/// **The tool endpoint's name**: the logon session's tag and the run's nonce — the attention
+/// endpoint's scheme without its process segment. The name is minted on the window thread, where
+/// asking the system for this process's id is a call the request-door guard reads as an effect,
+/// and the 128 fresh bits already make it one no other endpoint has (the first instance's flag
+/// refuses a name already held).
 #[must_use]
-pub fn tool_pipe_name(session_tag: &str, process: u32, nonce: u128) -> String {
-    format!("{NAME_PREFIX}{session_tag}-{process}-{nonce:032x}")
+pub fn tool_pipe_name(session_tag: &str, nonce: u128) -> String {
+    format!("{NAME_PREFIX}{session_tag}-{nonce:032x}")
 }
 
 /// **Whether a string is a name [`tool_pipe_name`] could have written** — checked before anything is
@@ -241,6 +246,37 @@ impl ToolLink {
         hello: &[u8],
         vet: impl FnOnce(&Self) -> io::Result<()>,
     ) -> Result<Self, ToolLinkFault> {
+        match Self::handshake(worker, endpoint, hello, vet)? {
+            (link, None) => Ok(link),
+            (_, Some(word)) => Err(ToolLinkFault::Refused(word)),
+        }
+    }
+
+    /// **[`Self::connect`], a refusal kept with its link** — a test's peer that reads Folio's
+    /// `refused` and stays connected, to see Folio end the connection itself.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::connect`], but for the refusal, which is answered with the link.
+    #[cfg(any(test, feature = "trust-harness"))]
+    pub fn connect_keeping_a_refusal(
+        worker: &WorkerCtx,
+        endpoint: &str,
+        hello: &[u8],
+    ) -> Result<(Self, Option<String>), ToolLinkFault> {
+        Self::handshake(worker, endpoint, hello, |link| {
+            crate::launch_pipe::vetted_server(link.pipe.0).map(drop)
+        })
+    }
+
+    /// The connect, the check, the hello and its answer: the link, and the refusal's word when
+    /// Folio refused it.
+    fn handshake(
+        worker: &WorkerCtx,
+        endpoint: &str,
+        hello: &[u8],
+        vet: impl FnOnce(&Self) -> io::Result<()>,
+    ) -> Result<(Self, Option<String>), ToolLinkFault> {
         if !names_a_tool_pipe(endpoint) {
             return Err(ToolLinkFault::NotAnEndpoint);
         }
@@ -287,10 +323,11 @@ impl ToolLink {
         }
         let left = deadline.saturating_duration_since(RealClock.now());
         match link.receive_within(worker, Some(left)) {
-            Ok(ToolHeard::Frame(frame)) if frame.kind == ToolFrameKind::Welcome => Ok(link),
-            Ok(ToolHeard::Frame(frame)) if frame.kind == ToolFrameKind::Refused => Err(
-                ToolLinkFault::Refused(String::from_utf8_lossy(&frame.body).into_owned()),
-            ),
+            Ok(ToolHeard::Frame(frame)) if frame.kind == ToolFrameKind::Welcome => Ok((link, None)),
+            Ok(ToolHeard::Frame(frame)) if frame.kind == ToolFrameKind::Refused => {
+                let word = String::from_utf8_lossy(&frame.body).into_owned();
+                Ok((link, Some(word)))
+            }
             _ => Err(ToolLinkFault::NoAnswer),
         }
     }
@@ -465,14 +502,15 @@ impl ToolLink {
     }
 }
 
-#[cfg(any(test, feature = "trust-harness"))]
-pub use server::ToolPipe;
+pub use server::{ToolPipe, ToolPipeName};
 
-/// **The server half**, built for tests alone until ticket 24 (T-05-MCP-PANE-TOOLS) brings the
-/// running Folio's caller, its `# completions` row and the counted-only row of its drop.
-#[cfg(any(test, feature = "trust-harness"))]
+/// **The server half**: the running Folio's (`bt_app::tool_wire`, 0.5.0 T-05-MCP-PANE-TOOLS). Its
+/// name is minted first, on whatever thread asks, with no wait ([`ToolPipeName::mint`]), so the
+/// panes born before the listener is up are already told it; the listener is then started on a
+/// worker ([`ToolPipe::start_named`]). A client that connects in between finds nothing listening —
+/// `folio mcp` answers that one request "Folio is not running" and connects again at the next.
 mod server {
-    use std::{path::Path, sync::mpsc, thread::JoinHandle, time::Duration};
+    use std::{sync::mpsc, thread::JoinHandle, time::Duration};
 
     use windows::Win32::{
         Foundation::{ERROR_IO_PENDING, ERROR_NO_DATA, ERROR_PIPE_CONNECTED, INVALID_HANDLE_VALUE},
@@ -497,8 +535,10 @@ mod server {
         security_descriptor_sddl, session_tag, unguessable_bits, wide, win32_io_error, win32_of,
     };
     use std::io;
+    #[cfg(any(test, feature = "trust-harness"))]
+    use std::path::Path;
 
-    /// How long [`ToolPipe::start`] waits for its listener's first word — the first instance
+    /// How long [`ToolPipe::start_named`] waits for its listener's first word — the first instance
     /// created, or why not. One `CreateNamedPipeW` waits for nothing, so this is the bound on a
     /// thread that was never scheduled.
     const FIRST_WORD_WITHIN: Duration = Duration::from_secs(5);
@@ -507,13 +547,16 @@ mod server {
     /// written whole all the same; the write simply waits for the reader to take it.
     const PIPE_BUFFER_BYTES: u32 = 64 * 1024;
 
-    /// **Folio's tool endpoint.** Live from the moment [`ToolPipe::start`] returns, closed by
-    /// [`ToolPipe::retire_within`] — the family's explicit door (T-DROP-DOORS, D-79).
+    /// **Folio's tool endpoint.** Live from the moment [`ToolPipe::start_named`] returns, closed by
+    /// `ToolPipe::retire_within` (tests only) — the family's explicit door (T-DROP-DOORS, D-79).
     #[must_use = "an endpoint is retired through `ToolPipe::retire_within`, never by its drop"]
     pub struct ToolPipe {
         name: String,
         stop: SendHandle,
         listener: Option<JoinHandle<()>>,
+        /// Hung up when the listener leaves: `retire_within`'s wait (tests only — the
+        /// product's endpoint lives in a `static` for the process's life, as its two siblings do).
+        #[cfg(any(test, feature = "trust-harness"))]
         ended: mpsc::Receiver<()>,
     }
 
@@ -522,40 +565,99 @@ mod server {
     // endpoint lives in a `static`.
     unsafe impl Sync for ToolPipe {}
 
+    /// **The tool endpoint's name, minted before it listens** — `FOLIO_TOOL_PIPE`'s value: the
+    /// logon session's tag and 128 fresh bits ([`tool_pipe_name`]).
+    #[derive(Clone, Debug, Eq, PartialEq)]
+    pub struct ToolPipeName(String);
+
+    impl ToolPipeName {
+        /// **The endpoint's name for the data directory `claim` holds**, minted with no wait: a
+        /// pipe's name does not depend on the directory (the Unix arm's socket does), only on
+        /// the logon session and fresh bits.
+        ///
+        /// # Errors
+        ///
+        /// As [`Self::mint`].
+        pub fn of_claim(_claim: &crate::instance::DataDirectoryClaim) -> io::Result<Self> {
+            Self::mint(std::path::Path::new(""))
+        }
+
+        /// **Mint this process's endpoint name**, waiting for nothing. `directory` is the Unix
+        /// arm's (the socket lives under it); a pipe needs none.
+        ///
+        /// # Errors
+        ///
+        /// A token with no logon SID: there is no principal to admit, so no endpoint (never a
+        /// default descriptor).
+        pub fn mint(_directory: &std::path::Path) -> io::Result<Self> {
+            let Some(sid) = logon_sid() else {
+                return Err(no_logon_session());
+            };
+            Ok(Self(tool_pipe_name(&session_tag(&sid), unguessable_bits())))
+        }
+
+        /// The name, as a pane's environment is told it.
+        #[must_use]
+        pub fn as_str(&self) -> &str {
+            &self.0
+        }
+    }
+
+    /// The refusal for a token with no logon session.
+    fn no_logon_session() -> io::Error {
+        io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "this process's token has no logon session, so the tool endpoint has no principal",
+        )
+    }
+
     impl ToolPipe {
-        /// **Open this process's tool endpoint and start listening**: a minted name, the logon
-        /// session's descriptor, message mode, remote clients rejected, as many instances as
-        /// clients. Each connected client is handed to `on_link` on the listener's thread, which
-        /// must not wait on it: it gives the link to a thread of its own (the server's reads,
-        /// writes and the hello's answer are its caller's). `directory` is the Unix arm's; a pipe
-        /// needs none.
+        /// **Mint a name and start listening on it** — [`ToolPipeName::mint`] then
+        /// [`Self::start_named`], for a test that needs no name before the listener.
+        ///
+        /// # Errors
+        ///
+        /// As the two.
+        #[cfg(any(test, feature = "trust-harness"))]
+        pub fn start(
+            worker: &WorkerCtx,
+            directory: &Path,
+            on_link: impl FnMut(ToolLink) + Send + 'static,
+        ) -> io::Result<Self> {
+            Self::start_named(worker, ToolPipeName::mint(directory)?, on_link)
+        }
+
+        /// **Open the tool endpoint under `name` and start listening**: the logon session's
+        /// descriptor, message mode, remote clients rejected, as many instances as clients, and
+        /// the first instance a check that nobody holds the name already. Each connected client is
+        /// handed to `on_link` on the listener's thread, which must not wait on it: it gives the
+        /// link to a thread of its own (the server's reads, writes and the hello's answer are its
+        /// caller's).
         ///
         /// # Errors
         ///
         /// A token with no logon SID (no endpoint, never a default descriptor), or the kernel's
         /// refusal.
-        pub fn start(
+        pub fn start_named(
             _worker: &WorkerCtx,
-            _directory: &Path,
+            name: ToolPipeName,
             on_link: impl FnMut(ToolLink) + Send + 'static,
         ) -> io::Result<Self> {
             let Some(sid) = logon_sid() else {
-                return Err(io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    "this process's token has no logon session, so the tool endpoint has no \
-                     principal",
-                ));
+                return Err(no_logon_session());
             };
-            let name = tool_pipe_name(&session_tag(&sid), std::process::id(), unguessable_bits());
+            let ToolPipeName(name) = name;
             let descriptor = SecurityDescriptor::from_sddl(&security_descriptor_sddl(&sid))?;
             let stop = SendHandle(new_event()?.into_raw());
             let (armed, first_word) = mpsc::channel::<io::Result<()>>();
+            #[cfg(any(test, feature = "trust-harness"))]
             let (alive, ended) = mpsc::channel::<()>();
             let listener_name = name.clone();
             let listener = crate::spawn_at_priority(
                 "folio-tool-endpoint",
                 crate::ThreadPriority::Normal,
                 move |ctx| {
+                    #[cfg(any(test, feature = "trust-harness"))]
                     let _alive = alive;
                     listen(ctx, &listener_name, &descriptor, stop, &armed, on_link);
                 },
@@ -572,6 +674,7 @@ mod server {
                     name,
                     stop,
                     listener: Some(listener),
+                    #[cfg(any(test, feature = "trust-harness"))]
                     ended,
                 }),
                 // The listener said why and returned: nothing of it is left to wait for.
@@ -602,6 +705,8 @@ mod server {
 
         /// **The door: stop listening and wait — up to `bound` — for the listener to leave.**
         /// Answers whether it left in time. Links already handed out are their owners' to close.
+        /// Tests only: Folio's endpoint lives for the process's life, as its two siblings do.
+        #[cfg(any(test, feature = "trust-harness"))]
         pub fn retire_within(mut self, _worker: &WorkerCtx, bound: Duration) -> bool {
             // SAFETY: the event is this endpoint's.
             unsafe {

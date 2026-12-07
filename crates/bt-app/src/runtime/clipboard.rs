@@ -477,7 +477,34 @@ impl<B: Backend> Runtime<'_, B> {
     /// card about it would be interrupting a reader mid-query to report an event
     /// they can simply repeat; the lane's ledger says it once in the log.
     pub(crate) fn paste_into_field(&mut self, field: TextFieldSeat) -> Result<()> {
-        self.ask_for_a_paste(PasteInto::Field(field), Ask::Text)
+        let question = self.question_of_field(field);
+        self.ask_for_a_paste(PasteInto::Field(field, question), Ask::Text)
+    }
+
+    /// **The question whose line `field` is**, when it is a question's field (Codex's part-2
+    /// review, P2-8): a paste asked there lands only while that same question's field holds the
+    /// keyboard — never in another agent's question clicked meanwhile.
+    fn question_of_field(
+        &self,
+        field: TextFieldSeat,
+    ) -> Option<bt_workbench::tool_face::OperationId> {
+        if field != TextFieldSeat::QuestionField {
+            return None;
+        }
+        self.window
+            .question_field
+            .as_ref()
+            .map(|hold| hold.operation)
+    }
+
+    /// **Whether `field` — and, for a question's, the same question — still holds the keyboard.**
+    fn field_still_holds(
+        &mut self,
+        field: TextFieldSeat,
+        question: Option<bt_workbench::tool_face::OperationId>,
+    ) -> bool {
+        menubar::paste_seat(self.clipboard_focus()) == menubar::ClipboardSeat::Field(field)
+            && self.question_of_field(field) == question
     }
 
     fn apply_clipboard_text_to_field(&mut self, field: TextFieldSeat, text: &str) -> Result<()> {
@@ -490,6 +517,7 @@ impl<B: Backend> Runtime<'_, B> {
         let line = Ime::Commit(text_field::one_line(text));
         match field {
             TextFieldSeat::FindBar => self.search_ime(&line),
+            TextFieldSeat::QuestionField => self.question_ime(&line),
             TextFieldSeat::GraphSearch => self.graph_search_ime(&line),
             TextFieldSeat::GitPrompt => self.git_prompt_ime(&line),
             TextFieldSeat::Palette => self.palette_ime(&line),
@@ -639,7 +667,7 @@ impl<B: Backend> Runtime<'_, B> {
                         self.window.clipboard.pastes[at].ended = Some(ended);
                         self.advance_the_hold(target)
                     }
-                    PasteInto::Field(_) | PasteInto::Preview(_) => {
+                    PasteInto::Field(..) | PasteInto::Preview(_) => {
                         let owed = self.window.clipboard.pastes.remove(at);
                         self.spend_paste(owed.into, ended)
                     }
@@ -751,9 +779,7 @@ impl<B: Backend> Runtime<'_, B> {
     ) -> Option<Withdrawn> {
         let gone = match into {
             PasteInto::Terminal(target) => self.live_paste_target(target).is_none(),
-            PasteInto::Field(field) => {
-                menubar::paste_seat(self.clipboard_focus()) != menubar::ClipboardSeat::Field(field)
-            }
+            PasteInto::Field(field, question) => !self.field_still_holds(field, question),
             PasteInto::Preview(surface) => self.preview_keyboard_surface() != Some(surface),
         };
         if gone {
@@ -766,7 +792,7 @@ impl<B: Backend> Runtime<'_, B> {
             PasteInto::Terminal(target) => self
                 .paste_leaf_mut(target)
                 .is_some_and(|leaf| leaf.paste_hold_over_the_cap()),
-            PasteInto::Field(_) | PasteInto::Preview(_) => false,
+            PasteInto::Field(..) | PasteInto::Preview(_) => false,
         };
         over.then_some(Withdrawn::HeldOverTheCap)
     }
@@ -867,11 +893,8 @@ impl<B: Backend> Runtime<'_, B> {
             },
             // The clipboard's text overwrites itself wherever the reply goes (`ClipText`): the
             // field may be the mail form's password (0.5.0 T-05-CONNECTOR-ACCOUNTS).
-            PasteInto::Field(field) => match ended {
-                Terminal::Done(Reply::Text(text))
-                    if menubar::paste_seat(self.clipboard_focus())
-                        == menubar::ClipboardSeat::Field(field) =>
-                {
+            PasteInto::Field(field, question) => match ended {
+                Terminal::Done(Reply::Text(text)) if self.field_still_holds(field, question) => {
                     self.apply_clipboard_text_to_field(field, text.clip_str())
                 }
                 _ => Ok(()),
@@ -1435,6 +1458,7 @@ pub(crate) fn text_field_holding(rung: ImeOwner) -> Option<TextFieldSeat> {
         ImeOwner::Palette => Some(TextFieldSeat::Palette),
         ImeOwner::GraphSearch => Some(TextFieldSeat::GraphSearch),
         ImeOwner::Search => Some(TextFieldSeat::FindBar),
+        ImeOwner::QuestionField => Some(TextFieldSeat::QuestionField),
         ImeOwner::SettingsField => Some(TextFieldSeat::Settings),
         ImeOwner::Modal | ImeOwner::FilesTree | ImeOwner::Preview | ImeOwner::Shell => None,
     }

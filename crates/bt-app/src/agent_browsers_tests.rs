@@ -32,6 +32,7 @@ pub(crate) fn browser_pane(n: u8) -> BrowserPaneId {
 
 /// **Operation ids as the tool face mints them** — one `browser_open` each, arriving at a face of
 /// the test's own whose host admits every open: the ids the application's answers are keyed by.
+/// `count` operations, as the face mints them.
 pub(crate) fn operations(count: usize) -> Vec<OperationId> {
     struct Admits;
     impl bt_workbench::tool_face::grant_door::DoorFacts for Admits {
@@ -61,8 +62,25 @@ pub(crate) fn operations(count: usize) -> Vec<OperationId> {
         fn caller_tab(
             &self,
             _: bt_workbench::session::SessionId,
-        ) -> Option<Vec<bt_workbench::tool_face::PaneFacts>> {
-            Some(Vec::new())
+        ) -> Option<bt_workbench::tool_face::TabRef> {
+            Some(bt_workbench::tool_face::TabRef(1))
+        }
+        fn tab_panes(
+            &self,
+            tab: bt_workbench::tool_face::TabRef,
+            _: usize,
+        ) -> Option<bt_workbench::tool_face::TabFacts> {
+            Some(bt_workbench::tool_face::TabFacts {
+                tab,
+                title: String::new(),
+                panes: Vec::new(),
+            })
+        }
+        fn every_tab(&self, _: usize) -> Vec<bt_workbench::tool_face::TabFacts> {
+            Vec::new()
+        }
+        fn title_of_tab(&self, _: bt_workbench::tool_face::TabRef) -> Option<String> {
+            None
         }
         fn read_screen(
             &self,
@@ -72,9 +90,9 @@ pub(crate) fn operations(count: usize) -> Vec<OperationId> {
         }
         fn tab_recent_files(
             &self,
-            _: bt_workbench::session::SessionId,
-        ) -> Vec<bt_workbench::tool_face::RecentFile> {
-            Vec::new()
+            _: bt_workbench::tool_face::TabRef,
+        ) -> Option<Vec<bt_workbench::tool_face::RecentFile>> {
+            None
         }
         fn raise_card(
             &mut self,
@@ -87,14 +105,51 @@ pub(crate) fn operations(count: usize) -> Vec<OperationId> {
         fn withdraw_card(&mut self, _: OperationId) {
             unreachable!("only browser_open is called")
         }
-        fn config_root(&self, _: &ToolCaller) -> Option<bt_workbench::grant::ConfigRoot> {
+        fn keep_always(&mut self, _: &bt_workbench::grant::AlwaysRecord) {
+            unreachable!("only browser_open is called")
+        }
+        fn launch_defaults(
+            &self,
+            _: &bt_workbench::tool_face::PaneLaunch,
+            _: bt_workbench::tool_face::TabRef,
+        ) -> Result<
+            Option<bt_workbench::tool_face::ResolvedLaunch>,
+            bt_workbench::tool_face::CallRefusal,
+        > {
+            unreachable!("only browser_open is called")
+        }
+        fn config_root(
+            &self,
+            _: &ToolCaller,
+        ) -> Result<Option<bt_workbench::grant::ConfigRoot>, bt_workbench::tool_face::RootUnresolved>
+        {
             unreachable!("only browser_open is called")
         }
         fn pane_anywhere(
             &self,
-            _: bt_workbench::session::SessionId,
-        ) -> Option<bt_workbench::tool_face::PaneFacts> {
+            _: &bt_workbench::tool_face::PaneName,
+        ) -> Option<(
+            bt_workbench::tool_face::TabRef,
+            bt_workbench::tool_face::PaneFacts,
+        )> {
             unreachable!("only browser_open is called")
+        }
+        fn open_pane(
+            &mut self,
+            _: &bt_workbench::tool_face::ToolCaller,
+            _: OperationId,
+            _: &bt_workbench::tool_face::PaneLaunch,
+            _: bt_workbench::tool_face::TabRef,
+        ) -> Result<(), bt_workbench::tool_face::CallRefusal> {
+            Err(bt_workbench::tool_face::CallRefusal::NoSuchTab)
+        }
+        fn withdraw_pane_open(&mut self, _: OperationId) {}
+        fn focus_pane(
+            &mut self,
+            _: OperationId,
+            _: bt_workbench::tool_face::PaneRef,
+        ) -> Result<(), bt_workbench::tool_face::CallRefusal> {
+            Err(bt_workbench::tool_face::CallRefusal::NoSuchPane)
         }
         fn raise_grant_card(
             &mut self,
@@ -818,9 +873,7 @@ fn an_engine_refused_where_it_stands_answers_the_open_and_closes_its_pane() {
     let opener = caller.opener();
     let panes = application.runtime().window.tabs[0].seats.pane_count();
     let request = agents_request(&application.runtime(), &opener);
-    let place = application
-        .folio
-        .callers_pane(&opener)
+    let place = super::callers_pane_in(&application.folio.windows, &opener)
         .expect("the caller's pane is in a tab");
     application
         .folio
@@ -951,5 +1004,215 @@ fn a_ready_answer_not_yet_taken_is_withdrawn_with_its_open() {
             .collect::<Vec<_>>(),
         [operations[1]],
         "the drain hands over the other's answer alone"
+    );
+}
+
+/// RED (review P2-2) — **an agent's `pane_focus` brings a browser seat forward and focuses it**:
+/// the caller's browser stands in the tab behind; the focus the Allow carries out puts that tab in
+/// front and the layout's focus on the browser's seat — a seat no terminal holds — and answers
+/// `Focused` only then. A browser no window holds answers that it failed, and moves nothing.
+///
+/// MUTATION: walk the notification's route alone (its terminal-only seat check) — the tab comes
+/// forward, the browser's seat is not focused, and the answer is `Failed`.
+#[test]
+fn an_agents_focus_brings_a_browser_seat_in_a_tab_behind_forward() {
+    use bt_workbench::tool_face::{PaneFocused, PaneRef};
+
+    let (folio, caller) = the_caller_behind("agent-browser-focus");
+    let mut application = HeadlessApplication::of(folio);
+    let leaf = {
+        let mut runtime = application.runtime();
+        let beside = callers_seat(&runtime, 1);
+        seated(&mut runtime, 1, beside, browser_pane(1), caller.opener())
+    };
+    crate::webhost::WebSeat::answer_the_next_page_focus(Ok(()));
+    assert_eq!(
+        application
+            .folio
+            .focus_for_an_agent(PaneRef::Browser(browser_pane(1))),
+        PaneFocused::Focused(PaneRef::Browser(browser_pane(1)))
+    );
+    {
+        let runtime = application.runtime();
+        assert_eq!(
+            runtime.window.active_tab, 1,
+            "the browser's tab is in front"
+        );
+        assert_eq!(
+            runtime.window.tabs[1].seats.focus(),
+            leaf.seat,
+            "the browser's seat holds the focus"
+        );
+    }
+    assert!(matches!(
+        application
+            .folio
+            .focus_for_an_agent(PaneRef::Browser(browser_pane(9))),
+        PaneFocused::Failed { .. }
+    ));
+    assert_eq!(
+        application.runtime().window.tabs[1].seats.focus(),
+        leaf.seat
+    );
+}
+
+/// RED (Codex's part-2 r3 review, P2-1) — **`pane_focus` on a browser hands its page the
+/// keyboard, or answers that it did not**: the caller's browser stands in the tab behind. A focus
+/// whose native handoff the engine takes answers `Focused` with the page holding the keyboard; one
+/// whose handoff is refused answers `Failed`, and the page is not said to hold it.
+///
+/// MUTATION: answer from the layout's focus alone, without the handoff — the page never holds
+/// the keyboard and a refused handoff still answers `Focused`.
+#[test]
+fn an_agents_focus_on_a_browser_hands_its_page_the_keyboard_or_says_it_did_not() {
+    use bt_workbench::tool_face::{PaneFocused, PaneRef};
+
+    let (folio, caller) = the_caller_behind("agent-browser-keyboard");
+    let mut application = HeadlessApplication::of(folio);
+    let leaf = {
+        let mut runtime = application.runtime();
+        let beside = callers_seat(&runtime, 1);
+        seated(&mut runtime, 1, beside, browser_pane(1), caller.opener())
+    };
+    crate::webhost::WebSeat::answer_the_next_page_focus(Err("refused".to_owned()));
+    assert!(
+        matches!(
+            application
+                .folio
+                .focus_for_an_agent(PaneRef::Browser(browser_pane(1))),
+            PaneFocused::Failed { .. }
+        ),
+        "a refused handoff is a focus not taken"
+    );
+    assert_eq!(application.runtime().window.web_keyboard, None);
+    crate::webhost::WebSeat::answer_the_next_page_focus(Ok(()));
+    assert_eq!(
+        application
+            .folio
+            .focus_for_an_agent(PaneRef::Browser(browser_pane(1))),
+        PaneFocused::Focused(PaneRef::Browser(browser_pane(1)))
+    );
+    assert_eq!(
+        application.runtime().window.web_keyboard,
+        Some(leaf),
+        "the page holds the keyboard"
+    );
+}
+
+/// RED (Codex's part-2 review, P2-10) — **a `Ready` not yet taken does not outlive its pane**:
+/// both opens are answered `Ready` and queued; before the turn hands them to the face, the first
+/// pane's browser loses Folio's connection (its news answers the pane `Closed`) and the second is
+/// closed. The drain hands over `Closed` for both — never an endpoint that is gone. A second
+/// `Ready` for a pane changes nothing.
+///
+/// MUTATION: answer only the opens still waiting in `AgentBrowsers::answer`, or settle only the
+/// waiting opens — the drain hands over a dead endpoint.
+#[test]
+fn a_queued_ready_is_answered_again_when_its_pane_goes_before_it_is_taken() {
+    let (mut application, _) = an_application_with_two_agents_browsers("agent-browser-ready-gone");
+    let operations = operations(2);
+    let app = application.folio.app.as_mut().expect("the application");
+    app.agent_browsers.wait(operations[0], browser_pane(1));
+    app.agent_browsers.wait(operations[1], browser_pane(2));
+    for pane in [browser_pane(1), browser_pane(2)] {
+        assert!(app.answer_agent_open(
+            pane,
+            BrowserOpened::Ready {
+                pane,
+                endpoint: Some("http://127.0.0.1:1".to_owned()),
+            },
+        ));
+        assert!(
+            !app.answer_agent_open(
+                pane,
+                BrowserOpened::Ready {
+                    pane,
+                    endpoint: Some("http://127.0.0.1:2".to_owned()),
+                },
+            ),
+            "a second Ready changes nothing"
+        );
+    }
+    // The first pane's connection is lost: its news answers the pane `Closed`.
+    assert!(app.answer_agent_open(browser_pane(1), BrowserOpened::Closed));
+    // The second pane is closed before the turn drains.
+    application.folio.close_browser_pane(browser_pane(2));
+    let _ = application.folio.settle_agent_browser_answers();
+    let app = application.folio.app.as_mut().expect("the application");
+    let drained = app.agent_browsers.take_answers();
+    assert_eq!(
+        drained,
+        vec![
+            (operations[0], BrowserOpened::Closed),
+            (operations[1], BrowserOpened::Closed),
+        ],
+        "no endpoint that went is handed over"
+    );
+}
+
+/// RED (Codex's part-2 review, P2-12) — **a terminal open that fails before its session is in the
+/// tab takes its seat back**: in the tab behind and in the tab in front, a shell's birth that
+/// fails after its split leaves the tab's seats and sessions as they were — every terminal seat
+/// with its session, none without.
+///
+/// MUTATION: return the birth's error without closing the seat in `split_for_an_agents_shell` —
+/// the tab keeps a seat no session stands on.
+#[test]
+fn a_failed_shell_birth_takes_its_seat_back() {
+    for (tag, index) in [("behind", 1), ("front", 0)] {
+        let (mut folio, _) = the_caller_behind(&format!("agent-shell-fails-{tag}"));
+        let mut runtime = folio.runtime();
+        let beside = *runtime.window.tabs[index].panes().next().expect("a pane").0;
+        let before = (
+            runtime.window.tabs[index].seats.pane_count(),
+            runtime.window.tabs[index].sessions.len(),
+        );
+        runtime.fail_the_next_shell_birth();
+        let seed = crate::SplitSeed::Inherit.applied(crate::profiles::fallback_profile_id(), None);
+        assert!(
+            runtime
+                .split_for_an_agents_shell(index, beside, seed, crate::Construction::New)
+                .is_err(),
+            "{tag}: the birth failed"
+        );
+        let tab = &runtime.window.tabs[index];
+        assert_eq!(
+            (tab.seats.pane_count(), tab.sessions.len()),
+            before,
+            "{tag}: the tab's seats and sessions are as they were"
+        );
+    }
+}
+
+/// RED (Codex's part-2 r2 review, P2-8) — **a shell born in the tab in front is the open's answer
+/// even when its presentation fails**: the session is in the tab, so the split answers its id —
+/// never an error a retry would meet with a second child — and the tab holds exactly one new
+/// session, on a seat of its own.
+///
+/// MUTATION: return the presentation's error with `?` — the split answers an error while its
+/// child runs.
+#[test]
+fn a_born_shell_whose_presentation_fails_is_still_the_opens_answer() {
+    let (mut folio, _) = the_caller_behind("agent-shell-presented-late");
+    let mut runtime = folio.runtime();
+    let index = runtime.window.active_tab;
+    let beside = *runtime.window.tabs[index].panes().next().expect("a pane").0;
+    let before = runtime.window.tabs[index].sessions.len();
+    runtime.fail_the_next_shell_presentation();
+    let seed = crate::SplitSeed::Inherit.applied(crate::profiles::fallback_profile_id(), None);
+    let born = runtime
+        .split_for_an_agents_shell(index, beside, seed, crate::Construction::New)
+        .expect("a born pane is answered, its presentation failing or not")
+        .expect("room for the pane");
+    let tab = &runtime.window.tabs[index];
+    assert_eq!(tab.sessions.len(), before + 1, "one child, not two");
+    assert!(
+        tab.sessions.values().any(|pane| pane.identity == born),
+        "the answer names the pane in the tab"
+    );
+    assert_eq!(
+        tab.seats.pane_count(),
+        tab.sessions.len(),
+        "every seat has its session"
     );
 }

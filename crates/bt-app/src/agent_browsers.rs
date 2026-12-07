@@ -102,26 +102,43 @@ impl AgentBrowsers {
         Some(self.waiting.remove(at).1)
     }
 
-    /// **The open waiting on `pane` answered** `opened`; `false` when none waits on it.
+    /// **The open waiting on `pane` answered** `opened`; `false` when none waits on it. **A
+    /// `Ready` queued for `pane` and not yet taken is answered again** when `opened` says the pane
+    /// went or is no longer its opener's (Codex's part-2 review, P2-10): until the turn hands it to
+    /// the tool face, an endpoint that is gone — the pane closed, its connection lost, the pane
+    /// moved or let go of — is not told; a second `Ready` changes nothing.
     fn answer(&mut self, pane: BrowserPaneId, opened: BrowserOpened) -> bool {
         let Some(at) = self
             .waiting
             .iter()
             .position(|(_, waiting)| *waiting == pane)
         else {
-            return false;
+            if matches!(opened, BrowserOpened::Ready { .. }) {
+                return false;
+            }
+            let Some(queued) = self.answers.iter_mut().find(|(_, answer)| {
+                matches!(answer, BrowserOpened::Ready { pane: ready, .. } if *ready == pane)
+            }) else {
+                return false;
+            };
+            queued.1 = opened;
+            return true;
         };
         let (operation, _) = self.waiting.remove(at);
         self.answers.push((operation, opened));
         true
     }
 
+    /// The panes a `Ready` not yet taken names.
+    fn ready_panes(&self) -> impl Iterator<Item = BrowserPaneId> + '_ {
+        self.answers.iter().filter_map(|(_, answer)| match answer {
+            BrowserOpened::Ready { pane, .. } => Some(*pane),
+            BrowserOpened::Failed { .. } | BrowserOpened::Closed => None,
+        })
+    }
+
     /// **Every answer not yet taken**, oldest first: the window's turn hands each to the tool face
     /// (`ToolFace::browser_opened`).
-    #[allow(
-        dead_code,
-        reason = "T-05-MCP-PANE-TOOLS until 2027-01-31: ticket 24's turn drains it into the face."
-    )]
     pub(crate) fn take_answers(&mut self) -> Vec<(OperationId, BrowserOpened)> {
         std::mem::take(&mut self.answers)
     }
@@ -188,11 +205,28 @@ pub(crate) fn pane_news(
     }
 }
 
+/// **The action-log outcome of a download Folio's rule meant to cancel** (ticket 20's §7;
+/// T-05-MCP-PANE-TOOLS): a file that landed, a download no browser context would cancel, or one
+/// whose ending Folio's lost connection left unknown. A download cancelled as the rule says is
+/// the rule holding, and writes no line.
+pub(crate) const fn download_outcome(
+    download: &bt_platform::BlankDownload,
+) -> Option<bt_workbench::tool_face::action_log::DownloadOutcome> {
+    use bt_platform::BlankDownload as Download;
+    use bt_workbench::tool_face::action_log::DownloadOutcome as Outcome;
+    match download {
+        Download::Cancelled { .. } => None,
+        Download::Landed { .. } => Some(Outcome::Landed),
+        Download::NotCancelled { .. } => Some(Outcome::NotCancelled),
+        Download::OutcomeUnknown { .. } => Some(Outcome::OutcomeUnknown),
+    }
+}
+
 /// **Whether the browser pane on `leaf` stands**: its seat is not closing, and its pane is still in
 /// its tab's tree or carried by a float (§7.14a). A pane closed this turn leaves both at once and
 /// its seat closes on the window's next turn (`Runtime::advance_web_page`); between the two it is
 /// gone to every verb.
-fn stands<B: Backend>(
+pub(crate) fn stands<B: Backend>(
     window: &crate::WindowRuntime<B>,
     leaf: LeafId,
     web: &crate::webhost::WebSeat,
@@ -210,118 +244,251 @@ fn stands<B: Backend>(
     !web.is_closing() && (in_its_tree || floated)
 }
 
-impl<B: Backend> FolioApp<B> {
-    /// **Where the caller's own pane is**: the window, the tab's index in it and the seat whose
-    /// pane shows the caller's session with its committed child — found now, never stored (RS
-    /// §4.7), so a tab moved since is found where it is.
-    fn callers_pane(&self, opener: &BrowserOpener) -> Option<(WindowId, usize, SeatId)> {
-        self.windows
-            .in_order()
-            .filter(|(_, window)| window.leaving.is_none())
-            .find_map(|(id, window)| {
-                window.tabs.iter().enumerate().find_map(|(index, tab)| {
-                    tab.panes()
-                        .find(|(_, pane)| {
-                            pane.identity == opener.session
-                                && matches!(pane.child, PaneChild::Committed(shown) if shown == opener.incarnation)
-                        })
-                        .map(|(seat, _)| (id, index, *seat))
-                })
+/// **Where the caller's own pane is**: the window, the tab's index in it and the seat whose pane
+/// shows the caller's session with its committed child — found now, never stored (RS §4.7), so a
+/// tab moved since is found where it is.
+fn callers_pane_in<B: Backend>(
+    windows: &crate::Windows<WindowId, crate::WindowRuntime<B>>,
+    opener: &BrowserOpener,
+) -> Option<(WindowId, usize, SeatId)> {
+    windows
+        .in_order()
+        .filter(|(_, window)| window.leaving.is_none())
+        .find_map(|(id, window)| {
+            window.tabs.iter().enumerate().find_map(|(index, tab)| {
+                tab.panes()
+                    .find(|(_, pane)| {
+                        pane.identity == opener.session
+                            && matches!(pane.child, PaneChild::Committed(shown) if shown == opener.incarnation)
+                    })
+                    .map(|(seat, _)| (id, index, *seat))
             })
-    }
-
-    /// **The window and leaf of browser pane `pane`**, a seat that is not closing.
-    pub(crate) fn browser_seat(&self, pane: BrowserPaneId) -> Option<(WindowId, LeafId)> {
-        self.windows.in_order().find_map(|(id, window)| {
-            window
-                .web
-                .iter()
-                .find(|(leaf, web)| web.browser_pane() == pane && stands(window, **leaf, web))
-                .map(|(leaf, _)| (id, *leaf))
         })
+}
+
+/// **The window and leaf of browser pane `pane`**, a seat that is not closing.
+pub(crate) fn browser_seat_in<B: Backend>(
+    windows: &crate::Windows<WindowId, crate::WindowRuntime<B>>,
+    pane: BrowserPaneId,
+) -> Option<(WindowId, LeafId)> {
+    windows.in_order().find_map(|(id, window)| {
+        window
+            .web
+            .iter()
+            .find(|(leaf, web)| web.browser_pane() == pane && stands(window, **leaf, web))
+            .map(|(leaf, _)| (id, *leaf))
+    })
+}
+
+/// **A `browser_open` its checks admitted**: its opener, its Blank's request and the caller's
+/// pane it splits beside — or why it could not be readied (answered `browser_failed` later, as
+/// a pane that would not come is).
+#[derive(Debug)]
+pub(crate) enum PreparedOpen {
+    Ready {
+        opener: BrowserOpener,
+        request: bt_platform::EnvironmentRequest,
+        place: (WindowId, usize, SeatId),
+    },
+    Failed(String),
+}
+
+/// **`browser_open`'s refusals, before any pane exists** (ticket 20; a named profile,
+/// T-05-BROWSER-TOOLS), read off the windows, the profiles' folders and the person's profiles as
+/// they stand, changing nothing: outside the platforms with agent browser panes, with no caller's
+/// tab; a Blank also at the cap, under a policy that would defeat it, on a runtime older than the
+/// floor; a named profile — `profile`, once the grant door admitted it, which never carries an
+/// endpoint (Q34) — where the platform keeps no profiles. What it admits is opened by
+/// [`FolioApp::open_prepared_agent_browser`].
+///
+/// # Errors
+///
+/// Why no pane is made.
+pub(crate) fn prepare_agent_browser<B: Backend>(
+    windows: &crate::Windows<WindowId, crate::WindowRuntime<B>>,
+    platform: bt_platform::HostPlatform,
+    folders: &browser_profiles::ProfileFolders,
+    browser: &bt_persist::BrowserV1,
+    caller: &ToolCaller,
+    profile: Option<&bt_workbench::tool_face::browser_tools::NamedProfile>,
+) -> Result<PreparedOpen, BrowserRefused> {
+    if !crate::first_run::Capability::AgentBrowserPanes.on(platform) {
+        return Err(BrowserRefused {
+            refusal: CallRefusal::NotOnThisPlatform,
+            detail: NOT_ON_THIS_PLATFORM.to_owned(),
+        });
+    }
+    let opener = caller.opener();
+    let Some(place) = callers_pane_in(windows, &opener) else {
+        return Err(BrowserRefused {
+            refusal: CallRefusal::NotInYourTab,
+            detail: NO_CALLERS_TAB.to_owned(),
+        });
+    };
+    let keeping = folders.profile_keeping();
+    let named_id = profile.map(|profile| profile.resource.id().to_owned());
+    let request = match folders
+        .web_folder()
+        .ok_or_else(|| "this machine names no folder a web engine could be given".to_owned())
+        .and_then(|folder| match &named_id {
+            None => browser_profiles::agent_blank_request(folder, keeping, &opener),
+            Some(id) => browser_profiles::named_store_of(browser, id).and_then(|store| {
+                browser_profiles::agent_named_request(id, folder, keeping, store, &opener)
+            }),
+        }) {
+        Ok(request) => request,
+        Err(detail) => return Ok(PreparedOpen::Failed(detail)),
+    };
+    if named_id.is_some() {
+        // A named profile is no Blank: it counts toward no cap and asks no endpoint, so the
+        // Blank's admission is not its; the platform must keep profiles at all.
+        if !browser_profiles::profiles_open_here() {
+            return Err(BrowserRefused {
+                refusal: CallRefusal::NotOnThisPlatform,
+                detail: NOT_ON_THIS_PLATFORM.to_owned(),
+            });
+        }
+    } else if let Err(refused) = bt_platform::agent_blank_admitted(&request) {
+        let refusal = match refused {
+            bt_platform::AgentBlankRefusal::NotOnThisPlatform => CallRefusal::NotOnThisPlatform,
+            bt_platform::AgentBlankRefusal::Cap(_) => CallRefusal::BlankCap,
+            bt_platform::AgentBlankRefusal::Policy(_) => CallRefusal::PolicyRefuses,
+            bt_platform::AgentBlankRefusal::RuntimeTooOld(_) => CallRefusal::RuntimeTooOld,
+        };
+        return Err(BrowserRefused {
+            refusal,
+            detail: refused.to_string(),
+        });
+    }
+    Ok(PreparedOpen::Ready {
+        opener,
+        request,
+        place,
+    })
+}
+
+/// **`browser_list`**: every browser pane of the caller's tab, and the caller's own panes moved
+/// to another; each its id, its profile's kind, and — on the caller's own alone — its endpoint
+/// (ruling 10). `None` when the caller's pane is in no tab.
+pub(crate) fn agent_browser_panes_in<B: Backend>(
+    windows: &crate::Windows<WindowId, crate::WindowRuntime<B>>,
+    caller: &ToolCaller,
+) -> Option<Vec<BrowserPaneFacts>> {
+    let opener = caller.opener();
+    let (window, index, _) = callers_pane_in(windows, &opener)?;
+    let tab = windows.in_order().find(|(id, _)| *id == window)?.1.tabs[index].id;
+    Some(
+        windows
+            .in_order()
+            .flat_map(|(_, window)| {
+                window
+                    .web
+                    .iter()
+                    .filter(|(leaf, web)| stands(window, **leaf, web))
+            })
+            .filter(|(leaf, web)| leaf.tab == tab || web.opener() == Some(&opener))
+            // One past what `browser_list` answers, which says it was cut: no more collected.
+            .take(bt_workbench::tool_face::BROWSER_LIST_LIMIT + 1)
+            .map(|(_, web)| BrowserPaneFacts {
+                pane: web.browser_pane(),
+                profile: web.pane_profile().kind(),
+                endpoint: web
+                    .endpoint_for(&opener)
+                    .map(bt_platform::DebuggingEndpoint::http_url),
+            })
+            .collect(),
+    )
+}
+
+/// **Whether `caller` may close browser pane `pane`**: its own — opened by it — standing.
+///
+/// # Errors
+///
+/// `no_such_pane` for an id no standing pane has; `not_yours` for a person's pane, another
+/// agent's, or one whose opener's run has ended.
+pub(crate) fn may_close_agent_browser<B: Backend>(
+    windows: &crate::Windows<WindowId, crate::WindowRuntime<B>>,
+    caller: &ToolCaller,
+    pane: BrowserPaneId,
+) -> Result<(), CallRefusal> {
+    let (window, leaf) = browser_seat_in(windows, pane).ok_or(CallRefusal::NoSuchPane)?;
+    let opener = caller.opener();
+    let theirs = windows
+        .in_order()
+        .find(|(id, _)| *id == window)
+        .and_then(|(_, window)| window.web.get(&leaf))
+        .is_some_and(|web| web.opener() == Some(&opener));
+    if theirs {
+        Ok(())
+    } else {
+        Err(CallRefusal::NotYours)
+    }
+}
+
+impl<B: Backend> FolioApp<B> {
+    /// The window and leaf of browser pane `pane` ([`browser_seat_in`]).
+    pub(crate) fn browser_seat(&self, pane: BrowserPaneId) -> Option<(WindowId, LeafId)> {
+        browser_seat_in(&self.windows, pane)
     }
 
-    /// **`browser_open`** (ticket 20; a named profile, T-05-BROWSER-TOOLS): an agent's browser
-    /// pane, split beside the caller's own pane in its own tab, without the focus — on a Blank of
-    /// its own, or on the person's named profile `profile` once the grant door admitted it, which
-    /// never carries an endpoint (Q34). Refused before any pane exists — where the platform opens
-    /// none, with no caller's tab; a Blank also at the cap, under a policy that would defeat it, on
-    /// a runtime older than the floor. Admitted, its answer waits for the browser and is queued
-    /// ([`AgentBrowsers::take_answers`]): the pane and — a Windows Blank's — its endpoint, or why
-    /// there is none.
-    #[allow(
-        dead_code,
-        reason = "T-05-MCP-PANE-TOOLS until 2027-01-31: ticket 24's tool host's `open_browser`."
-    )]
+    /// **`browser_open`** (ticket 20): an agent's Blank browser pane, split beside the caller's
+    /// own pane in its own tab, without the focus — its checks ([`prepare_agent_browser`]), then
+    /// the open ([`Self::open_prepared_agent_browser`]). Admitted, its answer waits for the
+    /// browser and is queued ([`AgentBrowsers::take_answers`]).
+    ///
+    /// # Errors
+    ///
+    /// Why no pane is made.
+    #[cfg(test)]
     pub(crate) fn open_agent_browser(
         &mut self,
         caller: &ToolCaller,
         operation: OperationId,
         profile: Option<&bt_workbench::tool_face::browser_tools::NamedProfile>,
     ) -> Result<(), BrowserRefused> {
-        if !crate::first_run::Capability::AgentBrowserPanes.on(self.platform) {
-            return Err(BrowserRefused {
-                refusal: CallRefusal::NotOnThisPlatform,
-                detail: NOT_ON_THIS_PLATFORM.to_owned(),
-            });
-        }
-        let opener = caller.opener();
-        let Some((window, index, beside)) = self.callers_pane(&opener) else {
+        let Some(app) = self.app.as_ref() else {
             return Err(BrowserRefused {
                 refusal: CallRefusal::NotInYourTab,
                 detail: NO_CALLERS_TAB.to_owned(),
             });
         };
+        let prepared = prepare_agent_browser(
+            &self.windows,
+            self.platform,
+            &app.profile_folders,
+            &app.settings_store.loaded().browser,
+            caller,
+            profile,
+        )?;
+        self.open_prepared_agent_browser(operation, prepared);
+        Ok(())
+    }
+
+    /// **Open what [`prepare_agent_browser`] admitted** — after the tool face has answered, on the
+    /// same turn (the tool face's host reads the windows; this changes them): the pane's id minted
+    /// by the session registry, the caller's pane split and the Blank seated. A failure past the
+    /// checks is the open's answer, `browser_failed`, its pane closed.
+    pub(crate) fn open_prepared_agent_browser(
+        &mut self,
+        operation: OperationId,
+        prepared: PreparedOpen,
+    ) {
         let Some(app) = self.app.as_mut() else {
-            return Err(BrowserRefused {
-                refusal: CallRefusal::NotInYourTab,
-                detail: NO_CALLERS_TAB.to_owned(),
-            });
+            return;
         };
-        let keeping = app.profile_folders.profile_keeping();
-        let named_id = profile.map(|profile| profile.resource.id().to_owned());
-        let request = match app
-            .profile_folders
-            .web_folder()
-            .ok_or_else(|| "this machine names no folder a web engine could be given".to_owned())
-            .and_then(|folder| match &named_id {
-                None => browser_profiles::agent_blank_request(folder, keeping, &opener),
-                Some(id) => {
-                    let browser = &app.settings_store.loaded().browser;
-                    browser_profiles::named_store_of(browser, id).and_then(|store| {
-                        browser_profiles::agent_named_request(id, folder, keeping, store, &opener)
-                    })
-                }
-            }) {
-            Ok(request) => request,
-            Err(detail) => {
+        let (opener, request, place) = match prepared {
+            PreparedOpen::Failed(detail) => {
                 app.agent_browsers
                     .answers
                     .push((operation, BrowserOpened::Failed { detail }));
-                return Ok(());
+                return;
             }
+            PreparedOpen::Ready {
+                opener,
+                request,
+                place,
+            } => (opener, request, place),
         };
-        if named_id.is_some() {
-            // A named profile is no Blank: it counts toward no cap and asks no endpoint, so the
-            // Blank's admission is not its; the platform must keep profiles at all.
-            if !browser_profiles::profiles_open_here() {
-                return Err(BrowserRefused {
-                    refusal: CallRefusal::NotOnThisPlatform,
-                    detail: NOT_ON_THIS_PLATFORM.to_owned(),
-                });
-            }
-        } else if let Err(refused) = bt_platform::agent_blank_admitted(&request) {
-            let refusal = match refused {
-                bt_platform::AgentBlankRefusal::NotOnThisPlatform => CallRefusal::NotOnThisPlatform,
-                bt_platform::AgentBlankRefusal::Cap(_) => CallRefusal::BlankCap,
-                bt_platform::AgentBlankRefusal::Policy(_) => CallRefusal::PolicyRefuses,
-                bt_platform::AgentBlankRefusal::RuntimeTooOld(_) => CallRefusal::RuntimeTooOld,
-            };
-            return Err(BrowserRefused {
-                refusal,
-                detail: refused.to_string(),
-            });
-        }
         let pane = match app
             .session_registry
             .mint_browser_pane(bt_platform::attention_pipe::unguessable_bits())
@@ -334,10 +501,20 @@ impl<B: Backend> FolioApp<B> {
                         detail: "a fresh browser pane id was already issued".to_owned(),
                     },
                 ));
-                return Ok(());
+                return;
             }
         };
-        self.open_admitted_agent_browser(operation, opener, request, (window, index, beside), pane)
+        if let Err(refused) =
+            self.open_admitted_agent_browser(operation, opener, request, place, pane)
+            && let Some(app) = self.app.as_mut()
+        {
+            app.agent_browsers.answers.push((
+                operation,
+                BrowserOpened::Failed {
+                    detail: refused.detail,
+                },
+            ));
+        }
     }
 
     /// **The admitted open**: the pane split beside the caller's and seated on `request`, its
@@ -400,10 +577,6 @@ impl<B: Backend> FolioApp<B> {
 
     /// **An open withdrawn before it was answered** (its caller cancelled, or its connection
     /// went): the pane it made is closed, so no endpoint is left that nobody will be told.
-    #[allow(
-        dead_code,
-        reason = "T-05-MCP-PANE-TOOLS until 2027-01-31: ticket 24's tool host's `withdraw_browser_open`."
-    )]
     pub(crate) fn withdraw_agent_browser_open(&mut self, operation: OperationId) {
         let Some(pane) = self
             .app
@@ -415,73 +588,31 @@ impl<B: Backend> FolioApp<B> {
         self.close_browser_pane(pane);
     }
 
-    /// **`browser_list`**: every browser pane of the caller's tab, and the caller's own panes
-    /// moved to another; each its id, its profile's kind, and — on the caller's own alone — its
-    /// endpoint (ruling 10). `None` when the caller's pane is in no tab.
-    #[allow(
-        dead_code,
-        reason = "T-05-MCP-PANE-TOOLS until 2027-01-31: ticket 24's tool host's `browser_panes`."
-    )]
+    /// **`browser_list`** ([`agent_browser_panes_in`]), over this application's windows.
+    #[cfg(test)]
     pub(crate) fn agent_browser_panes(&self, caller: &ToolCaller) -> Option<Vec<BrowserPaneFacts>> {
-        let opener = caller.opener();
-        let (window, index, _) = self.callers_pane(&opener)?;
-        let tab = self
-            .windows
-            .in_order()
-            .find(|(id, _)| *id == window)?
-            .1
-            .tabs[index]
-            .id;
-        Some(
-            self.windows
-                .in_order()
-                .flat_map(|(_, window)| {
-                    window
-                        .web
-                        .iter()
-                        .filter(|(leaf, web)| stands(window, **leaf, web))
-                })
-                .filter(|(leaf, web)| leaf.tab == tab || web.opener() == Some(&opener))
-                .map(|(_, web)| BrowserPaneFacts {
-                    pane: web.browser_pane(),
-                    profile: web.pane_profile().kind(),
-                    endpoint: web
-                        .endpoint_for(&opener)
-                        .map(bt_platform::DebuggingEndpoint::http_url),
-                })
-                .collect(),
-        )
+        agent_browser_panes_in(&self.windows, caller)
     }
 
     /// **`browser_close`**: the caller's own pane closed, by the road a person's close takes, its
-    /// whole browser with it. Another's pane is refused `not_yours` — a person's, another agent's,
-    /// or one whose opener's run has ended — and an id no pane has `no_such_pane`.
-    #[allow(
-        dead_code,
-        reason = "T-05-MCP-PANE-TOOLS until 2027-01-31: ticket 24's tool host's `close_browser`."
-    )]
+    /// whole browser with it ([`may_close_agent_browser`], then [`Self::close_browser_pane`]).
+    ///
+    /// # Errors
+    ///
+    /// As [`may_close_agent_browser`].
+    #[cfg(test)]
     pub(crate) fn close_agent_browser(
         &mut self,
         caller: &ToolCaller,
         pane: BrowserPaneId,
     ) -> Result<(), CallRefusal> {
-        let (window, leaf) = self.browser_seat(pane).ok_or(CallRefusal::NoSuchPane)?;
-        let opener = caller.opener();
-        let theirs = self
-            .windows
-            .in_order()
-            .find(|(id, _)| *id == window)
-            .and_then(|(_, window)| window.web.get(&leaf))
-            .is_some_and(|web| web.opener() == Some(&opener));
-        if !theirs {
-            return Err(CallRefusal::NotYours);
-        }
+        may_close_agent_browser(&self.windows, caller, pane)?;
         self.close_browser_pane(pane);
         Ok(())
     }
 
     /// Close browser pane `pane`, wherever it is.
-    fn close_browser_pane(&mut self, pane: BrowserPaneId) {
+    pub(crate) fn close_browser_pane(&mut self, pane: BrowserPaneId) {
         let Some((window, leaf)) = self.browser_seat(pane) else {
             return;
         };
@@ -499,8 +630,25 @@ impl<B: Backend> FolioApp<B> {
     /// pane stands with no opener — the person moved it to another profile while it started — is
     /// answered why ([`MOVED_BEFORE_READY`]), its pane, the person's now, left open.
     pub(crate) fn settle_agent_browsers(&mut self) -> anyhow::Result<()> {
+        let released = self.settle_agent_browser_answers();
+        for (window, leaf, _) in released {
+            if let Some(mut runtime) = self.runtime(window) {
+                runtime.release_an_agent_browser(leaf)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// **The answers of [`Self::settle_agent_browsers`], nothing let go of**: an open — waiting,
+    /// or answered `Ready` and not yet taken — whose pane is gone or whose opener no longer stands
+    /// is answered `browser_closed`; one whose pane the person moved, why. Asked again just before
+    /// the tools take the answers (`FolioApp::serve_tools_turn`), so a `Ready` never outlives its
+    /// pane between two turns. Answers the panes whose opener no longer stands, to be let go of.
+    pub(crate) fn settle_agent_browser_answers(
+        &mut self,
+    ) -> Vec<(WindowId, LeafId, BrowserPaneId)> {
         let Some(app) = self.app.as_ref() else {
-            return Ok(());
+            return Vec::new();
         };
         let mut live: Vec<BrowserPaneId> = Vec::new();
         let mut moved: Vec<BrowserPaneId> = Vec::new();
@@ -528,6 +676,7 @@ impl<B: Backend> FolioApp<B> {
                 .waiting
                 .iter()
                 .map(|(_, pane)| *pane)
+                .chain(app.agent_browsers.ready_panes())
                 .filter(|pane| !live.contains(pane))
                 .chain(released.iter().map(|(_, _, pane)| *pane))
                 .collect();
@@ -543,12 +692,7 @@ impl<B: Backend> FolioApp<B> {
                 );
             }
         }
-        for (window, leaf, _) in released {
-            if let Some(mut runtime) = self.runtime(window) {
-                runtime.release_an_agent_browser(leaf)?;
-            }
-        }
-        Ok(())
+        released
     }
 }
 

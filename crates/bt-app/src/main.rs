@@ -46,6 +46,7 @@ mod action_log_file;
 mod agent_browsers;
 mod agent_hooks_step;
 mod agent_page_tools;
+mod agent_panes_open;
 mod agent_resume;
 mod agent_turns;
 mod animation;
@@ -185,11 +186,13 @@ mod psreadline;
 // The build script's PSReadLine package reader and its pins (T-INTEGRATION-INJECT-2-BUILD),
 // compiled here only so its tests run: `build.rs` reaches the same file by `#[path]`, and what
 // ships is the container it writes (`psreadline::module_files`).
+mod preview_pane_ids;
 #[cfg(test)]
 mod psreadline_artefact;
 mod pty_door;
 mod put_away_activity;
 mod quake;
+mod question_card;
 mod quit;
 mod recent_folders;
 mod recovered;
@@ -228,6 +231,9 @@ mod text_field;
 mod text_scale;
 mod toast;
 mod tool_credential;
+mod tool_desk;
+mod tool_host;
+mod tool_wire;
 mod tooltip;
 mod trace;
 mod trace_sink;
@@ -882,6 +888,12 @@ enum AppEvent {
     /// this says only that there are some, which is the shape every other member of the family has
     /// and for the same reason — one nudge for any number of arrivals.
     AttentionSpoke,
+    /// **Something spoke into this process's tool endpoint** (`tool_wire`; 0.5.0
+    /// T-05-MCP-PANE-TOOLS): a `folio mcp` said hello, asked for the list, called a tool, cancelled
+    /// one, or went. Owed a wake for [`Self::AttentionSpoke`]'s reason — an agent's call arrives
+    /// while nothing else moves — and carrying nothing on the same footing: the frames are parked
+    /// in the endpoint's inbox by its threads, and this says only that there are some.
+    ToolSpoke,
     /// **A second `folio.exe` handed this one its command line** (§7.59, `launch_wire`).
     ///
     /// The same family as [`Self::AttentionSpoke`] and owed a wake of its own for that variant's
@@ -1122,6 +1134,7 @@ impl AppEvent {
             Self::FilesReady => Station::Files,
             Self::GitReady => Station::Git,
             Self::AttentionSpoke => Station::Attention,
+            Self::ToolSpoke => Station::Tools,
             Self::BackgroundPictureReady => Station::Picture,
             // The station the acquisition opened, charged again for the half of
             // the same gesture that finishes it.
@@ -4437,6 +4450,9 @@ struct NoticeStrip {
 /// rule is held by review and not by the census.
 #[derive(Default)]
 struct PreviewPane {
+    /// **The id an agent names this pane by** (`pane_list`, `pane_open`; 0.5.0
+    /// T-05-MCP-PANE-TOOLS), minted when the pane is made and carried through every move.
+    tool_id: preview_pane_ids::PreviewToolId,
     /// What this surface is showing.
     content: pane_content::PaneContent,
     /// The folder listing a picture on this surface steps through with the
@@ -4523,6 +4539,12 @@ impl PreviewPane {
     /// What this surface is showing.
     fn content(&self) -> &pane_content::PaneContent {
         &self.content
+    }
+
+    /// **Whether nothing has landed on this surface** — no document, no picture: an agent's new
+    /// preview seat waiting for its page's file to be asked of the disk.
+    fn is_empty_for_an_agent(&self) -> bool {
+        self.content.document().is_none() && self.content.picture().is_none()
     }
 
     /// The view of the pool buffer this surface is on, when it is on one.
@@ -8378,6 +8400,9 @@ enum BirthWait {
     /// lands, which the reading's one budget bounds — its child reserved as `purpose`.
     Locale {
         purpose: bt_workbench::session::ChildPurpose,
+        /// Whether it is an agent's approved pane (`Construction::AsApproved`), born as approved
+        /// when it is made again.
+        approved: bool,
     },
     /// Its pseudoconsole and process, asked of `bt-pty-birth` with everything decided.
     Shell(ShellLanding),
@@ -9443,6 +9468,14 @@ struct App<B: Backend = Native> {
     /// The grant cards waiting for an answer, and where each answer goes (0.5.0 T-05-CARD): one
     /// object per card across every window.
     grant_desk: grant_card::GrantDesk,
+    /// **The tool face and the calls on the tool endpoint's connections** (0.5.0
+    /// T-05-MCP-PANE-TOOLS): on the application, beside the session registry, because a call's pane
+    /// may stand in any window.
+    tool_desk: tool_desk::ToolDesk,
+    /// **The agents' own questions** (`card_ask`), one object across windows.
+    question_desk: question_card::QuestionDesk,
+    /// What the tool face's host keeps between a call and its answer.
+    host_roads: tool_host::HostRoads,
     /// The offers of Folio's MCP entry standing, one per agent and configuration folder (0.5.0
     /// T-05-REGISTRATION, V6a): one object across every window.
     mcp_offers: mcp_offer::McpOffers,
@@ -9930,6 +9963,9 @@ impl<B: Backend> App<B> {
             pins_fault,
             grant_store,
             grant_desk: grant_card::GrantDesk::default(),
+            tool_desk: tool_desk::ToolDesk::default(),
+            question_desk: question_card::QuestionDesk::default(),
+            host_roads: tool_host::HostRoads::default(),
             mcp_offers: mcp_offer::McpOffers::default(),
             settings_fault,
             session_fault,
@@ -11683,6 +11719,14 @@ struct WindowRuntime<B: Backend = Native> {
     /// T-05-BROWSER-TOOLS, the coordinator's ruling 3): opened once, so the person's `⌄` closes it
     /// for good.
     proposals_shown: Vec<bt_workbench::grant::AskId>,
+    /// **The question strip each terminal seat of the tab in front wears** (`card_ask`, 0.5.0
+    /// T-05-MCP-PANE-TOOLS): a seat whose agent has no grant card up wears its oldest question,
+    /// settled with the grant strips from the process's question desk.
+    question_strips: std::collections::BTreeMap<SeatId, question_card::QuestionStrip>,
+    /// **The question strip's field that holds the keyboard**, if the person clicked into one:
+    /// which question, on which seat, and the line typed so far. `None` until a click — the field
+    /// never takes the keyboard on its own.
+    question_field: Option<question_card::QuestionFieldHold>,
     /// **Who has just tried to edit a page that will not take it, and when**
     /// (owner's ruling 2026-09-12).
     ///
@@ -17034,6 +17078,10 @@ struct KeyboardOwner {
     /// key ladder's own condition, so the field that gets the keys is the field that gets the
     /// composition.
     settings_field: bool,
+    /// **A question strip's field holds it** (`card_ask`, 0.5.0 T-05-MCP-PANE-TOOLS): only after
+    /// the person clicked into it, and until `Escape` or a press elsewhere gives it back. A text
+    /// field standing over a terminal, as the search capsule's is, and on the same terms.
+    question_field: bool,
 }
 
 impl KeyboardOwner {
@@ -17118,6 +17166,12 @@ enum ImeOwner {
     /// swallow-everything `Modal` treatment: a query you cannot compose is a
     /// query you cannot type.
     Search,
+    /// **A question strip's field** (`card_ask`, 0.5.0 T-05-MCP-PANE-TOOLS): a one-line field
+    /// on a terminal's band that holds the keyboard only after the person clicked into it.
+    /// **Above `Search`**: the two never hold the keyboard at once — a press into either gives
+    /// the other's back — and the one clicked last is the one a composition belongs to. An
+    /// answer the person cannot type in Chinese is a question they cannot answer.
+    QuestionField,
     /// **The command palette's field** (DESIGN.md §7.55).
     ///
     /// **Above `Modal`**, which is the whole reason this rung exists and the
@@ -17149,7 +17203,7 @@ impl ImeOwner {
     /// that has to answer for every rung, checked by walking it. Test-only
     /// because nothing that ships iterates the rungs; the window is always
     /// holding exactly one.
-    const ALL: [Self; 10] = [
+    const ALL: [Self; 11] = [
         Self::Rename,
         Self::GraphSearch,
         Self::GitPrompt,
@@ -17157,6 +17211,7 @@ impl ImeOwner {
         Self::FilesTree,
         Self::Preview,
         Self::Search,
+        Self::QuestionField,
         Self::Palette,
         Self::SettingsField,
         Self::Shell,
@@ -17185,6 +17240,8 @@ enum TextFieldSeat {
     GraphSearch,
     /// The in-pane find bar.
     FindBar,
+    /// A question strip's field (`card_ask`).
+    QuestionField,
 }
 
 /// What a clipboard write should say once the platform's clipboard path has
@@ -17282,6 +17339,8 @@ enum CompositionOrigin {
     Preview(Option<PreviewSurface>),
     GraphSearch(Option<PreviewSurface>),
     Search(Option<LeafId>),
+    /// A question strip's field, by the question it answers.
+    QuestionField(Option<bt_workbench::tool_face::OperationId>),
     FilesTree(Option<LeafId>),
     Rename(Option<RenameSubject>),
     GitPrompt,
@@ -31718,6 +31777,79 @@ fn birth_here(
     }
 }
 
+/// **Why a birth has no launch to show**: the program walk has not answered the rows it waits on
+/// (`Waiting` — asking again later can help), or it has, and no shell this birth could fall to
+/// starts (`NothingStarts` — waiting cannot help).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum BirthUndecided {
+    Waiting,
+    NothingStarts,
+}
+
+/// **How a shell from `seed` would be born now** (Codex's part-2 r2 review, P1-1): the profile
+/// [`birth_here`] starts — a fallback included — and the folder [`profiles::spawn_place`] puts it
+/// down in under that profile's own starting rule, decided from the answers [`create_leaf_session`]
+/// decides them from. [`BirthUndecided`] while the decision waits for the program walk's rows, and
+/// when no shell would start at all.
+pub(crate) fn birth_as_decided(
+    seed: &LeafSeed,
+    stored_default: &str,
+    programs: &profiles::ProfilePrograms,
+    environment: &dyn bt_pty::ShellEnvironment,
+) -> Result<bt_workbench::tool_face::ResolvedLaunch, BirthUndecided> {
+    birth_as_decided_by(seed, stored_default, programs, &|profile, carried| {
+        profiles::spawn_place(profiles::index_of_id(profile), carried, environment).place
+    })
+}
+
+/// **The program walk asked for the rows a birth from `seed` waits on**, as a pane made in birth
+/// asks it ([`create_leaf_session`]) — nothing when the answers in hand decide it.
+pub(crate) fn ask_the_walk_for_a_birth(
+    seed: &LeafSeed,
+    stored_default: &str,
+    programs: &profiles::ProfilePrograms,
+) {
+    if let Err(waiting) = birth_here(seed, stored_default, programs) {
+        programs_lane::request(programs_lane::Trigger::Birth, stored_default, &waiting);
+    }
+}
+
+/// [`birth_as_decided`] with the profile's starting rule handed in as `place_of` (the profile and
+/// the seed's place, to the place the child is put down in) — [`profiles::spawn_place`]'s in the
+/// product; a test's own rule beside the process's one table.
+pub(crate) fn birth_as_decided_by(
+    seed: &LeafSeed,
+    stored_default: &str,
+    programs: &profiles::ProfilePrograms,
+    place_of: &dyn Fn(&str, Option<profiles::SeedPlace>) -> profiles::SpawnPlace,
+) -> Result<bt_workbench::tool_face::ResolvedLaunch, BirthUndecided> {
+    let (seed, started) =
+        birth_here(seed, stored_default, programs).map_err(|_| BirthUndecided::Waiting)?;
+    let profile = match started {
+        Started::AsAsked => seed.profile,
+        Started::FellBack(to) => to,
+        Started::Nothing => return Err(BirthUndecided::NothingStarts),
+    };
+    let place = place_of(&profile, seed.cwd);
+    Ok(launch_put_down(profile, &place))
+}
+
+/// **A launch of `profile` put down at `place`**, as a card shows it: the profile, the folder the
+/// child stands in, and whether that folder was named for the launch.
+pub(crate) fn launch_put_down(
+    profile: String,
+    place: &profiles::SpawnPlace,
+) -> bt_workbench::tool_face::ResolvedLaunch {
+    bt_workbench::tool_face::ResolvedLaunch {
+        profile,
+        folder: place
+            .directory
+            .as_ref()
+            .map(|folder| folder.to_string_lossy().into_owned()),
+        named: place.named,
+    }
+}
+
 /// **A seed of the unresolved default, made the seed of the profile it resolved to** — its folder,
 /// which such a seed holds in the host's own namespace, crossed into that profile's (`D:\proj` is
 /// `/mnt/d/proj` to WSL). A folder a launch *named* that has no spelling there is the command
@@ -33079,6 +33211,7 @@ mod shell_birth_tests {
             typed: std::cell::RefCell::default(),
             waiting: BirthWait::Locale {
                 purpose: bt_workbench::session::ChildPurpose::Spawn,
+                approved: false,
             },
         });
         assert_eq!(
@@ -33144,6 +33277,7 @@ mod shell_birth_tests {
             typed: std::cell::RefCell::default(),
             waiting: BirthWait::Locale {
                 purpose: bt_workbench::session::ChildPurpose::Spawn,
+                approved: false,
             },
         });
         let frame = leaf
@@ -33266,6 +33400,10 @@ fn birth_place_of_the_started_shell(
 enum Construction {
     /// A new session: a tab's first shell, a split, a stand-in, a restored pane.
     New,
+    /// **A new session an agent's launch was approved for** (`pane_open` into another tab, on the
+    /// person's Allow; Codex's part-2 r3 review, P1): born in the folder and as the shell the card
+    /// showed, or not at all — its birth takes no stand-in ([`pty_door::ShellSpec::exact`]).
+    AsApproved,
     /// A pane made in birth, made again now that its rows or its locale landed: the same session,
     /// whose child is reserved now if this birth composes a spawn — for the purpose the birth was
     /// begun for, so a hand-back whose shell waited for its rows is reserved as a hand-back
@@ -33273,6 +33411,8 @@ enum Construction {
     Rebuild {
         session: SessionId,
         purpose: bt_workbench::session::ChildPurpose,
+        /// An approved pane's birth made again once its locale landed: still born as approved.
+        approved: bool,
     },
     /// A successor in a session that goes on: *Restart shell* (`Spawn`) or an ended agent's
     /// hand-back (`HandBack`).
@@ -33523,16 +33663,29 @@ fn create_leaf_session(
     );
     let spawn_place = place.directory.clone();
     let wake = LeafWake::bound_to(wake);
+    // **An approved birth is decided when it is asked for, or it is not started**: one that
+    // would wait for its program rows would be decided again when they land, and what that
+    // decides is not what the card showed. One that waits for the locale alone (a cold first
+    // pane on macOS) is decided already, and is made again as approved.
+    let exact = matches!(
+        construction,
+        Construction::AsApproved | Construction::Rebuild { approved: true, .. }
+    );
+    if exact && rows_wait {
+        anyhow::bail!("the approved launch is not decided now; nothing was started");
+    }
     let (identity, purpose) = match construction {
-        Construction::New => (
+        Construction::New | Construction::AsApproved => (
             readmitted_session(registry, seed.saved_session)?,
             bt_workbench::session::ChildPurpose::Spawn,
         ),
-        Construction::Rebuild { session, purpose }
+        Construction::Rebuild {
+            session, purpose, ..
+        }
         | Construction::Successor { session, purpose } => (session, purpose),
     };
     // A session this call created ends with it when nothing comes of the construction.
-    let created = matches!(construction, Construction::New);
+    let created = matches!(construction, Construction::New | Construction::AsApproved);
     let mut child = PaneChild::None;
     let mut resolved_program = None;
     let mut resolved_shell = profiles::ShellProgram::Native;
@@ -33671,6 +33824,7 @@ fn create_leaf_session(
                 size: pty_size(grid, PhysicalSize::new(body.width, body.height)),
                 working_directory: place.working_directory,
                 unless_gone: gone_spec,
+                exact,
                 recording: entry_doors::installed().recording.clone(),
             },
             wake.output(),
@@ -33754,7 +33908,10 @@ fn create_leaf_session(
                     probe_input: probe_input.map(<[u8]>::to_vec),
                     typed: std::cell::RefCell::default(),
                     waiting: if locale_waits {
-                        BirthWait::Locale { purpose }
+                        BirthWait::Locale {
+                            purpose,
+                            approved: exact,
+                        }
                     } else {
                         BirthWait::Programs {
                             _waits: programs_lane::pane_waits(),
@@ -34467,6 +34624,9 @@ fn create_tab_state<G: Glass>(
     // number, and every window-level door had to guess which.
     let surface_of = |seat: SeatId| PreviewSurface::Seat(LeafId { tab: id, seat });
     for seat in seats.preview_seats() {
+        // **Every restored preview seat is a pane with its own id** (Codex's part-2 review,
+        // P2-3), an empty one included: the tools name it whatever it comes to show.
+        let _ = preview_panes.entry(surface_of(seat));
         let Some(source) = preview.cur.get(&seat) else {
             continue;
         };
@@ -35213,6 +35373,8 @@ fn new_window_runtime<B: Backend>(parts: NewWindowParts<B>) -> WindowRuntime<B> 
         offer_strips: std::collections::BTreeMap::new(),
         grant_record_open: None,
         proposals_shown: Vec::new(),
+        question_strips: std::collections::BTreeMap::new(),
+        question_field: None,
         preview_refusal: None,
         video_meta: std::collections::BTreeMap::new(),
         search_hover: None,
@@ -35393,13 +35555,13 @@ fn new_window_runtime<B: Backend>(parts: NewWindowParts<B>) -> WindowRuntime<B> 
 /// something weaker: no attention endpoint means hooks cannot reach this window,
 /// no launch endpoint means a second launch opens its own, and both are where
 /// every machine was before these slices existed.
-fn open_the_data_directorys_endpoints(proxy: &LoopProxy) {
+fn open_the_data_directorys_endpoints(proxy: &LoopProxy) -> Option<tool_wire::ToolEndpoint> {
     if !persist::is_storage_writer() {
         // The claim is already taken and held by another live Folio, which is
         // the process these names belong to. Saying so is `main`'s — the
         // settings-fault card `is_storage_writer` raises there names what this
         // window will and will not keep.
-        return;
+        return None;
     }
     // **The attention endpoint, before the first shell exists to be told about it.**
     //
@@ -35422,6 +35584,14 @@ fn open_the_data_directorys_endpoints(proxy: &LoopProxy) {
             let _ = proxy.send_event(AppEvent::LaunchAsked);
         });
     }
+    // **And the tool endpoint, third, before the first shell for the attention endpoint's reason**
+    // (0.5.0 T-05-MCP-PANE-TOOLS): its name is minted and recorded here, waiting for nothing, so
+    // every pane born from here on is told `FOLIO_TOOL_*`; its listener starts on a worker of its
+    // own. Its action log opens beside it, in the same data folder.
+    let proxy = proxy.clone();
+    tool_wire::open(&persist::storage_dir(), move || {
+        let _ = proxy.send_event(AppEvent::ToolSpoke);
+    })
 }
 
 /// **Only the writer binds the data directory's endpoints** (audit 3 A-3).
@@ -35500,10 +35670,14 @@ mod endpoint_claim_tests {
             .find("if !persist::is_storage_writer() {")
             .expect("the door refuses a process that does not hold the claim");
         assert!(
-            door[refusal..].contains("return;"),
+            door[refusal..].contains("return None;"),
             "the refusal does not leave:\n{door}"
         );
-        for endpoint in ["attention_wire::open(", "launch_wire::open("] {
+        for endpoint in [
+            "attention_wire::open(",
+            "launch_wire::open(",
+            "tool_wire::open(",
+        ] {
             let at = door
                 .find(endpoint)
                 .unwrap_or_else(|| panic!("{endpoint} is no longer behind the claim:\n{door}"));
@@ -35832,7 +36006,7 @@ impl Runtime<'_, Native> {
         // **The data directory's two endpoints, opened by its writer and by nobody else** (§7.59,
         // audit 3 A-3). One call and one gate, so that a third door added beside them cannot be
         // added outside it.
-        open_the_data_directorys_endpoints(&proxy);
+        let tool_endpoint = open_the_data_directorys_endpoints(&proxy);
         // **The language, before anything is measured.** Every width in this
         // window is measured from the words that go in it, and the first of
         // those measurements happens as soon as a chrome frame is built — so the
@@ -36692,6 +36866,9 @@ impl Runtime<'_, Native> {
             window_pictures: vec![(window.id(), opening.clone())],
             update_job: the_update_job,
         });
+        // The tool endpoint the claim-gated door opened, if it opened one: its frames are this
+        // application's to answer.
+        app.adopt_tool_endpoint(tool_endpoint);
         // **The rest of the file's windows, queued at the door.** A window that
         // held a pinned tab opens straight away, through the very same door
         // `Ctrl+Shift+M` goes through; a window that held none is a question, and
@@ -37777,6 +37954,11 @@ impl<B: Backend> Runtime<'_, B> {
                 }
             }
             ImeOwner::Search => self.window.search.field_mut().set_preedit(""),
+            ImeOwner::QuestionField => {
+                if let Some(hold) = self.window.question_field.as_mut() {
+                    hold.field.set_preedit("");
+                }
+            }
             ImeOwner::Palette => {
                 if let Some(state) = self.window.palette.as_mut() {
                     state.field_mut().set_preedit("");
@@ -37896,24 +38078,20 @@ impl<B: Backend> App<B> {
     }
 
     /// **A press on a grant card**, wherever a window shows it: `verb` on ask `id`, settled
-    /// against the session registry first, an *Always allow* handed to `grants.json`'s owner with
-    /// this second as its date ([`grant_card::GrantDesk::press_grant_verb`]). Answers whether the
-    /// card changed.
+    /// against the session registry first; an *Always allow*'s row rides with the answer and is
+    /// kept only once its call stands again at the door
+    /// ([`grant_card::GrantDesk::press_grant_verb`]). Answers whether the card changed.
     fn press_grant_card(
         &mut self,
         id: bt_workbench::grant::AskId,
         verb: grant_card::GrantVerb,
     ) -> bool {
-        let granted_at = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |since| since.as_secs());
         let registry = &self.session_registry;
         self.grant_desk.press_grant_verb(
             id,
             verb,
             |requester| grant_card::asker_is_live(registry, requester),
-            &mut self.grant_store,
-            granted_at,
+            &self.grant_store,
         )
     }
 
@@ -38075,6 +38253,9 @@ impl<B: Backend> App<B> {
         // T-05-CARD, the fix round of 2026-12-04): once each, on every road to the end this is the
         // seam of, while whatever carries the replies to their askers is still standing.
         self.end_every_grant_card();
+        // **And every agent's question still waiting is gone** (0.5.0 T-05-MCP-PANE-TOOLS), its
+        // asker told so once, while the tool endpoint's writers can still carry it.
+        self.end_every_tool_question();
         // The process is ending: the session's last write and its writer's retirement are exit
         // doors (§5.3 rows 16 and 16b).
         bt_platform::admission::exiting();
@@ -40669,8 +40850,9 @@ mod files_locate_door_tests {
         //    not to a pane of the tab behind it. The arm moved to
         //    `open_preview_web_file_on` with §7.14f — the fork above it now
         //    passes the surface through whole instead of matching on it — so the
-        //    claim is read where the match now lives.
-        let fork = method_body("Runtime", "open_preview_web_file_on");
+        //    claim is read where the match now lives — since the part-2 review's
+        //    P2-5, `land_preview_web_file_by`, the landing behind the disk's answer.
+        let fork = method_body("Runtime", "land_preview_web_file_by");
         assert!(
             fork.contains("PreviewSurface::Float(id) => self.open_minted_page_on_float(id, mint)"),
             "a page promoted onto a float falls back to a pane of the tab behind it, and the float opens empty"
@@ -43876,6 +44058,8 @@ mod a_page_lands_where_it_was_aimed_tests {
         "open_web_page_on",
         "open_preview_image_on",
         "land_preview_source_on",
+        // Its body since relay 8, told who opened it.
+        "land_preview_source_by",
         "land_page_refusal_on",
         // The door that changes a name without landing a source. It carries a
         // surface for the toast it may have to raise, and since the day a name
@@ -43925,10 +44109,10 @@ mod a_page_lands_where_it_was_aimed_tests {
     /// and this fails.
     #[test]
     fn the_page_lane_opens_on_the_surface_it_was_handed() {
-        let fork = method_body("Runtime", "open_preview_source_on");
+        let fork = method_body("Runtime", "open_preview_source_by");
         assert!(
             fork.contains("source_opens_as_a_page(&source)")
-                && fork.contains("return self.open_preview_web_file_on(surface, path);"),
+                && fork.contains("return self.open_preview_web_file_by(surface, path, by);"),
             "the pool's door still decides for itself where a page-named source \
              opens:\n{fork}"
         );
@@ -43944,7 +44128,7 @@ mod a_page_lands_where_it_was_aimed_tests {
     /// disk's sentence appears in a pane the reader never aimed at.
     #[test]
     fn the_named_page_door_opens_on_the_surface_and_refuses_on_it_too() {
-        let door = method_body("Runtime", "open_preview_web_file_on");
+        let door = method_body("Runtime", "land_preview_web_file_by");
         assert!(
             door.contains("PreviewSurface::Seat(leaf) => self.open_minted_page_on(leaf, mint)"),
             "a page named onto a pane does not reach that pane's engine:\n{door}"
@@ -52651,6 +52835,10 @@ impl<B: Backend> FolioApp<B> {
         // **A browser tool's ask on a pane that went is answered** (0.5.0 T-05-BROWSER-TOOLS), on
         // the same turn.
         self.settle_agent_page_tools();
+        // **And the tool calls waiting on what this turn moved** (0.5.0 T-05-MCP-PANE-TOOLS): the
+        // grant cards answered, the questions answered or gone with their askers, the grants the
+        // file took away — each carried to the call that waits for it.
+        self.serve_tools_turn();
         // **The retirement's own turn, and nothing else's** (multiwindow slice
         // E2 phase ④). Past this point every window is hidden, its shells are
         // shut and its picture is on the disk; the only thing the loop is still
@@ -54065,6 +54253,10 @@ impl ApplicationHandler<AppEvent> for FolioApp {
             // **The Connectors page's errands, answered by their workers** (0.5.0
             // T-05-CONNECTOR-ACCOUNTS): the records, `settings.json`, every window redrawn.
             AppEvent::ConnectorAnswered => self.answer_connectors(),
+            AppEvent::ToolSpoke => {
+                self.serve_tool_endpoint();
+                Ok(())
+            }
             AppEvent::BrowserProfilesAnswered => self.answer_browser_profiles(),
             // **The one place the family list moves onto the screen.** The walk
             // finished on a worker and left its answer in `settings`' mailbox;
@@ -60390,6 +60582,10 @@ fn main() -> Result<()> {
             {
                 bt_platform::leave_process(handed);
             }
+            // **The tool endpoint's name, from the claim just settled** (0.5.0
+            // T-05-MCP-PANE-TOOLS): its tag is the claim's, so the window thread that opens the
+            // endpoint names it without asking the file system.
+            persist::settle_storage_tool_name(&storage);
             (request, settled, gave_up.take(), stood_down)
         },
     });
@@ -63433,12 +63629,12 @@ mod preview_arrows_runtime_tests {
             "the neighbour is chosen before it is opened"
         );
 
-        let open = method_body("Runtime", "open_preview_onto");
+        let open = method_body("Runtime", "open_preview_onto_by");
         assert!(
-            open.contains("self.open_preview_image_on(surface, path)"),
+            open.contains("self.open_preview_image_by(surface, path, by)"),
             "media does not retain the named surface through the ordinary opener:\n{open}"
         );
-        let landing = method_body("Runtime", "open_preview_image_on");
+        let landing = method_body("Runtime", "open_preview_image_by");
         assert!(
             landing.contains("self.preview_pane_mut(surface).show_picture(path);"),
             "the opened path is not installed on that surface:\n{landing}"
@@ -66076,8 +66272,11 @@ mod clipboard_path_tests {
 
         // And the door that releases the borrowers, by the one thing a test
         // without a window can read: which call stands where. Each line is one
-        // row of the first list, and the files column's was there already.
+        // row of the first list, and the files column's was there already. The
+        // release is its own body since relay 8 (an agent's `pane_focus` takes
+        // it too), and the drop's door takes it before the seat.
         let door = method_body("Runtime", "focus_the_pane_a_path_landed_in");
+        let release = method_body("Runtime", "release_the_keyboard_to_the_tree");
         for (call, what) in [
             (
                 "self.set_files_keyboard(None, FilesFocusArrival::Pointer)",
@@ -66098,13 +66297,13 @@ mod clipboard_path_tests {
             ),
         ] {
             assert!(
-                door.contains(call),
+                release.contains(call),
                 "`{call}` — {what}; without it the path lands in the shell and \
-                 the next key does not:\n{door}"
+                 the next key does not:\n{release}"
             );
         }
         assert!(
-            door.find("focus_seat") > door.find("self.window.float.blur()"),
+            door.find("focus_seat") > door.find("self.release_the_keyboard_to_the_tree()"),
             "the keyboard is handed to the shell before the surfaces holding it \
              have given it up:\n{door}"
         );

@@ -9432,11 +9432,12 @@ mod tests {
                 "Runtime::bear_successor",
                 "Runtime::land_pane_birth",
                 "Runtime::pop_out_preview",
+                "Runtime::seat_an_agents_shell",
                 "Runtime::split_seat",
                 "create_leaf_session",
                 "create_tab_state",
             ],
-            "new tab, restore, Recent and Duplicate enter through create_tab_state; split and \
+            "new tab, restore, Recent and Duplicate enter through create_tab_state; split, an agent's pane_open and \
              preview stand-in enter directly, and Restart shell and an ended agent's hand-back \
              through their one successor; every terminal birth still reaches the constructor \
              that composes PowerShell"

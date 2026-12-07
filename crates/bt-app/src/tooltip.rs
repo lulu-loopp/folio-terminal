@@ -368,6 +368,10 @@ pub enum TooltipAnchorId {
     /// A row of the open root menu, whose caption is only the last segment of
     /// the folder it offers (E53) — so the tip is where the whole path is said.
     RootRow(crate::profiles::RootMenuRow),
+    /// **One of an agent's choices on a question strip that gave its sentence's room to them**
+    /// (Codex's part-2 r2 review, P2-6): the choice is clipped to an equal box, so the tip says
+    /// the question and the choice whole — on the seat, by the choice's index.
+    QuestionChoice(bt_layout::SeatId, u8),
     /// One row of a Git page — a heading's teaching sentence, a changed file's
     /// full path, a commit's author (R16 keeps it out of the row and here).
     GitRow(bt_layout::SeatId, usize),

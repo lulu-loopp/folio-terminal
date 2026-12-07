@@ -539,6 +539,13 @@ its guarantees for what it hosts, and names the rest as the agent's:
   actions — `setContent`, script, input — nor anything in windows the agent
   opens itself through the endpoint, which are the agent's own. Folio's focus
   rule and window ownership likewise reach the pane's view only.
+  *As built (2026-12-06, T-05-MCP-PANE-TOOLS' guest run):* the gate on an
+  agent's pane is the browsing rule a person's browsing seat has — a web
+  address passes, a `file:` or browser-internal address is refused — and once
+  the pane leaves the host's blank page it rests browsing. Until then the
+  product had refused every navigation of the agent's own page that Folio had
+  not minted, which is not what this sentence says; the two-agent acceptance
+  is measured under the gate as built.
 - **The Blank profile starts with none of the person's sign-ins** (a
   `newContext` is emptier still). That is how it is created, not a lock: what
   the agent signs into there afterwards is its own doing, and Folio does not

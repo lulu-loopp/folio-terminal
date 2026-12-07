@@ -937,6 +937,13 @@ pub(crate) fn claim_for(claims: &[ClaimedChord], chord: WebChord) -> Option<&Cla
     claims.iter().find(|claim| claim.chord == chord)
 }
 
+#[cfg(test)]
+thread_local! {
+    /// [`WebSeat::answer_the_next_page_focus`]'s answer, taken once.
+    static PAGE_FOCUS_ANSWER: std::cell::Cell<Option<Result<(), String>>> =
+        const { std::cell::Cell::new(None) };
+}
+
 /// Whether this list claims that key with those modifiers.
 ///
 /// The window's own code path asks [`claim_for`], because it wants the verb and
@@ -2401,6 +2408,12 @@ pub(crate) struct WebSeat {
     /// and the asks it was made, answered by the test through [`Self::digest`]'s own road.
     #[cfg(test)]
     scripted: Option<Rc<RefCell<ScriptedPage>>>,
+    /// **Whether the pane's own navigations are judged as an agent's browser's** — shared with
+    /// its navigation gate ([`pane_navigation_verdict`]): set while [`Self::opener`] stands, and
+    /// cleared with it ([`Self::lose_its_opener`]), so a pane handed to the person — by a move to
+    /// another profile or its run's end — is back under the person's Blank rule on the very page
+    /// it rests on (Codex's part-2 r2 review, guest (a)).
+    agents_browsing: Rc<std::cell::Cell<bool>>,
     machine: WebMachine,
     host: WebHost,
     /// What this pane asked for. Shared with the navigation gate, which runs
@@ -2728,6 +2741,8 @@ impl WebSeat {
     ) -> Result<(Self, Vec<WebOutcome>), String> {
         let mint = Rc::new(RefCell::new(Mint::Nothing));
         let gate = Rc::clone(&mint);
+        let agents_browsing = Rc::new(std::cell::Cell::new(opener.is_some()));
+        let agents = Rc::clone(&agents_browsing);
         let request_gate = Rc::clone(&mint);
         let refusal = Rc::new(RefCell::new(None));
         let refusal_sink = Rc::clone(&refusal);
@@ -2735,7 +2750,7 @@ impl WebSeat {
         let (gate_label, request_label) = (Rc::clone(&label), Rc::clone(&label));
         let host = WebHost::new(
             Box::new(move |candidate| {
-                let decision = navigation_starting(candidate, &gate.borrow());
+                let decision = pane_navigation_verdict(candidate, &gate, agents.get());
                 // **The one place the verdict exists** — the same sentence the
                 // 「导航被拦」card is built from, said out loud for the trace as
                 // well, because `NavigationStarting` reports *that* a navigation
@@ -2807,6 +2822,7 @@ impl WebSeat {
             pane,
             opened_by_an_agent: opener.is_some(),
             opening: opener.is_some().then_some(None),
+            agents_browsing,
             opener,
             document_stamp: 0,
             controller_stamp: 0,
@@ -3151,7 +3167,7 @@ impl WebSeat {
         // **A move takes the opener away** (ticket 20, the coordinator's ruling 6): the profile
         // moved to is the person's choice and carries no endpoint, and the old Blank's whole
         // browser ends with the controller closed above, its endpoint with it.
-        self.opener = None;
+        self.lose_its_opener();
         self.environment = request;
         self.start_environment(&mut outcomes);
         outcomes
@@ -3210,9 +3226,11 @@ impl WebSeat {
         self.move_to_profile(fresh)
     }
 
-    /// **The opener taken away, and nothing else** — no caller reaches the endpoint from here on.
+    /// **The opener taken away** — no caller reaches the endpoint from here on, and the pane's
+    /// own navigations are the person's Blank's again ([`Self::agents_browsing`]).
     pub(crate) fn lose_its_opener(&mut self) {
         self.opener = None;
+        self.agents_browsing.set(false);
     }
 
     /// **The controller went** — a move to another profile, a crash's rebuild, a rebuild for a new
@@ -5351,6 +5369,7 @@ impl WebSeat {
         seat.opener = Some(opener);
         seat.opened_by_an_agent = true;
         seat.opening = Some(None);
+        seat.agents_browsing.set(true);
         seat
     }
 
@@ -5749,7 +5768,20 @@ impl WebSeat {
 
     /// Put the keyboard inside the page.
     pub(crate) fn focus_page(&self) -> Result<(), String> {
+        // A test's seat has no engine behind it: the handoff answers as the test said
+        // ([`Self::answer_the_next_page_focus`]), and as the engine would otherwise.
+        #[cfg(test)]
+        if let Some(answer) = PAGE_FOCUS_ANSWER.with(std::cell::Cell::take) {
+            return answer;
+        }
         self.host.focus_page()
+    }
+
+    /// **The next page handed the keyboard on this thread answers `answer`** — a test's stand-in
+    /// for an engine that takes it, or refuses it.
+    #[cfg(test)]
+    pub(crate) fn answer_the_next_page_focus(answer: Result<(), String>) {
+        PAGE_FOCUS_ANSWER.with(|next| next.set(Some(answer)));
     }
 
     /// **Whether this seat has been asked to go** (W2 slice 5).
@@ -6177,6 +6209,105 @@ mod machine_tests {
     }
 }
 
+/// **The gate on a pane's own navigations**, for the seat whose mint `mint` holds: the mint's
+/// answer ([`navigation_starting`]) — and on **an agent's** pane resting on the host's blank page
+/// ([`Mint::Blank`]), what the mint does not admit is judged by the browsing rule a person's
+/// browsing seat has ([`Mint::Nothing`]): the pane is the agent's browser, and Folio checks its
+/// own navigations, as BMI §3 says, rather than refusing every one. A navigation that rule admits
+/// leaves the seat browsing (`Mint::Nothing`), so the page's own requests are judged as a browsing
+/// seat's are. A person's Blank and every other mint answer as before.
+fn pane_navigation_verdict(candidate: &str, mint: &RefCell<Mint>, agents: bool) -> Decision {
+    let resting = mint.borrow().clone();
+    let decision = navigation_starting(candidate, &resting);
+    if !(agents && resting == Mint::Blank && decision == Decision::Refuse(Refusal::NotMinted)) {
+        return decision;
+    }
+    let browsing = navigation_starting(candidate, &Mint::Nothing);
+    if matches!(browsing, Decision::Navigate(_)) {
+        *mint.borrow_mut() = Mint::Nothing;
+    }
+    browsing
+}
+
+/// RED (the guest run of T-05-MCP-PANE-TOOLS, finding (a)) — **an agent's Blank browses under
+/// the gate**: resting on the host's blank page, its own navigation to a web address passes and
+/// the seat rests browsing; a `file:` address is refused as a browsing seat refuses it. A
+/// person's Blank on the same mint refuses what the mint did not make.
+///
+/// MUTATION: answer the mint alone for an agent's pane — every navigation of the agent's own
+/// page is refused `NotMinted`, as the guest run found.
+#[cfg(test)]
+#[test]
+fn an_agents_blank_browses_under_the_gate_and_a_persons_does_not_leave_its_mint() {
+    let agents = RefCell::new(Mint::Blank);
+    assert!(matches!(
+        pane_navigation_verdict("http://127.0.0.1:8080/set", &agents, true),
+        Decision::Navigate(_)
+    ));
+    assert_eq!(*agents.borrow(), Mint::Nothing, "the seat browses now");
+    let again = RefCell::new(Mint::Blank);
+    assert!(matches!(
+        pane_navigation_verdict("file:///C:/Users/x/secret.html", &again, true),
+        Decision::Refuse(_)
+    ));
+    assert_eq!(*again.borrow(), Mint::Blank);
+    let persons = RefCell::new(Mint::Blank);
+    assert_eq!(
+        pane_navigation_verdict("http://127.0.0.1:8080/set", &persons, false),
+        Decision::Refuse(Refusal::NotMinted)
+    );
+}
+
+/// RED (Codex's part-2 r2 review, guest (a)) — **a pane handed to the person on the host's blank
+/// page is under the person's Blank rule**: an agent's Blank browses under the gate while its
+/// opener stands; its run ends (the opener taken away) while it still rests on the blank page, and
+/// the gate reading the seat's flag now refuses what the mint did not make, as a person's Blank.
+///
+/// MUTATION: decide the exception from the opener as the seat was built (`opener.is_some()` at
+/// construction) — the released pane still browses.
+#[cfg(test)]
+#[test]
+fn a_pane_released_on_the_blank_page_is_back_under_the_persons_rule() {
+    let mut registry = crate::test_support::fixture_registry();
+    let agent = crate::grant_card::grant_card_tests::running_agent(&mut registry);
+    let opener = BrowserOpener {
+        session: agent.session(),
+        incarnation: agent.incarnation(),
+        run: Some(agent.run()),
+    };
+    let root = std::path::PathBuf::from(r"C:\nowhere\blank");
+    let agents = bt_platform::EnvironmentRequest::blank(&root, "agent-1", true).expect("a Blank");
+    let bounds = WebBounds {
+        x: 0,
+        y: 0,
+        width: 10,
+        height: 10,
+    };
+    let pane = BrowserPaneId::parse(&format!("{:032x}", 0x21)).expect("an id");
+    let mut seat = WebSeat::shown_for_an_agent(bounds, pane, opener, agents);
+    let blank = RefCell::new(Mint::Blank);
+    assert!(matches!(
+        pane_navigation_verdict(
+            "http://127.0.0.1:8080/set",
+            &blank,
+            seat.agents_browsing.get()
+        ),
+        Decision::Navigate(_)
+    ));
+    seat.lose_its_opener();
+    let still_blank = RefCell::new(Mint::Blank);
+    assert_eq!(
+        pane_navigation_verdict(
+            "http://127.0.0.1:8080/set",
+            &still_blank,
+            seat.agents_browsing.get()
+        ),
+        Decision::Refuse(Refusal::NotMinted),
+        "the released pane is the person's Blank"
+    );
+    assert_eq!(*still_blank.borrow(), Mint::Blank);
+}
+
 #[cfg(test)]
 #[path = "webhost_keyboard_tests.rs"]
 mod keyboard_tests;
@@ -6307,6 +6438,7 @@ mod rehost_address_tests {
             opening: None,
             #[cfg(test)]
             scripted: None,
+            agents_browsing: Rc::new(std::cell::Cell::new(false)),
             machine: WebMachine::new(),
             host: bt_platform::WebHost::new(
                 Box::new(|_| bt_platform::WebNavigationVerdict::Proceed),

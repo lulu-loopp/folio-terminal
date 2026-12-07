@@ -255,6 +255,42 @@ impl ToolLink {
         vet: impl FnOnce(&Self) -> io::Result<()>,
         clock: Arc<dyn LaunchClock>,
     ) -> Result<Self, ToolLinkFault> {
+        match Self::handshake(worker, endpoint, hello, vet, clock)? {
+            (link, None) => Ok(link),
+            (_, Some(word)) => Err(ToolLinkFault::Refused(word)),
+        }
+    }
+
+    /// **[`Self::connect`], a refusal kept with its link** — a test's peer that reads Folio's
+    /// `refused` and stays connected, to see Folio end the connection itself.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::connect`], but for the refusal, which is answered with the link.
+    #[cfg(any(test, feature = "trust-harness"))]
+    pub fn connect_keeping_a_refusal(
+        worker: &WorkerCtx,
+        endpoint: &str,
+        hello: &[u8],
+    ) -> Result<(Self, Option<String>), ToolLinkFault> {
+        Self::handshake(
+            worker,
+            endpoint,
+            hello,
+            |link| crate::launch_pipe::vetted_peer(&link.stream).map(drop),
+            Arc::new(RealClock),
+        )
+    }
+
+    /// The connect, the checks, the hello and its answer: the link, and the refusal's word when
+    /// Folio refused it.
+    fn handshake(
+        worker: &WorkerCtx,
+        endpoint: &str,
+        hello: &[u8],
+        vet: impl FnOnce(&Self) -> io::Result<()>,
+        clock: Arc<dyn LaunchClock>,
+    ) -> Result<(Self, Option<String>), ToolLinkFault> {
         if !names_a_tool_pipe(endpoint) {
             return Err(ToolLinkFault::NotAnEndpoint);
         }
@@ -305,10 +341,11 @@ impl ToolLink {
             Err(error) => return Err(ToolLinkFault::Failed(error)),
         }
         match link.receive_by(worker, Some(deadline)) {
-            Ok(ToolHeard::Frame(frame)) if frame.kind == ToolFrameKind::Welcome => Ok(link),
-            Ok(ToolHeard::Frame(frame)) if frame.kind == ToolFrameKind::Refused => Err(
-                ToolLinkFault::Refused(String::from_utf8_lossy(&frame.body).into_owned()),
-            ),
+            Ok(ToolHeard::Frame(frame)) if frame.kind == ToolFrameKind::Welcome => Ok((link, None)),
+            Ok(ToolHeard::Frame(frame)) if frame.kind == ToolFrameKind::Refused => {
+                let word = String::from_utf8_lossy(&frame.body).into_owned();
+                Ok((link, Some(word)))
+            }
             _ => Err(ToolLinkFault::NoAnswer),
         }
     }
@@ -566,12 +603,14 @@ fn ended_inside_a_frame() -> io::Error {
     )
 }
 
-#[cfg(any(test, feature = "trust-harness"))]
-pub use server::ToolPipe;
+pub use server::{ToolPipe, ToolPipeName};
 
-/// **The server half**, built for tests alone until ticket 24 (T-05-MCP-PANE-TOOLS) brings the
-/// running Folio's caller, its `# completions` row and the counted-only row of its drop.
-#[cfg(any(test, feature = "trust-harness"))]
+/// **The server half**: the running Folio's (`bt_app::tool_wire`, 0.5.0 T-05-MCP-PANE-TOOLS). Its
+/// name — the socket's path under the data directory — is minted first, with no wait
+/// ([`ToolPipeName::mint`]), so the panes born before the listener is bound are already told it;
+/// the socket is then bound and listened on by a worker ([`ToolPipe::start_named`]). A client that
+/// connects in between finds nothing bound — `folio mcp` answers that one request "Folio is not
+/// running" and connects again at the next.
 mod server {
     use std::{
         io,
@@ -580,23 +619,27 @@ mod server {
             io::{AsRawFd, RawFd},
             net::{UnixListener, UnixStream},
         },
-        path::{Path, PathBuf},
-        sync::mpsc,
+        path::PathBuf,
         thread::JoinHandle,
-        time::Duration,
     };
+    #[cfg(any(test, feature = "trust-harness"))]
+    use std::{sync::mpsc, time::Duration};
 
     use super::ToolLink;
     use crate::admission::WorkerCtx;
 
-    /// **Folio's tool endpoint**, closed by [`ToolPipe::retire_within`].
+    /// **Folio's tool endpoint**, closed by `ToolPipe::retire_within` (tests only).
     #[must_use = "an endpoint is retired through `ToolPipe::retire_within`, never by its drop"]
     pub struct ToolPipe {
         name: String,
+        #[cfg(any(test, feature = "trust-harness"))]
         path: PathBuf,
         /// The write end of the self-pipe the listener also waits on.
         stop: RawFd,
         listener: Option<JoinHandle<()>>,
+        /// Hung up when the listener leaves: `retire_within`'s wait (tests only — the
+        /// product's endpoint lives in a `static` for the process's life, as its two siblings do).
+        #[cfg(any(test, feature = "trust-harness"))]
         ended: mpsc::Receiver<()>,
     }
 
@@ -605,22 +648,43 @@ mod server {
     // process-wide endpoint lives in a `static`.
     unsafe impl Sync for ToolPipe {}
 
-    impl ToolPipe {
-        /// **Open the tool endpoint for `directory` and start listening**: bound and listening
-        /// before this returns, mode `0600` inside the `0700` runtime directory. Each client
-        /// running as this user is handed to `on_link` on the listener's thread, which must not
-        /// wait on it.
+    /// **The tool endpoint's name, minted before it listens** — `FOLIO_TOOL_PIPE`'s value: the
+    /// socket's path in the private runtime directory, computed from the data directory alone.
+    #[derive(Clone, Debug, Eq, PartialEq)]
+    pub struct ToolPipeName {
+        name: String,
+        path: PathBuf,
+    }
+
+    impl ToolPipeName {
+        /// **The endpoint's name for the data directory `claim` holds**: the socket under the
+        /// private runtime directory, named by the tag the claim was taken under — so naming it
+        /// asks the file system nothing (no canonicalization: the claim did that when it was
+        /// taken).
         ///
         /// # Errors
         ///
-        /// A path that does not fit `sun_path` or is not text, a name already bound (a live Folio,
-        /// or a stale file the claim had not cleared), or the kernel's refusal.
-        pub fn start(
-            _worker: &WorkerCtx,
-            directory: &Path,
-            on_link: impl FnMut(ToolLink) + Send + 'static,
-        ) -> io::Result<Self> {
-            let path = crate::instance::tool_socket_path(directory);
+        /// A path that does not fit `sun_path` or is not text.
+        pub fn of_claim(claim: &crate::instance::DataDirectoryClaim) -> io::Result<Self> {
+            Self::at(crate::instance::tool_socket_path_in(
+                &crate::instance::runtime_directory(),
+                claim.tag(),
+            ))
+        }
+
+        /// **The endpoint's name for `directory`**, for a test that holds no claim: its tag is
+        /// resolved here.
+        ///
+        /// # Errors
+        ///
+        /// As [`Self::of_claim`].
+        #[cfg(any(test, feature = "trust-harness"))]
+        pub fn mint(directory: &std::path::Path) -> io::Result<Self> {
+            Self::at(crate::instance::tool_socket_path(directory))
+        }
+
+        /// The name a socket path gives.
+        fn at(path: PathBuf) -> io::Result<Self> {
             if !crate::instance::fits_a_socket_path(&path) {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
@@ -633,6 +697,47 @@ mod server {
                     "the tool endpoint's path is not text",
                 ));
             };
+            Ok(Self { name, path })
+        }
+
+        /// The name, as a pane's environment is told it.
+        #[must_use]
+        pub fn as_str(&self) -> &str {
+            &self.name
+        }
+    }
+
+    impl ToolPipe {
+        /// **Mint a name and start listening on it** — [`ToolPipeName::mint`] then
+        /// [`Self::start_named`], for a test that needs no name before the listener.
+        ///
+        /// # Errors
+        ///
+        /// As the two.
+        #[cfg(any(test, feature = "trust-harness"))]
+        pub fn start(
+            worker: &WorkerCtx,
+            directory: &std::path::Path,
+            on_link: impl FnMut(ToolLink) + Send + 'static,
+        ) -> io::Result<Self> {
+            Self::start_named(worker, ToolPipeName::mint(directory)?, on_link)
+        }
+
+        /// **Open the tool endpoint under `name` and start listening**: bound and listening
+        /// before this returns, mode `0600` inside the `0700` runtime directory. Each client
+        /// running as this user is handed to `on_link` on the listener's thread, which must not
+        /// wait on it.
+        ///
+        /// # Errors
+        ///
+        /// A name already bound (a live Folio, or a stale file the claim had not cleared), or the
+        /// kernel's refusal.
+        pub fn start_named(
+            _worker: &WorkerCtx,
+            name: ToolPipeName,
+            on_link: impl FnMut(ToolLink) + Send + 'static,
+        ) -> io::Result<Self> {
+            let ToolPipeName { name, path } = name;
             crate::instance::prepare_runtime_directory()?;
             let listener = UnixListener::bind(&path)?;
             // Set, not left to the umask: a process started under `umask 0` would otherwise stand
@@ -644,6 +749,7 @@ mod server {
                 let _ = std::fs::remove_file(&path);
                 return Err(error);
             }
+            #[cfg(any(test, feature = "trust-harness"))]
             let (alive, ended) = mpsc::channel::<()>();
             let (wake, stop) = match crate::launch_pipe::self_pipe() {
                 Ok(pair) => pair,
@@ -656,6 +762,7 @@ mod server {
                 "folio-tool-endpoint",
                 crate::ThreadPriority::Normal,
                 move |ctx| {
+                    #[cfg(any(test, feature = "trust-harness"))]
                     let _alive = alive;
                     listen(ctx, &listener, wake, on_link);
                 },
@@ -663,9 +770,11 @@ mod server {
             match listener {
                 Ok(listener) => Ok(Self {
                     name,
+                    #[cfg(any(test, feature = "trust-harness"))]
                     path,
                     stop,
                     listener: Some(listener),
+                    #[cfg(any(test, feature = "trust-harness"))]
                     ended,
                 }),
                 Err(error) => {
@@ -687,7 +796,9 @@ mod server {
         }
 
         /// **The door: stop listening, wait — up to `bound` — for the listener to leave, and take
-        /// the name down.** Answers whether it left in time.
+        /// the name down.** Answers whether it left in time. Tests only: Folio's endpoint lives
+        /// for the process's life, as its two siblings do.
+        #[cfg(any(test, feature = "trust-harness"))]
         pub fn retire_within(mut self, _worker: &WorkerCtx, bound: Duration) -> bool {
             let word = [1u8];
             // SAFETY: the write end is this value's own descriptor, written and closed once: the

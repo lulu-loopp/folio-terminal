@@ -2731,6 +2731,15 @@ impl DualPlaneSession {
             .collect()
     }
 
+    /// [`Self::live_rows`] bottom to top, each row captured only when it is asked for — so a
+    /// reader that wants the screen's tail stops capturing once it has it (`pane_read`'s bound).
+    pub fn live_rows_from_the_bottom(&self) -> impl Iterator<Item = CapturedRow> + '_ {
+        let (_, rows) = self.terminal.dimensions();
+        (0..rows.get())
+            .rev()
+            .filter_map(|row| self.terminal.visible_row(row))
+    }
+
     /// One row of the live grid, by index — [`Self::live_rows`] asked one row at
     /// a time.
     ///

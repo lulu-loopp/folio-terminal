@@ -573,8 +573,9 @@ fn run_clipboard_lane(
 pub(crate) enum PasteInto {
     /// A terminal pane, by tab, seat and incarnation: its pty holds the person's input meanwhile.
     Terminal(PasteTarget),
-    /// The one-line field that held the keyboard.
-    Field(TextFieldSeat),
+    /// The one-line field that held the keyboard — for a question's field, with the question's
+    /// operation, so the paste lands in that question's line or nowhere.
+    Field(TextFieldSeat, Option<bt_workbench::tool_face::OperationId>),
     /// The quick edit's page that held the keyboard.
     Preview(PreviewSurface),
 }

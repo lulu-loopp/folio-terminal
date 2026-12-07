@@ -13,7 +13,7 @@
 //! | an [`AttentionCap`], a [`ToolVerifier`] | [`Registry::reserve_child`], beside the incarnation | with the incarnation |
 //! | an [`AgentEpoch`] (a run) | [`Registry::hear`], [`Registry::observe_commands`], [`Registry::osc_row`] | the run's `Left`, its scope's end, the child's end |
 //! | an [`AgentRecord`] | the run's fold, or the [`ResumeSeed`] the child was reserved with | the run's end, the child's own end ([`ChildEnd`]) |
-//! | a [`ConnectionId`] | [`Registry::connect`] | its run's end, its child's end |
+//! | a [`ConnectionId`] | [`Registry::connect`] | its run's end, its child's end, [`Registry::disconnect`] |
 //!
 //! **The state machine** (the note's §2.3). A session is live until [`Registry::end`], then a
 //! tombstone for the rest of the boot. A child is `Reserved` → `Current` → `Exited`, or
@@ -139,6 +139,48 @@ impl BrowserPaneId {
 impl fmt::Display for BrowserPaneId {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(formatter, "{:032x}", self.0)
+    }
+}
+
+/// **A preview pane** (0.5.0 T-05-MCP-PANE-TOOLS; the coordinator's ruling of 2026-12-05 on
+/// preview-pane ids): 128 random bits minted when the pane is made, by [`PreviewPaneIds::mint`]
+/// only, never issued twice in a boot, and carried by the pane through every move. Not a
+/// [`SessionId`] and not a [`BrowserPaneId`]: preview panes are not the session registry's.
+/// Spelled as the others are, thirty-two lowercase hex digits.
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct PreviewPaneId(u128);
+
+impl PreviewPaneId {
+    /// A preview pane id as a call spells it, or nothing.
+    #[must_use]
+    pub fn parse(text: &str) -> Option<Self> {
+        hex_128(text).map(Self)
+    }
+}
+
+impl fmt::Display for PreviewPaneId {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{:032x}", self.0)
+    }
+}
+
+/// **Every preview pane id this boot issued** — the set that makes [`PreviewPaneId`] never issued
+/// twice. One per process, the application's, beside (not inside) the session registry.
+#[derive(Debug, Default)]
+pub struct PreviewPaneIds {
+    issued: HashSet<PreviewPaneId>,
+}
+
+impl PreviewPaneIds {
+    /// **A new preview pane's id**, named by `fresh`; refused when those bits were issued already
+    /// in this boot.
+    pub fn mint(&mut self, fresh: u128) -> Result<PreviewPaneId, IdIssued> {
+        let pane = PreviewPaneId(fresh);
+        if self.issued.insert(pane) {
+            Ok(pane)
+        } else {
+            Err(IdIssued)
+        }
     }
 }
 
@@ -1090,6 +1132,12 @@ impl<L> Registry<L> {
             },
         );
         Some(id)
+    }
+
+    /// **A tool connection ended** — its `folio mcp` closed, or the wire lost it: it is gone from
+    /// here on, whatever its child and run do. Nothing else is bound to it.
+    pub fn disconnect(&mut self, id: ConnectionId) {
+        self.connections.remove(&id);
     }
 
     /// **What a tool connection may act as now**: its run, a program in the pane, or gone.

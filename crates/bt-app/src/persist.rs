@@ -400,6 +400,30 @@ pub(crate) fn is_writer_of(directory: &Path) -> bool {
     remember_claim_answer(&mut table, name, directory, answer)
 }
 
+/// **The tool endpoint's name for the storage directory**, named from its claim once that claim is
+/// settled ([`settle_storage_tool_name`]); `None` inside when this process is not its writer or the
+/// name could not be made.
+static STORAGE_TOOL_NAME: std::sync::OnceLock<Option<bt_platform::tool_pipe::ToolPipeName>> =
+    std::sync::OnceLock::new();
+
+/// **Name the tool endpoint from the storage directory's claim** (0.5.0 T-05-MCP-PANE-TOOLS):
+/// asked once, in `main` before the loop, right after the claim is settled, so the name is
+/// derived from the tag the claim was taken under and the window thread, which opens the endpoint,
+/// asks the file system nothing to name it.
+pub(crate) fn settle_storage_tool_name(directory: &Path) {
+    let name = bt_platform::instance::claim_name(directory);
+    let named = claim_table()
+        .get(&name)
+        .and_then(|row| row.claim.as_ref())
+        .and_then(|claim| bt_platform::tool_pipe::ToolPipeName::of_claim(claim).ok());
+    let _ = STORAGE_TOOL_NAME.set(named);
+}
+
+/// **The tool endpoint's name**, as [`settle_storage_tool_name`] made it.
+pub(crate) fn storage_tool_name() -> Option<bt_platform::tool_pipe::ToolPipeName> {
+    STORAGE_TOOL_NAME.get().cloned().flatten()
+}
+
 /// **One row of the claim table**: the claim this process took on a directory (it is the writer,
 /// and the guard lives here), or `None` (it asked and was refused) — and, in a test build, the
 /// directory it was asked of, which is how the test build's

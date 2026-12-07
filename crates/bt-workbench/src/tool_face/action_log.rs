@@ -97,6 +97,38 @@ pub enum ActionOutcome {
     Refused(CallRefusal),
     /// Admitted, then timed out, cancelled or disconnected: the effect may have happened.
     OutcomeUnknown(CancelCause),
+    /// Not a call: what became of a download an agent's browser began, which Folio's rule cancels
+    /// (ticket 20's rule A) — a line of its own ([`DOWNLOAD_TOOL`]).
+    Download(DownloadOutcome),
+}
+
+/// **The tool name a download's line is written under**: no verb of the face, the browser pane's
+/// event (T-05-MCP-PANE-TOOLS, from ticket 20's §7).
+pub const DOWNLOAD_TOOL: &str = "browser_download";
+
+/// **What became of a download Folio's rule meant to cancel**, from a closed list: the three
+/// endings that are not the rule holding. A download cancelled as the rule says writes no line.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DownloadOutcome {
+    /// It completed before its cancel took: a file landed (Folio deleted it, or said why not).
+    Landed,
+    /// No browser context would cancel it, and the browser was closed for it.
+    NotCancelled,
+    /// Folio's own connection went before the download was answered: its ending is unknown to
+    /// Folio.
+    OutcomeUnknown,
+}
+
+impl DownloadOutcome {
+    /// The word a line spells it with.
+    #[must_use]
+    pub const fn word(self) -> &'static str {
+        match self {
+            Self::Landed => "landed",
+            Self::NotCancelled => "not_cancelled",
+            Self::OutcomeUnknown => "outcome_unknown",
+        }
+    }
 }
 
 impl fmt::Display for ActionOutcome {
@@ -107,6 +139,7 @@ impl fmt::Display for ActionOutcome {
             Self::ServerError => formatter.write_str("server_error"),
             Self::Refused(reason) => write!(formatter, "refused:{}", reason.word()),
             Self::OutcomeUnknown(cause) => write!(formatter, "outcome_unknown:{}", cause.word()),
+            Self::Download(outcome) => write!(formatter, "download:{}", outcome.word()),
         }
     }
 }

@@ -46,6 +46,20 @@ impl ToolLink {
         Err(ToolLinkFault::NotAnEndpoint)
     }
 
+    /// There is no endpoint to connect to.
+    ///
+    /// # Errors
+    ///
+    /// Always: [`ToolLinkFault::NotAnEndpoint`].
+    #[cfg(any(test, feature = "trust-harness"))]
+    pub fn connect_keeping_a_refusal(
+        _worker: &WorkerCtx,
+        _endpoint: &str,
+        _hello: &[u8],
+    ) -> Result<(Self, Option<String>), ToolLinkFault> {
+        Err(ToolLinkFault::NotAnEndpoint)
+    }
+
     /// The link unchanged: it never writes.
     #[cfg(any(test, feature = "trust-harness"))]
     #[must_use]
@@ -75,19 +89,55 @@ impl ToolLink {
     pub fn close(&self, _worker: &WorkerCtx) {}
 }
 
-/// An endpoint that is never opened; built where the other arms build theirs (tests, and a
-/// dependent's tests through `trust-harness`) until ticket 24 brings its caller.
-#[cfg(any(test, feature = "trust-harness"))]
+/// An endpoint that is never opened: a Folio here mints no name, so no pane is told one.
 pub struct ToolPipe(());
 
-#[cfg(any(test, feature = "trust-harness"))]
+/// A name that is never minted.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ToolPipeName(());
+
+impl ToolPipeName {
+    /// # Errors
+    ///
+    /// Always `Unsupported`: there is no endpoint to name.
+    pub fn of_claim(_claim: &crate::instance::DataDirectoryClaim) -> io::Result<Self> {
+        Err(absent())
+    }
+
+    /// # Errors
+    ///
+    /// Always `Unsupported`: there is no endpoint to name.
+    #[cfg(any(test, feature = "trust-harness"))]
+    pub fn mint(_directory: &std::path::Path) -> io::Result<Self> {
+        Err(absent())
+    }
+
+    /// Never reached: no name exists.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        ""
+    }
+}
+
 impl ToolPipe {
     /// # Errors
     ///
     /// Always `Unsupported`.
+    #[cfg(any(test, feature = "trust-harness"))]
     pub fn start(
         _worker: &WorkerCtx,
         _directory: &Path,
+        _on_link: impl FnMut(ToolLink) + Send + 'static,
+    ) -> io::Result<Self> {
+        Err(absent())
+    }
+
+    /// # Errors
+    ///
+    /// Always `Unsupported`.
+    pub fn start_named(
+        _worker: &WorkerCtx,
+        _name: ToolPipeName,
         _on_link: impl FnMut(ToolLink) + Send + 'static,
     ) -> io::Result<Self> {
         Err(absent())
@@ -100,6 +150,7 @@ impl ToolPipe {
     }
 
     /// Nothing to retire.
+    #[cfg(any(test, feature = "trust-harness"))]
     #[must_use]
     pub fn retire_within(self, _worker: &WorkerCtx, _bound: Duration) -> bool {
         true

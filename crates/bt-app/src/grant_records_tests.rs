@@ -339,13 +339,7 @@ fn a_grants_file_refused_at_start_is_never_written_over_until_it_reads() {
             crate::grant_card::asker_is_live(&registry, requester)
         };
         assert!(
-            !desk.press_grant_verb(
-                id,
-                crate::grant_card::GrantVerb::AlwaysAllow,
-                live,
-                &mut store,
-                5
-            ),
+            !desk.press_grant_verb(id, crate::grant_card::GrantVerb::AlwaysAllow, live, &store,),
             "{case}: a press already on its way answers nothing"
         );
         assert!(heard.borrow().is_empty(), "{case}: and tells nobody");
@@ -546,6 +540,8 @@ struct RevokeHost {
     dispatched: Vec<OperationId>,
     cancelled: Vec<OperationId>,
     ended: Vec<bt_workbench::tool_face::grant_door::DoorRevoked>,
+    /// The rows the face asked to keep, in order (`ToolHost::keep_always`).
+    kept: Vec<bt_workbench::grant::AlwaysRecord>,
 }
 
 impl bt_workbench::tool_face::grant_door::DoorFacts for RevokeHost {
@@ -577,7 +573,20 @@ impl ToolHost for RevokeHost {
     fn caller_tab(
         &self,
         _: bt_workbench::session::SessionId,
-    ) -> Option<Vec<bt_workbench::tool_face::PaneFacts>> {
+    ) -> Option<bt_workbench::tool_face::TabRef> {
+        None
+    }
+    fn tab_panes(
+        &self,
+        _: bt_workbench::tool_face::TabRef,
+        _: usize,
+    ) -> Option<bt_workbench::tool_face::TabFacts> {
+        None
+    }
+    fn every_tab(&self, _: usize) -> Vec<bt_workbench::tool_face::TabFacts> {
+        Vec::new()
+    }
+    fn title_of_tab(&self, _: bt_workbench::tool_face::TabRef) -> Option<String> {
         None
     }
 
@@ -590,9 +599,9 @@ impl ToolHost for RevokeHost {
 
     fn tab_recent_files(
         &self,
-        _: bt_workbench::session::SessionId,
-    ) -> Vec<bt_workbench::tool_face::RecentFile> {
-        Vec::new()
+        _: bt_workbench::tool_face::TabRef,
+    ) -> Option<Vec<bt_workbench::tool_face::RecentFile>> {
+        None
     }
 
     fn raise_card(
@@ -605,18 +614,53 @@ impl ToolHost for RevokeHost {
 
     fn withdraw_card(&mut self, _: OperationId) {}
 
+    fn keep_always(&mut self, record: &bt_workbench::grant::AlwaysRecord) {
+        self.kept.push(record.clone());
+    }
+
     fn config_root(
         &self,
         _: &bt_workbench::tool_face::ToolCaller,
-    ) -> Option<bt_workbench::grant::ConfigRoot> {
-        bt_workbench::grant::ConfigRoot::resolved("C:/Users/someone/.claude")
+    ) -> Result<Option<bt_workbench::grant::ConfigRoot>, bt_workbench::tool_face::RootUnresolved>
+    {
+        Ok(bt_workbench::grant::ConfigRoot::resolved(
+            "C:/Users/someone/.claude",
+        ))
     }
 
     fn pane_anywhere(
         &self,
-        _: bt_workbench::session::SessionId,
-    ) -> Option<bt_workbench::tool_face::PaneFacts> {
+        _: &bt_workbench::tool_face::PaneName,
+    ) -> Option<(
+        bt_workbench::tool_face::TabRef,
+        bt_workbench::tool_face::PaneFacts,
+    )> {
         None
+    }
+    fn open_pane(
+        &mut self,
+        _: &bt_workbench::tool_face::ToolCaller,
+        _: OperationId,
+        _: &bt_workbench::tool_face::PaneLaunch,
+        _: bt_workbench::tool_face::TabRef,
+    ) -> Result<(), bt_workbench::tool_face::CallRefusal> {
+        Err(bt_workbench::tool_face::CallRefusal::NoSuchTab)
+    }
+    fn launch_defaults(
+        &self,
+        _: &bt_workbench::tool_face::PaneLaunch,
+        _: bt_workbench::tool_face::TabRef,
+    ) -> Result<Option<bt_workbench::tool_face::ResolvedLaunch>, bt_workbench::tool_face::CallRefusal>
+    {
+        Err(bt_workbench::tool_face::CallRefusal::NoSuchTab)
+    }
+    fn withdraw_pane_open(&mut self, _: OperationId) {}
+    fn focus_pane(
+        &mut self,
+        _: OperationId,
+        _: bt_workbench::tool_face::PaneRef,
+    ) -> Result<(), bt_workbench::tool_face::CallRefusal> {
+        Err(bt_workbench::tool_face::CallRefusal::NoSuchPane)
     }
 
     fn raise_grant_card(
@@ -804,6 +848,8 @@ impl DeskScene {
             tool: "search".to_owned(),
             class: ToolClass::Read,
             generation: Generation::new(1),
+            description: "Search the files.".to_owned(),
+            input_schema: "{}".to_owned(),
         }]);
         assert!(unexported.is_empty(), "{unexported:?}");
         Self {
@@ -869,7 +915,6 @@ impl DeskScene {
             verb,
             |requester| crate::grant_card::asker_is_live(registry, requester),
             store,
-            1_764_800_000,
         )
     }
 
@@ -920,10 +965,20 @@ fn a_revoke_from_the_table_ends_the_call_its_card_admitted() {
     let key = request
         .grant_key_of()
         .expect("a hosted read may be always allowed");
-    assert!(store.grant_matches(&request), "the row is in the table");
+    assert!(
+        !store.grant_matches(&request),
+        "nothing is kept at the press"
+    );
     let answered = scene.deliver(operation);
     assert!(matches!(answered.answered, CallProgress::Waiting(waiting) if waiting == operation));
     assert_eq!(scene.host.dispatched, [operation]);
+    // The face kept the row once the call stood again; the host hands it to the table, as
+    // `ProductHost::keep_always` does.
+    assert_eq!(scene.host.kept.len(), 1);
+    for record in std::mem::take(&mut scene.host.kept) {
+        assert!(store.record_always(&record, 1));
+    }
+    assert!(store.grant_matches(&request), "the row is in the table");
 
     let mut reach = RevokeAtFace {
         face: &mut scene.face,

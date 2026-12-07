@@ -244,10 +244,6 @@ pub(crate) const PROFILE_GENERATION: bt_workbench::grant::Generation =
 /// **The generation named profile `id` stands at now**, as the grant door's facts answer it
 /// (`DoorFacts::generation_now` for a profile): [`PROFILE_GENERATION`] while it stands, `None`
 /// once it is gone or going — the same answer [`named_profile_of`] composes a call under.
-#[allow(
-    dead_code,
-    reason = "T-05-BROWSER-TOOLS until 2027-01-31: ticket 24's door facts' `generation_now` for a profile, wired by this ticket once 24's host is merged"
-)]
 pub(crate) fn profile_generation_now(
     browser: &BrowserV1,
     id: &str,
