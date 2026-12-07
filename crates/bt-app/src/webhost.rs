@@ -3295,23 +3295,28 @@ impl WebSeat {
         if agents == Some(false) && !url.eq_ignore_ascii_case(BLANK_PAGE) {
             self.agent_navigation_ends(AgentNavigationEnd::Superseded, outcomes);
         }
-        // **One on its way, and another asked** (Codex's fifth review, P2-a): the agent's is
-        // answered — the person navigated — never left for the other's start or end to answer;
-        // the open's first load, likewise, did not arrive.
-        if !url.eq_ignore_ascii_case(BLANK_PAGE) {
-            if self
-                .agent_navigation
-                .as_ref()
-                .is_some_and(|navigation| navigation.issued.is_some())
-            {
-                self.agent_navigation_ends(AgentNavigationEnd::Interrupted, outcomes);
-            }
-            if matches!(self.opening, Some(Some(_))) {
-                self.opening = None;
-                outcomes.push(WebOutcome::Opened { arrived: false });
-            }
-        }
         (agents, self.navigations_asked())
+    }
+
+    /// **Another navigation, admitted, goes out while one is on its way** (Codex's fifth review,
+    /// P2-a; its sixth: only once the door admitted it — a refused address replaces nothing, and
+    /// the first goes on): the agent's is answered — the person navigated — never left for the
+    /// other's start or end to answer; the open's first load, likewise, did not arrive.
+    fn a_replacement_is_issued(&mut self, url: &str, outcomes: &mut Vec<WebOutcome>) {
+        if url.eq_ignore_ascii_case(BLANK_PAGE) {
+            return;
+        }
+        if self
+            .agent_navigation
+            .as_ref()
+            .is_some_and(|navigation| navigation.issued.is_some())
+        {
+            self.agent_navigation_ends(AgentNavigationEnd::Interrupted, outcomes);
+        }
+        if matches!(self.opening, Some(Some(_))) {
+            self.opening = None;
+            outcomes.push(WebOutcome::Opened { arrived: false });
+        }
     }
 
     /// **The seat's own door refused the agent's navigation** before the engine was asked.
@@ -4398,6 +4403,7 @@ impl WebSeat {
                     self.agents_navigation_refused(agents, outcomes);
                     return Ok(None);
                 };
+                self.a_replacement_is_issued(url, outcomes);
                 crate::web_trace::line(|| {
                     format!(
                         "navigate {} url={target} mint={}",
@@ -10058,6 +10064,43 @@ mod agent_navigation_tests {
         assert!(
             ends(&web.heard(&completed(Some(2), true))).is_empty(),
             "the person's own end answers nobody's"
+        );
+    }
+
+    /// RED — **a replacement the door refuses interrupts nothing** (Codex's sixth review, P2):
+    /// the engine goes on with the agent's navigation, so the agent's ask — and an open's first
+    /// load — still waits for its own end.
+    ///
+    /// MUTATION: call `a_replacement_is_issued` before `issue` in the Navigate step.
+    #[test]
+    fn a_refused_replacement_leaves_the_agents_navigation_waiting() {
+        let (mut web, page) = a_seat();
+        let _ = navigate(&mut web, "https://example.org/b", 1);
+        web.opening = Some(Some(1));
+        let said = web.go(
+            "file:///C:/Windows/win.ini",
+            Mint::Nothing,
+            &crate::headless::HeadlessCompositor::recording_alone(),
+        );
+        assert!(ends(&said).is_empty(), "{said:?}");
+        assert!(
+            !said
+                .iter()
+                .any(|outcome| matches!(outcome, WebOutcome::Opened { .. })),
+            "{said:?}"
+        );
+        assert_eq!(page.borrow().navigated, ["https://example.org/b"]);
+        assert!(web.agent_navigation_pending());
+        assert_eq!(web.opening, Some(Some(1)));
+        assert_eq!(
+            ends(&web.heard(&completed(Some(1), true))),
+            [(
+                1,
+                AgentNavigationEnd::Loaded {
+                    uri: "https://example.org/b".to_owned(),
+                    arrived: true,
+                }
+            )]
         );
     }
 

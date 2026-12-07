@@ -2961,10 +2961,28 @@ struct Shared {
 struct NavigationNumbers {
     asked: std::cell::Cell<u64>,
     /// The number a `Navigate` call is being made for, until a start takes it or the call returns.
-    issuing: std::cell::Cell<Option<u64>>,
+    issuing: std::cell::Cell<Option<Asked>>,
     /// The number whose call returned with no start inside it, until the next start that may be its.
-    waiting: std::cell::Cell<Option<u64>>,
+    waiting: std::cell::Cell<Option<Asked>>,
     started: RefCell<VecDeque<(u64, u64)>>,
+}
+
+/// **One of the host's asks, by its number**, and whether its address differs from the page's
+/// own only in its fragment (Codex's sixth review): the one kind of ask a move within the document
+/// may answer.
+#[cfg(windows)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct Asked {
+    number: u64,
+    fragment_only: bool,
+}
+
+/// **Whether `target` differs from `current` only in its fragment** — the same origin, path and
+/// query, and another fragment: an address the engine can reach without a new document.
+#[cfg(windows)]
+fn only_the_fragment_differs(current: &str, target: &str) -> bool {
+    let base = |address: &str| address.split('#').next().unwrap_or_default().to_owned();
+    target.contains('#') && target != current && base(target) == base(current)
 }
 
 /// **What kind of start the engine raised** — the only facts the numbering reads of it.
@@ -2982,37 +3000,55 @@ impl NavigationNumbers {
     /// The most started navigations remembered; the oldest go first.
     const STARTED_KEPT: usize = 64;
 
-    /// A `Navigate` call about to be made: its number, and the number still waiting that it
-    /// displaces — said, never overwritten (Codex's fifth review, P2-a).
-    fn ask(&self) -> (u64, Option<u64>) {
+    /// A `Navigate` call about to be made — `fragment_only` when its address differs from the
+    /// page's only in the fragment: its number, and the number still waiting that it displaces —
+    /// said, never overwritten (Codex's fifth review, P2-a).
+    fn ask(&self, fragment_only: bool) -> (u64, Option<u64>) {
         let number = self.asked.get() + 1;
         self.asked.set(number);
-        let displaced = self.waiting.take();
-        self.issuing_for(number);
+        let displaced = self.waiting.take().map(|asked| asked.number);
+        self.issuing.set(Some(Asked {
+            number,
+            fragment_only,
+        }));
         (number, displaced)
     }
 
-    /// The call for `number` (a host's ask, or a rewrite's substitute) about to be made.
+    /// The call for `number`, a rewrite's substitute — another address, so never a fragment's
+    /// move — about to be made.
     fn issuing_for(&self, number: u64) {
-        self.issuing.set(Some(number));
+        self.issuing.set(Some(Asked {
+            number,
+            fragment_only: false,
+        }));
     }
 
     /// The call returned: a number no start inside it took waits for the next start that may be its.
     fn returned(&self) {
-        if let Some(number) = self.issuing.take() {
-            self.waiting.set(Some(number));
+        if let Some(asked) = self.issuing.take() {
+            self.waiting.set(Some(asked));
         }
     }
 
-    /// The call failed: its number, which no start will take.
+    /// The call failed, or was never made: its number, which no start will take.
     fn call_failed(&self) -> Option<u64> {
-        self.issuing.take()
+        self.issuing.take().map(|asked| asked.number)
     }
 
     /// **The address changed within the document with no start**: the number waiting is the
-    /// navigation that moved it (a fragment), and no later start takes it.
+    /// navigation that moved it **only when that ask was itself a fragment's move** (Codex's sixth
+    /// review) — a new document's ask waiting for its start is never answered by the old page's
+    /// own fragment change — and no later start takes it.
     fn within_document(&self) -> Option<u64> {
-        self.issuing.take().or_else(|| self.waiting.take())
+        for slot in [&self.issuing, &self.waiting] {
+            if let Some(asked) = slot.get()
+                && asked.fragment_only
+            {
+                slot.set(None);
+                return Some(asked.number);
+            }
+        }
+        None
     }
 
     /// The engine began navigation `id`: the host's number it carries, if any.
@@ -3024,7 +3060,11 @@ impl NavigationNumbers {
         if let Some((_, number)) = started.iter().find(|(known, _)| *known == id) {
             return Some(*number);
         }
-        let number = self.issuing.take().or_else(|| self.waiting.take())?;
+        let number = self
+            .issuing
+            .take()
+            .or_else(|| self.waiting.take())
+            .map(|asked| asked.number)?;
         started.push_back((id, number));
         while started.len() > Self::STARTED_KEPT {
             started.pop_front();
@@ -3077,8 +3117,67 @@ struct PageEvents {
 
 #[cfg(windows)]
 impl PageEvents {
+    /// **Whether this controller is still the host's**: an old controller's late callback touches
+    /// nothing of the host's — not its queue, not its numbers (Codex's sixth review).
+    fn current(&self) -> bool {
+        self.host_shared.epoch.get() == self.epoch
+    }
+
+    /// **The host's numbers, for this controller's callback** — none for a controller the host
+    /// has moved past, checked before any of them is touched.
+    fn numbers(&self) -> Option<&NavigationNumbers> {
+        self.current().then_some(&self.host_shared.numbers)
+    }
+
+    /// **The engine began navigation `id`**: the host's number it carries, if any.
+    fn navigation_started(&self, id: u64, start: Start) -> Option<u64> {
+        self.numbers()?.started(id, start)
+    }
+
+    /// **The engine completed navigation `id`**: the host's number it carries, if any.
+    fn navigation_completed(&self, id: u64) -> Option<u64> {
+        self.numbers()?.completed(id)
+    }
+
+    /// **The page's address changed** — `new_document` as the engine said it, `None` when its
+    /// arguments or the getter gave no answer. A host navigation that raised no start is
+    /// answered only on positive evidence that this was a move within the document, and only
+    /// when the ask waiting was itself a fragment's move (Codex's sixth review).
+    fn source_changed(&self, uri: String, new_document: Option<bool>) {
+        if new_document == Some(false)
+            && let Some(issued) = self.numbers().and_then(NavigationNumbers::within_document)
+        {
+            self.queue_page_event(WebEvent::NavigationWithinDocument {
+                uri: uri.clone(),
+                issued,
+            });
+        }
+        self.queue_page_event(WebEvent::SourceChanged { uri });
+    }
+
+    /// **A rewrite replaced navigation `id` with a call to its substitute**: the number goes on to
+    /// the substitute, or — the call failed, or there was no view to make it on — is said failed,
+    /// never left waiting for a later start.
+    fn rewrite_issued(&self, id: u64, substituted: Result<(), String>) {
+        let Some(numbers) = self.numbers() else {
+            return;
+        };
+        if let Some(number) = numbers.handed_on(id) {
+            numbers.issuing_for(number);
+        }
+        match substituted {
+            Ok(()) => numbers.returned(),
+            Err(error) => {
+                if let Some(issued) = numbers.call_failed() {
+                    self.queue_page_event(WebEvent::NavigationFailed { issued, error });
+                }
+                *self.host_shared.rewriting_to.borrow_mut() = None;
+            }
+        }
+    }
+
     fn queue_page_event(&self, event: WebEvent) {
-        if self.host_shared.epoch.get() != self.epoch {
+        if !self.current() {
             return;
         }
         self.host_shared
@@ -4009,7 +4108,7 @@ impl WebHost {
                         let Some(args) = args else { return Ok(()) };
                         let uri = read_string(|out| args.Uri(out));
                         let id = read::<u64>(|out| args.NavigationId(out));
-                        let issued = shared.host_shared.numbers.started(id, Start::MainFrame);
+                        let issued = shared.navigation_started(id, Start::MainFrame);
                         // The rewrite already in flight arrives here as an
                         // ordinary candidate. It is not offered to the policy a
                         // second time: normalisation is idempotent, so a second
@@ -4034,29 +4133,20 @@ impl WebHost {
                                 args.SetCancel(true)?;
                                 *shared.host_shared.rewriting_to.borrow_mut() =
                                     Some(target.clone());
-                                let number = shared.host_shared.numbers.handed_on(id);
-                                if let Some(number) = number {
-                                    shared.host_shared.numbers.issuing_for(number);
-                                }
-                                let substituted = view.as_ref().map_or(Ok(()), |view| {
-                                    view.Navigate(&HSTRING::from(target.as_str()))
-                                });
-                                match substituted {
-                                    Ok(()) => shared.host_shared.numbers.returned(),
-                                    // The original's number went on to a substitute the engine
-                                    // refused: said failed, never left for a later start.
-                                    Err(error) => {
-                                        if let Some(issued) =
-                                            shared.host_shared.numbers.call_failed()
-                                        {
-                                            shared.queue_page_event(WebEvent::NavigationFailed {
-                                                issued,
-                                                error: failure("ICoreWebView2::Navigate", &error),
-                                            });
-                                        }
-                                        *shared.host_shared.rewriting_to.borrow_mut() = None;
+                                // The original's number goes on to its substitute; a substitute
+                                // the engine refused, or one with no view to be made on, is said
+                                // failed — never left for a later start.
+                                let substituted = match view.as_ref() {
+                                    Some(view) => {
+                                        view.Navigate(&HSTRING::from(target.as_str())).map_err(
+                                            |error| failure("ICoreWebView2::Navigate", &error),
+                                        )
                                     }
-                                }
+                                    None => Err(String::from(
+                                        "the view went before the substitute could be asked",
+                                    )),
+                                };
+                                shared.rewrite_issued(id, substituted);
                                 true
                             }
                         };
@@ -4096,10 +4186,10 @@ impl WebHost {
                         let Some(args) = args else { return Ok(()) };
                         let uri = read_string(|out| args.Uri(out));
                         // A frame's start is no host navigation: it takes no number.
-                        let _ = shared
-                            .host_shared
-                            .numbers
-                            .started(read::<u64>(|out| args.NavigationId(out)), Start::SubFrame);
+                        let _ = shared.navigation_started(
+                            read::<u64>(|out| args.NavigationId(out)),
+                            Start::SubFrame,
+                        );
                         if matches!(
                             (shared.host_shared.request_gate)(&uri),
                             WebRequestVerdict::Allow
@@ -4225,10 +4315,8 @@ impl WebHost {
                     &NavigationCompletedEventHandler::create(Box::new(move |view, args| {
                         let Some(args) = args else { return Ok(()) };
                         let success = read_bool(|out| args.IsSuccess(out));
-                        let issued = shared
-                            .host_shared
-                            .numbers
-                            .completed(read::<u64>(|out| args.NavigationId(out)));
+                        let issued =
+                            shared.navigation_completed(read::<u64>(|out| args.NavigationId(out)));
                         let status =
                             read::<COREWEBVIEW2_WEB_ERROR_STATUS>(|out| args.WebErrorStatus(out)).0;
                         // The second args interface carries the server's answer (runtime 1.0.2210+);
@@ -4299,20 +4387,15 @@ impl WebHost {
                     &SourceChangedEventHandler::create(Box::new(move |view, args| {
                         if let Some(view) = view.as_ref() {
                             let uri = read_string(|out| view.Source(out));
-                            // **A host navigation that raised no start** (a fragment of the same
-                            // document): the number waiting is answered here, the page there.
-                            let new_document = args
-                                .as_ref()
-                                .is_some_and(|args| read_bool(|out| args.IsNewDocument(out)));
-                            if !new_document
-                                && let Some(issued) = shared.host_shared.numbers.within_document()
-                            {
-                                shared.queue_page_event(WebEvent::NavigationWithinDocument {
-                                    uri: uri.clone(),
-                                    issued,
-                                });
-                            }
-                            shared.queue_page_event(WebEvent::SourceChanged { uri });
+                            // What the engine said of the document, or nothing when it said
+                            // nothing: missing arguments, or a getter that failed.
+                            let new_document = args.as_ref().and_then(|args| {
+                                let mut value = BOOL::default();
+                                args.IsNewDocument(&mut value)
+                                    .ok()
+                                    .map(|()| value.as_bool())
+                            });
+                            shared.source_changed(uri, new_document);
                         }
                         Ok(())
                     })),
@@ -4832,7 +4915,11 @@ impl WebHost {
         let Some(webview) = self.webview.as_ref() else {
             return Ok(());
         };
-        let (_, displaced) = self.shared.numbers.ask();
+        let current = read_string(|out| unsafe { webview.Source(out) });
+        let (_, displaced) = self
+            .shared
+            .numbers
+            .ask(only_the_fragment_differs(&current, url));
         if let Some(issued) = displaced {
             self.page_events()
                 .queue_page_event(WebEvent::NavigationSuperseded { issued });
@@ -8684,7 +8771,8 @@ mod webview2_runtime_probe {
 
     /// The shapes page (the narrowed contract): a button with something drawn over its centre
     /// (which titles the page when clicked), a button reached through a slot, a frame rotated, a
-    /// frame with no opacity, and a frame scaled in depth (Codex's fifth review, P2-b).
+    /// frame with no opacity, a frame scaled in depth (Codex's fifth review, P2-b), a frame moved
+    /// by a `calc()` translation and one moved in depth (its sixth review).
     const TOOL_SHAPES: &str = "<!doctype html><title>shapes</title><style>body{margin:0}</style>\
         <button style='position:absolute;left:10px;top:10px;width:200px;height:40px' \
         onclick=\"document.title = 'under'\">Under</button>\
@@ -8696,11 +8784,34 @@ mod webview2_runtime_probe {
         <iframe style='position:absolute;left:300px;top:140px;width:200px;height:80px;opacity:0' \
         srcdoc=\"<button>Ghost</button>\"></iframe>\
         <iframe style='position:absolute;left:300px;top:10px;width:200px;height:80px;scale:1 1 2' \
-        srcdoc=\"<button>Deep</button>\"></iframe>";
+        srcdoc=\"<button>Deep</button>\"></iframe>\
+        <iframe style='position:absolute;left:10px;top:300px;width:200px;height:60px;translate:calc(50% + 10px)' \
+        srcdoc=\"<button>Slid</button>\"></iframe>\
+        <iframe style='position:absolute;left:600px;top:10px;width:200px;height:80px;translate:0 0 10px' \
+        srcdoc=\"<button>Lifted</button>\"></iframe>";
 
     /// The full page (Codex's third review, P1-4): one button filling the viewport.
     const TOOL_FULL: &str = "<!doctype html><title>full</title><style>body{margin:0}</style>\
         <button style='position:fixed;left:0;top:0;width:100vw;height:100vh'>Full</button>";
+
+    /// The labels pages (Codex's sixth review): a field inside its label, and a field named by
+    /// sixteen labels — or seventeen, one past the bound, which is said cut.
+    fn tool_labels_page(count: usize) -> String {
+        format!(
+            "<!doctype html><title>labels</title><main><label>Wrapped <input></label>\
+             <input id=many>{}</main>",
+            "<label for=many>L</label>".repeat(count)
+        )
+    }
+
+    /// The sparse page (Codex's sixth review): thousands of fields and nodes, one label among
+    /// them — the read finds it without the browser's live label lists.
+    fn tool_sparse_page() -> String {
+        format!(
+            "<!doctype html><title>sparse</title><main>{}<label>Found <input></label></main>",
+            "<div><input name=x><span>.</span></div>".repeat(4000)
+        )
+    }
 
     /// The spaces page (Codex's fifth review, P2-e): one text node of four times the text bound
     /// in spaces, then a word — cut before whitespace is collapsed, and said so. Made by the
@@ -8765,6 +8876,9 @@ mod webview2_runtime_probe {
             "/shapes" => ("text/html", "", TOOL_SHAPES.to_owned()),
             "/text" => ("text/html; charset=utf-8", "", tool_text_page()),
             "/spaces" => ("text/html", "", tool_spaces_page()),
+            "/labels16" => ("text/html", "", tool_labels_page(16)),
+            "/labels17" => ("text/html", "", tool_labels_page(17)),
+            "/sparse" => ("text/html", "", tool_sparse_page()),
             "/full" => ("text/html", "", TOOL_FULL.to_owned()),
             "/wide" => (
                 "text/html",
@@ -9413,6 +9527,7 @@ mod webview2_runtime_probe {
             (55, "Tilted", "not_supported"),
             (56, "Ghost", "not_visible"),
             (60, "Deep", "not_supported"),
+            (65, "Lifted", "not_supported"),
         ] {
             let element = element_of(&shapes, "button", name);
             assert_eq!(
@@ -9430,6 +9545,20 @@ mod webview2_runtime_probe {
                 "{name}"
             );
         }
+        // Codex's sixth review: a `calc()` translation is one component, a flat move.
+        let slid = element_of(&shapes, "button", "Slid");
+        let located = page.tool(
+            64,
+            &PageToolRequest::Locate {
+                at: at(&shapes, &slid),
+                scroll: false,
+                submit: false,
+            },
+        );
+        assert!(
+            matches!(&located, PageToolAnswer::Located { .. }),
+            "{located:?}"
+        );
         // Codex's fifth review, P1-a: the act checks its centre in the task that acts — the
         // overlaid button is refused there too, and not clicked.
         let under = element_of(&shapes, "button", "Under");
@@ -9445,7 +9574,7 @@ mod webview2_runtime_probe {
             "zero clicks: {unclicked:?}"
         );
         eprintln!(
-            "probe: an overlaid centre is obscured, at the read and at the act (nothing clicked); a slot, a rotated frame and a frame scaled in depth are not supported; a transparent frame is not visible"
+            "probe: an overlaid centre is obscured, at the read and at the act (nothing clicked); a slot, a rotated frame and a frame scaled or moved in depth are not supported; a frame moved by calc() is located; a transparent frame is not visible"
         );
 
         // **Text** (Codex's second review, P2-e): a title cut at a scalar boundary still reads, and
@@ -9485,6 +9614,28 @@ mod webview2_runtime_probe {
             "{spaces:?}"
         );
         eprintln!("probe: a run of spaces past four times the bound is cut, and said cut");
+        // Codex's sixth review: labels found within a bound — sixteen read whole, a seventeenth
+        // said cut, the label around a field found — and a sparse page of thousands of fields
+        // read without the browser's live label lists.
+        for (ask, page_name, cut) in [(66, "labels16", false), (67, "labels17", true)] {
+            page.load(&pages.url(page_name));
+            let labelled = page.tool(ask, &PageToolRequest::Read { outline: false });
+            let PageToolAnswer::Read { truncated, .. } = &labelled else {
+                panic!("a read: {labelled:?}");
+            };
+            assert_eq!(*truncated, cut, "{page_name}: {labelled:?}");
+            let _ = element_of(&labelled, "textbox", "Wrapped");
+            let many = elements_named(&labelled, "textbox", &vec!["L"; 16].join(" "));
+            assert_eq!(many.len(), 1, "{page_name}: {labelled:?}");
+        }
+        page.load(&pages.url("sparse"));
+        let started = std::time::Instant::now();
+        let sparse = page.tool(68, &PageToolRequest::Read { outline: false });
+        let took = started.elapsed();
+        let _ = element_of(&sparse, "textbox", "Found");
+        eprintln!(
+            "probe: sixteen labels read whole and a seventeenth said cut; a page of 4,000 fields and one label read in {took:?}"
+        );
 
         page.load(&pages.url("big"));
         let big = page.tool(21, &PageToolRequest::Read { outline: false });
@@ -9625,6 +9776,115 @@ mod install_and_close_contract_tests {
             Box::new(|_| WebRequestVerdict::Allow),
             Box::new(|| {}),
         )
+    }
+
+    /// The events queued since the last look, without their stamps.
+    fn heard(host: &WebHost) -> Vec<WebEvent> {
+        host.drain().into_iter().map(|heard| heard.event).collect()
+    }
+
+    /// RED — **a change of address answers a waiting number only on positive evidence, and only
+    /// a fragment's ask** (Codex's sixth review, P1), through the callback's own body: a new
+    /// document's ask waiting for its start is not answered by the old page moving its fragment —
+    /// its start comes and takes it; a fragment's ask is answered only when the engine said, in so
+    /// many words, that no new document came (no arguments, or a getter that failed, is no word).
+    ///
+    /// MUTATION: settle on `new_document != Some(true)` in `source_changed`, or drop the
+    /// `fragment_only` test from `within_document`.
+    #[test]
+    fn only_a_fragments_ask_is_answered_by_a_move_within_the_document() {
+        let host = a_host();
+        let events = host.page_events();
+        let (elsewhere, _) = host.shared.numbers.ask(only_the_fragment_differs(
+            "https://example.org/a#top",
+            "https://example.org/b",
+        ));
+        host.shared.numbers.returned();
+        events.source_changed("https://example.org/a#later".to_owned(), Some(false));
+        assert!(
+            !heard(&host)
+                .iter()
+                .any(|event| matches!(event, WebEvent::NavigationWithinDocument { .. })),
+            "the old page's own fragment answers no new document's ask"
+        );
+        assert_eq!(
+            events.navigation_started(9, Start::MainFrame),
+            Some(elsewhere),
+            "its own start takes it"
+        );
+        let (fragment, _) = host.shared.numbers.ask(only_the_fragment_differs(
+            "https://example.org/b",
+            "https://example.org/b#part",
+        ));
+        host.shared.numbers.returned();
+        events.source_changed("https://example.org/b#part".to_owned(), None);
+        events.source_changed("https://example.org/b#part".to_owned(), Some(true));
+        assert!(
+            !heard(&host)
+                .iter()
+                .any(|event| matches!(event, WebEvent::NavigationWithinDocument { .. })),
+            "no word, or a new document, settles nothing"
+        );
+        events.source_changed("https://example.org/b#part".to_owned(), Some(false));
+        assert!(heard(&host).contains(&WebEvent::NavigationWithinDocument {
+            uri: "https://example.org/b#part".to_owned(),
+            issued: fragment,
+        }));
+    }
+
+    /// RED — **an old controller's late callback touches nothing of the host's numbers** (Codex's
+    /// sixth review, P1): after the close the new controller's engine reuses an id; the old
+    /// controller's completion for it leaves the new mapping alone, and the new completion
+    /// answers its own number.
+    ///
+    /// MUTATION: read `host_shared.numbers` in `navigation_completed` without asking `numbers()`.
+    #[test]
+    fn an_old_controllers_late_completion_leaves_the_new_ones_number() {
+        let mut host = a_host();
+        let old = host.page_events();
+        let (first, _) = host.shared.numbers.ask(false);
+        host.shared.numbers.returned();
+        assert_eq!(old.navigation_started(5, Start::MainFrame), Some(first));
+        host.close();
+        let new = host.page_events();
+        let (second, _) = host.shared.numbers.ask(false);
+        host.shared.numbers.returned();
+        assert_eq!(new.navigation_started(5, Start::MainFrame), Some(second));
+        assert_eq!(old.navigation_completed(5), None, "the old controller's");
+        assert_eq!(old.navigation_started(6, Start::MainFrame), None);
+        assert_eq!(new.navigation_completed(5), Some(second), "the new one's");
+    }
+
+    /// RED — **a rewrite whose substitute could not be asked says its number failed** (Codex's
+    /// sixth review, P2): no view to make the call on is a failure like the call's own; the
+    /// rewrite marker is cleared and nothing is left waiting for a later start.
+    ///
+    /// The callback's own `None` view becomes this `Err` inside the COM closure, which no test
+    /// reaches; what is pinned is what the number does with it.
+    ///
+    /// MUTATION: call `returned()` on an `Err` in `rewrite_issued`.
+    #[test]
+    fn a_rewrite_with_no_view_says_its_number_failed() {
+        let host = a_host();
+        let events = host.page_events();
+        let (asked, _) = host.shared.numbers.ask(false);
+        host.shared.numbers.returned();
+        assert_eq!(events.navigation_started(4, Start::MainFrame), Some(asked));
+        *host.shared.rewriting_to.borrow_mut() = Some("https://example.org/b".to_owned());
+        events.rewrite_issued(4, Err("the view went".to_owned()));
+        assert_eq!(
+            heard(&host),
+            [WebEvent::NavigationFailed {
+                issued: asked,
+                error: "the view went".to_owned(),
+            }]
+        );
+        assert!(host.shared.rewriting_to.borrow().is_none());
+        assert_eq!(
+            events.navigation_started(7, Start::MainFrame),
+            None,
+            "nothing waits"
+        );
     }
 
     /// RED — **closing lets go of everything install created** (R2-10, R2-12,
@@ -10342,7 +10602,7 @@ mod navigation_number_tests {
     fn the_first_start_after_the_call_takes_the_number() {
         let numbers = NavigationNumbers::default();
         assert_eq!(numbers.started(3, PAGE), None, "before any ask");
-        let (asked, _) = numbers.ask();
+        let (asked, _) = numbers.ask(false);
         numbers.returned();
         assert_eq!(numbers.started(8, PAGE), Some(asked), "after the call");
         assert_eq!(numbers.started(8, PAGE), Some(asked), "a redirect");
@@ -10350,7 +10610,7 @@ mod navigation_number_tests {
         assert_eq!(numbers.completed(9), None);
         assert_eq!(numbers.completed(8), Some(asked));
         assert_eq!(numbers.completed(8), None, "said once");
-        let (inside, _) = numbers.ask();
+        let (inside, _) = numbers.ask(false);
         assert_eq!(
             numbers.started(10, PAGE),
             Some(inside),
@@ -10369,7 +10629,7 @@ mod navigation_number_tests {
     #[test]
     fn a_user_initiated_main_frame_start_is_taken_when_it_is_the_first() {
         let numbers = NavigationNumbers::default();
-        let (asked, _) = numbers.ask();
+        let (asked, _) = numbers.ask(false);
         numbers.returned();
         assert_eq!(numbers.started(5, Start::SubFrame), None, "a frame's");
         assert_eq!(
@@ -10385,10 +10645,10 @@ mod navigation_number_tests {
     #[test]
     fn a_number_no_start_took_is_let_go_of_at_the_close() {
         let numbers = NavigationNumbers::default();
-        let (asked, _) = numbers.ask();
+        let (asked, _) = numbers.ask(false);
         numbers.returned();
         assert_eq!(numbers.started(6, PAGE), Some(asked));
-        let _ = numbers.ask();
+        let _ = numbers.ask(false);
         numbers.returned();
         numbers.abandon();
         assert_eq!(numbers.started(7, PAGE), None, "after the close");
@@ -10397,7 +10657,7 @@ mod navigation_number_tests {
             None,
             "the closed controller's ids name nothing (Codex's fifth review, P2-a)"
         );
-        let (failed, _) = numbers.ask();
+        let (failed, _) = numbers.ask(false);
         assert_eq!(
             numbers.call_failed(),
             Some(failed),
@@ -10413,7 +10673,7 @@ mod navigation_number_tests {
     #[test]
     fn a_move_within_the_document_answers_the_waiting_number() {
         let numbers = NavigationNumbers::default();
-        let (asked, _) = numbers.ask();
+        let (asked, _) = numbers.ask(true);
         numbers.returned();
         assert_eq!(numbers.within_document(), Some(asked));
         assert_eq!(numbers.started(9, PAGE), None, "a later start is not its");
@@ -10428,10 +10688,10 @@ mod navigation_number_tests {
     #[test]
     fn a_waiting_number_displaced_by_another_ask_is_said() {
         let numbers = NavigationNumbers::default();
-        let (first, none) = numbers.ask();
+        let (first, none) = numbers.ask(false);
         assert_eq!(none, None);
         numbers.returned();
-        let (second, displaced) = numbers.ask();
+        let (second, displaced) = numbers.ask(false);
         assert_eq!(displaced, Some(first));
         numbers.returned();
         assert_eq!(numbers.started(4, PAGE), Some(second));
@@ -10442,7 +10702,7 @@ mod navigation_number_tests {
     #[test]
     fn a_substitute_takes_the_number_it_replaces() {
         let numbers = NavigationNumbers::default();
-        let (asked, _) = numbers.ask();
+        let (asked, _) = numbers.ask(false);
         numbers.returned();
         assert_eq!(numbers.started(5, PAGE), Some(asked));
         let number = numbers.handed_on(5).expect("its number");

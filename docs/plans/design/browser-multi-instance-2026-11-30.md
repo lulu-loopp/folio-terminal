@@ -972,11 +972,14 @@ The door is C5's (the MCP note, §5). For the browser:
     `not_supported`; a frame the browser says is not visible (an `opacity: 0`
     one, say), or an element wholly outside the viewport, `not_visible`. The
     individual `scale`, `rotate` and `translate` properties are read with the
-    matrix: a `scale` with a depth other than 1, any `rotate`, a `translate`
-    in depth are refused `not_supported` (Codex's fifth review, P2-b). The
+    matrix, each split into its top-level components (a `calc()` is one): a
+    `scale` with a depth other than 1, any `rotate`, a `translate` in depth are
+    refused `not_supported` (Codex's fifth and sixth reviews). The
     card's ring is drawn inset, inside the box. **The same check runs in the
-    task that acts** — a direct `browser_act` (its element brought into view
-    first) and a proposal's Allow (where its card showed it, unmoved) —
+    task that acts** — a direct `browser_act` (its element brought to the
+    centre of the view first, at once and not smoothly, so the check sees it
+    where it landed) and a proposal's Allow (where its card showed it,
+    unmoved) —
     so an act whose centre hits something else is refused `obscured`, and
     nothing is clicked (P1-a). Each of the three words reaches the agent as
     itself: `obscured`, `not_supported`, `not_visible` (P2-c). **What a slot
@@ -1003,25 +1006,34 @@ The door is C5's (the MCP note, §5). For the browser:
     third door stands). The pane closing, or its controller changing, also
     answers it — `uncorrelated` when the engine never began it; a navigation
     the page starts never does, but for one taken in the Windows attribution
-    window above. Every other end is terminal too (Codex's fifth review): a
-    host navigation WebView2 raises no start for but that moves the page
-    within its document (a fragment) answers the agent's — the page is there,
-    the same document; an engine failure — the `Navigate` call's own, a
-    rewrite's substitute the engine refused, a WebKit load with no handle,
-    rules that would not compile while a load waited — answers it failed,
-    with the engine's words, and fails a first open the same way; a person's
-    navigation of the pane while the agent's is on its way answers it
-    `interrupted`, and a number still waiting is said displaced, never
-    overwritten. The engine's navigation ids are its controller's: a new
-    controller starts with none.
+    window above. Every other end is terminal too (Codex's fifth and sixth
+    reviews): a host navigation whose address differs from the page's only in
+    its fragment, for which WebView2 raises no start, is answered when the
+    engine says in so many words that the address changed with no new
+    document — the page is there, the same document; a new document's ask is
+    never answered by the old page moving its own fragment, and no word (no
+    arguments, a getter that failed) settles nothing. An engine failure — the
+    `Navigate` call's own, a rewrite's substitute the engine refused or that
+    had no view to be asked on, a WebKit load with no handle, rules that would
+    not compile while a load waited — answers it failed, with the engine's
+    words, and fails a first open the same way. A person's navigation of the
+    pane that the door admits, while the agent's is on its way, answers it
+    `interrupted` (a refused one replaces nothing: the agent's goes on), and a
+    number still waiting is said displaced, never overwritten. The engine's
+    navigation ids are its controller's: a controller the host has moved past
+    touches none of the host's numbers, even with an id the next one reuses,
+    and a new controller starts with none.
   - **Names.** An element's name is computed once per answer, under a budget
     of its own (the nodes its text walk visits, the characters it keeps), and
     the same name is the outline's, the fingerprint's and the one shown; a
     name, a list of label ids or a text cut short sets `truncated`. The name's
-    walk is charged for every node it crosses (comments included), an
-    element's labels are read once and past sixteen said cut, and a text node
-    cut before its whitespace is collapsed says so (Codex's fifth review,
-    P2-d, P2-e).
+    walk is charged for every node it crosses (comments included); an
+    element's labels are found within a bound — the label around it, and,
+    when it has an id, those whose `for` names it, at most sixteen and more
+    said cut — and never through the browser's live `labels` list, whose
+    length alone can walk the whole document for a control with none; a text
+    node cut before its whitespace is collapsed says so (Codex's fifth and
+    sixth reviews).
 - **The grant's lifetime and revoke** follow the MCP note §5: Allow on a named
   profile holds for the pane it opens (open: the owner's packet Q9), and a
   revoke stops new calls, cancels those not yet sent and closes the panes the

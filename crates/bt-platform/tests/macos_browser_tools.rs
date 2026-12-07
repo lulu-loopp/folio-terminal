@@ -22,7 +22,7 @@
 //! (the rework of Codex's review, P1-1, P1-2): a removed row's *Delete* is refused and its
 //! identical twin, now at its number, is not clicked, and a read whose page moved to another
 //! address in the same document acts on nothing; ⑧ an outline past the answer's budget is a
-//! marked prefix; ⑨–⑮ forms, frames, text and the narrowed contract's refusals (one submission
+//! marked prefix; ⑨–⑯ forms, frames, text, labels and the narrowed contract's refusals (one submission
 //! per act; `obscured`, `not_supported`, `not_visible`); then both stores are removed. The report is written beside the bundle, at `tools-report.log`; every row says PASS
 //! or FAIL, and `ALL_DONE` ends it.
 
@@ -187,7 +187,8 @@ mod mac {
 
     /// The shapes page (the narrowed contract): a button with something drawn over its centre
     /// (which titles the page when clicked), a button reached through a slot, a frame rotated, a
-    /// frame with no opacity, and a frame scaled in depth (Codex's fifth review, P2-b).
+    /// frame with no opacity, a frame scaled in depth (Codex's fifth review, P2-b), a frame moved
+    /// by a `calc()` translation and one moved in depth (its sixth review).
     const TOOL_SHAPES: &str = "<!doctype html><title>shapes</title><style>body{margin:0}</style>\
         <button style='position:absolute;left:10px;top:10px;width:200px;height:40px' \
         onclick=\"document.title = 'under'\">Under</button>\
@@ -199,7 +200,11 @@ mod mac {
         <iframe style='position:absolute;left:300px;top:140px;width:200px;height:80px;opacity:0' \
         srcdoc=\"<button>Ghost</button>\"></iframe>\
         <iframe style='position:absolute;left:300px;top:10px;width:200px;height:80px;scale:1 1 2' \
-        srcdoc=\"<button>Deep</button>\"></iframe>";
+        srcdoc=\"<button>Deep</button>\"></iframe>\
+        <iframe style='position:absolute;left:10px;top:300px;width:200px;height:60px;translate:calc(50% + 10px)' \
+        srcdoc=\"<button>Slid</button>\"></iframe>\
+        <iframe style='position:absolute;left:600px;top:10px;width:200px;height:80px;translate:0 0 10px' \
+        srcdoc=\"<button>Lifted</button>\"></iframe>";
 
     /// The full page (Codex's third review, P1-4): one button filling the viewport.
     const TOOL_FULL: &str = "<!doctype html><title>full</title><style>body{margin:0}</style>\
@@ -253,6 +258,12 @@ mod mac {
                         TOOL_FULL.to_owned()
                     } else if request.starts_with("GET /text") {
                         tool_text_page()
+                    } else if request.starts_with("GET /labels17") {
+                        format!(
+                            "<!doctype html><title>labels</title><main><label>Wrapped <input></label>\
+                             <input id=many>{}</main>",
+                            "<label for=many>L</label>".repeat(17)
+                        )
                     } else if request.starts_with("GET /spaces") {
                         // One text node, made by the page's script: WebKit's parser splits a long
                         // run of text at 65,536 characters.
@@ -955,6 +966,7 @@ mod mac {
             (55, "Tilted", "not_supported"),
             (56, "Ghost", "not_visible"),
             (60, "Deep", "not_supported"),
+            (65, "Lifted", "not_supported"),
         ] {
             let answer = element_of(&shapes, "button", name).map(|element| {
                 page_a.tool(
@@ -970,6 +982,19 @@ mod mac {
                 matches!(&answer, Some(Ok(PageToolAnswer::Refused { why: said })) if said == why);
             shaped.push((name, held, format!("{answer:?}")));
         }
+        // Codex's sixth review: a `calc()` translation is one component, a flat move.
+        let slid = element_of(&shapes, "button", "Slid").map(|slid| {
+            page_a.tool(
+                64,
+                &PageToolRequest::Locate {
+                    at: at(&shapes, &slid),
+                    scroll: false,
+                    submit: false,
+                },
+            )
+        });
+        let slid_held = matches!(&slid, Some(Ok(PageToolAnswer::Located { .. })));
+        shaped.push(("Slid", slid_held, format!("{slid:?}")));
         // Codex's fifth review, P1-a: the act checks its centre in the task that acts.
         let acted_under = element_of(&shapes, "button", "Under")
             .map(|under| page_a.tool(61, &click(at(&shapes, &under))));
@@ -978,7 +1003,7 @@ mod mac {
             && page_a.title() == "shapes";
         shaped.push(("Under, acted", under_held, format!("{acted_under:?}")));
         report.verdict(
-            "⑭ an overlaid centre is obscured, at the read and at the act (nothing clicked); a slot, a rotated frame and a frame scaled in depth are not supported; a transparent frame is not visible",
+            "⑭ an overlaid centre is obscured, at the read and at the act (nothing clicked); a slot, a rotated frame and a frame scaled or moved in depth are not supported; a frame moved by calc() is located; a transparent frame is not visible",
             shaped.iter().all(|(_, held, _)| *held),
             &format!("{shaped:?}"),
         );
@@ -986,6 +1011,23 @@ mod mac {
         // ⑮ a text node cut before its whitespace is collapsed says so (Codex's fifth review, P2-e).
         let _ = page_a.load(&format!("{origin}spaces"));
         let spaces = page_a.tool(63, &PageToolRequest::Read { outline: false });
+        // ⑯ labels found within a bound: a seventeenth said cut, the label around a field found.
+        let _ = page_a.load(&format!("{origin}labels17"));
+        let labelled = page_a.tool(66, &PageToolRequest::Read { outline: false });
+        let labelled_held = matches!(
+            &labelled,
+            Ok(PageToolAnswer::Read {
+                truncated: true,
+                ..
+            })
+        ) && labelled
+            .as_ref()
+            .is_ok_and(|read| element_of(read, "textbox", "Wrapped").is_some());
+        report.verdict(
+            "⑯ a seventeenth label is said cut, and the label around a field is found",
+            labelled_held,
+            &format!("{labelled:?}"),
+        );
         report.verdict(
             "⑮ a run of spaces past four times the bound is cut, and said cut",
             matches!(&spaces, Ok(PageToolAnswer::Read { truncated: true, text, .. })
