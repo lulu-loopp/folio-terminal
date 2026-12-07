@@ -3143,7 +3143,7 @@ impl PageEvents {
     /// arguments or the getter gave no answer. A host navigation that raised no start is
     /// answered only on positive evidence that this was a move within the document, and only
     /// when the ask waiting was itself a fragment's move (Codex's sixth review).
-    fn source_changed(&self, uri: String, new_document: Option<bool>) {
+    fn address_changed_to(&self, uri: String, new_document: Option<bool>) {
         if new_document == Some(false)
             && let Some(issued) = self.numbers().and_then(NavigationNumbers::within_document)
         {
@@ -4395,7 +4395,7 @@ impl WebHost {
                                     .ok()
                                     .map(|()| value.as_bool())
                             });
-                            shared.source_changed(uri, new_document);
+                            shared.address_changed_to(uri, new_document);
                         }
                         Ok(())
                     })),
@@ -9789,7 +9789,7 @@ mod install_and_close_contract_tests {
     /// its start comes and takes it; a fragment's ask is answered only when the engine said, in so
     /// many words, that no new document came (no arguments, or a getter that failed, is no word).
     ///
-    /// MUTATION: settle on `new_document != Some(true)` in `source_changed`, or drop the
+    /// MUTATION: settle on `new_document != Some(true)` in `address_changed_to`, or drop the
     /// `fragment_only` test from `within_document`.
     #[test]
     fn only_a_fragments_ask_is_answered_by_a_move_within_the_document() {
@@ -9800,7 +9800,7 @@ mod install_and_close_contract_tests {
             "https://example.org/b",
         ));
         host.shared.numbers.returned();
-        events.source_changed("https://example.org/a#later".to_owned(), Some(false));
+        events.address_changed_to("https://example.org/a#later".to_owned(), Some(false));
         assert!(
             !heard(&host)
                 .iter()
@@ -9817,15 +9817,15 @@ mod install_and_close_contract_tests {
             "https://example.org/b#part",
         ));
         host.shared.numbers.returned();
-        events.source_changed("https://example.org/b#part".to_owned(), None);
-        events.source_changed("https://example.org/b#part".to_owned(), Some(true));
+        events.address_changed_to("https://example.org/b#part".to_owned(), None);
+        events.address_changed_to("https://example.org/b#part".to_owned(), Some(true));
         assert!(
             !heard(&host)
                 .iter()
                 .any(|event| matches!(event, WebEvent::NavigationWithinDocument { .. })),
             "no word, or a new document, settles nothing"
         );
-        events.source_changed("https://example.org/b#part".to_owned(), Some(false));
+        events.address_changed_to("https://example.org/b#part".to_owned(), Some(false));
         assert!(heard(&host).contains(&WebEvent::NavigationWithinDocument {
             uri: "https://example.org/b#part".to_owned(),
             issued: fragment,
