@@ -138,13 +138,14 @@ Every feature is described in full, with the rules it follows, in [docs/features
 
 ## Privacy
 
-Folio collects nothing: no telemetry, no analytics, no crash reporting. Two
-things reach the network — a page you open in the web preview, and the update
-check, one `GET` of `https://api.github.com/repos/lulu-loopp/folio-terminal/releases`
+Folio collects nothing: no telemetry, no analytics, no crash reporting. Three
+things reach the network: a page opened in a web or browser pane, by you or by
+an agent; the update check, one `GET` of `https://api.github.com/repos/lulu-loopp/folio-terminal/releases`
 carrying no version and no identifier — once a day on its own, which
 **Settings > About > Automatic check** (or `"update_check": false`) turns off,
-and once each time you press **Check** on the Version row.
-Settings, profiles and sessions live on your own machine and go nowhere;
+and once each time you press **Check** on the Version row; and Test on a
+Connectors account, which connects to the mail servers or the calendar address
+you entered. Settings, profiles and sessions live on your own machine and go nowhere;
 [`docs/PRIVACY.md`](docs/PRIVACY.md) says what is in each file.
 
 ## Feedback
