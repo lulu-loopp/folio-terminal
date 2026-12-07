@@ -206,6 +206,7 @@ impl<B: Backend> Runtime<'_, B> {
         }
         self.apply_editor_choice(target)?;
         self.apply_connector_choice(target);
+        self.apply_agents_choice(target)?;
         self.apply_browser_profile_choice(target)?;
         if let Some(mode) = settings::theme_requested(target) {
             self.apply_theme_mode(mode)?;
@@ -718,6 +719,16 @@ impl<B: Backend> Runtime<'_, B> {
             | Row::ClaudeHooks
             | Row::CodexNotify
             | Row::CopilotHooks
+            // And Folio's MCP entry, which is a block in the agent's own file, and the rest of the
+            // Agents page's rows about what agents may do through Folio (0.5.0 T-05-AGENTS-PAGE):
+            // a reset puts back no consent and writes no agent's file.
+            | Row::McpEntryClaude
+            | Row::McpEntryCodex
+            | Row::AgentApproval
+            | Row::Authorized
+            | Row::SignedInProfiles
+            | Row::HostedServers
+            | Row::AgentAccounts
             // The editor's own advanced rows are put back by the page's own foot
             // verb — `Restore all defaults` on a built-in — which restores the
             // whole profile rather than four of its fields. A second verb that
@@ -1249,6 +1260,8 @@ impl<B: Backend> Runtime<'_, B> {
                             |said| format!("{} \u{b7} {said}", record.address),
                         ),
                         busy,
+                        verb: None,
+                        ident: 0,
                     }
                 })
                 .collect(),
@@ -1273,6 +1286,8 @@ impl<B: Backend> Runtime<'_, B> {
                             |said| format!("{} \u{b7} {said}", record.host),
                         ),
                         busy,
+                        verb: None,
+                        ident: 0,
                     }
                 })
                 .collect(),
@@ -3344,6 +3359,7 @@ impl<B: Backend> Runtime<'_, B> {
             scheme_in_force_is_user_file: self.scheme_in_force().is_some(),
             connectors: self.connectors_page(),
             browser: self.browser_profiles_block(),
+            agents: self.agents_rows_values(),
         }
     }
 

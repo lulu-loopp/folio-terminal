@@ -123,6 +123,7 @@ fn settings_write_then_read_round_trips_a_non_default_value() {
             retired_stores: vec!["0b6e8f2a-1c3d-4e5f-9a8b-7c6d5e4f3a2b".into()],
             social_sites: vec!["example.social".into()],
         },
+        signed_in_profiles_always_allowed: true,
         launch_opens: bt_persist::LaunchOpensV1::TabInLastWindow,
         option_sends_alt: true,
     };

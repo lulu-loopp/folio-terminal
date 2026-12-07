@@ -112,6 +112,7 @@ mod headless;
 mod hex_peek;
 mod highlight;
 mod host_answers;
+mod hosted_servers;
 mod i18n;
 mod icons;
 mod ics_reader;
@@ -9479,6 +9480,14 @@ struct App<B: Backend = Native> {
     /// The offers of Folio's MCP entry standing, one per agent and configuration folder (0.5.0
     /// T-05-REGISTRATION, V6a): one object across every window.
     mcp_offers: mcp_offer::McpOffers,
+    /// **What the carry pass last read of Folio's MCP entries** (0.5.0 T-05-AGENTS-PAGE): the
+    /// agents' files, adopted as the hooks' scan is and asked again at every visit of Settings ▸
+    /// Agents and after every press on it; `None` until a run answers. The page draws it and keeps
+    /// nothing of its own.
+    mcp_entries: Option<mcp_registration::EntriesSnapshot>,
+    /// **The take-over consent the Agents page's MCP entry switches hold** (0.5.0
+    /// T-05-AGENTS-PAGE), the hooks' 30-second rule (`agent_takeovers`): Claude Code, Codex.
+    mcp_takeovers: [Option<attention_ownership::Pending>; 2],
     /// Whether the last re-read of `settings.json` found a file that would not
     /// parse, so that it is said once — [`Self::profiles_file_broken`]'s rule.
     settings_file_broken: bool,
@@ -9967,6 +9976,8 @@ impl<B: Backend> App<B> {
             question_desk: question_card::QuestionDesk::default(),
             host_roads: tool_host::HostRoads::default(),
             mcp_offers: mcp_offer::McpOffers::default(),
+            mcp_entries: None,
+            mcp_takeovers: Default::default(),
             settings_fault,
             session_fault,
             recent,
@@ -37226,6 +37237,10 @@ impl<B: Backend> Runtime<'_, B> {
                 fault,
             )?;
         }
+        // And `grants.json`'s, a write that will not land said once on the same card (0.5.0
+        // T-05-AGENTS-PAGE, Codex's review P2-5): Settings ▸ Agents shows its rows *Saving…* or
+        // *Revoking…* until the file holds them, and this is why they stay so.
+        self.announce_grants_fault()?;
         self.take_kept_news(heard.settings, heard.keybindings)?;
         self.merge_documents()?;
         self.take_profiles_news(heard.profiles)?;
@@ -50572,7 +50587,26 @@ impl<B: Backend> FolioApp<B> {
         // file now holds (0.5.0 T-05-CONNECTOR-ACCOUNTS, Codex review P1), and the browser
         // profiles too (T-05-BROWSER-PROFILES, Codex review P1).
         self.answer_connectors()?;
-        self.answer_browser_profiles()
+        self.answer_browser_profiles()?;
+        // And an answer about `grants.json` alone moves the Authorized lines' *Saving…* and
+        // *Revoking…*: every window whose Settings stands on Agents is redrawn from the store
+        // (0.5.0 T-05-AGENTS-PAGE, Codex's review P2-5).
+        self.redraw_the_agents_pages()
+    }
+
+    /// **Every window whose Settings stands on the Agents page, redrawn** if what it shows moved —
+    /// the page reads its values from their owners on every draw, so a redraw is all it is owed.
+    fn redraw_the_agents_pages(&mut self) -> Result<()> {
+        self.for_each_window(|runtime| {
+            if runtime.window.settings.is_open()
+                && runtime.window.settings.category() == settings::SettingsCategory::Agents
+                && runtime.refresh_chrome()
+            {
+                runtime.present_chrome_change()
+            } else {
+                Ok(())
+            }
+        })
     }
 
     /// **What the storage worker answered the four documents, said by the first standing
@@ -50736,6 +50770,11 @@ impl<B: Backend> FolioApp<B> {
         // pane's strip settles at its window's next turn.
         app.mcp_offers
             .adopt(mcp_registration::MCP_ENTRIES.take_offers());
+        // And what the round read of each agent's files, for Settings ▸ Agents (0.5.0
+        // T-05-AGENTS-PAGE): the newest run's, whole.
+        if let Some(entries) = mcp_registration::MCP_ENTRIES.take_snapshot() {
+            app.mcp_entries = Some(entries);
+        }
         let notices: Vec<i18n::Text> = match carried.hooks {
             Some(snapshot) => {
                 adopt_agent_hooks_snapshot(app, &snapshot);
@@ -53913,6 +53952,9 @@ impl ApplicationHandler<AppEvent> for FolioApp {
                         // user would fix in two different places.
                         .and_then(|()| runtime.announce_profiles_fault())
                         .and_then(|()| runtime.announce_pins_fault())
+                        // And `grants.json`'s, the Always allow answers Settings ▸ Agents
+                        // lists (0.5.0 T-05-AGENTS-PAGE), for the same reason.
+                        .and_then(|()| runtime.announce_grants_fault())
                         // And the two documents the window itself is made of,
                         // whose fallbacks are the most invisible of all of them
                         // — see `announce_persistence_faults`.

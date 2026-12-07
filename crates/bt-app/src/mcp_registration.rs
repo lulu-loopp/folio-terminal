@@ -240,6 +240,10 @@ impl EntryFound {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum EntryOutcome {
     Installed,
+    /// **The entry was written and Folio's record of the folder could not follow** (0.5.0
+    /// T-05-AGENTS-PAGE, Codex's second pass P2-4): the entry is on disk; the folder may be
+    /// offered again, and a page says the record failed rather than that all went well.
+    InstalledUnrecorded,
     Removed,
     Unchanged,
     /// Another living copy's entry stands; an install needs the person's take-over.
@@ -1277,6 +1281,33 @@ pub(crate) fn note_not_now(
     note_folder(data, agent, folder, |record| &mut record.not_now).map(drop)
 }
 
+/// **The person added Folio's entry to `folder` from Settings ▸ Agents** (0.5.0 T-05-AGENTS-PAGE):
+/// a *Not now* recorded for it is taken back, under the integration marks' lock, so the folder is
+/// listed and offered as any other again.
+pub(crate) fn clear_not_now(
+    data: &Path,
+    agent: McpAgent,
+    folder: &Path,
+) -> Result<(), &'static str> {
+    if !folder.is_absolute() {
+        return Err(Text::AgentHooksRootUnstable.text());
+    }
+    let failed = || Text::AgentHooksRecordFailed.text();
+    let _lock = crate::shell_integration::profile_marks::lock(
+        data,
+        crate::shell_integration::profile_marks::Asker::InApp,
+    )
+    .map_err(|_| failed())?;
+    let mut record = EntryRecord::read(data).map_err(|_| failed())?;
+    let listed = record.not_now.of_mut(agent);
+    let before = listed.len();
+    listed.retain(|held| !crate::explorer_menu::same_path(held, folder));
+    if listed.len() != before {
+        record.write(data).map_err(|_| failed())?;
+    }
+    Ok(())
+}
+
 // ── The one operation ────────────────────────────────────────────────────────────────────────
 
 /// **Why an operation writes**, held on every attempt of it.
@@ -1451,9 +1482,10 @@ fn apply_once(
         Landing::Landed if install => {
             // The entry is on disk whatever this answers: a `written` that could not be recorded
             // only lets the folder's offer be found again, where an entry of this copy's in today's
-            // form already stands and no offer is due — said in the diagnostics log.
-            if let Err(reason) = note_folder_held(data, agent, folder, |record| &mut record.written)
-            {
+            // form already stands and no offer is due — said in the diagnostics log, and to the
+            // caller, which tells the person (Codex's second pass of ticket 26, P2-4).
+            let recorded = note_folder_held(data, agent, folder, |record| &mut record.written);
+            if let Err(reason) = &recorded {
                 crate::diagnostics::stderr_line(format!(
                     "BT_MCP_ENTRY {} written but not recorded ({reason}) at={}",
                     agent.tag(),
@@ -1461,7 +1493,11 @@ fn apply_once(
                 ));
             }
             drop(record);
-            Done(EntryOutcome::Installed)
+            Done(if recorded.is_ok() {
+                EntryOutcome::Installed
+            } else {
+                EntryOutcome::InstalledUnrecorded
+            })
         }
         Landing::Landed => Done(EntryOutcome::Removed),
         Landing::Changed => Attempt::Changed,
@@ -1548,6 +1584,69 @@ pub(crate) struct Asked {
     pub(crate) session: SessionId,
 }
 
+/// **The most places a hook reported that the step reads again** for their project shadows
+/// (0.5.0 T-05-AGENTS-PAGE): the newest kept. Places to read, never answers.
+const PLACES_KEPT: usize = 32;
+
+/// **One folder's file, as Settings ▸ Agents shows it** (0.5.0 T-05-AGENTS-PAGE): the folder, the
+/// file, what the run read there, and whether a repair it wants is held for an update's trial.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct EntryPlace {
+    pub(crate) folder: PathBuf,
+    pub(crate) file: PathBuf,
+    pub(crate) found: EntryFound,
+    pub(crate) held: bool,
+}
+
+/// **One agent's part of a run, for Settings ▸ Agents** (0.5.0 T-05-AGENTS-PAGE).
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub(crate) struct AgentEntries {
+    /// The folder the account's environment names, when it names one.
+    pub(crate) account: Option<EntryPlace>,
+    /// Every other folder read whose file holds an entry named `folio`.
+    pub(crate) others: Vec<EntryPlace>,
+    /// The folders answered *Not now* (or switched off) that hold no entry named `folio`.
+    pub(crate) not_now: Vec<PathBuf>,
+    /// **The folders where an entry named `folio` of a project's own is used instead**: a project's
+    /// private entry in `.claude.json`, or a project file at a folder a hook reported.
+    pub(crate) shadows: Vec<String>,
+    /// **Codex's approval mode for Folio's tools**, read only: the account file's Folio table's
+    /// `default_tools_approval_mode`, or Codex's default `auto`; `None` with no Folio entry there.
+    pub(crate) approval_mode: Option<String>,
+}
+
+/// **What a run read, for Settings ▸ Agents** (0.5.0 T-05-AGENTS-PAGE): one part per agent, in
+/// [`McpAgent::ALL`]'s order. Published by every run; the window adopts the newest.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub(crate) struct EntriesSnapshot {
+    pub(crate) agents: [AgentEntries; 2],
+    /// The hosted servers `mcp-servers.json` lists, read on the same run (ticket 28 writes it).
+    pub(crate) servers: crate::hosted_servers::HostedServersRead,
+}
+
+/// **Codex's approval modes for MCP tools** (MCPSURVEY §2, `AppToolApproval`): the four a server's
+/// `default_tools_approval_mode` may name.
+const CODEX_APPROVAL_MODES: [&str; 4] = ["auto", "prompt", "writes", "approve"];
+
+/// **Codex's approval mode for Folio's tools in `text`**: read only where registration finds Folio's
+/// entry ([`codex_table`]: an explicit `[mcp_servers.folio]` table — the implicit parent of the
+/// person's `[mcp_servers.folio.tools.<tool>]` tables is none, Codex's review of ticket 26 P2-8).
+/// The table's `default_tools_approval_mode` when it is one of Codex's four, Codex's default `auto`
+/// when the key is omitted, and `None` for no entry, a file that does not read, or a value Codex
+/// would not take.
+#[must_use]
+pub(crate) fn codex_approval_mode(text: &str) -> Option<String> {
+    let document = ImDocument::parse(text).ok()?;
+    let entry = codex_table(document.as_table()).ok()??;
+    match entry.get("default_tools_approval_mode") {
+        None => Some("auto".to_owned()),
+        Some(item) => item
+            .as_str()
+            .filter(|mode| CODEX_APPROVAL_MODES.contains(mode))
+            .map(str::to_owned),
+    }
+}
+
 /// **An offer the carry pass found due**: a folder a hook reported whose file holds no entry named
 /// `folio`, Folio never wrote it there, and the person did not answer *Not now* for it.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -1563,9 +1662,25 @@ pub(crate) struct Offered {
 /// line said for each file.
 pub(crate) struct McpEntryStep {
     asked: Mutex<Vec<Asked>>,
-    offered: Mutex<Vec<Offered>>,
+    offered: Mutex<OfferDesk>,
     latches: [AtomicBool; 2],
     said: Mutex<Vec<(PathBuf, String)>>,
+    /// The places hooks reported, read again by every run for their project shadows ([`PLACES_KEPT`]).
+    places: Mutex<Vec<Asked>>,
+    /// The newest run's answer for Settings ▸ Agents, until the window takes it.
+    snapshot: Mutex<Option<EntriesSnapshot>>,
+}
+
+/// **The offers found and not yet taken, and the folders Settings ▸ Agents answered for** (0.5.0
+/// T-05-AGENTS-PAGE, Codex's second pass P2-2), under one lock: a run publishes an offer only when
+/// no answer for its folder came after the run began, so a run that read a folder before the page
+/// wrote its entry cannot put the folder's offer back after the page took it away.
+struct OfferDesk {
+    offered: Vec<Offered>,
+    /// How many answers the page has given; a run is stamped with it as it begins.
+    answers: u64,
+    /// The last answer given for each agent and folder, by its stamp.
+    answered: Vec<(McpAgent, PathBuf, u64)>,
 }
 
 /// A latch held, let go when dropped — on a return or as the thread unwinds.
@@ -1581,10 +1696,82 @@ impl McpEntryStep {
     pub(crate) const fn new() -> Self {
         Self {
             asked: Mutex::new(Vec::new()),
-            offered: Mutex::new(Vec::new()),
+            offered: Mutex::new(OfferDesk {
+                offered: Vec::new(),
+                answers: 0,
+                answered: Vec::new(),
+            }),
             latches: [AtomicBool::new(false), AtomicBool::new(false)],
             said: Mutex::new(Vec::new()),
+            places: Mutex::new(Vec::new()),
+            snapshot: Mutex::new(None),
         }
+    }
+
+    /// **The offers found for `agent`'s `folder` and not yet taken by the window, withdrawn** —
+    /// Settings ▸ Agents answered for that folder meanwhile (0.5.0 T-05-AGENTS-PAGE).
+    pub(crate) fn withdraw_offers(&self, agent: McpAgent, folder: &Path) {
+        let mut desk = self.offered.lock().unwrap_or_else(PoisonError::into_inner);
+        desk.offered.retain(|offer| {
+            !(offer.agent == agent && crate::explorer_menu::same_path(&offer.folder, folder))
+        });
+        desk.answers += 1;
+        let stamp = desk.answers;
+        desk.answered.retain(|(held, path, _)| {
+            !(*held == agent && crate::explorer_menu::same_path(path, folder))
+        });
+        desk.answered.push((agent, folder.to_path_buf(), stamp));
+    }
+
+    /// **The stamp a run begins under**: how many answers the page had given then.
+    pub(crate) fn run_begins(&self) -> u64 {
+        self.offered
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .answers
+    }
+
+    /// **Publish an offer a run begun under `stamp` found**, unless the page answered for its
+    /// folder since the run began; whether it was published (or already was).
+    pub(crate) fn publish_offer(&self, offer: Offered, stamp: u64) -> bool {
+        let mut desk = self.offered.lock().unwrap_or_else(PoisonError::into_inner);
+        let answered_since = desk.answered.iter().any(|(agent, folder, answered)| {
+            *agent == offer.agent
+                && crate::explorer_menu::same_path(folder, &offer.folder)
+                && *answered > stamp
+        });
+        if answered_since {
+            return false;
+        }
+        if !desk.offered.contains(&offer) {
+            desk.offered.push(offer);
+        }
+        true
+    }
+
+    /// The newest run's answer for Settings ▸ Agents, when one came since the window last took it.
+    pub(crate) fn take_snapshot(&self) -> Option<EntriesSnapshot> {
+        self.snapshot
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+    }
+
+    /// **The places to read for project shadows this run**: every place kept, with this run's
+    /// reports added (one per agent, folder and session folder; the newest [`PLACES_KEPT`] kept).
+    fn places_with(&self, asked: &[Asked]) -> Vec<Asked> {
+        let mut places = self.places.lock().unwrap_or_else(PoisonError::into_inner);
+        for report in asked {
+            places.retain(|held| {
+                !(held.agent == report.agent
+                    && held.folder == report.folder
+                    && held.cwd == report.cwd)
+            });
+            places.push(report.clone());
+        }
+        let excess = places.len().saturating_sub(PLACES_KEPT);
+        places.drain(..excess);
+        places.clone()
     }
 
     /// **Take `agent`'s latch**, or `None` when somebody holds it: a press holds it across its
@@ -1604,7 +1791,13 @@ impl McpEntryStep {
 
     /// The offers found since the window last took them.
     pub(crate) fn take_offers(&self) -> Vec<Offered> {
-        std::mem::take(&mut *self.offered.lock().unwrap_or_else(PoisonError::into_inner))
+        std::mem::take(
+            &mut self
+                .offered
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .offered,
+        )
     }
 
     /// Say `line` for `file` unless it is the last said for it; whether it was said.
@@ -1640,20 +1833,27 @@ impl McpEntryStep {
         mut defer: impl FnMut(Writer) -> bool,
         say: &dyn Fn(String),
     ) -> (usize, usize) {
+        let stamp = self.run_begins();
         let asked = std::mem::take(&mut *self.asked.lock().unwrap_or_else(PoisonError::into_inner));
+        let places = self.places_with(&asked);
+        let mut snapshot = EntriesSnapshot::default();
         let record = EntryRecord::read(data);
         if record.is_err() {
             say("BT_MCP_ENTRY record unreadable: nothing is offered this run".to_owned());
         }
-        let mut folders: Vec<(McpAgent, PathBuf)> = Vec::new();
-        let mut add = |agent: McpAgent, folder: &Path| {
-            if !folders
-                .iter()
-                .any(|(held, path)| *held == agent && crate::explorer_menu::same_path(path, folder))
-            {
-                folders.push((agent, folder.to_path_buf()));
-            }
+        // Each folder once, with whether a repair may write there: every folder but one a *Not now*
+        // names, which is read for what stands there and never written.
+        let mut folders: Vec<(McpAgent, PathBuf, bool)> = Vec::new();
+        let mut add_folder = |agent: McpAgent, folder: &Path, repairs: bool| match folders
+            .iter_mut()
+            .find(|(held, path, _)| *held == agent && crate::explorer_menu::same_path(path, folder))
+        {
+            // A declined folder is never repaired, however else it came to be read — a hook's
+            // report of it included (Codex's second pass of ticket 26, P2-1): `false` wins.
+            Some((_, _, held)) => *held &= repairs,
+            None => folders.push((agent, folder.to_path_buf(), repairs)),
         };
+        let mut add = |agent: McpAgent, folder: &Path| add_folder(agent, folder, true);
         for agent in McpAgent::ALL {
             if let Some(folder) = &accounts[agent.index()] {
                 add(agent, folder);
@@ -1686,20 +1886,57 @@ impl McpEntryStep {
         for (asked, folder) in &reported {
             add(asked.agent, folder);
         }
+        let kept: Vec<(Asked, PathBuf)> = places
+            .into_iter()
+            .filter_map(|place| {
+                let folder = place
+                    .folder
+                    .clone()
+                    .or_else(|| accounts[place.agent.index()].clone())?;
+                Some((place, folder))
+            })
+            .collect();
+        // The places hooks reported before this run, and the folders answered *Not now*, are read
+        // too (Codex's review of ticket 26, P2-2): a project shadow at a folder Folio never wrote
+        // stays seen while it stands, and a declined folder the person has since put an entry in
+        // is listed as what it holds, never offered *Add* over it. One file per folder, no walk.
+        for (place, folder) in &kept {
+            add(place.agent, folder);
+        }
+        if let Ok(record) = &record {
+            for agent in McpAgent::ALL {
+                for folder in record.not_now.of(agent) {
+                    add_folder(agent, folder, false);
+                }
+            }
+        }
         let mut held = None;
         let mut checks = 0;
         let mut changed = 0;
-        for (agent, folder) in folders {
+        for (agent, folder, repairs) in folders {
             let file = entry_file(agent, &folder);
             let config = match Config::resolve(&file) {
                 // One read for the run: what is classified is what a repair edits, and a press that
                 // wrote since makes its landing refuse rather than undo it.
                 Ok(config) => config.with_one_read(),
                 Err(unresolved) => {
-                    let why = match unresolved {
-                        Unresolved::Refused(reason) => format!("refused ({reason})"),
-                        Unresolved::Unreadable => "unreadable".to_owned(),
+                    let (why, found) = match unresolved {
+                        Unresolved::Refused(reason) => {
+                            (format!("refused ({reason})"), HooksFound::Refused(reason))
+                        }
+                        Unresolved::Unreadable => ("unreadable".to_owned(), HooksFound::Unreadable),
                     };
+                    shown(
+                        &mut snapshot,
+                        &accounts,
+                        agent,
+                        EntryPlace {
+                            folder: folder.clone(),
+                            file: file.clone(),
+                            found: EntryFound::Found(found),
+                            held: false,
+                        },
+                    );
                     let line = format!("BT_MCP_ENTRY {} {why} at={}", agent.tag(), file.display());
                     changed += usize::from(self.say_if_new(&file, line, say));
                     continue;
@@ -1712,8 +1949,10 @@ impl McpEntryStep {
             };
             let mut found = scan_resolved(agent, &config, exe, look);
             let mut repaired = String::new();
-            if found.wants_repair() {
+            let mut repair_held = false;
+            if repairs && found.wants_repair() {
                 let how = if *held.get_or_insert_with(|| defer(Writer::AgentHooksRepair)) {
+                    repair_held = true;
                     "held".to_owned()
                 } else if let Some(_latch) = self.take_latch(agent) {
                     match apply_resolved(
@@ -1725,7 +1964,7 @@ impl McpEntryStep {
                         data,
                         &mut |_| {},
                     ) {
-                        EntryOutcome::Installed => {
+                        EntryOutcome::Installed | EntryOutcome::InstalledUnrecorded => {
                             let was = found.diagnostic_word().to_owned();
                             found = scan_resolved(agent, &config.afresh(), exe, look);
                             if matches!(found, EntryFound::Found(HooksFound::Current)) {
@@ -1750,14 +1989,22 @@ impl McpEntryStep {
                 McpAgent::Codex => Vec::new(),
             };
             let mut shadowed_at = Vec::new();
+            for (place, at) in &kept {
+                if place.agent != agent || !crate::explorer_menu::same_path(at, &folder) {
+                    continue;
+                }
+                if let Some(cwd) = &place.cwd
+                    && project_shadow(agent, cwd, &text)
+                {
+                    let cwd = cwd.display().to_string();
+                    if !shadowed_at.contains(&cwd) {
+                        shadowed_at.push(cwd);
+                    }
+                }
+            }
             for (asked, reported) in &reported {
                 if asked.agent != agent || !crate::explorer_menu::same_path(reported, &folder) {
                     continue;
-                }
-                if let Some(cwd) = &asked.cwd
-                    && project_shadow(agent, cwd, &text)
-                {
-                    shadowed_at.push(cwd.display().to_string());
                 }
                 let open = record.as_ref().is_ok_and(|record| {
                     !record.not_now.holds(agent, &folder) && !record.written.holds(agent, &folder)
@@ -1769,10 +2016,7 @@ impl McpEntryStep {
                         file: file.clone(),
                         session: asked.session,
                     };
-                    let mut offered = self.offered.lock().unwrap_or_else(PoisonError::into_inner);
-                    if !offered.contains(&offer) {
-                        offered.push(offer);
-                    }
+                    self.publish_offer(offer, stamp);
                 }
             }
             let mut line = format!(
@@ -1791,8 +2035,71 @@ impl McpEntryStep {
                 line.push_str(&format!(" program={command}"));
             }
             changed += usize::from(self.say_if_new(&file, line, say));
+            let part = &mut snapshot.agents[agent.index()];
+            for shadow in shadows.iter().chain(&shadowed_at) {
+                if !part.shadows.contains(shadow) {
+                    part.shadows.push(shadow.clone());
+                }
+            }
+            let at_account = accounts[agent.index()]
+                .as_deref()
+                .is_some_and(|account| crate::explorer_menu::same_path(account, &folder));
+            if at_account && agent == McpAgent::Codex && !matches!(found, EntryFound::Theirs(_)) {
+                part.approval_mode = codex_approval_mode(&text);
+            }
+            shown(
+                &mut snapshot,
+                &accounts,
+                agent,
+                EntryPlace {
+                    folder,
+                    file,
+                    found,
+                    held: repair_held,
+                },
+            );
         }
+        if let Ok(record) = &record {
+            for agent in McpAgent::ALL {
+                let part = &mut snapshot.agents[agent.index()];
+                for folder in record.not_now.of(agent) {
+                    let listed = part
+                        .account
+                        .iter()
+                        .chain(&part.others)
+                        .any(|place| crate::explorer_menu::same_path(&place.folder, folder));
+                    let account = accounts[agent.index()]
+                        .as_deref()
+                        .is_some_and(|account| crate::explorer_menu::same_path(account, folder));
+                    if !listed && !account {
+                        part.not_now.push(folder.clone());
+                    }
+                }
+            }
+        }
+        snapshot.servers = crate::hosted_servers::read_hosted_servers(data);
+        *self.snapshot.lock().unwrap_or_else(PoisonError::into_inner) = Some(snapshot);
         (checks, changed)
+    }
+}
+
+/// **Put one folder's place into the run's answer for Settings ▸ Agents**: the account's folder as
+/// the agent's own; any other only when its file holds an entry named `folio` — a folder with none
+/// is the offer strip's, or a *Not now* the record lists.
+fn shown(
+    snapshot: &mut EntriesSnapshot,
+    accounts: &[Option<PathBuf>; 2],
+    agent: McpAgent,
+    place: EntryPlace,
+) {
+    let part = &mut snapshot.agents[agent.index()];
+    let at_account = accounts[agent.index()]
+        .as_deref()
+        .is_some_and(|account| crate::explorer_menu::same_path(account, &place.folder));
+    if at_account {
+        part.account = Some(place);
+    } else if place.found != EntryFound::Found(HooksFound::Nothing) {
+        part.others.push(place);
     }
 }
 

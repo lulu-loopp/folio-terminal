@@ -48,7 +48,9 @@
 //! its password could not log in. So are the browser profiles (`browser`, 0.5.0
 //! T-05-BROWSER-PROFILES): each record names a folder of this machine's that holds its
 //! sign-ins, and a record brought without its folder would be a profile signed in to nothing
-//! under a name that says otherwise. A row this platform
+//! under a name that says otherwise. So is the grant door's master switch
+//! (`signed_in_profiles_always_allowed`, 0.5.0 T-05-AGENTS-PAGE): it is consent given on this
+//! machine, and consent does not travel, as `grants.json` does not. A row this platform
 //! does not have — `Acrylic` on a Mac, `Option key sends Alt` on Windows — is
 //! stored as it came, so the file still says it for the machine it belongs to,
 //! and named, because nothing on this screen will show it.
@@ -330,6 +332,8 @@ pub(crate) fn plan_settings(
         connectors: _,
         // The browser profiles are this machine's folders — see the module header.
         browser: _,
+        // Consent given on this machine — see the module header.
+        signed_in_profiles_always_allowed: _,
         launch_opens,
         option_sends_alt,
         multiline_paste_ask,
@@ -1001,6 +1005,24 @@ mod tests {
                 state: bt_persist::BrowserProfileStateV1::Ready,
                 store: None,
             });
+        let plan = plan_settings(&current, &imported, bt_platform::HostPlatform::Windows);
+        assert!(
+            plan.apply.is_empty() && plan.elsewhere.is_empty(),
+            "nothing to put in force: {:?} {:?}",
+            plan.apply,
+            plan.elsewhere
+        );
+    }
+
+    /// **An import moves no master switch** (0.5.0 T-05-AGENTS-PAGE): *Signed-in profiles are
+    /// always allowed* is consent given on this machine, and an import puts nothing of it in force.
+    #[test]
+    fn an_import_moves_no_master_switch() {
+        let current = SettingsV1::default();
+        let imported = SettingsV1 {
+            signed_in_profiles_always_allowed: true,
+            ..SettingsV1::default()
+        };
         let plan = plan_settings(&current, &imported, bt_platform::HostPlatform::Windows);
         assert!(
             plan.apply.is_empty() && plan.elsewhere.is_empty(),

@@ -1787,6 +1787,18 @@ impl<T: StoredDocument> DocumentState<T> {
         &self.revision
     }
 
+    /// **Whether a write of this document is on its way or still owed**: one on the worker, one
+    /// marked to follow it, or a document this process writes that the file is not known to hold
+    /// (0.5.0 T-05-AGENTS-PAGE: Settings lists a revoke as done only once this is false).
+    pub(crate) fn write_in_flight(&self) -> bool {
+        self.send_again
+            || self.owed()
+            || self
+                .outstanding
+                .iter()
+                .any(|request| matches!(request, Outstanding::Document(_)))
+    }
+
     /// **Whether the last write was refused**, until the next write is sent.
     pub(crate) fn write_refused(&self) -> bool {
         self.refusal.is_some()
